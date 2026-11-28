@@ -3,7 +3,8 @@ import { history, limits, type Page } from "@cloudflare/playwright";
 import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
 import type { BrowserProfileName } from "./browser-profiles.ts";
 import {
-  browserProfileOperationAllowed, ensureBrowserProfile, readBrowserProfileSummary, requireProfileOrigin,
+  browserProfileOperationAllowed, browserProfileRequiresPreflight, ensureBrowserProfile,
+  readBrowserProfileSummary, requireProfileOrigin,
   verifyAndPersistBrowserProfile,
 } from "./browser/profile-state";
 import { siteAccessCredentialsReady } from "./site-access";
@@ -133,8 +134,12 @@ export class CrmBrowserSession extends DurableObject<Env> {
       }
       // Verify a previously-ready human identity before any browser action.
       // This prevents a switched/expired account from receiving CRM mutations.
-      if (current.status === "ready" &&
-          !["open", "status", "session", "handoff", "live_view", "close"].includes(command.op)) {
+      if (browserProfileRequiresPreflight(current.status, command.op)) {
+        // After DO eviction the in-memory context is empty. Reattach the exact
+        // saved Browser Run context BEFORE identity verification and before
+        // any protected page read/action; never trust a persisted ready flag
+        // as a substitute for checking the live human session.
+        await this.restore();
         const verified = await verifyAndPersistBrowserProfile(
           profile, this.lifecycle.context, this.ctx.storage, this.env.SITE_ACCESS_ORIGIN,
         );
@@ -147,6 +152,9 @@ export class CrmBrowserSession extends DurableObject<Env> {
     if (profile && profile !== "incognito" && command.op === "close") {
       const current = await readBrowserProfileSummary(this.ctx.storage, profile);
       if (current.status === "ready") {
+        if (!this.lifecycle.context) {
+          try { await this.restore(); } catch { /* Close remains available during provider/Access recovery. */ }
+        }
         await verifyAndPersistBrowserProfile(
           profile, this.lifecycle.context, this.ctx.storage, this.env.SITE_ACCESS_ORIGIN,
         );

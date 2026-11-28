@@ -4,7 +4,7 @@ import {
   BROWSER_PROFILE_NAMES, getBrowserProfile, profileForWorkspaceId, profileWorkspaceId,
 } from "../src/browser-profiles.ts";
 import {
-  classifyProfileIdentity, filterProfileStorageState, requireProfileOrigin,
+  browserProfileRequiresPreflight, classifyProfileIdentity, filterProfileStorageState, requireProfileOrigin,
   type BrowserProfileIdentityProbe, type BrowserProfileStorageState,
 } from "../src/browser/profile-state.ts";
 
@@ -15,6 +15,8 @@ test("the four stable profiles are target identities, not MCP controllers", () =
   assert.equal(getBrowserProfile("rozaliya").expectedEmail, "rozaliyazaleuskaya@gmail.com");
   assert.equal(getBrowserProfile("pollock").expectedEmail, "pollocklowrance801@gmail.com");
   assert.equal(getBrowserProfile("pvisakp").expectedEmail, "pvisakp@gmail.com");
+  assert.equal(getBrowserProfile("rozaliya").expectedRole, "admin");
+  assert.equal(getBrowserProfile("pollock").expectedRole, "viewer");
   assert.equal(getBrowserProfile("incognito").expectedEmail, undefined);
   for (const profile of BROWSER_PROFILE_NAMES) {
     assert.equal(profileForWorkspaceId(profileWorkspaceId(profile)), profile);
@@ -66,6 +68,22 @@ test("a profile becomes ready only when Access email and CRM role both match", (
   );
 });
 
+test("known human profiles reject a mismatched CRM role", () => {
+  assert.deepEqual(
+    classifyProfileIdentity("rozaliya", probe("rozaliyazaleuskaya@gmail.com", "viewer"), origin),
+    { status: "identity_role_mismatch", email: "rozaliyazaleuskaya@gmail.com" },
+  );
+  assert.deepEqual(
+    classifyProfileIdentity("pollock", probe("pollocklowrance801@gmail.com", "admin"), origin),
+    { status: "identity_role_mismatch", email: "pollocklowrance801@gmail.com" },
+  );
+  // pvisakp intentionally reports the actual role without a preconfigured expectation.
+  assert.deepEqual(
+    classifyProfileIdentity("pvisakp", probe("pvisakp@gmail.com", "coordinator"), origin),
+    { status: "ready", email: "pvisakp@gmail.com", role: "coordinator" },
+  );
+});
+
 test("wrong email, service token and expired Access fail closed", () => {
   assert.deepEqual(
     classifyProfileIdentity("pollock", probe("someone-else@example.com"), origin),
@@ -104,6 +122,15 @@ test("unverified human profiles permit recovery only and never CRM actions", asy
   }
   assert.equal(browserProfileOperationAllowed("ready", "click"), true);
   assert.equal(browserProfileOperationAllowed("incognito", "click"), true);
+  assert.equal(browserProfileRequiresPreflight("ready", "click"), true);
+  assert.equal(browserProfileRequiresPreflight("ready", "snapshot"), true);
+  assert.equal(browserProfileRequiresPreflight("ready", "open"), false);
+  assert.equal(browserProfileRequiresPreflight("ready", "status"), false);
+  assert.equal(browserProfileRequiresPreflight("ready", "session"), false);
+  assert.equal(browserProfileRequiresPreflight("ready", "handoff"), false);
+  assert.equal(browserProfileRequiresPreflight("ready", "live_view"), false);
+  assert.equal(browserProfileRequiresPreflight("ready", "close"), false);
+  assert.equal(browserProfileRequiresPreflight("setup_required", "click"), false);
 });
 
 

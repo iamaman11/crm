@@ -11,6 +11,7 @@ export type BrowserProfileStatus =
   | "ready"
   | "reauth_required"
   | "identity_mismatch"
+  | "identity_role_mismatch"
   | "identity_not_human"
   | "identity_unavailable"
   | "storage_unavailable"
@@ -55,6 +56,10 @@ export interface BrowserProfileIdentityClassification {
 }
 
 const PROFILE_RECOVERY_OPERATIONS = new Set(["open", "status", "session", "handoff", "live_view", "close"]);
+
+export function browserProfileRequiresPreflight(status: BrowserProfileStatus, operation: string): boolean {
+  return status === "ready" && !PROFILE_RECOVERY_OPERATIONS.has(operation);
+}
 
 export function browserProfileOperationAllowed(status: BrowserProfileStatus, operation: string): boolean {
   // Incognito is intentionally unauthenticated, not an unverified human profile.
@@ -121,6 +126,8 @@ export function classifyProfileIdentity(
   if (!crm || crm.authenticated !== true) return { status: "reauth_required", email };
   const role = typeof crm.role === "string" ? crm.role.trim().toLowerCase() : "";
   if (!role) return { status: "identity_unavailable", email };
+  const expectedRole = getBrowserProfile(profile).expectedRole?.toLowerCase();
+  if (expectedRole && role !== expectedRole) return { status: "identity_role_mismatch", email };
   return { status: "ready", email, role };
 }
 
@@ -152,7 +159,7 @@ export async function readBrowserProfileSummary(
   if (profile === "incognito") return { name: profile, status: "incognito" };
   const record = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
   const showVerifiedIdentity = record?.status !== "identity_mismatch" &&
-    record?.status !== "identity_not_human";
+    record?.status !== "identity_role_mismatch" && record?.status !== "identity_not_human";
   const email = showVerifiedIdentity ? record?.verifiedEmail : undefined;
   const role = showVerifiedIdentity ? record?.role : undefined;
   return {
