@@ -61,7 +61,7 @@ All CRM business actions must use the real browser UI → Connect → Rust → D
 
 ### 5.1 Saved CRM browser profiles
 
-One authorized MCP controller can select any configured profile; the target CRM user does not need a ChatGPT account.
+One authorized MCP controller can select any configured profile; the target CRM user does not need a ChatGPT account. Profile contexts bypass all configured `SITE_ACCESS_*_CLIENT_ID/SECRET` service-token injection; their identity must come from the human browser Access login, never the service principal.
 
 | Profile | Expected Access email | CRM role |
 |---|---|---|
@@ -73,7 +73,7 @@ One authorized MCP controller can select any configured profile; the target CRM 
 First-time setup:
 1. Call `browser_open(profile="rozaliya")` (or another profile). The profile has a stable workspace ID and opens the configured `SITE_ACCESS_ORIGIN`.
 2. If the returned profile status is `setup_required`, start the existing `browser_handoff` and complete the real Cloudflare Access login in Live View using the expected human email. Do not use service-admin, service tokens or injected identity headers.
-3. After pressing Done, poll `browser_handoff(status)` and call `browser_session`. The MCP verifies the email from `/cdn-cgi/access/get-identity` and the role from `/api/session`. Only a matching human email plus an authenticated CRM role produces `profile.status="ready"` and stores filtered Playwright cookies/localStorage/IndexedDB in the existing DO storage.
+3. After pressing Done, poll `browser_handoff(status)` and call `browser_session`. The MCP verifies the email from `/cdn-cgi/access/get-identity` and the role from `/api/session` (which returns `authenticated` and `role`, not an email). Both endpoints use the same Access-authenticated browser context; service-token identity is disabled for this profile. Only a matching human email plus an authenticated CRM role produces `profile.status="ready"` and stores filtered Playwright cookies/localStorage/IndexedDB in the existing DO storage.
 4. A wrong account produces `identity_mismatch`; service-token authentication is rejected; unavailable identity proof fails closed. Until the profile is `ready`, only Open/status/session/Handoff/Live View/Close recovery operations are allowed; CRM actions and reads are blocked. No cookies, storage state or access tokens are returned.
 5. `browser_close` closes Browser Run but preserves a verified profile. Reopen it with the same profile alias/workspace ID; after Browser Run idle expiry, explicit Open creates a new Browser Run session and restores saved storage.
 6. If the Access session has expired, the profile reports `reauth_required`; complete the human login again through Human Handoff/Live View, then verify with `browser_session`.

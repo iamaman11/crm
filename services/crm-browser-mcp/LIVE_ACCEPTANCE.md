@@ -9,7 +9,7 @@ owns CI/release, including workerd Durable Object restart tests.
 
 - One authorized ChatGPT account with Universal Browser MCP connected is sufficient. The MCP controller must be allowed by the existing Cloudflare Access policy and Worker allowlist.
 - Rozaliya, Pollock and pvisakp are CRM browser profiles, not MCP controllers. They do not need separate ChatGPT accounts, OAuth connections or MCP allowlist entries.
-- First-time profile setup requires the human to complete Cloudflare Access login in the Browser Run Live View. Never use service-admin or a service token as a substitute for a human profile.
+- First-time profile setup requires the human to complete Cloudflare Access login in the Browser Run Live View. Never use service-admin or a service token as a substitute for a human profile. Named profile contexts must bypass every configured service-token header; verify `service_token_status=false` in Access identity evidence.
 - CRM is a test tenant. Keep the product smoke read-only.
 - Browser Run capacity must be checked through `browser_status` before parallel profile tests; run concurrently only within the actual provider limit.
 - **Never paste Access tokens, cookies, storage state or Live View signed URLs into reports.**
@@ -60,7 +60,7 @@ and assert the real CRM identity and React UI again.
 
 1. Use the one connected, authorized MCP controller. Call `browser_open(profile="rozaliya")`. Require the stable profile workspace ID and `profile.status=setup_required` on first use.
 2. Start the existing `browser_handoff` with instructions to complete Cloudflare Access login as `rozaliyazaleuskaya@gmail.com`. The human opens the short-lived Live View, signs in through the real Access flow and presses **Done**.
-3. Poll `browser_handoff(status)`, then call `browser_session`. Require `profile.status=ready`, the exact verified email, and actual CRM role `admin`. Email must come from Access `/cdn-cgi/access/get-identity`; role must come from CRM `/api/session`. A profile must not be marked ready from an email supplied by the caller or from a service principal.
+3. Poll `browser_handoff(status)`, then call `browser_session`. Require `profile.status=ready`, the exact verified email, and actual CRM role `admin`. Email must come from Access `/cdn-cgi/access/get-identity`; role must come from CRM `/api/session`, which returns `authenticated` and `role` but not email. Both endpoints use the same Access-authenticated browser context. A profile must not be marked ready from an email supplied by the caller or from a service principal.
 4. Call `browser_close`, then reopen `browser_open(profile="rozaliya")` with the same workspace ID. Require the same verified email and role without another login.
 5. Repeat first-time setup and verification for Pollock (`pollocklowrance801@gmail.com`, expected Viewer) and pvisakp (`pvisakp@gmail.com`, record actual role). Do not assume the third user's role; report what CRM actually returns.
 6. Confirm all three human profiles have different stable workspace IDs and different DO/profile namespaces. Open at least two profiles concurrently if current Browser Run limits permit; read `browser_session` in each and require no cross-contamination of email, role, page or cookies. If provider capacity is lower, report the exact limit and test sequentially without claiming parallel capacity.
