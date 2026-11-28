@@ -160,9 +160,9 @@ export async function expireBrowserProfileStorageIfDue(
   now = Date.now(),
 ): Promise<number | undefined> {
   const record = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
-  if (!record?.verifiedAt || !(await storage.get(PROFILE_STORAGE_KEY))) return undefined;
-  const expiresAt = record.verifiedAt + PROFILE_STORAGE_TTL_MS;
-  if (now >= expiresAt) {
+  if (!record || !(await storage.get(PROFILE_STORAGE_KEY))) return undefined;
+  const expiresAt = record.verifiedAt ? record.verifiedAt + PROFILE_STORAGE_TTL_MS : 0;
+  if (!expiresAt || now >= expiresAt) {
     await storage.delete(PROFILE_STORAGE_KEY);
     const { verifiedEmail: _email, role: _role, storageBytes: _bytes, ...metadata } = record;
     await storage.put(PROFILE_RECORD_KEY, { ...metadata, version: 1, status: "reauth_required" } satisfies StoredProfileRecord);
@@ -277,6 +277,8 @@ export async function verifyAndPersistBrowserProfile(
     });
     if (accessLogin && existing.status === "ready") {
       const previous = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+      await storage.delete(PROFILE_STORAGE_KEY);
+      await storage.deleteAlarm();
       await storage.put(PROFILE_RECORD_KEY, {
         ...previous, version: 1, status: "reauth_required",
         expectedEmail: getBrowserProfile(profile).expectedEmail,
@@ -312,6 +314,8 @@ export async function verifyAndPersistBrowserProfile(
   if ((filteredState.cookies.length === 0 && filteredState.origins.length === 0) ||
       storageBytes > MAX_PROFILE_STORAGE_BYTES) {
     const previous = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+    await storage.delete(PROFILE_STORAGE_KEY);
+    await storage.deleteAlarm();
     await storage.put(PROFILE_RECORD_KEY, {
       ...previous,
       version: 1,

@@ -18,7 +18,8 @@ export async function getSavedWebsiteRecord(storage: DurableObjectStorage, now =
   if (!record) return undefined;
   if (!record.state) return record;
   const filtered = filterSavedWebsiteState(record.state, record.profile.origin, now);
-  const expired = !record.expiresAt || now >= record.expiresAt ||
+  const expiresAt = record.expiresAt;
+  const expired = !expiresAt || now >= expiresAt ||
     (!filtered.cookies.length && !filtered.origins.length);
   if (expired) {
     const { state: _state, ...metadata } = record;
@@ -29,7 +30,7 @@ export async function getSavedWebsiteRecord(storage: DurableObjectStorage, now =
   }
   const next = JSON.stringify(filtered) === JSON.stringify(record.state) ? record : { ...record, state: filtered };
   if (next !== record) await storage.put(KEY, next);
-  await storage.setAlarm(record.expiresAt);
+  await storage.setAlarm(expiresAt!);
   return next;
 }
 export async function initializeSavedWebsiteProfile(storage: DurableObjectStorage, profile: SavedWebsiteProfile): Promise<SavedRecord> {
