@@ -1,15 +1,21 @@
 // The single controller/workspace command route and bounded MCP response adapter.
 import type { Command, Env } from "./contracts";
 import { isFailedVerdict } from "./browser-checks";
-import { selectWorkspaceId, workspaceObjectName } from "./browser-workspaces";
+import { selectProfileWorkspaceId, selectWorkspaceId, workspaceObjectName } from "./browser-workspaces";
+import { profileForWorkspaceId } from "./browser-profiles";
 import { BROWSER_RUNTIME_EPOCH, isVerifiedRuntimeProbe, cleanupRuntimeEpoch } from "./runtime-epoch";
 
 export async function executeWorkspaceCommand(env: Env, controllerEmail: string, payload: Command) {
-  const workspaceId = selectWorkspaceId(payload.op, payload.workspaceId);
+  const workspaceId = payload.profile
+    ? selectProfileWorkspaceId(payload.profile, payload.workspaceId)
+    : selectWorkspaceId(payload.op, payload.workspaceId);
+  const profile = profileForWorkspaceId(workspaceId);
   const sessionId = env.SESSIONS.idFromName(workspaceObjectName(controllerEmail, workspaceId));
   const stub = env.SESSIONS.get(sessionId);
   // Workspace identity is solely a routing selector, never page-supplied.
+  // Profile handles select a stable DO independent of the authenticated controller.
   const { workspaceId: _transportWorkspaceId, ...browserCommand } = payload;
+  const routedCommand = profile ? { ...browserCommand, profile } : browserCommand;
   const send = (command: Command) => stub.fetch(new Request(
     "https://crm-browser-internal.invalid/internal", {
       method: "POST",
@@ -40,7 +46,7 @@ export async function executeWorkspaceCommand(env: Env, controllerEmail: string,
   // Check again in the DO: protects races where the isolate restarts between
   // the probe and this action. Never trust caller-supplied runtime versions.
   const reply = await send({
-    ...browserCommand, expectedRuntimeEpoch: expectedEpoch,
+    ...routedCommand, expectedRuntimeEpoch: expectedEpoch,
   });
   if (!reply.ok) throw new Error("CRM_BROWSER_SESSION_UNAVAILABLE");
   const result = await reply.json() as {

@@ -1,0 +1,273 @@
+import type { BrowserContext, Page } from "@cloudflare/playwright";
+import { getBrowserProfile, type BrowserProfileName } from "../browser-profiles";
+
+const PROFILE_NAME_KEY = "browser_profile";
+const PROFILE_RECORD_KEY = "browser_profile_record";
+const PROFILE_STORAGE_KEY = "browser_profile_storage_state";
+const MAX_PROFILE_STORAGE_BYTES = 256 * 1024;
+
+export type BrowserProfileStatus =
+  | "setup_required"
+  | "ready"
+  | "reauth_required"
+  | "identity_mismatch"
+  | "identity_not_human"
+  | "identity_unavailable"
+  | "storage_unavailable"
+  | "incognito";
+
+export interface BrowserProfileSummary {
+  name: BrowserProfileName;
+  status: BrowserProfileStatus;
+  expectedEmail?: string;
+  email?: string;
+  role?: string;
+}
+
+export type BrowserProfileStorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+interface StoredProfileRecord {
+  version: 1;
+  status: BrowserProfileStatus;
+  expectedEmail?: string;
+  verifiedEmail?: string;
+  observedEmail?: string;
+  role?: string;
+  observedRole?: string;
+  verifiedAt?: number;
+  storageBytes?: number;
+}
+
+interface IdentityResponse {
+  status: number;
+  body: unknown;
+}
+
+export interface BrowserProfileIdentityProbe {
+  origin: string;
+  access: IdentityResponse;
+  crm: IdentityResponse;
+}
+
+export interface BrowserProfileIdentityClassification {
+  status: BrowserProfileStatus;
+  email?: string;
+  role?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function requireProfileOrigin(input: string | undefined): string {
+  let url: URL;
+  try { url = new URL(input ?? ""); }
+  catch { throw new Error("BROWSER_PROFILE_ORIGIN_NOT_CONFIGURED"); }
+  if (url.protocol !== "https:" || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("BROWSER_PROFILE_ORIGIN_INVALID");
+  }
+  return url.origin;
+}
+
+export function filterProfileStorageState(
+  state: BrowserProfileStorageState,
+  targetOrigin: string,
+): BrowserProfileStorageState {
+  const target = new URL(targetOrigin);
+  const host = target.hostname.toLowerCase();
+  return {
+    ...state,
+    cookies: state.cookies.filter(cookie =>
+      cookie.domain.replace(/^\./, "").toLowerCase() === host),
+    origins: state.origins.filter(origin => origin.origin === target.origin),
+  };
+}
+
+export function classifyProfileIdentity(
+  profile: BrowserProfileName,
+  probe: BrowserProfileIdentityProbe,
+  targetOrigin: string,
+): BrowserProfileIdentityClassification {
+  if (profile === "incognito") return { status: "incognito" };
+  if (probe.origin !== targetOrigin) return { status: "identity_unavailable" };
+  if ([401, 403].includes(probe.access.status) || [401, 403].includes(probe.crm.status)) {
+    return { status: "reauth_required" };
+  }
+  if (probe.access.status !== 200 || probe.crm.status !== 200) {
+    return { status: "identity_unavailable" };
+  }
+
+  const access = isRecord(probe.access.body) ? probe.access.body : null;
+  const crm = isRecord(probe.crm.body) ? probe.crm.body : null;
+  if (!access || access.service_token_status === true) {
+    return { status: "identity_not_human" };
+  }
+  const email = typeof access.email === "string"
+    ? access.email.trim().toLowerCase() : "";
+  if (!email || !/^[^@\s]+@[^@\s]+$/.test(email)) {
+    return { status: "identity_unavailable" };
+  }
+  const expectedEmail = getBrowserProfile(profile).expectedEmail?.toLowerCase();
+  if (email !== expectedEmail) {
+    return { status: "identity_mismatch", email };
+  }
+  if (!crm || crm.authenticated !== true) return { status: "reauth_required", email };
+  const role = typeof crm.role === "string" ? crm.role.trim().toLowerCase() : "";
+  if (!role) return { status: "identity_unavailable", email };
+  return { status: "ready", email, role };
+}
+
+export async function ensureBrowserProfile(
+  storage: DurableObjectStorage,
+  profile: BrowserProfileName,
+): Promise<void> {
+  await storage.put(PROFILE_NAME_KEY, profile);
+  if (profile === "incognito") {
+    // Incognito has no persisted cookies or browser storage, by definition.
+    await storage.delete(PROFILE_STORAGE_KEY);
+    await storage.put(PROFILE_RECORD_KEY, { version: 1, status: "incognito" } satisfies StoredProfileRecord);
+    return;
+  }
+  const existing = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+  if (!existing) {
+    await storage.put(PROFILE_RECORD_KEY, {
+      version: 1,
+      status: "setup_required",
+      expectedEmail: getBrowserProfile(profile).expectedEmail,
+    } satisfies StoredProfileRecord);
+  }
+}
+
+export async function readBrowserProfileSummary(
+  storage: DurableObjectStorage,
+  profile: BrowserProfileName,
+): Promise<BrowserProfileSummary> {
+  if (profile === "incognito") return { name: profile, status: "incognito" };
+  const definition = getBrowserProfile(profile);
+  const record = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+  const email = record?.status === "identity_mismatch"
+    ? record.observedEmail : record?.verifiedEmail;
+  const role = record?.status === "identity_mismatch"
+    ? record.observedRole : record?.role;
+  return {
+    name: profile,
+    status: record?.status ?? "setup_required",
+    expectedEmail: definition.expectedEmail,
+    ...(email ? { email } : {}),
+    ...(role ? { role } : {}),
+  };
+}
+
+export async function getBrowserProfileStorageState(
+  storage: DurableObjectStorage,
+  profile: BrowserProfileName,
+  siteOrigin: string | undefined,
+): Promise<BrowserProfileStorageState | undefined> {
+  if (profile === "incognito") return undefined;
+  const saved = await storage.get<BrowserProfileStorageState>(PROFILE_STORAGE_KEY);
+  if (!saved) return undefined;
+  const origin = requireProfileOrigin(siteOrigin);
+  const filtered = filterProfileStorageState(saved, origin);
+  return filtered.cookies.length > 0 ? filtered : undefined;
+}
+
+async function readIdentityProbe(page: Page, targetOrigin: string): Promise<BrowserProfileIdentityProbe> {
+  return page.evaluate(async (expectedOrigin: string): Promise<BrowserProfileIdentityProbe> => {
+    const read = async (path: string): Promise<IdentityResponse> => {
+      try {
+        const response = await fetch(path, {
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "error",
+          headers: { accept: "application/json" },
+        });
+        const contentType = response.headers.get("content-type") ?? "";
+        const body = contentType.includes("json")
+          ? await response.json().catch(() => null) as unknown
+          : null;
+        return { status: response.status, body };
+      } catch {
+        return { status: 0, body: null };
+      }
+    };
+    if (location.origin !== expectedOrigin) {
+      return {
+        origin: location.origin,
+        access: { status: 0, body: null },
+        crm: { status: 0, body: null },
+      };
+    }
+    return {
+      origin: location.origin,
+      access: await read("/cdn-cgi/access/get-identity"),
+      crm: await read("/api/session"),
+    };
+  }, targetOrigin);
+}
+
+export async function verifyAndPersistBrowserProfile(
+  profile: BrowserProfileName,
+  context: BrowserContext | null,
+  storage: DurableObjectStorage,
+  siteOrigin: string | undefined,
+): Promise<BrowserProfileSummary> {
+  if (profile === "incognito") return { name: profile, status: "incognito" };
+  const existing = await readBrowserProfileSummary(storage, profile);
+  if (!context) return existing;
+  const targetOrigin = requireProfileOrigin(siteOrigin);
+  const page = context.pages().find(candidate => {
+    if (candidate.isClosed()) return false;
+    try { return new URL(candidate.url()).origin === targetOrigin; }
+    catch { return false; }
+  });
+  // A profile may have an external tab open. Do not overwrite its last known
+  // good CRM login state unless a real CRM-origin page can attest to identity.
+  if (!page) return existing;
+
+  const probe = await readIdentityProbe(page, targetOrigin);
+  const classification = classifyProfileIdentity(profile, probe, targetOrigin);
+  if (classification.status !== "ready") {
+    const previous = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+    await storage.put(PROFILE_RECORD_KEY, {
+      ...previous,
+      version: 1,
+      status: classification.status,
+      expectedEmail: getBrowserProfile(profile).expectedEmail,
+      ...(classification.email ? { observedEmail: classification.email } : {}),
+      ...(classification.role ? { observedRole: classification.role } : {}),
+    } satisfies StoredProfileRecord);
+    return readBrowserProfileSummary(storage, profile);
+  }
+
+  const rawState = await context.storageState({ indexedDB: true });
+  const filteredState = filterProfileStorageState(rawState, targetOrigin);
+  const serialized = JSON.stringify(filteredState);
+  const storageBytes = new TextEncoder().encode(serialized).byteLength;
+  if (filteredState.cookies.length === 0 || storageBytes > MAX_PROFILE_STORAGE_BYTES) {
+    const previous = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+    await storage.put(PROFILE_RECORD_KEY, {
+      ...previous,
+      version: 1,
+      status: "storage_unavailable",
+      expectedEmail: getBrowserProfile(profile).expectedEmail,
+      verifiedEmail: classification.email,
+      role: classification.role,
+    } satisfies StoredProfileRecord);
+    return readBrowserProfileSummary(storage, profile);
+  }
+
+  // This is the only write of target-site credentials. It happens only after
+  // Cloudflare Access attests the expected human email AND CRM attests a role.
+  await storage.put(PROFILE_STORAGE_KEY, filteredState);
+  await storage.put(PROFILE_RECORD_KEY, {
+    version: 1,
+    status: "ready",
+    expectedEmail: getBrowserProfile(profile).expectedEmail,
+    verifiedEmail: classification.email,
+    role: classification.role,
+    verifiedAt: Date.now(),
+    storageBytes,
+  } satisfies StoredProfileRecord);
+  return readBrowserProfileSummary(storage, profile);
+}

@@ -1,6 +1,7 @@
 // Shared compile-time contracts. This module has no runtime behavior.
 import type { CrmBrowserSession } from "./session.ts";
 import type { BrowserDevice } from "./browser-device.ts";
+import type { BrowserProfileName } from "./browser-profiles.ts";
 import type {
   BrowserAssertionKind, TextMatch, WaitState, ScenarioOperation,
 } from "./browser-checks.ts";
@@ -36,6 +37,7 @@ export type Command = {
   op: ScenarioOperation | "open" | "close" | "status" | "session" | "tabs" | "frames" | "file" | "inspect" | "visual" | "viewport" | "snapshot" | "screenshot" | "console" | "live_view" | "handoff" | "run" | "execute" | "recording" | "runtime";
   expectedRuntimeEpoch?: string; // Worker-supplied internal compatibility fence.
   workspaceId?: string; // MCP routing only; stripped before sending to this DO.
+  profile?: BrowserProfileName; // Internal target-profile selector; never an MCP controller identity.
   url?: string;
   target?: Target;
   destination?: Target;
