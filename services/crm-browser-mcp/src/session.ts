@@ -3,6 +3,7 @@ import { history, limits, type Page } from "@cloudflare/playwright";
 import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
 import type { BrowserProfileName } from "./browser-profiles.ts";
 import { getSavedWebsiteRecord, initializeSavedWebsiteProfile, persistSavedWebsiteProfile, savedWebsiteOperationAllowed, savedWebsiteSummary } from "./browser/saved-profile-state";
+import { expireBrowserProfileStorageIfDue } from "./browser/profile-state";
 import {
   browserProfileOperationAllowed, browserProfileRequiresPreflight, ensureBrowserProfile,
   readBrowserProfileSummary, requireProfileOrigin,
@@ -295,6 +296,24 @@ export class CrmBrowserSession extends DurableObject<Env> {
         }, runDeadline);
       default:
         throw new Error("CRM_BROWSER_UNKNOWN_OPERATION");
+    }
+  }
+
+  async alarm(): Promise<void> {
+    const previous = this.nextOperation;
+    let release!: () => void;
+    this.nextOperation = new Promise<void>(resolve => { release = resolve; });
+    await previous;
+    try {
+      const saved = await getSavedWebsiteRecord(this.ctx.storage);
+      let expiresAt = saved?.state ? saved.expiresAt : undefined;
+      const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
+      if (profile && profile !== "incognito") {
+        expiresAt = await expireBrowserProfileStorageIfDue(this.ctx.storage);
+      }
+      if (expiresAt) await this.ctx.storage.setAlarm(expiresAt);
+    } finally {
+      release();
     }
   }
 
