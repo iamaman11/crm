@@ -103,5 +103,32 @@ test("unverified human profiles permit recovery only and never CRM actions", asy
     }
   }
   assert.equal(browserProfileOperationAllowed("ready", "click"), true);
-  assert.equal(browserProfileOperationAllowed("incognito", "click"), false);
+  assert.equal(browserProfileOperationAllowed("incognito", "click"), true);
+});
+
+
+test("profile storage restoration accepts same-origin storage without cookies", async () => {
+  const { getBrowserProfileStorageState } = await import("../src/browser/profile-state.ts");
+  const saved = {
+    cookies: [],
+    origins: [{ origin, localStorage: [{ name: "crm-session", value: "opaque" }] }],
+  } as unknown as BrowserProfileStorageState;
+  const storage = {
+    get: async (key: string) => key === "browser_profile_storage_state" ? saved : undefined,
+  } as unknown as DurableObjectStorage;
+  const restored = await getBrowserProfileStorageState(storage, "pollock", origin);
+  assert.deepEqual(restored?.cookies, []);
+  assert.deepEqual(restored?.origins, saved.origins);
+});
+
+test("Incognito never restores saved target profile storage", async () => {
+  const { getBrowserProfileStorageState } = await import("../src/browser/profile-state.ts");
+  const saved = {
+    cookies: [{ name: "CF_Authorization", value: "private", domain: "crm-dev.crm-5bd5e1e1.workers.dev" }],
+    origins: [{ origin, localStorage: [{ name: "crm-session", value: "private" }] }],
+  } as unknown as BrowserProfileStorageState;
+  const storage = {
+    get: async (key: string) => key === "browser_profile_storage_state" ? saved : undefined,
+  } as unknown as DurableObjectStorage;
+  assert.equal(await getBrowserProfileStorageState(storage, "incognito", origin), undefined);
 });

@@ -57,7 +57,8 @@ export interface BrowserProfileIdentityClassification {
 const PROFILE_RECOVERY_OPERATIONS = new Set(["open", "status", "session", "handoff", "live_view", "close"]);
 
 export function browserProfileOperationAllowed(status: BrowserProfileStatus, operation: string): boolean {
-  return status === "ready" || PROFILE_RECOVERY_OPERATIONS.has(operation);
+  // Incognito is intentionally unauthenticated, not an unverified human profile.
+  return status === "ready" || status === "incognito" || PROFILE_RECOVERY_OPERATIONS.has(operation);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -172,7 +173,9 @@ export async function getBrowserProfileStorageState(
   if (!saved) return undefined;
   const origin = requireProfileOrigin(siteOrigin);
   const filtered = filterProfileStorageState(saved, origin);
-  return filtered.cookies.length > 0 ? filtered : undefined;
+  // Playwright storageState can carry useful origin storage (including
+  // IndexedDB) even when the target does not rely on cookies.
+  return filtered.cookies.length > 0 || filtered.origins.length > 0 ? filtered : undefined;
 }
 
 async function readIdentityProbe(page: Page, targetOrigin: string): Promise<BrowserProfileIdentityProbe> {
@@ -265,7 +268,8 @@ export async function verifyAndPersistBrowserProfile(
   const filteredState = filterProfileStorageState(rawState, targetOrigin);
   const serialized = JSON.stringify(filteredState);
   const storageBytes = new TextEncoder().encode(serialized).byteLength;
-  if (filteredState.cookies.length === 0 || storageBytes > MAX_PROFILE_STORAGE_BYTES) {
+  if ((filteredState.cookies.length === 0 && filteredState.origins.length === 0) ||
+      storageBytes > MAX_PROFILE_STORAGE_BYTES) {
     const previous = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
     await storage.put(PROFILE_RECORD_KEY, {
       ...previous,
