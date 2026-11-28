@@ -6,6 +6,7 @@ import { DEFAULT_BROWSER_URL } from "./browser/security";
 import { DEVICE_TYPES } from "./browser-device";
 import { SCENARIO_OPERATIONS } from "./browser-checks";
 import { executeWorkspaceCommand } from "./command-router";
+import { BROWSER_PROFILE_NAMES } from "./browser-profiles.ts";
 
 const frameIndex = z.number().int().min(0).max(49).optional();
 const frameSelector = z.string().min(1).max(512).optional();
@@ -55,15 +56,20 @@ export function createServer(env: Env, controllerEmail: string) {
   const command = (payload: Command) => executeWorkspaceCommand(env, controllerEmail, payload);
 
   server.registerTool("browser_open", {
-    description: "Open a public HTTP(S) website in the existing Playwright Browser Run. Optional native desktop/mobile/tablet device context emulates touch, DPR, UA and layout; device switching requires Close then Open. Recording is opt-in on session creation.",
+    description: "Open a public HTTP(S) site or select a saved CRM browser identity profile. Profiles rozaliya, pollock and pvisakp retain independently verified human CRM logins; incognito always starts with empty storage. Any authorized MCP controller can select a profile. Normal opens keep the existing controller-scoped behavior. Device switching requires Close then Open.",
     inputSchema: {
       workspaceId: workspaceIdSchema.optional(),
-      path: z.string().max(1024).default(DEFAULT_BROWSER_URL),
+      path: z.string().max(1024).optional(),
+      profile: z.enum(BROWSER_PROFILE_NAMES).optional(),
       recording: z.boolean().default(false),
       device: z.enum(DEVICE_TYPES).optional(),
     },
-  }, async ({ path, recording, device, workspaceId }) =>
-    command({ op: "open", url: path, recording, device, workspaceId }));
+  }, async ({ path, recording, device, workspaceId, profile }) =>
+    command({
+      op: "open",
+      url: path ?? (profile ? env.SITE_ACCESS_ORIGIN ?? DEFAULT_BROWSER_URL : DEFAULT_BROWSER_URL),
+      recording, device, workspaceId, profile,
+    }));
 
   server.registerTool("browser_status", {
     description: "Inspect whether the CRM browser is open without launching a new browser.",
@@ -71,7 +77,7 @@ export function createServer(env: Env, controllerEmail: string) {
   }, async ({ workspaceId }) => command({ op: "status", workspaceId }));
 
   server.registerTool("browser_session", {
-    description: "Read the current site's optional /api/session endpoint via its real browser identity. Returns HTTP status and JSON, or a non-JSON status without inventing a session.",
+    description: "Read the real CRM /api/session. For a saved human profile, also verify the email from Cloudflare Access /cdn-cgi/access/get-identity and persist browser storage only after the expected email and CRM role both match.",
     inputSchema: { workspaceId: workspaceIdSchema },
   }, async ({ workspaceId }) => command({ op: "session", workspaceId }));
 

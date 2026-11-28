@@ -26,11 +26,17 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '    await this.ctx.storage.put("browser_session_id", id);',
     '    await this.ctx.storage.put("browser_recording", true);',
     '    await this.ctx.storage.put("browser_page_identity", {targetId:"target-before-restart",browserContextId:"incognito-before-restart"});',
+    '    await this.ctx.storage.put("browser_profile", "pollock");',
+    '    await this.ctx.storage.put("browser_profile_record", {version:1,status:"ready",expectedEmail:"pollocklowrance801@gmail.com",verifiedEmail:"pollocklowrance801@gmail.com",role:"viewer",verifiedAt:123});',
+    '    await this.ctx.storage.put("browser_profile_storage_state", {cookies:[{name:"CF_Authorization",value:"synthetic-secret",domain:"crm-dev.crm-5bd5e1e1.workers.dev"}],origins:[{origin:"https://crm-dev.crm-5bd5e1e1.workers.dev",localStorage:[]}]});',
     '    this.syntheticMemoryMarker = "alive-before-restart";',
     '  }',
     '  async storedId() { return await this.ctx.storage.get("browser_session_id"); }',
     '  async recorded() { return await this.ctx.storage.get("browser_recording"); }',
     '  async pageIdentity() { return JSON.stringify(await this.ctx.storage.get("browser_page_identity")); }',
+    '  async profileName() { return await this.ctx.storage.get("browser_profile"); }',
+    '  async profileRecord() { return JSON.stringify(await this.ctx.storage.get("browser_profile_record")); }',
+    '  async profileStorage() { return JSON.stringify(await this.ctx.storage.get("browser_profile_storage_state")); }',
     '  async memoryMarker() { return this.syntheticMemoryMarker ?? null; }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
@@ -102,6 +108,9 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     assert.equal(await stub.recorded(), true);
     assert.deepEqual(JSON.parse(await stub.pageIdentity()), {targetId:"target-before-restart",browserContextId:"incognito-before-restart"});
     assert.equal(await stub.memoryMarker(), "alive-before-restart");
+    assert.equal(await stub.profileName(), "pollock");
+    assert.match(await stub.profileRecord(), /"role":"viewer"/);
+    assert.match(await stub.profileStorage(), /CF_Authorization/);
 
     // Disposing the host discards DO and Playwright in-memory handles.
     // A separate workerd host must reconstruct the object from its storage.
@@ -122,6 +131,9 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     assert.deepEqual(JSON.parse(await recreated.pageIdentity()), {targetId:"target-before-restart",browserContextId:"incognito-before-restart"});
     assert.equal(await recreated.memoryMarker(), null,
       "a new DO process must not preserve its previous in-memory marker");
+    assert.equal(await recreated.profileName(), "pollock");
+    assert.match(await recreated.profileRecord(), /"verifiedEmail":"pollocklowrance801@gmail.com"/);
+    assert.match(await recreated.profileStorage(), /CF_Authorization/);
 
     // This isolated test intentionally has no Browser Run binding. Restoring
     // an inaccessible provider must fail closed WITHOUT discarding its saved

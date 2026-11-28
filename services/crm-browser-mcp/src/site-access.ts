@@ -133,3 +133,21 @@ export function siteRequestDisposition(
   return siteCredentialsAllowed(destination, initiator, authorizedMainNavigation, siteOrigin)
     ? "site" : "block";
 }
+
+
+/**
+ * A named browser identity profile must authenticate as the actual browser
+ * user. Never inject configured service-principal headers into its context.
+ * Keep the same origin/request policy, but force ordinary browser Access login.
+ */
+export function siteAccessTargetsForBrowserProfile(
+  entries: readonly SiteAccessInput[],
+): SiteAccessTarget[] {
+  return siteAccessTargets(entries).map(target => ({
+    ...target,
+    clientId: null,
+    clientSecret: null,
+    serviceCredentials: false,
+    requiredCredentials: false,
+  }));
+}

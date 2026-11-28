@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectWorkspaceId, workspaceObjectName } from "../src/browser-workspaces.ts";
+import { selectProfileWorkspaceId, selectWorkspaceId, workspaceObjectName } from "../src/browser-workspaces.ts";
+import { BROWSER_PROFILE_NAMES, profileWorkspaceId } from "../src/browser-profiles.ts";
 
 const first = "2b446971-5936-4251-aef8-b86e4827b9b7";
 const second = "3e944193-3e32-428e-a73d-b8cfc40ecb9d";
@@ -39,4 +40,18 @@ test("explicit handle restores an existing workspace; absent handle never shares
   assert.equal(workspaceObjectName("owner@example.com",selectWorkspaceId("status",id)),
     workspaceObjectName("owner@example.com",id));
   assert.throws(()=>selectWorkspaceId("status",undefined),/WORKSPACE_REQUIRED/);
+});
+
+
+test("saved CRM profiles use stable DO identities across every authorized controller", () => {
+  for (const profile of BROWSER_PROFILE_NAMES) {
+    const id = selectProfileWorkspaceId(profile, undefined);
+    assert.equal(id, profileWorkspaceId(profile));
+    assert.equal(workspaceObjectName("controller-a@example.com", id), "profile:" + profile);
+    assert.equal(workspaceObjectName("controller-b@example.com", id), "profile:" + profile);
+  }
+  assert.throws(
+    () => selectProfileWorkspaceId("pollock", "2b446971-5936-4251-aef8-b86e4827b9b7"),
+    /BROWSER_PROFILE_WORKSPACE_MISMATCH/,
+  );
 });

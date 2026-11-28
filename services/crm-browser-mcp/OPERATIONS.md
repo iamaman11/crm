@@ -22,7 +22,8 @@ Cloudflare Access authenticates the human ChatGPT/MCP client at the MCP endpoint
 - `CRM_MCP_ALLOWED_EMAILS` is a protected Worker secret containing comma/newline-separated controller emails.
 - The same intended controller set must be present in the existing Cloudflare Access allow policy.
 - Missing, malformed, expired, wrong-audience or unlisted identities fail closed.
-- Each ChatGPT account authorizes its own OAuth connection. Never share OAuth tokens, cookies, Live View URLs or workspace handles between accounts.
+- Only the ChatGPT account(s) acting as MCP controllers need their own OAuth connection. CRM target users such as Rozaliya and Pollock are browser profiles, not MCP controllers; they do not need ChatGPT accounts or separate MCP connections.
+- Never share MCP OAuth tokens, cookies, Live View URLs or workspace handles as credentials.
 - Removing a controller requires removing the identity from both the Access policy and Worker allowlist, then reconnecting affected clients.
 
 MCP controller authorization grants permission to operate the MCP endpoint only. It does not grant Cloudflare dashboard roles or CRM application permissions.
@@ -44,7 +45,7 @@ Never put secrets in source, GitHub variables, MCP tool arguments, URLs, page DO
 
 ## 4. CRM business identity
 
-When a CRM service principal is configured for a target origin, it is still a service identity, not the human ChatGPT controller. CRM/Rust performs its own authentication, tenant resolution and authorization. MCP does not write D1 and does not claim per-human CRM audit attribution for a shared service principal.
+Human CRM acceptance uses the saved target profiles and real Cloudflare Access logins. A configured service principal remains a separate service identity and must never be substituted for Rozaliya, Pollock or pvisakp. CRM/Rust performs its own authentication, tenant resolution and authorization. MCP does not write D1 and does not claim human attribution unless the actual CRM session confirms that human.
 
 All CRM business actions must use the real browser UI → Connect → Rust → D1 path, followed by independent readback when acceptance requires it.
 
@@ -57,6 +58,27 @@ All CRM business actions must use the real browser UI → Connect → Rust → D
 - A different controller with the same UUID maps to a different DO.
 - Close each workspace explicitly after acceptance. Verify `browser_status` is `closed` and provider `activeSessionCount` is zero.
 - If a normal command returns `BROWSER_RUNTIME_STALE_OR_UNVERIFIED`, do not replay a mutation. Close the stale workspace, then explicitly open a new one if needed.
+
+### 5.1 Saved CRM browser profiles
+
+One authorized MCP controller can select any configured profile; the target CRM user does not need a ChatGPT account. Profile contexts bypass all configured `SITE_ACCESS_*_CLIENT_ID/SECRET` service-token injection; their identity must come from the human browser Access login, never the service principal.
+
+| Profile | Expected Access email | CRM role |
+|---|---|---|
+| `rozaliya` | `rozaliyazaleuskaya@gmail.com` | Verify actual role; expected Admin |
+| `pollock` | `pollocklowrance801@gmail.com` | Verify actual role; expected Viewer |
+| `pvisakp` | `pvisakp@gmail.com` | Record actual role |
+| `incognito` | None | Always unauthenticated and empty |
+
+First-time setup:
+1. Call `browser_open(profile="rozaliya")` (or another profile). The profile has a stable workspace ID and opens the configured `SITE_ACCESS_ORIGIN`.
+2. If the returned profile status is `setup_required`, start the existing `browser_handoff` and complete the real Cloudflare Access login in Live View using the expected human email. Do not use service-admin, service tokens or injected identity headers.
+3. After pressing Done, poll `browser_handoff(status)` and call `browser_session`. The MCP verifies the email from `/cdn-cgi/access/get-identity` and the role from `/api/session` (which returns `authenticated` and `role`, not an email). Both endpoints use the same Access-authenticated browser context; service-token identity is disabled for this profile. Only a matching human email plus an authenticated CRM role produces `profile.status="ready"` and stores filtered Playwright cookies/localStorage/IndexedDB in the existing DO storage.
+4. A wrong account produces `identity_mismatch`; service-token authentication is rejected; unavailable identity proof fails closed. Until the profile is `ready`, only Open/status/session/Handoff/Live View/Close recovery operations are allowed; CRM actions and reads are blocked. No cookies, storage state or access tokens are returned.
+5. `browser_close` closes Browser Run but preserves a verified profile. Reopen it with the same profile alias/workspace ID; after Browser Run idle expiry, explicit Open creates a new Browser Run session and restores saved storage.
+6. If the Access session has expired, the profile reports `reauth_required`; complete the human login again through Human Handoff/Live View, then verify with `browser_session`.
+
+`browser_open(profile="incognito")` always creates a fresh context and never loads or saves browser storage.
 
 ## 6. Local checks
 

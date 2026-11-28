@@ -1,6 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { history, limits, type Page } from "@cloudflare/playwright";
-import { DEFAULT_BROWSER_URL, redact, safePagePath } from "./browser/security";
+import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
+import type { BrowserProfileName } from "./browser-profiles.ts";
+import {
+  browserProfileOperationAllowed, browserProfileRequiresPreflight, ensureBrowserProfile,
+  readBrowserProfileSummary, requireProfileOrigin,
+  verifyAndPersistBrowserProfile,
+} from "./browser/profile-state";
 import { siteAccessCredentialsReady } from "./site-access";
 import type { Command, Env, BrowserCommandResult } from "./contracts";
 import type { BrowserDevice } from "./browser-device";
@@ -41,7 +47,8 @@ export class CrmBrowserSession extends DurableObject<Env> {
   private readonly inspection: InspectionState = { consoleLog: [], requestStartedAt: new WeakMap(), requestLog: [] };
 
   private async navigateTo(destination: string, runDeadline?: number) {
-    return navigateTo(this.lifecycle.page, this.navigation, this.env, destination, runDeadline);
+    const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
+    return navigateTo(this.lifecycle.page, this.navigation, this.env, destination, runDeadline, profile);
   }
 
   private lifecycleDependencies(): BrowserLifecycleDependencies {
@@ -49,11 +56,16 @@ export class CrmBrowserSession extends DurableObject<Env> {
       state: this.lifecycle,
       binding: this.env.BROWSER,
       storage: this.ctx.storage,
-      installSafetyRouting: context => installSafetyRouting(context, this.env, this.navigation, this.lifecycle, page => this.attachPage(page)),
+      profileOrigin: this.env.SITE_ACCESS_ORIGIN,
+      installSafetyRouting: async context => {
+        const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
+        await installSafetyRouting(context, this.env, this.navigation, this.lifecycle,
+          page => this.attachPage(page), profile);
+      },
       attachPage: page => this.attachPage(page),
       navigateTo: destination => this.navigateTo(destination),
-      validateDestination: destination => {
-        if (!siteAccessCredentialsReady(destination, configuredSiteAccess(this.env))) {
+      validateDestination: (destination, profile) => {
+        if (!siteAccessCredentialsReady(destination, configuredSiteAccess(this.env, profile))) {
           throw new Error("BROWSER_SITE_ACCESS_CREDENTIALS_REQUIRED");
         }
       },
@@ -91,8 +103,14 @@ export class CrmBrowserSession extends DurableObject<Env> {
   }
 
   private async open(path: string = DEFAULT_BROWSER_URL, recording: boolean = false,
-      requestedDevice?: BrowserDevice) {
-    return openBrowser(this.lifecycleDependencies(), path, recording, requestedDevice);
+      requestedDevice?: BrowserDevice, profile?: BrowserProfileName) {
+    if (profile && profile !== "incognito") {
+      const origin = requireProfileOrigin(this.env.SITE_ACCESS_ORIGIN);
+      if (new URL(browserUrl(path)).origin !== origin) {
+        throw new Error("BROWSER_PROFILE_ORIGIN_MISMATCH");
+      }
+    }
+    return openBrowser(this.lifecycleDependencies(), path, recording, requestedDevice, profile);
   }
 
   private async close() {
@@ -100,6 +118,74 @@ export class CrmBrowserSession extends DurableObject<Env> {
   }
 
   private async execute(command: Command, runDeadline?: number): Promise<BrowserCommandResult> {
+    // The lightweight probe must NOT initialize a profile or touch browser storage.
+    if (command.op === "runtime") return this.executeCommand(command, runDeadline);
+    const storedProfile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
+    if (command.profile && storedProfile && command.profile !== storedProfile) {
+      throw new Error("BROWSER_PROFILE_IDENTITY_MISMATCH");
+    }
+    const profile = command.profile ?? storedProfile;
+    if (profile) await ensureBrowserProfile(this.ctx.storage, profile);
+
+    if (profile && profile !== "incognito") {
+      const current = await readBrowserProfileSummary(this.ctx.storage, profile);
+      if (!browserProfileOperationAllowed(current.status, command.op)) {
+        throw new Error("BROWSER_PROFILE_NOT_READY:" + current.status);
+      }
+      // Verify a previously-ready human identity before any browser action.
+      // This prevents a switched/expired account from receiving CRM mutations.
+      if (browserProfileRequiresPreflight(current.status, command.op)) {
+        // After DO eviction the in-memory context is empty. Reattach the exact
+        // saved Browser Run context BEFORE identity verification and before
+        // any protected page read/action; never trust a persisted ready flag
+        // as a substitute for checking the live human session.
+        await this.restore();
+        const verified = await verifyAndPersistBrowserProfile(
+          profile, this.lifecycle.context, this.ctx.storage, this.env.SITE_ACCESS_ORIGIN,
+        );
+        if (verified.status !== "ready") {
+          throw new Error("BROWSER_PROFILE_NOT_READY:" + verified.status);
+        }
+      }
+    }
+
+    if (profile && profile !== "incognito" && command.op === "close") {
+      const current = await readBrowserProfileSummary(this.ctx.storage, profile);
+      if (current.status === "ready") {
+        if (!this.lifecycle.context) {
+          try { await this.restore(); } catch { /* Close remains available during provider/Access recovery. */ }
+        }
+        await verifyAndPersistBrowserProfile(
+          profile, this.lifecycle.context, this.ctx.storage, this.env.SITE_ACCESS_ORIGIN,
+        );
+      }
+    }
+
+    const result = await this.executeCommand(
+      profile ? { ...command, profile } : command, runDeadline,
+    );
+    if (!profile) return result;
+
+    if (profile !== "incognito" && command.op !== "close") {
+      const current = await readBrowserProfileSummary(this.ctx.storage, profile);
+      const handoffCompleted = command.op === "handoff" && command.handoffAction === "status" &&
+        result.data !== null && typeof result.data === "object" &&
+        (result.data as Record<string, unknown>).state === "completed";
+      if (command.op === "session" || current.status === "ready" || handoffCompleted) {
+        await verifyAndPersistBrowserProfile(
+          profile, this.lifecycle.context, this.ctx.storage, this.env.SITE_ACCESS_ORIGIN,
+        );
+      }
+    }
+
+    const summary = await readBrowserProfileSummary(this.ctx.storage, profile);
+    const data = result.data !== null && typeof result.data === "object" && !Array.isArray(result.data)
+      ? { ...(result.data as Record<string, unknown>), profile: summary }
+      : { result: result.data, profile: summary };
+    return { ...result, data };
+  }
+
+  private async executeCommand(command: Command, runDeadline?: number): Promise<BrowserCommandResult> {
     // The lightweight probe must NOT launch, restore or mutate a browser.
     if (command.op === "runtime") return { data: { epoch: BROWSER_RUNTIME_EPOCH } };
     const activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
@@ -111,7 +197,7 @@ export class CrmBrowserSession extends DurableObject<Env> {
       throw new Error("BROWSER_HANDOFF_WAITING_FOR_HUMAN");
     }
     if (command.op === "open") return {
-      data: await this.open(command.url, command.recording ?? false, command.device),
+      data: await this.open(command.url, command.recording ?? false, command.device, command.profile),
     };
     if (command.op === "close") {
       await this.close();
@@ -150,7 +236,7 @@ export class CrmBrowserSession extends DurableObject<Env> {
       }
       return { data: await structuredHandoff(command, this.ctx, this.lifecycle, this.handoff) };
     }
-    if (command.op === "tabs") return tabsBrowser(this.lifecycleDependencies(), command);
+    if (command.op === "tabs") return tabsBrowser(this.lifecycleDependencies(), command, command.profile);
     const page = this.lifecycle.page;
     if (!page || page.isClosed()) throw new Error("CRM_BROWSER_NOT_OPEN");
 

@@ -5,6 +5,8 @@ import { DEFAULT_BROWSER_URL, browserUrl, isPermittedBrowserRequest, safePagePat
 import { chooseDevice, deviceOptions, type BrowserDevice } from "../browser-device.ts";
 import { WEB_VITALS_INIT } from "../browser-performance.ts";
 import type { Command, BrowserCommandResult } from "../contracts";
+import type { BrowserProfileName } from "../browser-profiles";
+import { getBrowserProfileStorageState } from "./profile-state";
 import {
   classifyBrowserAcquireFailure, recoverExistingBrowserSession, selectRestoredPublicPage,
   parsePageTargetInfo, restoreForExplicitOpen, type BrowserPageIdentity,
@@ -24,10 +26,11 @@ export interface BrowserLifecycleDependencies {
   state: BrowserLifecycleState;
   binding: BrowserRun;
   storage: DurableObjectStorage;
+  profileOrigin?: string;
   installSafetyRouting(context: BrowserContext): Promise<void>;
   attachPage(page: Page): void;
   navigateTo(destination: string): Promise<{ http_status: number | null; path: string; title: string }>;
-  validateDestination(destination: string): void;
+  validateDestination(destination: string, profile?: BrowserProfileName): void;
   beforeClose(): Promise<void>;
   afterClose(): void;
 }
@@ -141,18 +144,28 @@ export async function restoreBrowser(deps: BrowserLifecycleDependencies) {
 }
 
 /** Both Open and new-tab use the same context initialization path. */
-export async function ensureBrowserContext(deps: BrowserLifecycleDependencies, device: BrowserDevice): Promise<BrowserContext> {
+export async function ensureBrowserContext(
+  deps: BrowserLifecycleDependencies, device: BrowserDevice, profile?: BrowserProfileName,
+): Promise<BrowserContext> {
   const { state, storage } = deps;
   if (!state.context) {
     if (!state.browser) throw new Error("CRM_BROWSER_NOT_OPEN");
-    // Desktop uses Chromium's persistent default context; device emulation
-    // uses the same workspace's official Playwright context.
-    state.context = device === "desktop"
-      ? (state.browser.contexts()[0] ?? null)
-      : await state.browser.newContext({
-          ...deviceOptions(device),
-          acceptDownloads: true, serviceWorkers: "block",
-        });
+    // Normal desktop workspaces retain Chromium's persistent default context.
+    // Named profiles always receive a dedicated isolated context so their
+    // verified storageState can be restored without sharing another identity.
+    if (device === "desktop" && !profile) {
+      state.context = state.browser.contexts()[0] ?? null;
+    } else {
+      const storageState = profile && profile !== "incognito"
+        ? await getBrowserProfileStorageState(storage, profile, deps.profileOrigin)
+        : undefined;
+      state.context = await state.browser.newContext({
+        ...(device === "desktop" ? {} : deviceOptions(device)),
+        acceptDownloads: true,
+        serviceWorkers: "block",
+        ...(storageState ? { storageState } : {}),
+      });
+    }
     if (!state.context) throw new Error("BROWSER_DEFAULT_CONTEXT_UNAVAILABLE");
     await state.context.addInitScript({content: WEB_VITALS_INIT});
     await deps.installSafetyRouting(state.context);
@@ -162,10 +175,10 @@ export async function ensureBrowserContext(deps: BrowserLifecycleDependencies, d
 }
 
 export async function openBrowser(deps: BrowserLifecycleDependencies, path: string = DEFAULT_BROWSER_URL,
-    recording: boolean = false, requestedDevice?: BrowserDevice) {
+    recording: boolean = false, requestedDevice?: BrowserDevice, profile?: BrowserProfileName) {
   const { state, binding, storage } = deps;
   const destination = browserUrl(path);
-  deps.validateDestination(destination);
+  deps.validateDestination(destination, profile);
   const activeDevice = await storage.get<BrowserDevice>("browser_device") ?? null;
   const device = chooseDevice(requestedDevice, activeDevice);
   // The user explicitly requested Open: replace a lost browser only after
@@ -174,6 +187,8 @@ export async function openBrowser(deps: BrowserLifecycleDependencies, path: stri
   const restarted = await restoreForExplicitOpen(
     () => restoreBrowser(deps), () => closeBrowser(deps),
   );
+  // Every explicit Incognito Open starts from a newly acquired empty context.
+  if (profile === "incognito" && state.browser) await closeBrowser(deps);
   if (recording && state.browser && !state.recordingEnabled) {
     throw new Error("BROWSER_RECORDING_REQUIRES_NEW_SESSION");
   }
@@ -211,7 +226,7 @@ export async function openBrowser(deps: BrowserLifecycleDependencies, path: stri
     }
   }
   try {
-    const context = await ensureBrowserContext(deps, device);
+    const context = await ensureBrowserContext(deps, device, profile);
     state.page = await context.newPage();
     deps.attachPage(state.page);
     await rememberSelectedPageIdentity(state, storage);
@@ -267,13 +282,15 @@ export async function closeBrowser(deps: BrowserLifecycleDependencies) {
   if (failure) throw failure;
 }
 
-export async function tabsBrowser(deps: BrowserLifecycleDependencies, command: Command): Promise<BrowserCommandResult> {
+export async function tabsBrowser(
+  deps: BrowserLifecycleDependencies, command: Command, profile?: BrowserProfileName,
+): Promise<BrowserCommandResult> {
   const { state, storage } = deps;
   if (!state.browser) throw new Error("CRM_BROWSER_NOT_OPEN");
   if (command.tabAction === "new") {
     const context = state.context ?? await ensureBrowserContext(
       deps,
-      await storage.get<BrowserDevice>("browser_device") ?? "desktop",
+      await storage.get<BrowserDevice>("browser_device") ?? "desktop", profile,
     );
     if (context.pages().filter(p => !p.isClosed()).length >= 12) {
       throw new Error("BROWSER_TAB_LIMIT");

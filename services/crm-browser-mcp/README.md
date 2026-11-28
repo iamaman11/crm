@@ -16,7 +16,7 @@ ChatGPT / authorized MCP client
        CRM UI → Connect → Rust → D1 (CRM only)
 ```
 
-One controller/workspace pair maps to one Durable Object. That Durable Object is the only owner of its Playwright browser, context, pages and session lifecycle. Different controllers and workspace UUIDs remain isolated.
+Normal workspaces remain isolated by controller + workspace UUID. Saved CRM target profiles use stable profile-scoped Durable Objects, independent of which authorized MCP controller selects them. Every request still authenticates its controller. One profile has one serialized active workflow; different profiles have separate browser contexts and can run in parallel within Browser Run capacity. The profile stores a verified CRM login, not a ChatGPT identity.
 
 ## Public tool surface
 

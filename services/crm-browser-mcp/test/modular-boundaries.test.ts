@@ -48,7 +48,7 @@ test("lifecycle has no independent browser owner and both tab and open share one
   assert.match(session, /closeBrowser\(this\.lifecycleDependencies\(\)/);
   assert.match(session, /tabsBrowser\(this\.lifecycleDependencies\(\)/);
   assert.match(lifecycle, /state\.context \?\? await ensureBrowserContext\(/);
-  assert.match(lifecycle, /await ensureBrowserContext\(deps, device\)/);
+  assert.match(lifecycle, /await ensureBrowserContext\(deps, device, profile\)/);
   assert.equal((lifecycle.match(/\.newContext\(/g) ?? []).length, 1);
   assert.doesNotMatch(session, /\.newContext\(/);
   assert.doesNotMatch(lifecycle, /extends DurableObject|from ["'].*session|from ["'].*index/);
@@ -135,4 +135,25 @@ test("runtime import graph is acyclic and only lifecycle acquires/connects brows
     done.add(file);
   }
   for (const file of graph.keys()) visit(file);
+});
+
+
+test("saved profile state is written only after human Access identity and CRM role match", () => {
+  const profiles = source("../src/browser/profile-state.ts");
+  const lifecycle = source("../src/browser/lifecycle.ts");
+  const session = source("../src/session.ts");
+  assert.match(profiles, /\/cdn-cgi\/access\/get-identity/);
+  assert.match(profiles, /\/api\/session/);
+  assert.match(profiles, /classification\.status !== "ready"/);
+  assert.match(profiles, /await storage\.put\(PROFILE_STORAGE_KEY, filteredState\)/);
+  assert.match(profiles, /service_token_status === true/);
+  assert.match(lifecycle, /getBrowserProfileStorageState/);
+  assert.match(lifecycle, /profile !== "incognito"/);
+  assert.match(session, /verifyAndPersistBrowserProfile/);
+  assert.match(session, /BROWSER_PROFILE_IDENTITY_MISMATCH/);
+  const closeStart = lifecycle.indexOf("export async function closeBrowser");
+  const closeEnd = lifecycle.indexOf("export async function tabsBrowser", closeStart);
+  const close = lifecycle.slice(closeStart, closeEnd);
+  assert.doesNotMatch(close, /storage\.delete\("browser_profile(?:_record|_storage_state)?"\)/,
+    "explicit Close must preserve the saved target identity profile");
 });
