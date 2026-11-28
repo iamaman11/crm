@@ -48,3 +48,20 @@ test("no state is saved without a real completed current-session handoff; old re
   assert.equal(await persistSavedWebsiteProfile(storage,saved,context),saved);
   await assert.rejects(initializeSavedWebsiteProfile(storage,websiteProfile("tester","https://example.com")));
 });
+
+test("completed human authorization can refresh its saved state on close without extending server expiry",async()=>{
+  const map=new Map<string,unknown>();
+  const storage={get:async(key:string)=>map.get(key),put:async(key:string,value:unknown)=>{map.set(key,value)}} as unknown as DurableObjectStorage;
+  const record=await initializeSavedWebsiteProfile(storage,websiteProfile("tester","https://example.org"));
+  map.set("browser_session_id","provider");
+  map.set("browser_handoff",{status:"completed",sessionId:"provider",handoffId:"human-approved"});
+  const context={pages:()=>[{isClosed:()=>false,url:()=>"https://example.org/"}],storageState:async()=>raw} as unknown as BrowserContext;
+  const first=await persistSavedWebsiteProfile(storage,record,context);
+  assert.ok(first.savedAt);
+  assert.equal(first.sessionCookieCount,1);
+  assert.equal(first.earliestPersistentCookieExpiryAt,null);
+  const second=await persistSavedWebsiteProfile(storage,first,context);
+  assert.ok((second.savedAt ?? 0)>=(first.savedAt ?? 0));
+  assert.equal(second.handoffId,"human-approved");
+  assert.equal(savedWebsiteSummary(second).status,"saved_unverified");
+});

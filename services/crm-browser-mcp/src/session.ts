@@ -144,6 +144,13 @@ export class CrmBrowserSession extends DurableObject<Env> {
         throw new Error("BROWSER_PROFILE_ORIGIN_MISMATCH");
       if (!savedWebsiteOperationAllowed(saved, command.op)) throw new Error("BROWSER_PROFILE_OPERATION_UNAVAILABLE");
       if (command.op === "session") return { data: { profile: savedWebsiteSummary(saved) } };
+      // Refresh the persisted site-scoped storage immediately before an
+      // explicit close. A completed human handoff is the authorization to
+      // persist; a later close merely captures legitimate same-origin cookie
+      // rotation/refreshes from that already-authorized context.
+      if (command.op === "close") {
+        saved = await persistSavedWebsiteProfile(this.ctx.storage, saved, this.lifecycle.context);
+      }
       const result = await this.executeCommand(command, runDeadline);
       if (command.op === "handoff" && command.handoffAction === "status" &&
           (result.data as { state?: string } | null)?.state === "completed") {
