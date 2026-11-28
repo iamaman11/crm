@@ -17,7 +17,7 @@ MCP client
   → Cloudflare Access authenticates the human controller
   → Worker verifies signed controller identity + exact audience + allowlist
   → tool adapter validates the public MCP input
-  → workspace router selects controller-email + workspace-UUID DO
+  → workspace router selects controller+UUID for normal workspaces or stable profile alias for saved CRM profiles
   → Worker probes the DO runtime epoch and sends a typed command
   → one Durable Object serializes commands and owns browser state
   → official Browser Run + Playwright acts on the selected page
@@ -26,22 +26,27 @@ MCP client
 
 The Durable Object stores only the state needed to recover its own provider session and workspace. Browser processes, contexts, pages, cookies and network execution belong to Cloudflare Browser Run/Playwright. No feature module may create a second browser owner.
 
-## 3. Three identity boundaries
+## 3. Four identity boundaries
 
-These identities are different and must stay different.
+These concepts are independent and must stay different.
 
 ### 3.1 MCP controller identity
 
-The human ChatGPT account authorized to call the MCP endpoint. Cloudflare Access supplies server-verified `ctx.access`; the Worker checks the exact MCP audience and the `CRM_MCP_ALLOWED_EMAILS` allowlist. The verified email determines the controller namespace. Tool arguments, caller headers and user-supplied emails are not proof of identity.
+The human ChatGPT account authorized to call the MCP endpoint. Cloudflare Access supplies server-verified \`ctx.access\`; the Worker checks the exact MCP audience and the \`CRM_MCP_ALLOWED_EMAILS\` allowlist. Every request is authenticated independently. The verified email determines normal controller namespaces, but named profile namespaces deliberately do not depend on it. Tool arguments, caller headers and user-supplied emails are not proof of identity.
 
-### 3.2 Target-site identity
+### 3.2 Target profile selector
 
-The identity used by Chromium when visiting a target website. It is normally the browser's human login/cookies, or an explicitly configured service principal whose credentials are bound to one exact HTTPS origin. Target-site credentials are never the MCP controller identity and must not escape to foreign origins, redirects, popups, iframes or subresources. The existing native route.continue({headers}) transport has a documented cross-origin redirect residual risk; it is accepted only for isolated test CRM data, not for production/customer data. See #357 and LIVE_ACCEPTANCE.md. Refactoring does not resolve or prove this risk away.
+A fixed alias (\`rozaliya\`, \`pollock\`, \`pvisakp\` or \`incognito\`) selects one stable isolated browser workspace. It is a routing handle, not a credential and not a ChatGPT account. The same alias maps to the same existing Durable Object from every authorized MCP controller. The DO queue serializes access to that one profile; different aliases map to different DOs.
 
-### 3.3 CRM application identity
+### 3.3 Target-site identity
+
+The identity used by Chromium when visiting a target website. Human CRM profiles are authenticated through the real Cloudflare Access login in Browser Run. The email is verified through the Access \`/cdn-cgi/access/get-identity\` endpoint; the CRM role is independently read from \`/api/session\`. Only after both match the profile's expected email and an actual CRM role is present may the DO persist filtered Playwright storage state. The saved state is restricted to the configured CRM origin and is never returned to the MCP client.
+
+Optional configured service credentials remain a separate target-site mechanism. They are not a substitute for any human profile and must not be used to claim a human CRM identity. Target-site credentials must not escape to foreign origins, redirects, popups, iframes or subresources. The existing native route.continue({headers}) transport has a documented cross-origin redirect residual risk; it is accepted only for isolated test CRM data, not for production/customer data. See #357 and LIVE_ACCEPTANCE.md. Refactoring does not resolve or prove this risk away.
+
+### 3.4 CRM application identity
 
 The identity independently authenticated and authorized by the CRM. CRM/Rust resolves the tenant and role. MCP must not implement CRM RBAC, grant CRM privileges, impersonate a human, or claim that a shared service principal is the initiating human actor in CRM audit.
-
 ## 4. Module map
 
 The target structure is intentionally small. It describes responsibilities, not a requirement to create a file for every helper.
@@ -55,7 +60,9 @@ The target structure is intentionally small. It describes responsibilities, not 
 | `command-router.ts` | Verified controller/workspace command route and epoch/response adapter | Slice C |
 | `controller-auth.ts` | Signed human controller identity, audience and allowlist | Slice A |
 | `site-access.ts` | Target-site exact-origin Access configuration and request disposition | Slice A |
-| `browser-workspaces.ts` | Controller + workspace UUID → DO identity | Existing; name retained |
+| `browser-workspaces.ts` | Normal controller+workspace routing and stable profile alias → DO identity | Existing; extended without another DO |
+| `browser-profiles.ts` | Fixed profile aliases, expected CRM emails and stable workspace handles | #505 |
+| `browser/profile-state.ts` | Access + CRM identity verification and filtered Playwright storage-state persistence | #505 |
 | `session.ts` | The single Durable Object and command orchestration | `session.ts`; one DO, state, serialization, dispatch |
 | `browser/lifecycle.ts` | Open, close, reconnect, page identity and context setup | Slice B; acts on DO-owned state |
 | `browser/navigation.ts` | Navigation and browser request policy | Slice C; uses existing `page-navigation.ts` |
@@ -79,24 +86,32 @@ Small existing pure helpers such as recovery, runtime epoch, browser checks, dev
 - Public tool schemas remain at the MCP boundary; internal modules consume typed commands and return typed/bounded results.
 - CRM authorization and business behavior remain in CRM/Rust, not in MCP.
 
-## 6. Session and workspace invariants
+## 6. Session, profile and workspace invariants
 
-- Every controller/workspace pair maps to a separate Durable Object name.
-- `browser_open` may mint a workspace UUID. Every subsequent command requires that exact UUID.
+- Every MCP request is authenticated against the controller allowlist. A saved CRM profile never bypasses controller authentication.
+- Normal workspaces remain controller-scoped: each controller/workspace pair maps to a separate Durable Object name.
+- Named profile workspaces are stable and controller-independent: \`profile:<alias>\` maps to the existing DO class. The same profile can be selected from any authorized MCP controller.
+- One named profile has one active serialized workflow. Different profiles have separate DOs and isolated BrowserContext instances; they may run concurrently subject to the account's Browser Run capacity.
+- \`browser_open\` may mint a normal workspace UUID. A named profile selects its fixed stable UUID. Every subsequent command requires the returned \`workspaceId\`.
 - A workspace UUID is a routing handle, not an authentication credential.
-- Every MCP request is independently authenticated; controller identity is not inferred from the UUID.
+- The \`rozaliya\`, \`pollock\` and \`pvisakp\` profiles are human CRM identities. The expected email comes from the profile registry; the actual email comes from Cloudflare Access \`/cdn-cgi/access/get-identity\`; the actual role comes from CRM \`/api/session\`.
+- A profile is \`ready\` only after both identity sources agree. An incorrect email, service token, unavailable identity endpoint or missing CRM role never saves storage state.
+- Verified storage state is stored only in the existing DO storage. Cookies are filtered to the exact CRM host; localStorage and IndexedDB are filtered to the exact CRM origin. Storage state, cookies, tokens and secret values are never returned or logged.
+- A named profile uses a dedicated Playwright context, not Chromium's shared default context. After Browser Run expiry, explicit \`browser_open(profile=...)\` acquires a new provider session and restores the verified storage state. DO redeploy/restart reattaches to the exact original Browser Run context when it still exists.
+- Explicit \`browser_close\` closes the provider session but preserves a verified named profile. It does not erase the stored login.
+- \`incognito\` always creates a fresh empty context, never loads or writes profile storage state, and is unauthenticated again after Close/reopen.
+- Expired Access authentication reports \`reauth_required\`. A human completes login again through existing Human Handoff/Live View; MCP never injects an email or fabricates authentication.
 - The existing DO queue serializes operations within one workspace.
 - Runtime epoch is checked before normal commands and again by the DO. Explicit close remains available for stale workspaces.
 - An uncertain mutation is never automatically replayed. Verify the actual UI/business state before retrying.
-- Explicit close releases the exact Browser Run session; live acceptance verifies provider active-session count returns to zero.
-
+- Explicit close releases the exact Browser Run session; live acceptance verifies provider cleanup.
 ## 7. Adding a browser capability
 
 1. Decide whether it belongs to lifecycle, navigation, interaction, inspection or artifacts.
 2. Define the smallest typed internal command/result; preserve existing public tool schemas unless a separate API change is approved.
 3. Implement it using the existing page/context supplied by the session owner and official Playwright APIs.
 4. Add focused unit tests, negative cases, bounds and secret-redaction assertions.
-5. Add or update the public MCP adapter only when a new user-visible tool capability is explicitly required.
+5. Keep the public surface at the existing 21 tools. Only extend the existing `browser_open` schema for the optional named profile selector; all later tools continue using the returned `workspaceId`.
 6. Run strict TypeScript, all MCP tests, DO lifecycle test and Wrangler dry-run.
 7. Update the runtime epoch whenever any `src/**/*.ts` runtime source changes.
 8. Complete exact-SHA branch CI, protected release and independent live Gate B before claiming acceptance.
