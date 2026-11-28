@@ -63,8 +63,8 @@ export class CrmBrowserSession extends DurableObject<Env> {
       },
       attachPage: page => this.attachPage(page),
       navigateTo: destination => this.navigateTo(destination),
-      validateDestination: destination => {
-        if (!siteAccessCredentialsReady(destination, configuredSiteAccess(this.env))) {
+      validateDestination: (destination, profile) => {
+        if (!siteAccessCredentialsReady(destination, configuredSiteAccess(this.env, profile))) {
           throw new Error("BROWSER_SITE_ACCESS_CREDENTIALS_REQUIRED");
         }
       },
