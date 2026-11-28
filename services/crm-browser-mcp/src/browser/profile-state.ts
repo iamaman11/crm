@@ -19,7 +19,6 @@ export type BrowserProfileStatus =
 export interface BrowserProfileSummary {
   name: BrowserProfileName;
   status: BrowserProfileStatus;
-  expectedEmail?: string;
   email?: string;
   role?: string;
 }
@@ -144,16 +143,14 @@ export async function readBrowserProfileSummary(
   profile: BrowserProfileName,
 ): Promise<BrowserProfileSummary> {
   if (profile === "incognito") return { name: profile, status: "incognito" };
-  const definition = getBrowserProfile(profile);
   const record = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
-  const email = record?.status === "identity_mismatch"
-    ? record.observedEmail : record?.verifiedEmail;
-  const role = record?.status === "identity_mismatch"
-    ? record.observedRole : record?.role;
+  const showVerifiedIdentity = record?.status !== "identity_mismatch" &&
+    record?.status !== "identity_not_human";
+  const email = showVerifiedIdentity ? record?.verifiedEmail : undefined;
+  const role = showVerifiedIdentity ? record?.role : undefined;
   return {
     name: profile,
     status: record?.status ?? "setup_required",
-    expectedEmail: definition.expectedEmail,
     ...(email ? { email } : {}),
     ...(role ? { role } : {}),
   };
