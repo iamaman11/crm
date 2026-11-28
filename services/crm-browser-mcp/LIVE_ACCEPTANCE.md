@@ -183,3 +183,7 @@ Never report sensitive tokens, full querystrings or Live View URLs.
 - Distinguish the browser command returning `completed=true` from an
   application postcondition. Use `browser_wait` and `browser_assert`,
   and treat a failed postcondition as FAIL, not a successful click.
+
+### Generic saved website profile — additional live acceptance
+
+Use an authorized HTTPS test site with real login, not CRM identity mocks. Complete a legitimate human handoff, poll its completed status and require `saved_unverified`; assert a site-specific authenticated UI marker, then Close and reopen the same name/origin and assert the marker again. Repeat with another profile at the same origin and the same name on another origin. Require different workspace handles and no cross-account state, no service-token injection, and no raw cookie/storage output. A second controller must get its own workspace, even with the same handle. Confirm recording/raw CDP rejection in saved generic workspaces. Reauthenticate on actual site expiry. The test is not PASS merely because storage exists. Sites requiring unsupported domain-wide cookies or sessionStorage are not claimed compatible.

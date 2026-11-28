@@ -127,3 +127,7 @@ The Browser MCP gates are separate from CRM gates:
 - Production Gate B: coordinator verifies the published MCP endpoint and real user-level workflows.
 
 Never treat a unit test, dry-run, successful deployment or cached tool schema as proof of live browser behavior.
+
+### Generic website profiles
+
+An arbitrary lowercase profile name on an exact public HTTPS origin selects a stable controller-scoped workspace. The three reserved CRM names on the configured CRM origin continue to use their existing shared test-profile DOs and strict CRM identity verification. Generic storage is captured only after the current provider session reports a completed human handoff and a target-origin page exists; the state and receipt are saved together in one existing DO. It never asserts verified identity from storage alone. Other-origin credentials, nonsecure/domain-wide cookies, recording and raw CDP are excluded. Generic direct navigation is origin-bound; normal browser SSO redirects during human handoff are permitted. Separate sites and controllers never share persisted generic credentials. Normal browser workspaces remain unchanged.

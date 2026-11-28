@@ -4,13 +4,14 @@ import { isFailedVerdict } from "./browser-checks";
 import { selectProfileWorkspaceId, selectWorkspaceId, workspaceObjectName } from "./browser-workspaces";
 import { BROWSER_PROFILE_NAMES, profileForWorkspaceId, type BrowserProfileName } from "./browser-profiles.ts";
 import { websiteProfile, savedWebsiteWorkspaceId } from "./saved-profile.ts";
+import { browserUrl } from "./browser/security.ts";
 import { BROWSER_RUNTIME_EPOCH, isVerifiedRuntimeProbe, cleanupRuntimeEpoch } from "./runtime-epoch";
 
 export async function executeWorkspaceCommand(env: Env, controllerEmail: string, payload: Command) {
   const alias = payload.profileAlias ?? payload.profile;
   const legacy = BROWSER_PROFILE_NAMES.find(name => name === alias);
-  const targetOrigin = payload.url ? new URL(payload.url).origin : undefined;
-  const crmOrigin = env.SITE_ACCESS_ORIGIN ? new URL(env.SITE_ACCESS_ORIGIN).origin : undefined;
+  const targetOrigin = alias && payload.url ? new URL(browserUrl(payload.url)).origin : undefined;
+  const crmOrigin = alias && env.SITE_ACCESS_ORIGIN ? new URL(env.SITE_ACCESS_ORIGIN).origin : undefined;
   const verifiedProfile = legacy && (legacy === "incognito" || targetOrigin === crmOrigin) ? legacy as BrowserProfileName : undefined;
   const savedProfile = alias && !verifiedProfile ? websiteProfile(alias, payload.url ?? "") : undefined;
   const workspaceId = savedProfile

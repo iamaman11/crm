@@ -31,7 +31,7 @@ export interface BrowserLifecycleDependencies {
   installSafetyRouting(context: BrowserContext): Promise<void>;
   attachPage(page: Page): void;
   navigateTo(destination: string): Promise<{ http_status: number | null; path: string; title: string }>;
-  validateDestination(destination: string, profile?: BrowserProfileName): void;
+  validateDestination(destination: string, profile?: BrowserProfileName): Promise<void>;
   beforeClose(): Promise<void>;
   afterClose(): void;
 }
@@ -180,7 +180,7 @@ export async function openBrowser(deps: BrowserLifecycleDependencies, path: stri
     recording: boolean = false, requestedDevice?: BrowserDevice, profile?: BrowserProfileName) {
   const { state, binding, storage } = deps;
   const destination = browserUrl(path);
-  deps.validateDestination(destination, profile);
+  await deps.validateDestination(destination, profile);
   const activeDevice = await storage.get<BrowserDevice>("browser_device") ?? null;
   const device = chooseDevice(requestedDevice, activeDevice);
   // The user explicitly requested Open: replace a lost browser only after

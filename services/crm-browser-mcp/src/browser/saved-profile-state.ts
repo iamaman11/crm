@@ -28,7 +28,7 @@ export async function initializeSavedWebsiteProfile(storage: DurableObjectStorag
 export function filterSavedWebsiteState(state: BrowserProfileStorageState, origin: string): BrowserProfileStorageState {
   const host = new URL(origin).hostname;
   return {
-    cookies: state.cookies.filter(cookie => cookie.domain === host && cookie.secure && cookie.expires !== 0),
+    cookies: state.cookies.filter(cookie => cookie.domain === host && cookie.secure && (cookie.expires === -1 || cookie.expires > Date.now() / 1000)),
     origins: state.origins.filter(item => item.origin === origin),
   };
 }
@@ -45,7 +45,7 @@ export function savedWebsiteOperationAllowed(record: SavedRecord, operation: str
 export async function persistSavedWebsiteProfile(storage: DurableObjectStorage, record: SavedRecord, context: BrowserContext | null): Promise<SavedRecord> {
   const handoff = await storage.get<HumanHandoffRecord>("browser_handoff");
   const sessionId = await storage.get<string>("browser_session_id");
-  if (!handoff || handoff.status !== "completed" || handoff.sessionId !== sessionId || !context || handoff.handoffId === record.handoffId)
+  if (!sessionId || !handoff || handoff.status !== "completed" || handoff.sessionId !== sessionId || !context || handoff.handoffId === record.handoffId)
     return record;
   if (!context.pages().some(page => !page.isClosed() && new URL(page.url()).origin === record.profile.origin))
     throw new Error("BROWSER_PROFILE_TARGET_NOT_OPEN");

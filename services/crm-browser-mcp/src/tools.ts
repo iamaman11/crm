@@ -77,7 +77,7 @@ export function createServer(env: Env, controllerEmail: string) {
   }, async ({ workspaceId }) => command({ op: "status", workspaceId }));
 
   server.registerTool("browser_session", {
-    description: "Read the real CRM /api/session. For a saved human profile, also verify the email from Cloudflare Access /cdn-cgi/access/get-identity and persist browser storage only after the expected email and CRM role both match.",
+    description: "Read the current site's optional /api/session. For verified CRM profiles also check /cdn-cgi/access/get-identity and CRM role. For generic saved profiles return only storage status; verify actual login using the site's UI.",
     inputSchema: { workspaceId: workspaceIdSchema },
   }, async ({ workspaceId }) => command({ op: "session", workspaceId }));
 
