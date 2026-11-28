@@ -2,6 +2,7 @@
 import type { CrmBrowserSession } from "./session.ts";
 import type { BrowserDevice } from "./browser-device.ts";
 import type { BrowserProfileName } from "./browser-profiles.ts";
+import type { SavedWebsiteProfile } from "./saved-profile.ts";
 import type {
   BrowserAssertionKind, TextMatch, WaitState, ScenarioOperation,
 } from "./browser-checks.ts";
@@ -37,7 +38,9 @@ export type Command = {
   op: ScenarioOperation | "open" | "close" | "status" | "session" | "tabs" | "frames" | "file" | "inspect" | "visual" | "viewport" | "snapshot" | "screenshot" | "console" | "live_view" | "handoff" | "run" | "execute" | "recording" | "runtime";
   expectedRuntimeEpoch?: string; // Worker-supplied internal compatibility fence.
   workspaceId?: string; // MCP routing only; stripped before sending to this DO.
-  profile?: BrowserProfileName; // Internal target-profile selector; never an MCP controller identity.
+  profile?: BrowserProfileName; // Verified CRM profile or legacy incognito.
+  profileAlias?: string; // Public browser_open selector; stripped by router.
+  savedProfile?: SavedWebsiteProfile; // Router-resolved generic website profile.
   url?: string;
   target?: Target;
   destination?: Target;

@@ -2,20 +2,30 @@
 import type { Command, Env } from "./contracts";
 import { isFailedVerdict } from "./browser-checks";
 import { selectProfileWorkspaceId, selectWorkspaceId, workspaceObjectName } from "./browser-workspaces";
-import { profileForWorkspaceId } from "./browser-profiles.ts";
+import { BROWSER_PROFILE_NAMES, profileForWorkspaceId, type BrowserProfileName } from "./browser-profiles.ts";
+import { websiteProfile, savedWebsiteWorkspaceId } from "./saved-profile.ts";
 import { BROWSER_RUNTIME_EPOCH, isVerifiedRuntimeProbe, cleanupRuntimeEpoch } from "./runtime-epoch";
 
 export async function executeWorkspaceCommand(env: Env, controllerEmail: string, payload: Command) {
-  const workspaceId = payload.profile
-    ? selectProfileWorkspaceId(payload.profile, payload.workspaceId)
-    : selectWorkspaceId(payload.op, payload.workspaceId);
+  const alias = payload.profileAlias ?? payload.profile;
+  const legacy = BROWSER_PROFILE_NAMES.find(name => name === alias);
+  const targetOrigin = payload.url ? new URL(payload.url).origin : undefined;
+  const crmOrigin = env.SITE_ACCESS_ORIGIN ? new URL(env.SITE_ACCESS_ORIGIN).origin : undefined;
+  const verifiedProfile = legacy && (legacy === "incognito" || targetOrigin === crmOrigin) ? legacy as BrowserProfileName : undefined;
+  const savedProfile = alias && !verifiedProfile ? websiteProfile(alias, payload.url ?? "") : undefined;
+  const workspaceId = savedProfile
+    ? await savedWebsiteWorkspaceId(savedProfile, payload.workspaceId)
+    : verifiedProfile
+      ? selectProfileWorkspaceId(verifiedProfile, payload.workspaceId)
+      : selectWorkspaceId(payload.op, payload.workspaceId);
   const profile = profileForWorkspaceId(workspaceId);
   const sessionId = env.SESSIONS.idFromName(workspaceObjectName(controllerEmail, workspaceId));
   const stub = env.SESSIONS.get(sessionId);
   // Workspace identity is solely a routing selector, never page-supplied.
   // Profile handles select a stable DO independent of the authenticated controller.
-  const { workspaceId: _transportWorkspaceId, ...browserCommand } = payload;
-  const routedCommand = profile ? { ...browserCommand, profile } : browserCommand;
+  const { workspaceId: _transportWorkspaceId, profileAlias: _alias, profile: _legacy, ...browserCommand } = payload;
+  const routedCommand = profile ? { ...browserCommand, profile }
+    : savedProfile ? { ...browserCommand, savedProfile } : browserCommand;
   const send = (command: Command) => stub.fetch(new Request(
     "https://crm-browser-internal.invalid/internal", {
       method: "POST",

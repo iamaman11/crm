@@ -7,6 +7,7 @@ import { WEB_VITALS_INIT } from "../browser-performance.ts";
 import type { Command, BrowserCommandResult } from "../contracts";
 import type { BrowserProfileName } from "../browser-profiles";
 import { getBrowserProfileStorageState } from "./profile-state";
+import { getSavedWebsiteRecord } from "./saved-profile-state";
 import {
   classifyBrowserAcquireFailure, recoverExistingBrowserSession, selectRestoredPublicPage,
   parsePageTargetInfo, restoreForExplicitOpen, type BrowserPageIdentity,
@@ -153,12 +154,13 @@ export async function ensureBrowserContext(
     // Normal desktop workspaces retain Chromium's persistent default context.
     // Named profiles always receive a dedicated isolated context so their
     // verified storageState can be restored without sharing another identity.
-    if (device === "desktop" && !profile) {
+    const saved = await getSavedWebsiteRecord(storage);
+    if (device === "desktop" && !profile && !saved) {
       state.context = state.browser.contexts()[0] ?? null;
     } else {
       const storageState = profile && profile !== "incognito"
         ? await getBrowserProfileStorageState(storage, profile, deps.profileOrigin)
-        : undefined;
+        : saved?.state;
       state.context = await state.browser.newContext({
         ...(device === "desktop" ? {} : deviceOptions(device)),
         acceptDownloads: true,

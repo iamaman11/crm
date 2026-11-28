@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { history, limits, type Page } from "@cloudflare/playwright";
 import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
 import type { BrowserProfileName } from "./browser-profiles.ts";
+import { getSavedWebsiteRecord, initializeSavedWebsiteProfile, persistSavedWebsiteProfile, savedWebsiteOperationAllowed, savedWebsiteSummary } from "./browser/saved-profile-state";
 import {
   browserProfileOperationAllowed, browserProfileRequiresPreflight, ensureBrowserProfile,
   readBrowserProfileSummary, requireProfileOrigin,
@@ -48,7 +49,9 @@ export class CrmBrowserSession extends DurableObject<Env> {
 
   private async navigateTo(destination: string, runDeadline?: number) {
     const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
-    return navigateTo(this.lifecycle.page, this.navigation, this.env, destination, runDeadline, profile);
+    const saved = await getSavedWebsiteRecord(this.ctx.storage);
+    if (saved && new URL(destination).origin !== saved.profile.origin) throw new Error("BROWSER_PROFILE_ORIGIN_MISMATCH");
+    return navigateTo(this.lifecycle.page, this.navigation, this.env, destination, runDeadline, profile ?? Boolean(saved));
   }
 
   private lifecycleDependencies(): BrowserLifecycleDependencies {
@@ -60,7 +63,7 @@ export class CrmBrowserSession extends DurableObject<Env> {
       installSafetyRouting: async context => {
         const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
         await installSafetyRouting(context, this.env, this.navigation, this.lifecycle,
-          page => this.attachPage(page), profile);
+          page => this.attachPage(page), profile ?? Boolean(await getSavedWebsiteRecord(this.ctx.storage)));
       },
       attachPage: page => this.attachPage(page),
       navigateTo: destination => this.navigateTo(destination),
@@ -125,6 +128,27 @@ export class CrmBrowserSession extends DurableObject<Env> {
       throw new Error("BROWSER_PROFILE_IDENTITY_MISMATCH");
     }
     const profile = command.profile ?? storedProfile;
+    let saved = await getSavedWebsiteRecord(this.ctx.storage);
+    if (command.savedProfile) {
+      if (profile || command.op !== "open" || command.recording) throw new Error("BROWSER_PROFILE_MODE_INVALID");
+      saved = await initializeSavedWebsiteProfile(this.ctx.storage, command.savedProfile);
+    }
+    if (saved) {
+      if (profile || (command.op === "open" && command.recording)) throw new Error("BROWSER_PROFILE_MODE_INVALID");
+      if (command.op === "open" && new URL(browserUrl(command.url ?? DEFAULT_BROWSER_URL)).origin !== saved.profile.origin)
+        throw new Error("BROWSER_PROFILE_ORIGIN_MISMATCH");
+      if (!savedWebsiteOperationAllowed(saved, command.op)) throw new Error("BROWSER_PROFILE_OPERATION_UNAVAILABLE");
+      if (command.op === "session") return { data: { profile: savedWebsiteSummary(saved) } };
+      const result = await this.executeCommand(command, runDeadline);
+      if (command.op === "handoff" && command.handoffAction === "status" &&
+          (result.data as { state?: string } | null)?.state === "completed") {
+        saved = await persistSavedWebsiteProfile(this.ctx.storage, saved, this.lifecycle.context);
+      }
+      const data = result.data !== null && typeof result.data === "object" && !Array.isArray(result.data)
+        ? { ...result.data, profile: savedWebsiteSummary(saved) }
+        : { result: result.data, profile: savedWebsiteSummary(saved) };
+      return { ...result, data };
+    }
     if (profile) await ensureBrowserProfile(this.ctx.storage, profile);
 
     if (profile && profile !== "incognito") {

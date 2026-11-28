@@ -49,3 +49,7 @@ MCP_TEST_BUNDLE_DIR=/tmp/crm-browser-mcp-build npm run test:do-lifecycle
 Develop in a temporary feature branch from the current protected `mcp` branch. Run the existing independent Browser MCP CI on the exact PR head. Release only through the existing protected `browser-mcp.yml` workflow after review and merge to `mcp`; never deploy from a feature branch or change CRM Worker/D1 as part of MCP work.
 
 A green build is not live acceptance. Verify the published endpoint through an authorized MCP client, then close test workspaces and confirm the provider has no active sessions.
+
+### Saved profiles for other websites
+
+Use `browser_open(profile="test-user", path="https://site.example/")`, complete the site's own legitimate sign-in through the existing human handoff and poll `browser_handoff(status)` until completed. The saved profile is scoped to the authenticated MCP controller, name and exact HTTPS origin. Reopen with the same name and site (or returned workspace ID and same site). Only secure host-only cookies and exact-origin localStorage/IndexedDB are persisted. Cross-site SSO storage, nonsecure/domain-wide cookies, recording and raw CDP are not supported for generic saved profiles. No service credentials are injected. The status `saved_unverified` confirms storage, not login/identity; check the actual site UI and repeat human handoff when login expires. Existing verified CRM aliases retain their stricter CRM checks. Use normal workspaces for public browsing. Do not copy credentials between sites or controllers.

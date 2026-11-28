@@ -12,7 +12,7 @@ export interface NavigationState { ownerDirectedSiteNavigationOrigin: string | n
 
 // Both Open and navigate use one Playwright page owner. Service access, if
 // configured, is an optional origin-bound transport; interactive login is normal.
-export function configuredSiteAccess(env: Env, profile?: BrowserProfileName) {
+export function configuredSiteAccess(env: Env, profile?: BrowserProfileName | boolean) {
   const entries = [
     {
       origin: env.SITE_ACCESS_ORIGIN,
@@ -37,7 +37,7 @@ export function configuredSiteAccess(env: Env, profile?: BrowserProfileName) {
     : siteAccessTargets(entries);
 }
 
-export async function navigateTo(page: Page | null, state: NavigationState, env: Env, destination: string, runDeadline?: number, profile?: BrowserProfileName) {
+export async function navigateTo(page: Page | null, state: NavigationState, env: Env, destination: string, runDeadline?: number, profile?: BrowserProfileName | boolean) {
   if (!page || page.isClosed()) throw new Error("CRM_BROWSER_NOT_OPEN");
   const access = configuredSiteAccess(env, profile);
   if (!siteAccessCredentialsReady(destination, access)) {
@@ -51,7 +51,7 @@ export async function navigateTo(page: Page | null, state: NavigationState, env:
   );
 }
 
-export async function installSafetyRouting(context: BrowserContext, env: Env, state: NavigationState, lifecycle: BrowserLifecycleState, attachPage: (page: Page) => void, profile?: BrowserProfileName) {
+export async function installSafetyRouting(context: BrowserContext, env: Env, state: NavigationState, lifecycle: BrowserLifecycleState, attachPage: (page: Page) => void, profile?: BrowserProfileName | boolean) {
   const siteAccess = configuredSiteAccess(env, profile);
   context.on("page", page => { attachPage(page); });
     await context.route("**/*", async route => {
