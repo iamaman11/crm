@@ -1,5 +1,5 @@
-// A saved website profile is separate from the verified CRM identity aliases.
-// Each controller owns its generic profiles; no cross-controller sharing.
+// Generic website profiles are separate from verified CRM identities.
+// One named profile is shared by all authenticated MCP controllers.
 import { browserUrl } from "./browser/security.ts";
 import { profileForWorkspaceId } from "./browser-profiles.ts";
 

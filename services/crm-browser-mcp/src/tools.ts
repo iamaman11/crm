@@ -57,7 +57,7 @@ export function createServer(env: Env, controllerEmail: string) {
   const command = (payload: Command) => executeWorkspaceCommand(env, controllerEmail, payload);
 
   server.registerTool("browser_open", {
-    description: "Open a public HTTP(S) site. Optional profile is a lowercase name, scoped to the exact HTTPS site and authenticated MCP controller. CRM aliases rozaliya, pollock and pvisakp keep their existing verified CRM behavior; incognito starts empty. For other saved profiles, complete real login using handoff and poll its completed status; saved_unverified means storage saved, not an independently verified identity. Reopen using the same profile and site. No recording or raw CDP on generic saved profiles.",
+    description: "Open a public HTTPS site. Optional profile is a lowercase name shared across authorized MCP controllers and isolated by exact site origin. CRM aliases rozaliya, pollock and pvisakp retain verified CRM identity checks; incognito starts empty. For another site, provide its URL, complete the site's real login using handoff, then reopen with the same profile and URL. saved_unverified means browser storage was saved, not that the site's identity was independently verified. Generic saved profiles do not support recording or raw CDP.",
     inputSchema: {
       workspaceId: workspaceIdSchema.optional(),
       path: z.string().max(1024).optional(),

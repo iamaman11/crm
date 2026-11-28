@@ -1,7 +1,7 @@
 /** Explicit session partitioning: ChatGPT provides no trusted conversation ID.
- * Normal workspaces remain controller-scoped. Named CRM target profiles use
- * stable profile-scoped DO identities and are available to every authorized
- * MCP controller; controller authentication is still checked on every call. */
+ * Normal workspaces remain controller-scoped. Named CRM and website profiles
+ * use stable profile-scoped DO identities shared by authorized controllers;
+ * controller authentication is still checked on every call. */
 import {
   profileForWorkspaceId, profileWorkspaceId, type BrowserProfileName,
 } from "./browser-profiles.ts";
