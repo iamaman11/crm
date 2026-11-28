@@ -1,10 +1,10 @@
 import type { BrowserContext } from "@cloudflare/playwright";
 import type { SavedWebsiteProfile } from "../saved-profile.ts";
-import type { BrowserProfileStorageState } from "./profile-state.ts";
+import { PROFILE_STORAGE_TTL_MS, type BrowserProfileStorageState } from "./profile-state.ts";
 import type { HumanHandoffRecord } from "../browser-handoff.ts";
 
 const KEY = "browser_saved_website_profile";
-export const SAVED_PROFILE_STORAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const SAVED_PROFILE_STORAGE_TTL_MS = PROFILE_STORAGE_TTL_MS;
 interface SavedRecord {
   profile: SavedWebsiteProfile;
   state?: BrowserProfileStorageState;

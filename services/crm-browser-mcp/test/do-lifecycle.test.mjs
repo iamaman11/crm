@@ -37,6 +37,8 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '  async profileName() { return await this.ctx.storage.get("browser_profile"); }',
     '  async profileRecord() { return JSON.stringify(await this.ctx.storage.get("browser_profile_record")); }',
     '  async profileStorage() { return JSON.stringify(await this.ctx.storage.get("browser_profile_storage_state")); }',
+    '  async hasProfileStorage() { return Boolean(await this.ctx.storage.get("browser_profile_storage_state")); }',
+    '  async triggerExpiryAlarm() { await this.alarm(); }',
     '  async memoryMarker() { return this.syntheticMemoryMarker ?? null; }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
@@ -134,6 +136,11 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     assert.equal(await recreated.profileName(), "pollock");
     assert.match(await recreated.profileRecord(), /"verifiedEmail":"pollocklowrance801@gmail.com"/);
     assert.match(await recreated.profileStorage(), /CF_Authorization/);
+
+    // The production DO alarm physically purges stale saved profile credentials.
+    await recreated.triggerExpiryAlarm();
+    assert.equal(await recreated.hasProfileStorage(), false);
+    assert.match(await recreated.profileRecord(), /"status":"reauth_required"/);
 
     // This isolated test intentionally has no Browser Run binding. Restoring
     // an inaccessible provider must fail closed WITHOUT discarding its saved

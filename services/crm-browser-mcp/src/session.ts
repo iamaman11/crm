@@ -3,11 +3,10 @@ import { history, limits, type Page } from "@cloudflare/playwright";
 import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
 import type { BrowserProfileName } from "./browser-profiles.ts";
 import { getSavedWebsiteRecord, initializeSavedWebsiteProfile, persistSavedWebsiteProfile, savedWebsiteOperationAllowed, savedWebsiteSummary } from "./browser/saved-profile-state";
-import { expireBrowserProfileStorageIfDue } from "./browser/profile-state";
 import {
   browserProfileOperationAllowed, browserProfileRequiresPreflight, ensureBrowserProfile,
   readBrowserProfileSummary, requireProfileOrigin,
-  verifyAndPersistBrowserProfile,
+  verifyAndPersistBrowserProfile, expireBrowserProfileStorageIfDue,
 } from "./browser/profile-state";
 import { siteAccessCredentialsReady } from "./site-access";
 import type { Command, Env, BrowserCommandResult } from "./contracts";
