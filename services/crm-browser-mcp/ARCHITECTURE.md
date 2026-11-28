@@ -32,15 +32,15 @@ These concepts are independent and must stay different.
 
 ### 3.1 MCP controller identity
 
-The human ChatGPT account authorized to call the MCP endpoint. Cloudflare Access supplies server-verified \`ctx.access\`; the Worker checks the exact MCP audience and the \`CRM_MCP_ALLOWED_EMAILS\` allowlist. Every request is authenticated independently. The verified email determines normal controller namespaces, but named profile namespaces deliberately do not depend on it. Tool arguments, caller headers and user-supplied emails are not proof of identity.
+The human ChatGPT account authorized to call the MCP endpoint. Cloudflare Access supplies server-verified `ctx.access`; the Worker checks the exact MCP audience and the `CRM_MCP_ALLOWED_EMAILS` allowlist. Every request is authenticated independently. The verified email determines normal controller namespaces, but named profile namespaces deliberately do not depend on it. Tool arguments, caller headers and user-supplied emails are not proof of identity.
 
 ### 3.2 Target profile selector
 
-A fixed alias (\`rozaliya\`, \`pollock\`, \`pvisakp\` or \`incognito\`) selects one stable isolated browser workspace. It is a routing handle, not a credential and not a ChatGPT account. The same alias maps to the same existing Durable Object from every authorized MCP controller. The DO queue serializes access to that one profile; different aliases map to different DOs.
+A fixed alias (`rozaliya`, `pollock`, `pvisakp` or `incognito`) selects one stable isolated browser workspace. It is a routing handle, not a credential and not a ChatGPT account. The same alias maps to the same existing Durable Object from every authorized MCP controller. The DO queue serializes access to that one profile; different aliases map to different DOs.
 
 ### 3.3 Target-site identity
 
-The identity used by Chromium when visiting a target website. Human CRM profiles are authenticated through the real Cloudflare Access login in Browser Run. The email is verified through the Access \`/cdn-cgi/access/get-identity\` endpoint; the CRM role is independently read from \`/api/session\`. Only after both match the profile's expected email and an actual CRM role is present may the DO persist filtered Playwright storage state. The saved state is restricted to the configured CRM origin and is never returned to the MCP client.
+The identity used by Chromium when visiting a target website. Human CRM profiles are authenticated through the real Cloudflare Access login in Browser Run. The email is verified through the Access `/cdn-cgi/access/get-identity` endpoint; the CRM role is independently read from `/api/session`. Only after both match the profile's expected email and an actual CRM role is present may the DO persist filtered Playwright storage state. The saved state is restricted to the configured CRM origin and is never returned to the MCP client.
 
 Optional configured service credentials remain a separate target-site mechanism. They are not a substitute for any human profile and must not be used to claim a human CRM identity. Target-site credentials must not escape to foreign origins, redirects, popups, iframes or subresources. The existing native route.continue({headers}) transport has a documented cross-origin redirect residual risk; it is accepted only for isolated test CRM data, not for production/customer data. See #357 and LIVE_ACCEPTANCE.md. Refactoring does not resolve or prove this risk away.
 
@@ -90,17 +90,17 @@ Small existing pure helpers such as recovery, runtime epoch, browser checks, dev
 
 - Every MCP request is authenticated against the controller allowlist. A saved CRM profile never bypasses controller authentication.
 - Normal workspaces remain controller-scoped: each controller/workspace pair maps to a separate Durable Object name.
-- Named profile workspaces are stable and controller-independent: \`profile:<alias>\` maps to the existing DO class. The same profile can be selected from any authorized MCP controller.
+- Named profile workspaces are stable and controller-independent: `profile:<alias>` maps to the existing DO class. The same profile can be selected from any authorized MCP controller.
 - One named profile has one active serialized workflow. Different profiles have separate DOs and isolated BrowserContext instances; they may run concurrently subject to the account's Browser Run capacity.
-- \`browser_open\` may mint a normal workspace UUID. A named profile selects its fixed stable UUID. Every subsequent command requires the returned \`workspaceId\`.
+- `browser_open` may mint a normal workspace UUID. A named profile selects its fixed stable UUID. Every subsequent command requires the returned `workspaceId`.
 - A workspace UUID is a routing handle, not an authentication credential.
-- The \`rozaliya\`, \`pollock\` and \`pvisakp\` profiles are human CRM identities. The expected email comes from the profile registry; the actual email comes from Cloudflare Access \`/cdn-cgi/access/get-identity\`; the actual role comes from CRM \`/api/session\`.
-- A profile is \`ready\` only after both identity sources agree. An incorrect email, service token, unavailable identity endpoint or missing CRM role never saves storage state.
+- The `rozaliya`, `pollock` and `pvisakp` profiles are human CRM identities. The expected email comes from the profile registry; the actual email comes from Cloudflare Access `/cdn-cgi/access/get-identity`; the actual role comes from CRM `/api/session`.
+- A profile is `ready` only after both identity sources agree. An incorrect email, service token, unavailable identity endpoint or missing CRM role never saves storage state.
 - Verified storage state is stored only in the existing DO storage. Cookies are filtered to the exact CRM host; localStorage and IndexedDB are filtered to the exact CRM origin. Storage state, cookies, tokens and secret values are never returned or logged.
-- A named profile uses a dedicated Playwright context, not Chromium's shared default context. After Browser Run expiry, explicit \`browser_open(profile=...)\` acquires a new provider session and restores the verified storage state. DO redeploy/restart reattaches to the exact original Browser Run context when it still exists.
-- Explicit \`browser_close\` closes the provider session but preserves a verified named profile. It does not erase the stored login.
-- \`incognito\` always creates a fresh empty context, never loads or writes profile storage state, and is unauthenticated again after Close/reopen.
-- Expired Access authentication reports \`reauth_required\`. A human completes login again through existing Human Handoff/Live View; MCP never injects an email or fabricates authentication.
+- A named profile uses a dedicated Playwright context, not Chromium's shared default context. After Browser Run expiry, explicit `browser_open(profile=...)` acquires a new provider session and restores the verified storage state. DO redeploy/restart reattaches to the exact original Browser Run context when it still exists.
+- Explicit `browser_close` closes the provider session but preserves a verified named profile. It does not erase the stored login.
+- `incognito` always creates a fresh empty context, never loads or writes profile storage state, and is unauthenticated again after Close/reopen.
+- Expired Access authentication reports `reauth_required`. A human completes login again through existing Human Handoff/Live View; MCP never injects an email or fabricates authentication.
 - The existing DO queue serializes operations within one workspace.
 - Runtime epoch is checked before normal commands and again by the DO. Explicit close remains available for stale workspaces.
 - An uncertain mutation is never automatically replayed. Verify the actual UI/business state before retrying.

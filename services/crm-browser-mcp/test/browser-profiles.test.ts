@@ -89,3 +89,19 @@ test("a CRM session without an actual role cannot be saved and Incognito is alwa
     status: "incognito",
   });
 });
+
+
+test("unverified human profiles permit recovery only and never CRM actions", async () => {
+  const { browserProfileOperationAllowed } = await import("../src/browser/profile-state.ts");
+  for (const status of ["setup_required", "reauth_required", "identity_mismatch",
+    "identity_not_human", "identity_unavailable", "storage_unavailable"] as const) {
+    for (const operation of ["open", "status", "session", "handoff", "live_view", "close"]) {
+      assert.equal(browserProfileOperationAllowed(status, operation), true);
+    }
+    for (const operation of ["click", "fill", "run", "snapshot", "file", "navigate"]) {
+      assert.equal(browserProfileOperationAllowed(status, operation), false);
+    }
+  }
+  assert.equal(browserProfileOperationAllowed("ready", "click"), true);
+  assert.equal(browserProfileOperationAllowed("incognito", "click"), false);
+});

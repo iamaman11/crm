@@ -3,7 +3,7 @@ import { history, limits, type Page } from "@cloudflare/playwright";
 import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
 import type { BrowserProfileName } from "./browser-profiles";
 import {
-  ensureBrowserProfile, readBrowserProfileSummary, requireProfileOrigin,
+  browserProfileOperationAllowed, ensureBrowserProfile, readBrowserProfileSummary, requireProfileOrigin,
   verifyAndPersistBrowserProfile,
 } from "./browser/profile-state";
 import { siteAccessCredentialsReady } from "./site-access";
@@ -120,6 +120,24 @@ export class CrmBrowserSession extends DurableObject<Env> {
     }
     const profile = command.profile ?? storedProfile;
     if (profile) await ensureBrowserProfile(this.ctx.storage, profile);
+
+    if (profile && profile !== "incognito") {
+      const current = await readBrowserProfileSummary(this.ctx.storage, profile);
+      if (!browserProfileOperationAllowed(current.status, command.op)) {
+        throw new Error("BROWSER_PROFILE_NOT_READY:" + current.status);
+      }
+      // Verify a previously-ready human identity before any browser action.
+      // This prevents a switched/expired account from receiving CRM mutations.
+      if (current.status === "ready" &&
+          !["open", "status", "session", "handoff", "live_view", "close"].includes(command.op)) {
+        const verified = await verifyAndPersistBrowserProfile(
+          profile, this.lifecycle.context, this.ctx.storage, this.env.SITE_ACCESS_ORIGIN,
+        );
+        if (verified.status !== "ready") {
+          throw new Error("BROWSER_PROFILE_NOT_READY:" + verified.status);
+        }
+      }
+    }
 
     if (profile && profile !== "incognito" && command.op === "close") {
       const current = await readBrowserProfileSummary(this.ctx.storage, profile);

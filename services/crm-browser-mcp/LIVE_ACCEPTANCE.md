@@ -1,8 +1,8 @@
 # Universal Browser MCP — single live acceptance procedure
 
 This is the one repeatable smoke procedure for the existing 21 tools and the saved CRM target-profile contract in Issue [#505](https://github.com/iamaman11/crm/issues/505).
-Canonical branch: \`mcp\`; architecture: [Issue #500](https://github.com/iamaman11/crm/issues/500).
-Run against the **released Worker**, not a PR preview. Existing \`browser-mcp.yml\`
+Canonical branch: `mcp`; architecture: [Issue #500](https://github.com/iamaman11/crm/issues/500).
+Run against the **released Worker**, not a PR preview. Existing `browser-mcp.yml`
 owns CI/release, including workerd Durable Object restart tests.
 
 ## Preconditions
@@ -11,9 +11,9 @@ owns CI/release, including workerd Durable Object restart tests.
 - Rozaliya, Pollock and pvisakp are CRM browser profiles, not MCP controllers. They do not need separate ChatGPT accounts, OAuth connections or MCP allowlist entries.
 - First-time profile setup requires the human to complete Cloudflare Access login in the Browser Run Live View. Never use service-admin or a service token as a substitute for a human profile.
 - CRM is a test tenant. Keep the product smoke read-only.
-- Browser Run capacity must be checked through \`browser_status\` before parallel profile tests; run concurrently only within the actual provider limit.
+- Browser Run capacity must be checked through `browser_status` before parallel profile tests; run concurrently only within the actual provider limit.
 - **Never paste Access tokens, cookies, storage state or Live View signed URLs into reports.**
-- Public file/popup/iframe fixture: \`https://the-internet.herokuapp.com\`.
+- Public file/popup/iframe fixture: `https://the-internet.herokuapp.com`.
   This fixture may change; report unavailable instead of claiming a product regression.
 
 ## Ordered live smoke (one controller's real Browser Run)
@@ -24,49 +24,49 @@ without a rendered UI is not an acceptance.
 
 | Tool | Live action | Required proof |
 |---|---|---|
-| \`browser_open\` | \`profile=rozaliya\` (after profile setup) | Stable profile workspace ID, CRM origin, actual \`state=open\` |
-| \`browser_status\` | Read current profile session | \`state=open\`, provider active session count >=1, profile status visible |
-| \`browser_session\` | Read real \`/api/session\` plus Access identity | Verified expected email, actual role \`admin\`, HTTP 200, no service principal |
-| \`browser_snapshot\` | Main document | Nonempty React navigation, client heading and form |
-| \`browser_tabs\` | list; new \`https://the-internet.herokuapp.com/windows\`; select | Native tab IDs, two live tabs, external site loads |
-| \`browser_frames\` | Navigate to \`https://the-internet.herokuapp.com/iframe\`; list | Main + actual iframe, \`frameIndex=1\` |
-| \`browser_file\` | On \`/upload\` upload \`hello\` text to \`#file-upload\` and click Upload; on \`/download\` test both \`download\` and \`download_link\` with a real link; chunk/discard the second receipt | Real uploaded filename visible; exact nonempty bytes for both downloads, no CDP empty stream; verified SHA/chunk |
-| \`browser_inspect\` | network; performance; accessibility; axe; pdf | Native HTTP events/timings, axe report, nonempty PDF bytes |
-| \`browser_visual\` | capture; compare unchanged page; discard | \`differenceRatio=0\` and valid baseline lifecycle |
-| \`browser_viewport\` | 900x650 | Exact dimensions returned |
-| \`browser_screenshot\` | Screenshot current page | Actual image/png **image content**, not only a MIME receipt |
-| \`browser_action\` | Navigate, click, fill or select actual form | Browser DOM change visible after action |
-| \`browser_wait\` | Wait for existing visible heading | Bounded completed result |
-| \`browser_assert\` | Title \`CRM\` true; deliberate wrong title false; iframe text | Pass/fail typed honestly, no false PASS |
-| \`browser_run\` | At least 2 ordered assertions, e.g. current title and heading | \`passed=true\`, two step results |
-| \`browser_execute\` | CDP \`Runtime.evaluate\` read \`document.title\` | Correct actual title, no second browser |
-| \`browser_diagnostics\` | Read console/network | Real requests incl Connect; no MIME errors on CRM |
-| \`browser_recording\` | In a separate normal workspace opened with \`recording=true\`; after Close: targets → har → chunk → discard | Real targets, sanitized HAR 1.2, nonempty entries, SHA receipt |
-| \`browser_live_view\` | Mint readonly view while Open | Signed URL exists and is short-lived; do not log URL |
-| \`browser_handoff\` | Start with 30s timeout and no human; poll \`status\` | \`waiting_human\` then real provider \`timed_out\`, no false \`completed\`; real Done is tested in profile setup |
-| \`browser_close\` | Close a profile workspace | \`closed\`, its provider session closed, verified profile storage retained |
+| `browser_open` | `profile=rozaliya` (after profile setup) | Stable profile workspace ID, CRM origin, actual `state=open` |
+| `browser_status` | Read current profile session | `state=open`, provider active session count >=1, profile status visible |
+| `browser_session` | Read real `/api/session` plus Access identity | Verified expected email, actual role `admin`, HTTP 200, no service principal |
+| `browser_snapshot` | Main document | Nonempty React navigation, client heading and form |
+| `browser_tabs` | list; new `https://the-internet.herokuapp.com/windows`; select | Native tab IDs, two live tabs, external site loads |
+| `browser_frames` | Navigate to `https://the-internet.herokuapp.com/iframe`; list | Main + actual iframe, `frameIndex=1` |
+| `browser_file` | On `/upload` upload `hello` text to `#file-upload` and click Upload; on `/download` test both `download` and `download_link` with a real link; chunk/discard the second receipt | Real uploaded filename visible; exact nonempty bytes for both downloads, no CDP empty stream; verified SHA/chunk |
+| `browser_inspect` | network; performance; accessibility; axe; pdf | Native HTTP events/timings, axe report, nonempty PDF bytes |
+| `browser_visual` | capture; compare unchanged page; discard | `differenceRatio=0` and valid baseline lifecycle |
+| `browser_viewport` | 900x650 | Exact dimensions returned |
+| `browser_screenshot` | Screenshot current page | Actual image/png **image content**, not only a MIME receipt |
+| `browser_action` | Navigate, click, fill or select actual form | Browser DOM change visible after action |
+| `browser_wait` | Wait for existing visible heading | Bounded completed result |
+| `browser_assert` | Title `CRM` true; deliberate wrong title false; iframe text | Pass/fail typed honestly, no false PASS |
+| `browser_run` | At least 2 ordered assertions, e.g. current title and heading | `passed=true`, two step results |
+| `browser_execute` | CDP `Runtime.evaluate` read `document.title` | Correct actual title, no second browser |
+| `browser_diagnostics` | Read console/network | Real requests incl Connect; no MIME errors on CRM |
+| `browser_recording` | In a separate normal workspace opened with `recording=true`; after Close: targets → har → chunk → discard | Real targets, sanitized HAR 1.2, nonempty entries, SHA receipt |
+| `browser_live_view` | Mint readonly view while Open | Signed URL exists and is short-lived; do not log URL |
+| `browser_handoff` | Start with 30s timeout and no human; poll `status` | `waiting_human` then real provider `timed_out`, no false `completed`; real Done is tested in profile setup |
+| `browser_close` | Close a profile workspace | `closed`, its provider session closed, verified profile storage retained |
 
 **Sequence:** use the Rozaliya profile for CRM read-only checks. Use a separate normal
 workspace for recording and public fixture tests. Exercise main CRM, external
-fixture tab, iframe, popup (click \`Click Here\` on \`/windows\` with
-\`followPopup=true\`), files, snapshots, diagnostics, visuals and PDF while Open.
+fixture tab, iframe, popup (click `Click Here` on `/windows` with
+`followPopup=true`), files, snapshots, diagnostics, visuals and PDF while Open.
 For handoff timeout, use a separate short test session and Close it. For HAR,
 use the recording-enabled normal session, Close and fetch recording only then.
-To test native \`mobile\` device, Close first, then \`browser_open(profile="rozaliya", device=mobile)\`
+To test native `mobile` device, Close first, then `browser_open(profile="rozaliya", device=mobile)`
 and assert the real CRM identity and React UI again.
 
 
 ### Saved CRM identity profiles (required)
 
-1. Use the one connected, authorized MCP controller. Call \`browser_open(profile="rozaliya")\`. Require the stable profile workspace ID and \`profile.status=setup_required\` on first use.
-2. Start the existing \`browser_handoff\` with instructions to complete Cloudflare Access login as \`rozaliyazaleuskaya@gmail.com\`. The human opens the short-lived Live View, signs in through the real Access flow and presses **Done**.
-3. Poll \`browser_handoff(status)\`, then call \`browser_session\`. Require \`profile.status=ready\`, the exact verified email, and actual CRM role \`admin\`. Email must come from Access \`/cdn-cgi/access/get-identity\`; role must come from CRM \`/api/session\`. A profile must not be marked ready from an email supplied by the caller or from a service principal.
-4. Call \`browser_close\`, then reopen \`browser_open(profile="rozaliya")\` with the same workspace ID. Require the same verified email and role without another login.
-5. Repeat first-time setup and verification for Pollock (\`pollocklowrance801@gmail.com\`, expected Viewer) and pvisakp (\`pvisakp@gmail.com\`, record actual role). Do not assume the third user's role; report what CRM actually returns.
-6. Confirm all three human profiles have different stable workspace IDs and different DO/profile namespaces. Open at least two profiles concurrently if current Browser Run limits permit; read \`browser_session\` in each and require no cross-contamination of email, role, page or cookies. If provider capacity is lower, report the exact limit and test sequentially without claiming parallel capacity.
+1. Use the one connected, authorized MCP controller. Call `browser_open(profile="rozaliya")`. Require the stable profile workspace ID and `profile.status=setup_required` on first use.
+2. Start the existing `browser_handoff` with instructions to complete Cloudflare Access login as `rozaliyazaleuskaya@gmail.com`. The human opens the short-lived Live View, signs in through the real Access flow and presses **Done**.
+3. Poll `browser_handoff(status)`, then call `browser_session`. Require `profile.status=ready`, the exact verified email, and actual CRM role `admin`. Email must come from Access `/cdn-cgi/access/get-identity`; role must come from CRM `/api/session`. A profile must not be marked ready from an email supplied by the caller or from a service principal.
+4. Call `browser_close`, then reopen `browser_open(profile="rozaliya")` with the same workspace ID. Require the same verified email and role without another login.
+5. Repeat first-time setup and verification for Pollock (`pollocklowrance801@gmail.com`, expected Viewer) and pvisakp (`pvisakp@gmail.com`, record actual role). Do not assume the third user's role; report what CRM actually returns.
+6. Confirm all three human profiles have different stable workspace IDs and different DO/profile namespaces. Open at least two profiles concurrently if current Browser Run limits permit; read `browser_session` in each and require no cross-contamination of email, role, page or cookies. If provider capacity is lower, report the exact limit and test sequentially without claiming parallel capacity.
 7. From another already-authorized MCP controller, optionally select an existing profile by its stable workspace ID. It must resolve to the same profile DO; the second controller does not need the CRM user's ChatGPT account. Every request must still pass MCP controller authentication.
-8. Open \`browser_open(profile="incognito")\`. Require \`profile.status=incognito\` and an unauthenticated CRM session. Close and reopen the same Incognito profile; it must remain unauthenticated. No cookies/localStorage/IndexedDB may be loaded or saved.
-9. Force or wait for Access expiry. Require \`reauth_required\`, complete a real human login through Live View, then call \`browser_session\` and require \`ready\` again. A wrong email must produce \`identity_mismatch\` and must not replace the last verified storage state.
+8. Open `browser_open(profile="incognito")`. Require `profile.status=incognito` and an unauthenticated CRM session. Close and reopen the same Incognito profile; it must remain unauthenticated. No cookies/localStorage/IndexedDB may be loaded or saved.
+9. Force or wait for Access expiry. Require `reauth_required`, complete a real human login through Live View, then call `browser_session` and require `ready` again. A wrong email must produce `identity_mismatch`, block all CRM operations except profile recovery, and must not replace the last verified storage state.
 
 Do not mark profile LIVE PASS until each of Rozaliya, Pollock and pvisakp has a real Access identity + CRM role receipt, can be closed/reopened, and remains isolated. One controller with three ordinary workspaces is not equivalent to three named target profiles.
 
@@ -74,23 +74,23 @@ Do not mark profile LIVE PASS until each of Rozaliya, Pollock and pvisakp has a 
 ### Cloudflare-hosted Durable Object restart and Browser Run expiry (required)
 
 **Worker/DO restart:**
-1. Open a verified human profile (prefer Pollock) and retain its \`workspaceId\`, exact CRM page path, email and role. Do not use service-admin.
+1. Open a verified human profile (prefer Pollock) and retain its `workspaceId`, exact CRM page path, email and role. Do not use service-admin.
 2. Keep the profile open; do not call Close/Open. Record its current page target identity through the existing read-only browser tools.
 3. From the protected GitHub Actions workflow, dispatch **Universal Browser MCP CI**
-   on branch \`mcp\` with \`release_browser_mcp=true\`, \`expected_sha\` equal to
-   the exact current \`mcp\` HEAD, and \`restart_do_immediately=true\`. This is an
+   on branch `mcp` with `release_browser_mcp=true`, `expected_sha` equal to
+   the exact current `mcp` HEAD, and `restart_do_immediately=true`. This is an
    explicit exact-SHA redeploy of the same Worker, not a feature-branch deploy.
 4. After the deploy job reports success and Cloudflare shows its new Worker
-   Version ID, use the same controller and same profile \`workspaceId\` for
-   \`browser_status\`, \`browser_snapshot\` and \`browser_session\`.
+   Version ID, use the same controller and same profile `workspaceId` for
+   `browser_status`, `browser_snapshot` and `browser_session`.
 5. Require the original tab/target to be reattached, the exact same CRM email and role, and a successful post-restart page action. Provider active-session count must not increase: recovery must reconnect the original Browser Run session, never acquire a replacement or create a new tab.
-6. If the original target is missing, report FAIL/needs_reopen. Do not call \`browser_open\` to hide the failure. Close the profile workspace only after recording the result; verify its provider session is closed while the saved profile remains available.
+6. If the original target is missing, report FAIL/needs_reopen. Do not call `browser_open` to hide the failure. Close the profile workspace only after recording the result; verify its provider session is closed while the saved profile remains available.
 
 **Browser Run idle expiry:**
-1. Open a verified profile and make no browser requests for the configured \`keep_alive\` window (currently 600,000 ms).
-2. Confirm the original provider session expired using \`browser_status\`/provider history.
-3. Explicitly call \`browser_open(profile=...)\` with the same stable workspace ID. This is the one operation allowed to acquire a replacement Browser Run session.
-4. Require the saved CRM Access identity to be restored without another human login; \`browser_session\` must confirm the same email and actual role.
+1. Open a verified profile and make no browser requests for the configured `keep_alive` window (currently 600,000 ms).
+2. Confirm the original provider session expired using `browser_status`/provider history.
+3. Explicitly call `browser_open(profile=...)` with the same stable workspace ID. This is the one operation allowed to acquire a replacement Browser Run session.
+4. Require the saved CRM Access identity to be restored without another human login; `browser_session` must confirm the same email and actual role.
 5. Confirm the provider now has one active session for this profile, not duplicate orphan sessions. Close and verify provider cleanup.
 
 The local workerd test proves persisted DO storage across a host restart; it is
@@ -98,15 +98,15 @@ not this Cloudflare-hosted test. A deploy receipt alone is not recovery proof.
 
 ### Human Handoff — real Done and profile verification (required)
 
-1. Open a profile whose status is \`setup_required\` and start \`browser_handoff\`
+1. Open a profile whose status is `setup_required` and start `browser_handoff`
    with explicit instructions to sign in through Cloudflare Access using that
    profile's expected human email, then press Done.
 2. The authorized human opens the short-lived Live View, completes the real
    Access login and presses **Done** before expiry.
 3. Poll the provider's actual handoff status. Require the real terminal
-   \`completed\` state, then call \`browser_session\`. Require the Access
-   \`get-identity\` email and CRM \`/api/session\` role to match before the profile
-   becomes \`ready\` and storage state is persisted.
+   `completed` state, then call `browser_session`. Require the Access
+   `get-identity` email and CRM `/api/session` role to match before the profile
+   becomes `ready` and storage state is persisted.
 4. A wrong email, service token, missing role or unavailable identity endpoint
    must fail closed; never infer success from a closed Live View tab.
 5. Close the profile workspace and verify provider cleanup. Reopen the profile

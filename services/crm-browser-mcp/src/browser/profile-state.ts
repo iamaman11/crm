@@ -54,6 +54,12 @@ export interface BrowserProfileIdentityClassification {
   role?: string;
 }
 
+const PROFILE_RECOVERY_OPERATIONS = new Set(["open", "status", "session", "handoff", "live_view", "close"]);
+
+export function browserProfileOperationAllowed(status: BrowserProfileStatus, operation: string): boolean {
+  return status === "ready" || PROFILE_RECOVERY_OPERATIONS.has(operation);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -213,14 +219,32 @@ export async function verifyAndPersistBrowserProfile(
   const existing = await readBrowserProfileSummary(storage, profile);
   if (!context) return existing;
   const targetOrigin = requireProfileOrigin(siteOrigin);
-  const page = context.pages().find(candidate => {
-    if (candidate.isClosed()) return false;
+  const pages = context.pages().filter(candidate => !candidate.isClosed());
+  const page = pages.find(candidate => {
     try { return new URL(candidate.url()).origin === targetOrigin; }
     catch { return false; }
   });
-  // A profile may have an external tab open. Do not overwrite its last known
-  // good CRM login state unless a real CRM-origin page can attest to identity.
-  if (!page) return existing;
+  // If the only CRM page has been redirected to the Access login host, the
+  // previously verified session has expired. External fixture tabs alone do
+  // not invalidate the saved CRM identity.
+  if (!page) {
+    const accessLogin = pages.some(candidate => {
+      try {
+        const url = new URL(candidate.url());
+        return url.hostname.toLowerCase().includes("cloudflareaccess.com") ||
+          url.pathname.startsWith("/cdn-cgi/access/login");
+      } catch { return false; }
+    });
+    if (accessLogin && existing.status === "ready") {
+      const previous = await storage.get<StoredProfileRecord>(PROFILE_RECORD_KEY);
+      await storage.put(PROFILE_RECORD_KEY, {
+        ...previous, version: 1, status: "reauth_required",
+        expectedEmail: getBrowserProfile(profile).expectedEmail,
+      } satisfies StoredProfileRecord);
+      return readBrowserProfileSummary(storage, profile);
+    }
+    return existing;
+  }
 
   const probe = await readIdentityProbe(page, targetOrigin);
   const classification = classifyProfileIdentity(profile, probe, targetOrigin);

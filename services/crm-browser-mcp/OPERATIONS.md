@@ -65,20 +65,20 @@ One authorized MCP controller can select any configured profile; the target CRM 
 
 | Profile | Expected Access email | CRM role |
 |---|---|---|
-| \`rozaliya\` | \`rozaliyazaleuskaya@gmail.com\` | Verify actual role; expected Admin |
-| \`pollock\` | \`pollocklowrance801@gmail.com\` | Verify actual role; expected Viewer |
-| \`pvisakp\` | \`pvisakp@gmail.com\` | Record actual role |
-| \`incognito\` | None | Always unauthenticated and empty |
+| `rozaliya` | `rozaliyazaleuskaya@gmail.com` | Verify actual role; expected Admin |
+| `pollock` | `pollocklowrance801@gmail.com` | Verify actual role; expected Viewer |
+| `pvisakp` | `pvisakp@gmail.com` | Record actual role |
+| `incognito` | None | Always unauthenticated and empty |
 
 First-time setup:
-1. Call \`browser_open(profile="rozaliya")\` (or another profile). The profile has a stable workspace ID and opens the configured \`SITE_ACCESS_ORIGIN\`.
-2. If the returned profile status is \`setup_required\`, start the existing \`browser_handoff\` and complete the real Cloudflare Access login in Live View using the expected human email. Do not use service-admin, service tokens or injected identity headers.
-3. After pressing Done, poll \`browser_handoff(status)\` and call \`browser_session\`. The MCP verifies the email from \`/cdn-cgi/access/get-identity\` and the role from \`/api/session\`. Only a matching human email plus an authenticated CRM role produces \`profile.status="ready"\` and stores filtered Playwright cookies/localStorage/IndexedDB in the existing DO storage.
-4. A wrong account produces \`identity_mismatch\`; service-token authentication is rejected; unavailable identity proof fails closed. No cookies, storage state or access tokens are returned.
-5. \`browser_close\` closes Browser Run but preserves a verified profile. Reopen it with the same profile alias/workspace ID; after Browser Run idle expiry, explicit Open creates a new Browser Run session and restores saved storage.
-6. If the Access session has expired, the profile reports \`reauth_required\`; complete the human login again through Human Handoff/Live View, then verify with \`browser_session\`.
+1. Call `browser_open(profile="rozaliya")` (or another profile). The profile has a stable workspace ID and opens the configured `SITE_ACCESS_ORIGIN`.
+2. If the returned profile status is `setup_required`, start the existing `browser_handoff` and complete the real Cloudflare Access login in Live View using the expected human email. Do not use service-admin, service tokens or injected identity headers.
+3. After pressing Done, poll `browser_handoff(status)` and call `browser_session`. The MCP verifies the email from `/cdn-cgi/access/get-identity` and the role from `/api/session`. Only a matching human email plus an authenticated CRM role produces `profile.status="ready"` and stores filtered Playwright cookies/localStorage/IndexedDB in the existing DO storage.
+4. A wrong account produces `identity_mismatch`; service-token authentication is rejected; unavailable identity proof fails closed. Until the profile is `ready`, only Open/status/session/Handoff/Live View/Close recovery operations are allowed; CRM actions and reads are blocked. No cookies, storage state or access tokens are returned.
+5. `browser_close` closes Browser Run but preserves a verified profile. Reopen it with the same profile alias/workspace ID; after Browser Run idle expiry, explicit Open creates a new Browser Run session and restores saved storage.
+6. If the Access session has expired, the profile reports `reauth_required`; complete the human login again through Human Handoff/Live View, then verify with `browser_session`.
 
-\`browser_open(profile="incognito")\` always creates a fresh context and never loads or saves browser storage.
+`browser_open(profile="incognito")` always creates a fresh context and never loads or saves browser storage.
 
 ## 6. Local checks
 
