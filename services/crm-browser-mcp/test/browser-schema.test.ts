@@ -34,6 +34,16 @@ test("every published MCP tool has the correct workspace contract", () => {
           ? "workspaceIdSchema.optional()" : "workspaceIdSchema",
         `tool ${name} must ${name === "browser_open" ? "optionally create" : "require"} workspace`);
       }
+      const profileField = schema.initializer.properties.find(property =>
+        ts.isPropertyAssignment(property) && property.name.getText(source) === "profile");
+      if (name === "browser_open") {
+        assert.ok(profileField && ts.isPropertyAssignment(profileField), "browser_open exposes profile selection");
+        if (profileField && ts.isPropertyAssignment(profileField)) {
+          assert.equal(profileField.initializer.getText(source), "z.enum(BROWSER_PROFILE_NAMES).optional()");
+        }
+      } else {
+        assert.equal(profileField, undefined, `tool ${name} must not expose target profile selection`);
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -42,6 +52,8 @@ test("every published MCP tool has the correct workspace contract", () => {
   assert.ok(tools.has("browser_open"));
   const router = readFileSync(new URL("../src/command-router.ts", import.meta.url), "utf8");
   assert.match(router, /selectWorkspaceId\(payload.op, payload.workspaceId\)/);
+  assert.match(router, /selectProfileWorkspaceId\(payload.profile, payload.workspaceId\)/);
+  assert.match(router, /profileForWorkspaceId\(workspaceId\)/);
   assert.doesNotMatch(router, /idFromName\("owner:/);
 });
 
@@ -52,4 +64,12 @@ test("published action and scenario schemas both expose official Playwright drag
   assert.match(index, /destination: target\.optional\(\)/);
   assert.match(session, /case "drag_to":/);
   assert.match(session, /locator\.dragTo\(resolveTarget\(page, command\.destination\)/);
+});
+
+
+test("only browser_open selects a named target profile; the existing 21 tools remain intact", () => {
+  const code = readFileSync(new URL("../src/tools.ts", import.meta.url), "utf8");
+  assert.match(code, /profile: z\.enum\(BROWSER_PROFILE_NAMES\)\.optional\(\)/);
+  assert.match(code, /url: path \?\? \(profile \? env\.SITE_ACCESS_ORIGIN/);
+  assert.match(code, /browser_session[\s\S]*?\/cdn-cgi\/access\/get-identity/);
 });

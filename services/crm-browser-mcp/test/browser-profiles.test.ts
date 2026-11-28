@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  BROWSER_PROFILE_NAMES, getBrowserProfile, profileForWorkspaceId, profileWorkspaceId,
+} from "../src/browser-profiles.ts";
+import {
+  classifyProfileIdentity, filterProfileStorageState, requireProfileOrigin,
+  type BrowserProfileIdentityProbe, type BrowserProfileStorageState,
+} from "../src/browser/profile-state.ts";
+
+const origin = "https://crm-dev.crm-5bd5e1e1.workers.dev";
+
+test("the four stable profiles are target identities, not MCP controllers", () => {
+  assert.deepEqual(BROWSER_PROFILE_NAMES, ["rozaliya", "pollock", "pvisakp", "incognito"]);
+  assert.equal(getBrowserProfile("rozaliya").expectedEmail, "rozaliyazaleuskaya@gmail.com");
+  assert.equal(getBrowserProfile("pollock").expectedEmail, "pollocklowrance801@gmail.com");
+  assert.equal(getBrowserProfile("pvisakp").expectedEmail, "pvisakp@gmail.com");
+  assert.equal(getBrowserProfile("incognito").expectedEmail, undefined);
+  for (const profile of BROWSER_PROFILE_NAMES) {
+    assert.equal(profileForWorkspaceId(profileWorkspaceId(profile)), profile);
+  }
+});
+
+test("profile origin is HTTPS and exact, never a caller-selected external site", () => {
+  assert.equal(requireProfileOrigin(origin), origin);
+  assert.equal(requireProfileOrigin(origin + "/"), origin);
+  for (const bad of [undefined, "http://example.org", origin + "/path", origin + "?x=1"]) {
+    assert.throws(() => requireProfileOrigin(bad), /BROWSER_PROFILE_ORIGIN_/);
+  }
+});
+
+test("storage state retains only the CRM host cookie and exact CRM origin storage", () => {
+  const state = {
+    cookies: [
+      { name: "CF_Authorization", value: "private", domain: "crm-dev.crm-5bd5e1e1.workers.dev" },
+      { name: "CRM_SESSION", value: "private", domain: ".crm-dev.crm-5bd5e1e1.workers.dev" },
+      { name: "SHARED", value: "private", domain: ".workers.dev" },
+      { name: "OTHER", value: "private", domain: "example.org" },
+    ],
+    origins: [
+      { origin, localStorage: [{ name: "crm", value: "yes" }] },
+      { origin: "https://example.org", localStorage: [{ name: "external", value: "no" }] },
+    ],
+  } as unknown as BrowserProfileStorageState;
+  const filtered = filterProfileStorageState(state, origin);
+  assert.deepEqual(filtered.cookies.map(cookie => cookie.name), ["CF_Authorization", "CRM_SESSION"]);
+  assert.deepEqual(filtered.origins.map(item => item.origin), [origin]);
+});
+
+function probe(email: string, role = "viewer"): BrowserProfileIdentityProbe {
+  return {
+    origin,
+    access: { status: 200, body: { email, service_token_status: false } },
+    crm: { status: 200, body: { authenticated: true, role } },
+  };
+}
+
+test("a profile becomes ready only when Access email and CRM role both match", () => {
+  assert.deepEqual(
+    classifyProfileIdentity("pollock", probe("PollockLowrance801@gmail.com", "viewer"), origin),
+    { status: "ready", email: "pollocklowrance801@gmail.com", role: "viewer" },
+  );
+  assert.deepEqual(
+    classifyProfileIdentity("rozaliya", probe("rozaliyazaleuskaya@gmail.com", "admin"), origin),
+    { status: "ready", email: "rozaliyazaleuskaya@gmail.com", role: "admin" },
+  );
+});
+
+test("wrong email, service token and expired Access fail closed", () => {
+  assert.deepEqual(
+    classifyProfileIdentity("pollock", probe("someone-else@example.com"), origin),
+    { status: "identity_mismatch", email: "someone-else@example.com" },
+  );
+  const service = probe("pollocklowrance801@gmail.com");
+  service.access.body = { email: "pollocklowrance801@gmail.com", service_token_status: true };
+  assert.deepEqual(classifyProfileIdentity("pollock", service, origin), { status: "identity_not_human" });
+  const expired = probe("pollocklowrance801@gmail.com");
+  expired.crm.status = 401;
+  assert.deepEqual(classifyProfileIdentity("pollock", expired, origin), { status: "reauth_required" });
+});
+
+test("a CRM session without an actual role cannot be saved and Incognito is always empty", () => {
+  const incomplete = probe("pollocklowrance801@gmail.com");
+  incomplete.crm.body = { authenticated: true };
+  assert.deepEqual(classifyProfileIdentity("pollock", incomplete, origin), {
+    status: "identity_unavailable", email: "pollocklowrance801@gmail.com",
+  });
+  assert.deepEqual(classifyProfileIdentity("incognito", probe("someone@example.com"), origin), {
+    status: "incognito",
+  });
+});
