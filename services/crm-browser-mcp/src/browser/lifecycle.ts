@@ -7,6 +7,7 @@ import { WEB_VITALS_INIT } from "../browser-performance.ts";
 import type { Command, BrowserCommandResult } from "../contracts";
 import type { BrowserProfileName } from "../browser-profiles";
 import { getBrowserProfileStorageState } from "./profile-state";
+import { getSavedWebsiteRecord } from "./saved-profile-state";
 import {
   classifyBrowserAcquireFailure, recoverExistingBrowserSession, selectRestoredPublicPage,
   parsePageTargetInfo, restoreForExplicitOpen, type BrowserPageIdentity,
@@ -30,7 +31,7 @@ export interface BrowserLifecycleDependencies {
   installSafetyRouting(context: BrowserContext): Promise<void>;
   attachPage(page: Page): void;
   navigateTo(destination: string): Promise<{ http_status: number | null; path: string; title: string }>;
-  validateDestination(destination: string, profile?: BrowserProfileName): void;
+  validateDestination(destination: string, profile?: BrowserProfileName): Promise<void>;
   beforeClose(): Promise<void>;
   afterClose(): void;
 }
@@ -153,12 +154,13 @@ export async function ensureBrowserContext(
     // Normal desktop workspaces retain Chromium's persistent default context.
     // Named profiles always receive a dedicated isolated context so their
     // verified storageState can be restored without sharing another identity.
-    if (device === "desktop" && !profile) {
+    const saved = await getSavedWebsiteRecord(storage);
+    if (device === "desktop" && !profile && !saved) {
       state.context = state.browser.contexts()[0] ?? null;
     } else {
       const storageState = profile && profile !== "incognito"
         ? await getBrowserProfileStorageState(storage, profile, deps.profileOrigin)
-        : undefined;
+        : saved?.state;
       state.context = await state.browser.newContext({
         ...(device === "desktop" ? {} : deviceOptions(device)),
         acceptDownloads: true,
@@ -178,7 +180,7 @@ export async function openBrowser(deps: BrowserLifecycleDependencies, path: stri
     recording: boolean = false, requestedDevice?: BrowserDevice, profile?: BrowserProfileName) {
   const { state, binding, storage } = deps;
   const destination = browserUrl(path);
-  deps.validateDestination(destination, profile);
+  await deps.validateDestination(destination, profile);
   const activeDevice = await storage.get<BrowserDevice>("browser_device") ?? null;
   const device = chooseDevice(requestedDevice, activeDevice);
   // The user explicitly requested Open: replace a lost browser only after

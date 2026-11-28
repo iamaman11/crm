@@ -6,7 +6,7 @@ import { DEFAULT_BROWSER_URL } from "./browser/security";
 import { DEVICE_TYPES } from "./browser-device";
 import { SCENARIO_OPERATIONS } from "./browser-checks";
 import { executeWorkspaceCommand } from "./command-router";
-import { BROWSER_PROFILE_NAMES } from "./browser-profiles.ts";
+import { SAVED_PROFILE_NAME } from "./saved-profile.ts";
 
 const frameIndex = z.number().int().min(0).max(49).optional();
 const frameSelector = z.string().min(1).max(512).optional();
@@ -56,11 +56,11 @@ export function createServer(env: Env, controllerEmail: string) {
   const command = (payload: Command) => executeWorkspaceCommand(env, controllerEmail, payload);
 
   server.registerTool("browser_open", {
-    description: "Open a public HTTP(S) site or select a saved CRM browser identity profile. Profiles rozaliya, pollock and pvisakp retain independently verified human CRM logins; incognito always starts with empty storage. Any authorized MCP controller can select a profile. Normal opens keep the existing controller-scoped behavior. Device switching requires Close then Open.",
+    description: "Open a public HTTP(S) site. Optional profile is a lowercase name, scoped to the exact HTTPS site and authenticated MCP controller. CRM aliases rozaliya, pollock and pvisakp keep their existing verified CRM behavior; incognito starts empty. For other saved profiles, complete real login using handoff and poll its completed status; saved_unverified means storage saved, not an independently verified identity. Reopen using the same profile and site. No recording or raw CDP on generic saved profiles.",
     inputSchema: {
       workspaceId: workspaceIdSchema.optional(),
       path: z.string().max(1024).optional(),
-      profile: z.enum(BROWSER_PROFILE_NAMES).optional(),
+      profile: z.string().regex(SAVED_PROFILE_NAME).optional(),
       recording: z.boolean().default(false),
       device: z.enum(DEVICE_TYPES).optional(),
     },
@@ -68,7 +68,7 @@ export function createServer(env: Env, controllerEmail: string) {
     command({
       op: "open",
       url: path ?? (profile ? env.SITE_ACCESS_ORIGIN ?? DEFAULT_BROWSER_URL : DEFAULT_BROWSER_URL),
-      recording, device, workspaceId, profile,
+      recording, device, workspaceId, profileAlias: profile,
     }));
 
   server.registerTool("browser_status", {
@@ -77,7 +77,7 @@ export function createServer(env: Env, controllerEmail: string) {
   }, async ({ workspaceId }) => command({ op: "status", workspaceId }));
 
   server.registerTool("browser_session", {
-    description: "Read the real CRM /api/session. For a saved human profile, also verify the email from Cloudflare Access /cdn-cgi/access/get-identity and persist browser storage only after the expected email and CRM role both match.",
+    description: "Read the current site's optional /api/session. For verified CRM profiles also check /cdn-cgi/access/get-identity and CRM role. For generic saved profiles return only storage status; verify actual login using the site's UI.",
     inputSchema: { workspaceId: workspaceIdSchema },
   }, async ({ workspaceId }) => command({ op: "session", workspaceId }));
 

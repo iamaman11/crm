@@ -224,10 +224,11 @@ export async function verifyAndPersistBrowserProfile(
   context: BrowserContext | null,
   storage: DurableObjectStorage,
   siteOrigin: string | undefined,
+  requireLive = false,
 ): Promise<BrowserProfileSummary> {
   if (profile === "incognito") return { name: profile, status: "incognito" };
   const existing = await readBrowserProfileSummary(storage, profile);
-  if (!context) return existing;
+  if (!context) return requireLive ? { name: profile, status: "identity_unavailable" } : existing;
   const targetOrigin = requireProfileOrigin(siteOrigin);
   const pages = context.pages().filter(candidate => !candidate.isClosed());
   const page = pages.find(candidate => {
@@ -253,7 +254,7 @@ export async function verifyAndPersistBrowserProfile(
       } satisfies StoredProfileRecord);
       return readBrowserProfileSummary(storage, profile);
     }
-    return existing;
+    return requireLive ? { name: profile, status: "identity_unavailable" } : existing;
   }
 
   const probe = await readIdentityProbe(page, targetOrigin);
