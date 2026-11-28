@@ -77,6 +77,7 @@ First-time setup:
 4. A wrong account produces `identity_mismatch`; service-token authentication is rejected; unavailable identity proof fails closed. Until the profile is `ready`, only Open/status/session/Handoff/Live View/Close recovery operations are allowed; CRM actions and reads are blocked. No cookies, storage state or access tokens are returned.
 5. `browser_close` closes Browser Run but preserves a verified profile. Reopen it with the same profile alias/workspace ID; after Browser Run idle expiry, explicit Open creates a new Browser Run session and restores saved storage.
 6. If the Access session has expired, the profile reports `reauth_required`; complete the human login again through Human Handoff/Live View, then verify with `browser_session`.
+7. **Retention:** CRM profile storage expires 30 days after the last successful live Access-email + CRM-role verification. Every successful verification refreshes the 30-day window; ordinary MCP controller calls do not. The Durable Object alarm physically deletes the saved storage state at expiry and changes the profile to `reauth_required`. The actual Access cookie/session can expire or be revoked sooner; a 401/403 or identity mismatch deletes the saved credentials immediately. Browser Run's 10-minute idle timeout and `browser_close` do not delete the saved profile.
 
 `browser_open(profile="incognito")` always creates a fresh context and never loads or saves browser storage.
 

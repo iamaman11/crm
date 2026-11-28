@@ -5,6 +5,7 @@ import {
 } from "../src/browser-profiles.ts";
 import {
   browserProfileRequiresPreflight, classifyProfileIdentity, filterProfileStorageState, requireProfileOrigin,
+  expireBrowserProfileStorageIfDue, PROFILE_STORAGE_TTL_MS,
   type BrowserProfileIdentityProbe, type BrowserProfileStorageState,
 } from "../src/browser/profile-state.ts";
 
@@ -141,7 +142,9 @@ test("profile storage restoration accepts same-origin storage without cookies", 
     origins: [{ origin, localStorage: [{ name: "crm-session", value: "opaque" }] }],
   } as unknown as BrowserProfileStorageState;
   const storage = {
-    get: async (key: string) => key === "browser_profile_storage_state" ? saved : undefined,
+    get: async (key: string) => key === "browser_profile_storage_state" ? saved
+      : key === "browser_profile_record" ? { version: 1, status: "ready", verifiedAt: Date.now() } : undefined,
+    setAlarm: async () => {},
   } as unknown as DurableObjectStorage;
   const restored = await getBrowserProfileStorageState(storage, "pollock", origin);
   assert.deepEqual(restored?.cookies, []);
@@ -158,4 +161,36 @@ test("Incognito never restores saved target profile storage", async () => {
     get: async (key: string) => key === "browser_profile_storage_state" ? saved : undefined,
   } as unknown as DurableObjectStorage;
   assert.equal(await getBrowserProfileStorageState(storage, "incognito", origin), undefined);
+});
+
+
+test("CRM profile credentials expire 30 days after the last successful live identity verification", async () => {
+  const now = 1_800_000_000_000;
+  const verifiedAt = now - 1;
+  const map = new Map<string, unknown>([
+    ["browser_profile_record", {
+      version: 1, status: "ready", expectedEmail: "pollocklowrance801@gmail.com",
+      verifiedEmail: "pollocklowrance801@gmail.com", role: "viewer", verifiedAt, storageBytes: 123,
+    }],
+    ["browser_profile_storage_state", { cookies: [], origins: [{ origin, localStorage: [] }] }],
+  ]);
+  let alarm: number | undefined;
+  let deletedAlarm = false;
+  const storage = {
+    get: async (key: string) => map.get(key),
+    put: async (key: string, value: unknown) => { map.set(key, value); },
+    delete: async (key: string) => { map.delete(key); },
+    setAlarm: async (at: number) => { alarm = at; },
+    deleteAlarm: async () => { deletedAlarm = true; alarm = undefined; },
+  } as unknown as DurableObjectStorage;
+  const expiresAt = verifiedAt + PROFILE_STORAGE_TTL_MS;
+  assert.equal(await expireBrowserProfileStorageIfDue(storage, expiresAt - 1), expiresAt);
+  assert.equal(await expireBrowserProfileStorageIfDue(storage, expiresAt), undefined);
+  assert.equal(map.has("browser_profile_storage_state"), false);
+  assert.equal(alarm, undefined);
+  assert.equal(deletedAlarm, true);
+  const record = map.get("browser_profile_record") as Record<string, unknown>;
+  assert.equal(record.status, "reauth_required");
+  assert.equal(record.verifiedEmail, undefined);
+  assert.equal(record.role, undefined);
 });
