@@ -6,7 +6,7 @@ import { DEFAULT_BROWSER_URL } from "./browser/security";
 import { DEVICE_TYPES } from "./browser-device";
 import { SCENARIO_OPERATIONS } from "./browser-checks";
 import { executeWorkspaceCommand } from "./command-router";
-import { BROWSER_PROFILE_NAMES } from "./browser-profiles";
+import { BROWSER_PROFILE_NAMES } from "./browser-profiles.ts";
 
 const frameIndex = z.number().int().min(0).max(49).optional();
 const frameSelector = z.string().min(1).max(512).optional();

@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from "@cloudflare/playwright";
-import { getBrowserProfile, type BrowserProfileName } from "../browser-profiles";
+import { getBrowserProfile, type BrowserProfileName } from "../browser-profiles.ts";
 
 const PROFILE_NAME_KEY = "browser_profile";
 const PROFILE_RECORD_KEY = "browser_profile_record";

@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { history, limits, type Page } from "@cloudflare/playwright";
 import { DEFAULT_BROWSER_URL, browserUrl, redact, safePagePath } from "./browser/security";
-import type { BrowserProfileName } from "./browser-profiles";
+import type { BrowserProfileName } from "./browser-profiles.ts";
 import {
   browserProfileOperationAllowed, ensureBrowserProfile, readBrowserProfileSummary, requireProfileOrigin,
   verifyAndPersistBrowserProfile,

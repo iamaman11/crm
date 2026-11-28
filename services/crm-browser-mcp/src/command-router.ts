@@ -2,7 +2,7 @@
 import type { Command, Env } from "./contracts";
 import { isFailedVerdict } from "./browser-checks";
 import { selectProfileWorkspaceId, selectWorkspaceId, workspaceObjectName } from "./browser-workspaces";
-import { profileForWorkspaceId } from "./browser-profiles";
+import { profileForWorkspaceId } from "./browser-profiles.ts";
 import { BROWSER_RUNTIME_EPOCH, isVerifiedRuntimeProbe, cleanupRuntimeEpoch } from "./runtime-epoch";
 
 export async function executeWorkspaceCommand(env: Env, controllerEmail: string, payload: Command) {

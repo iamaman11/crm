@@ -4,7 +4,7 @@ import type { Command, Env, BrowserCommandResult } from "../contracts";
 import type { BrowserLifecycleState } from "./lifecycle";
 import { DEFAULT_BROWSER_URL, browserUrl, isPermittedBrowserRequest, safePagePath } from "./security";
 import { siteAccessTargets, siteAccessTargetsForBrowserProfile, siteAccessForRequest, siteAccessCredentialsReady, siteRequestDispositionForTargets, isTrustedSiteNavigationRequest } from "../site-access";
-import type { BrowserProfileName } from "../browser-profiles";
+import type { BrowserProfileName } from "../browser-profiles.ts";
 import { navigatePage } from "../page-navigation";
 import { operationTimeout } from "../browser-checks";
 
