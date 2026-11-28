@@ -30,11 +30,14 @@ export function selectProfileWorkspaceId(
   return expected;
 }
 
-export function workspaceObjectName(controllerEmail: string, workspaceId: string): string {
+export function workspaceObjectName(
+  controllerEmail: string, workspaceId: string, sharedWebsiteProfile = false,
+): string {
   const controller = controllerEmail.trim().toLowerCase();
   if (!controller || !UUID.test(workspaceId)) throw new Error("BROWSER_WORKSPACE_INVALID");
   const profile = profileForWorkspaceId(workspaceId);
   if (profile) return "profile:" + profile;
+  if (sharedWebsiteProfile) return "website-profile:" + workspaceId.toLowerCase();
   // Keep the historical "owner:" prefix so existing controller workspaces
   // remain addressable after the allowlist becomes multi-user.
   return "owner:" + controller + ":workspace:" + workspaceId.toLowerCase();

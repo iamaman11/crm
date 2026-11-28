@@ -52,10 +52,14 @@ export function savedWebsiteOperationAllowed(record: SavedRecord, operation: str
   return Boolean(record.state) || ["open","status","session","handoff","live_view","close"].includes(operation);
 }
 
-export async function persistSavedWebsiteProfile(storage: DurableObjectStorage, record: SavedRecord, context: BrowserContext | null): Promise<SavedRecord> {
+export async function persistSavedWebsiteProfile(
+  storage: DurableObjectStorage, record: SavedRecord, context: BrowserContext | null, refresh = false,
+): Promise<SavedRecord> {
   const handoff = await storage.get<HumanHandoffRecord>("browser_handoff");
   const sessionId = await storage.get<string>("browser_session_id");
-  if (!sessionId || !handoff || handoff.status !== "completed" || handoff.sessionId !== sessionId || !context)
+  if (!sessionId || !handoff || handoff.status !== "completed" ||
+      handoff.sessionId !== sessionId || !context ||
+      (!refresh && handoff.handoffId === record.handoffId))
     return record;
   if (!context.pages().some(page => !page.isClosed() && new URL(page.url()).origin === record.profile.origin))
     throw new Error("BROWSER_PROFILE_TARGET_NOT_OPEN");

@@ -7,6 +7,7 @@ import { DEVICE_TYPES } from "./browser-device";
 import { SCENARIO_OPERATIONS } from "./browser-checks";
 import { executeWorkspaceCommand } from "./command-router";
 import { SAVED_PROFILE_NAME } from "./saved-profile.ts";
+import { BROWSER_PROFILE_NAMES } from "./browser-profiles.ts";
 
 const frameIndex = z.number().int().min(0).max(49).optional();
 const frameSelector = z.string().min(1).max(512).optional();
@@ -64,12 +65,15 @@ export function createServer(env: Env, controllerEmail: string) {
       recording: z.boolean().default(false),
       device: z.enum(DEVICE_TYPES).optional(),
     },
-  }, async ({ path, recording, device, workspaceId, profile }) =>
-    command({
+  }, async ({ path, recording, device, workspaceId, profile }) => {
+    const reserved = profile !== undefined && BROWSER_PROFILE_NAMES.some(name => name === profile);
+    if (profile && !reserved && !path) throw new Error("BROWSER_PROFILE_SITE_REQUIRED");
+    return command({
       op: "open",
-      url: path ?? (profile ? env.SITE_ACCESS_ORIGIN ?? DEFAULT_BROWSER_URL : DEFAULT_BROWSER_URL),
+      url: path ?? (reserved ? env.SITE_ACCESS_ORIGIN ?? DEFAULT_BROWSER_URL : DEFAULT_BROWSER_URL),
       recording, device, workspaceId, profileAlias: profile,
-    }));
+    });
+  });
 
   server.registerTool("browser_status", {
     description: "Inspect whether the CRM browser is open without launching a new browser.",

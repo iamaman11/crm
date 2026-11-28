@@ -149,7 +149,7 @@ export class CrmBrowserSession extends DurableObject<Env> {
       // persist; a later close merely captures legitimate same-origin cookie
       // rotation/refreshes from that already-authorized context.
       if (command.op === "close") {
-        saved = await persistSavedWebsiteProfile(this.ctx.storage, saved, this.lifecycle.context);
+        saved = await persistSavedWebsiteProfile(this.ctx.storage, saved, this.lifecycle.context, true);
       }
       const result = await this.executeCommand(command, runDeadline);
       if (command.op === "handoff" && command.handoffAction === "status" &&
