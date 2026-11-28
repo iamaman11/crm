@@ -46,7 +46,8 @@ export class CrmBrowserSession extends DurableObject<Env> {
   private readonly inspection: InspectionState = { consoleLog: [], requestStartedAt: new WeakMap(), requestLog: [] };
 
   private async navigateTo(destination: string, runDeadline?: number) {
-    return navigateTo(this.lifecycle.page, this.navigation, this.env, destination, runDeadline);
+    const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
+    return navigateTo(this.lifecycle.page, this.navigation, this.env, destination, runDeadline, profile);
   }
 
   private lifecycleDependencies(): BrowserLifecycleDependencies {
@@ -55,7 +56,11 @@ export class CrmBrowserSession extends DurableObject<Env> {
       binding: this.env.BROWSER,
       storage: this.ctx.storage,
       profileOrigin: this.env.SITE_ACCESS_ORIGIN,
-      installSafetyRouting: context => installSafetyRouting(context, this.env, this.navigation, this.lifecycle, page => this.attachPage(page)),
+      installSafetyRouting: async context => {
+        const profile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
+        await installSafetyRouting(context, this.env, this.navigation, this.lifecycle,
+          page => this.attachPage(page), profile);
+      },
       attachPage: page => this.attachPage(page),
       navigateTo: destination => this.navigateTo(destination),
       validateDestination: destination => {

@@ -3,7 +3,8 @@ import type { BrowserContext, Page } from "@cloudflare/playwright";
 import type { Command, Env, BrowserCommandResult } from "../contracts";
 import type { BrowserLifecycleState } from "./lifecycle";
 import { DEFAULT_BROWSER_URL, browserUrl, isPermittedBrowserRequest, safePagePath } from "./security";
-import { siteAccessTargets, siteAccessForRequest, siteAccessCredentialsReady, siteRequestDispositionForTargets, isTrustedSiteNavigationRequest } from "../site-access";
+import { siteAccessTargets, siteAccessTargetsForBrowserProfile, siteAccessForRequest, siteAccessCredentialsReady, siteRequestDispositionForTargets, isTrustedSiteNavigationRequest } from "../site-access";
+import type { BrowserProfileName } from "../browser-profiles";
 import { navigatePage } from "../page-navigation";
 import { operationTimeout } from "../browser-checks";
 
@@ -11,8 +12,8 @@ export interface NavigationState { ownerDirectedSiteNavigationOrigin: string | n
 
 // Both Open and navigate use one Playwright page owner. Service access, if
 // configured, is an optional origin-bound transport; interactive login is normal.
-export function configuredSiteAccess(env: Env) {
-  return siteAccessTargets([
+export function configuredSiteAccess(env: Env, profile?: BrowserProfileName) {
+  const entries = [
     {
       origin: env.SITE_ACCESS_ORIGIN,
       clientId: env.SITE_ACCESS_CLIENT_ID,
@@ -30,12 +31,15 @@ export function configuredSiteAccess(env: Env) {
       clientSecret: env.SITE_ACCESS_PREVIEW_2_CLIENT_SECRET,
       requiredCredentials: true,
     },
-  ]);
+  ];
+  return profile
+    ? siteAccessTargetsForBrowserProfile(entries)
+    : siteAccessTargets(entries);
 }
 
-export async function navigateTo(page: Page | null, state: NavigationState, env: Env, destination: string, runDeadline?: number) {
+export async function navigateTo(page: Page | null, state: NavigationState, env: Env, destination: string, runDeadline?: number, profile?: BrowserProfileName) {
   if (!page || page.isClosed()) throw new Error("CRM_BROWSER_NOT_OPEN");
-  const access = configuredSiteAccess(env);
+  const access = configuredSiteAccess(env, profile);
   if (!siteAccessCredentialsReady(destination, access)) {
     throw new Error("BROWSER_SITE_ACCESS_CREDENTIALS_REQUIRED");
   }
@@ -47,8 +51,8 @@ export async function navigateTo(page: Page | null, state: NavigationState, env:
   );
 }
 
-export async function installSafetyRouting(context: BrowserContext, env: Env, state: NavigationState, lifecycle: BrowserLifecycleState, attachPage: (page: Page) => void) {
-  const siteAccess = configuredSiteAccess(env);
+export async function installSafetyRouting(context: BrowserContext, env: Env, state: NavigationState, lifecycle: BrowserLifecycleState, attachPage: (page: Page) => void, profile?: BrowserProfileName) {
+  const siteAccess = configuredSiteAccess(env, profile);
   context.on("page", page => { attachPage(page); });
     await context.route("**/*", async route => {
       const request = route.request();
