@@ -8,6 +8,9 @@ interface SavedRecord {
   profile: SavedWebsiteProfile;
   state?: BrowserProfileStorageState;
   handoffId?: string;
+  savedAt?: number;
+  earliestPersistentCookieExpiryAt?: number | null;
+  sessionCookieCount?: number;
 }
 export async function getSavedWebsiteRecord(storage: DurableObjectStorage): Promise<SavedRecord | undefined> {
   return storage.get<SavedRecord>(KEY);
@@ -34,7 +37,14 @@ export function filterSavedWebsiteState(state: BrowserProfileStorageState, origi
 }
 
 export function savedWebsiteSummary(record: SavedRecord) {
-  return { name: record.profile.name, origin: record.profile.origin, status: record.state ? "saved_unverified" : "setup_required", identityVerified: false };
+  return {
+    name: record.profile.name, origin: record.profile.origin,
+    status: record.state ? "saved_unverified" : "setup_required",
+    identityVerified: false,
+    savedAt: record.savedAt ?? null,
+    earliestPersistentCookieExpiryAt: record.earliestPersistentCookieExpiryAt ?? null,
+    sessionCookieCount: record.sessionCookieCount ?? 0,
+  };
 }
 
 export function savedWebsiteOperationAllowed(record: SavedRecord, operation: string): boolean {
@@ -42,10 +52,14 @@ export function savedWebsiteOperationAllowed(record: SavedRecord, operation: str
   return Boolean(record.state) || ["open","status","session","handoff","live_view","close"].includes(operation);
 }
 
-export async function persistSavedWebsiteProfile(storage: DurableObjectStorage, record: SavedRecord, context: BrowserContext | null): Promise<SavedRecord> {
+export async function persistSavedWebsiteProfile(
+  storage: DurableObjectStorage, record: SavedRecord, context: BrowserContext | null, refresh = false,
+): Promise<SavedRecord> {
   const handoff = await storage.get<HumanHandoffRecord>("browser_handoff");
   const sessionId = await storage.get<string>("browser_session_id");
-  if (!sessionId || !handoff || handoff.status !== "completed" || handoff.sessionId !== sessionId || !context || handoff.handoffId === record.handoffId)
+  if (!sessionId || !handoff || handoff.status !== "completed" ||
+      handoff.sessionId !== sessionId || !context ||
+      (!refresh && handoff.handoffId === record.handoffId))
     return record;
   if (!context.pages().some(page => !page.isClosed() && new URL(page.url()).origin === record.profile.origin))
     throw new Error("BROWSER_PROFILE_TARGET_NOT_OPEN");
@@ -53,7 +67,15 @@ export async function persistSavedWebsiteProfile(storage: DurableObjectStorage, 
   if ((!state.cookies.length && !state.origins.length) ||
       new TextEncoder().encode(JSON.stringify(state)).byteLength > 256 * 1024)
     throw new Error("BROWSER_PROFILE_STORAGE_UNAVAILABLE");
-  const next = { profile: record.profile, state, handoffId: handoff.handoffId };
+  const now = Date.now();
+  const expiries = state.cookies.map(cookie => cookie.expires)
+    .filter(expires => Number.isFinite(expires) && expires > 0);
+  const next = {
+    profile: record.profile, state, handoffId: handoff.handoffId,
+    savedAt: now,
+    earliestPersistentCookieExpiryAt: expiries.length ? Math.min(...expiries) * 1000 : null,
+    sessionCookieCount: state.cookies.filter(cookie => cookie.expires === -1).length,
+  };
   // Atomic record: the approved receipt and its state cannot become inconsistent.
   await storage.put(KEY, next);
   return next;

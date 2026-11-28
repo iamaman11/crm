@@ -70,6 +70,8 @@ test("published action and scenario schemas both expose official Playwright drag
 test("only browser_open selects a named target profile; the existing 21 tools remain intact", () => {
   const code = readFileSync(new URL("../src/tools.ts", import.meta.url), "utf8");
   assert.match(code, /profile: z\.string\(\)\.regex\(SAVED_PROFILE_NAME\)\.optional\(\)/);
-  assert.match(code, /url: path \?\? \(profile \? env\.SITE_ACCESS_ORIGIN/);
+  assert.match(code, /const reserved = profile !== undefined && BROWSER_PROFILE_NAMES\.some\(name => name === profile\)/);
+  assert.match(code, /if \(profile && !reserved && !path\) throw new Error\("BROWSER_PROFILE_SITE_REQUIRED"\)/);
+  assert.match(code, /url: path \?\? \(reserved \? env\.SITE_ACCESS_ORIGIN/);
   assert.match(code, /browser_session[\s\S]*?\/cdn-cgi\/access\/get-identity/);
 });

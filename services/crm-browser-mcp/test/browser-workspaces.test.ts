@@ -55,3 +55,15 @@ test("saved CRM profiles use stable DO identities across every authorized contro
     /BROWSER_PROFILE_WORKSPACE_MISMATCH/,
   );
 });
+
+test("saved website profiles use stable shared DO identities across authorized controllers", () => {
+  const id = "cba3d2c2-a5c6-8a8b-9b9e-123456789abc";
+  assert.equal(
+    workspaceObjectName("controller-a@example.com", id, true),
+    workspaceObjectName("controller-b@example.com", id, true),
+  );
+  assert.notEqual(
+    workspaceObjectName("controller-a@example.com", id),
+    workspaceObjectName("controller-b@example.com", id),
+  );
+});

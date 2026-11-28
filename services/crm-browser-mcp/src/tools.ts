@@ -7,6 +7,7 @@ import { DEVICE_TYPES } from "./browser-device";
 import { SCENARIO_OPERATIONS } from "./browser-checks";
 import { executeWorkspaceCommand } from "./command-router";
 import { SAVED_PROFILE_NAME } from "./saved-profile.ts";
+import { BROWSER_PROFILE_NAMES } from "./browser-profiles.ts";
 
 const frameIndex = z.number().int().min(0).max(49).optional();
 const frameSelector = z.string().min(1).max(512).optional();
@@ -56,7 +57,7 @@ export function createServer(env: Env, controllerEmail: string) {
   const command = (payload: Command) => executeWorkspaceCommand(env, controllerEmail, payload);
 
   server.registerTool("browser_open", {
-    description: "Open a public HTTP(S) site. Optional profile is a lowercase name, scoped to the exact HTTPS site and authenticated MCP controller. CRM aliases rozaliya, pollock and pvisakp keep their existing verified CRM behavior; incognito starts empty. For other saved profiles, complete real login using handoff and poll its completed status; saved_unverified means storage saved, not an independently verified identity. Reopen using the same profile and site. No recording or raw CDP on generic saved profiles.",
+    description: "Open a public HTTPS site. Optional profile is a lowercase name shared across authorized MCP controllers and isolated by exact site origin. CRM aliases rozaliya, pollock and pvisakp retain verified CRM identity checks; incognito starts empty. For another site, provide its URL, complete the site's real login using handoff, then reopen with the same profile and URL. saved_unverified means browser storage was saved, not that the site's identity was independently verified. Generic saved profiles do not support recording or raw CDP.",
     inputSchema: {
       workspaceId: workspaceIdSchema.optional(),
       path: z.string().max(1024).optional(),
@@ -64,12 +65,15 @@ export function createServer(env: Env, controllerEmail: string) {
       recording: z.boolean().default(false),
       device: z.enum(DEVICE_TYPES).optional(),
     },
-  }, async ({ path, recording, device, workspaceId, profile }) =>
-    command({
+  }, async ({ path, recording, device, workspaceId, profile }) => {
+    const reserved = profile !== undefined && BROWSER_PROFILE_NAMES.some(name => name === profile);
+    if (profile && !reserved && !path) throw new Error("BROWSER_PROFILE_SITE_REQUIRED");
+    return command({
       op: "open",
-      url: path ?? (profile ? env.SITE_ACCESS_ORIGIN ?? DEFAULT_BROWSER_URL : DEFAULT_BROWSER_URL),
+      url: path ?? (reserved ? env.SITE_ACCESS_ORIGIN ?? DEFAULT_BROWSER_URL : DEFAULT_BROWSER_URL),
       recording, device, workspaceId, profileAlias: profile,
-    }));
+    });
+  });
 
   server.registerTool("browser_status", {
     description: "Inspect whether the CRM browser is open without launching a new browser.",

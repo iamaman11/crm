@@ -1,7 +1,7 @@
 /** Explicit session partitioning: ChatGPT provides no trusted conversation ID.
- * Normal workspaces remain controller-scoped. Named CRM target profiles use
- * stable profile-scoped DO identities and are available to every authorized
- * MCP controller; controller authentication is still checked on every call. */
+ * Normal workspaces remain controller-scoped. Named CRM and website profiles
+ * use stable profile-scoped DO identities shared by authorized controllers;
+ * controller authentication is still checked on every call. */
 import {
   profileForWorkspaceId, profileWorkspaceId, type BrowserProfileName,
 } from "./browser-profiles.ts";
@@ -30,11 +30,14 @@ export function selectProfileWorkspaceId(
   return expected;
 }
 
-export function workspaceObjectName(controllerEmail: string, workspaceId: string): string {
+export function workspaceObjectName(
+  controllerEmail: string, workspaceId: string, sharedWebsiteProfile = false,
+): string {
   const controller = controllerEmail.trim().toLowerCase();
   if (!controller || !UUID.test(workspaceId)) throw new Error("BROWSER_WORKSPACE_INVALID");
   const profile = profileForWorkspaceId(workspaceId);
   if (profile) return "profile:" + profile;
+  if (sharedWebsiteProfile) return "website-profile:" + workspaceId.toLowerCase();
   // Keep the historical "owner:" prefix so existing controller workspaces
   // remain addressable after the allowlist becomes multi-user.
   return "owner:" + controller + ":workspace:" + workspaceId.toLowerCase();

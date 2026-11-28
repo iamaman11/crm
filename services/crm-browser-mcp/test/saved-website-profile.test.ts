@@ -6,12 +6,13 @@ import { filterSavedWebsiteState, initializeSavedWebsiteProfile, persistSavedWeb
 import type { BrowserProfileStorageState } from "../src/browser/profile-state.ts";
 import type { BrowserContext } from "@cloudflare/playwright";
 
-test("saved profiles have stable origin/name handles and independent controller DOs", async () => {
+test("saved profiles have stable origin/name handles shared across authorized controllers", async () => {
   const a = websiteProfile("tester", "https://example.org/login");
   const id = await savedWebsiteWorkspaceId(a);
   assert.equal(await savedWebsiteWorkspaceId(websiteProfile("tester","https://example.org/other")), id);
   assert.notEqual(await savedWebsiteWorkspaceId(websiteProfile("tester","https://example.com/")), id);
   assert.notEqual(await savedWebsiteWorkspaceId(websiteProfile("other","https://example.org/")), id);
+  assert.equal(workspaceObjectName("a@example.org",id,true),workspaceObjectName("b@example.org",id,true));
   assert.notEqual(workspaceObjectName("a@example.org",id),workspaceObjectName("b@example.org",id));
   await assert.rejects(savedWebsiteWorkspaceId(a,"a0e9c2a1-4d7b-4b2f-9e31-1d3f5a7c9b01"));
   for (const url of ["http://example.org","https://localhost","https://example.org:8443","https://a:b@example.org"]) assert.throws(()=>websiteProfile("tester",url));
@@ -47,4 +48,24 @@ test("no state is saved without a real completed current-session handoff; old re
   assert.equal(savedWebsiteOperationAllowed(saved,"execute"),false);
   assert.equal(await persistSavedWebsiteProfile(storage,saved,context),saved);
   await assert.rejects(initializeSavedWebsiteProfile(storage,websiteProfile("tester","https://example.com")));
+});
+
+test("completed human authorization can refresh its saved state on close without extending server expiry",async()=>{
+  const map=new Map<string,unknown>();
+  const storage={get:async(key:string)=>map.get(key),put:async(key:string,value:unknown)=>{map.set(key,value)}} as unknown as DurableObjectStorage;
+  const record=await initializeSavedWebsiteProfile(storage,websiteProfile("tester","https://example.org"));
+  map.set("browser_session_id","provider");
+  map.set("browser_handoff",{status:"completed",sessionId:"provider",handoffId:"human-approved"});
+  const context={pages:()=>[{isClosed:()=>false,url:()=>"https://example.org/"}],storageState:async()=>raw} as unknown as BrowserContext;
+  const first=await persistSavedWebsiteProfile(storage,record,context);
+  assert.ok(first.savedAt);
+  assert.equal(first.sessionCookieCount,1);
+  assert.equal(first.earliestPersistentCookieExpiryAt,null);
+  const unchanged=await persistSavedWebsiteProfile(storage,first,context);
+  assert.equal(unchanged,first,"polling the same completed handoff must not rewrite storage");
+  const second=await persistSavedWebsiteProfile(storage,first,context,true);
+  assert.notEqual(second,first,"explicit Close refreshes the latest storage state");
+  assert.ok((second.savedAt ?? 0)>=(first.savedAt ?? 0));
+  assert.equal(second.handoffId,"human-approved");
+  assert.equal(savedWebsiteSummary(second).status,"saved_unverified");
 });
