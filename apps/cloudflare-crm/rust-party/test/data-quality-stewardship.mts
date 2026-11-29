@@ -249,9 +249,20 @@ export async function verifyDataQualityStewardship({
 
   const assignInput={findingRef,assignedActorId:adminEmail,
     precondition:{idempotencyKey:unique("dq-assign-first"),expectedVersion:version}};
-  const assignedFirst=await fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,assignInput);
-  assert.equal(assignedFirst.body.finding?.assignedActorId,adminEmail);
-  assert.equal(assignedFirst.body.finding?.resourceVersion,2n);
+  const parallelAssignments=await Promise.all([
+    fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,assignInput),
+    fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,assignInput)
+  ]);
+  assert.ok(parallelAssignments.every(result=>result.body.finding?.assignedActorId===adminEmail),
+    "concurrent identical assignment requests return the same committed steward");
+  assert.ok(parallelAssignments.every(result=>result.body.finding?.resourceVersion===2n),
+    "concurrent idempotent assignment never reports a phantom CAS version");
+  assert.ok(parallelAssignments.some(result=>result.body.receipt?.replayed===true),
+    "the losing concurrent request reconciles the original idempotency receipt");
+  assert.equal(Number((await sql(
+    "SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a' AND key=?",
+    assignInput.precondition.idempotencyKey
+  ))[0]?.n),1,"parallel assignment creates exactly one receipt");
   const reassigned=await fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,{
     findingRef,assignedActorId:secondAdminEmail,
     precondition:{idempotencyKey:unique("dq-reassign"),expectedVersion:2n}

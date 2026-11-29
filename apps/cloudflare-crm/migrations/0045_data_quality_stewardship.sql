@@ -298,6 +298,14 @@ BEGIN
   NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 
+CREATE TRIGGER crm_data_quality_observation_current_guard
+BEFORE INSERT ON crm_data_quality_finding_observations
+WHEN NOT EXISTS(
+ SELECT 1 FROM crm_data_quality_findings f
+ WHERE f.tenant=NEW.tenant AND f.id=NEW.finding_id
+ AND json_extract(f.state,'$.current_observation_id')=NEW.id
+)
+BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_STALE_OBSERVATION'); END;
 CREATE TRIGGER crm_data_quality_observation_insert
 AFTER INSERT ON crm_data_quality_finding_observations
 BEGIN

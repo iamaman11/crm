@@ -1096,22 +1096,36 @@ pub(super) async fn mutate_finding(
         _ => return Err(error("DATA_QUALITY_FINDING_ACTION_INVALID")),
     };
     let state = encode_finding(&updated)?;
-    let result = bind(db,
-        "UPDATE crm_data_quality_findings SET state=?,version=version+1,last_action=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=?",
+    let saved = bind(db,
+        "UPDATE crm_data_quality_findings SET state=?,version=version+1,last_action=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? RETURNING state,version,request_id",
         &[JsValue::from_str(&state), JsValue::from_str(action), JsValue::from_str(key),
           JsValue::from_str(&hash), JsValue::from_str(request_id), JsValue::from_str(&actor.identity),
           JsValue::from_str(&actor.tenant), JsValue::from_str(finding_id),
           JsValue::from_f64(expected_version as f64)])?
-        .run().await?;
-    if !result.success() {
+        .first::<StoredVersioned>(None).await?;
+    let Some(saved) = saved else {
+        // A concurrent request may have committed the exact same idempotency key
+        // after our initial receipt read. Reconcile that receipt before reporting
+        // a CAS conflict; a zero-row UPDATE is never a successful mutation.
+        if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
+            check_receipt(&receipt, action, &hash)?;
+            let (finding, version) = receipt_finding_state(&receipt)?;
+            return Ok(Saved {
+                value: finding,
+                version,
+                replayed: true,
+                original_request_id: Some(receipt.original_request_id),
+            });
+        }
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
-    }
-    let saved_version = expected_version + 1;
+    };
+    let saved_finding =
+        decode_finding_state(saved.state.as_bytes()).map_err(|e| error(e.code))?;
     Ok(Saved {
-        value: updated,
-        version: saved_version,
+        value: saved_finding,
+        version: saved.version,
         replayed: false,
-        original_request_id: Some(request_id.to_owned()),
+        original_request_id: Some(saved.request_id),
     })
 }
 
