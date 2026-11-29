@@ -20,6 +20,8 @@ async function verifyCatalogBrowser(input:{
    await page.goto(input.base+"/#catalog");
    await page.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
    await Promise.all([itemList,bookList]);
+   await page.getByRole("button",{name:"Создать и опубликовать",exact:true}).waitFor({state:"visible",timeout:30000});
+   await page.getByRole("button",{name:"Создать прайс-лист",exact:true}).waitFor({state:"visible",timeout:30000});
    assert.equal(await page.getByRole("button",{name:"Создать и опубликовать",exact:true}).count(),1,
     "Admin receives Rust's catalog write capability");
    assert.equal(await page.getByRole("button",{name:"Создать прайс-лист",exact:true}).count(),1,
@@ -77,6 +79,10 @@ async function verifyCatalogBrowser(input:{
    await viewerPage.goto(input.base+"/#catalog");
    await viewerPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
    await Promise.all([viewerItemList,viewerBookList]);
+   await viewerPage.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
+   await viewerPage.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
+   await viewerPage.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
+   await viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
    for(const label of [
     "Создать и опубликовать","Создать и опубликовать версию","Опубликовать черновую версию",
     "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену"
@@ -86,10 +92,6 @@ async function verifyCatalogBrowser(input:{
    }
    assert.equal(await viewerPage.getByRole("heading",{name:"Добавить цену",exact:true}).count(),0,
     "Viewer must not see the Price Entry editor");
-   await viewerPage.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
-   await viewerPage.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
-   await viewerPage.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
-   await viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
    const viewerResolveSection=viewerPage.locator("main > section").filter({has:viewerPage.getByRole("heading",{name:"Рассчитать цену",exact:true})});
    const viewerResolveItem=viewerResolveSection.locator("select").nth(0);
    const viewerResolveBookVersion=viewerResolveSection.locator("select").nth(1);
@@ -113,6 +115,8 @@ async function verifyCatalogBrowser(input:{
    const reloadBookList=viewerPage.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")&&response.request().method()==="POST");
    await viewerPage.reload();
    await Promise.all([reloadItemList,reloadBookList]);
+   await viewerPage.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
+   await viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
    for(const label of ["Создать и опубликовать","Создать прайс-лист","Добавить цену"]){
     assert.equal(await viewerPage.getByRole("button",{name:label,exact:true}).count(),0,
      "Viewer remains read-only after reload: "+label);
@@ -288,6 +292,10 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal(adminItems.body.canWrite,true,"Rust must report Catalog write capability for Admin");
  assert.ok(viewerItems.body.pageInfo?.nextPageToken);
  assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,viewer,{...input,itemId:"viewer-"+randomUUID(),versionId:"viewer-v1-"+randomUUID(),precondition:{idempotencyKey:key("viewer")}})).status,403);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createPriceBook,viewer,{
+  priceBookId:"viewer-book-"+randomUUID(),versionId:"viewer-book-v1-"+randomUUID(),name:"Viewer denied",
+  precondition:{idempotencyKey:key("viewer-book")}
+ })).status,403,"Viewer cannot create Price Books through the server policy");
  const viewerBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,viewer,{page:{pageSize:100,pageToken:""}});
  const adminBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,admin,{page:{pageSize:100,pageToken:""}});
  assert.equal(viewerBooks.body.canWrite,false,"Rust must report no Price Book write capability for Viewer");
