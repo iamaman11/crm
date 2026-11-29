@@ -465,7 +465,6 @@ export async function verifyDataQualityBrowser({
   const root=base.replace(/\/$/,"");
   const query=new URLSearchParams({partyId}).toString();
   const qualityUrl=root+"/#quality?"+query;
-  const partyUrl=root+"/#parties?"+query;
   const browser=await chromium.launch({headless:true});
   const context=await browser.newContext({
     extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"
@@ -497,7 +496,7 @@ export async function verifyDataQualityBrowser({
     await findings.getByRole("button",{name:"Подтвердить работу",exact:true}).click();
     await expect(findings.getByText("Принято в работу",{exact:true})).toBeVisible();
 
-    await page.goto(partyUrl);
+    await findings.getByRole("link",{name:"Открыть исходную Party",exact:true}).first().click();
     await page.getByRole("button",{name:"Редактировать",exact:true}).click();
     await page.getByLabel("Имя или название",{exact:true}).fill("unknown");
     await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
@@ -515,7 +514,7 @@ export async function verifyDataQualityBrowser({
     await findings.getByRole("button",{name:"Снять с контроля",exact:true}).click();
     await expect(findings.getByText("Снято с контроля",{exact:true})).toBeVisible();
 
-    await page.goto(partyUrl);
+    await findings.getByRole("link",{name:"Открыть исходную Party",exact:true}).first().click();
     await page.getByRole("button",{name:"Редактировать",exact:true}).click();
     await page.getByLabel("Имя или название",{exact:true}).fill("Мария");
     await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
