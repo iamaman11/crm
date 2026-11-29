@@ -112,7 +112,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const job=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
     return dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId},partyId:initialPartyId},{signal});
-  },[dataQuality,jobId]));
+  },[dataQuality,jobId,initialPartyId]));
   const refreshMutation=async(resourceId:string,key:string)=>{
     if(resourceId==="rule-set"){
       await Promise.all([latestRules.reload(),latestProfile.reload()]);
