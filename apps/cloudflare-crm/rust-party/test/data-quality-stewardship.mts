@@ -17,8 +17,6 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture = {
   dispatch:RpcDispatch;
   sql:(query:string,...params:(string|number|null)[])=>Promise<Record<string,unknown>[]>;
-  batch:(statements:{bind(...values:(string|number|null)[]):unknown;all():Promise<unknown>}[])=>Promise<unknown[]>;
-  statement:(query:string,...params:(string|number|null)[])=>{bind(...values:(string|number|null)[]):unknown;all():Promise<unknown>};
   admin:string;viewer:string;tenantB:string;knownService:string;
   jwt:(email:string)=>string;
 };
