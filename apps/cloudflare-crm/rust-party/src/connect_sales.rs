@@ -50,6 +50,7 @@ use proto::crm::consents::v2 as consent_wire;
 use proto::crm::contact_points::v2 as contact_wire;
 use proto::crm::core::v2 as core_v2;
 use proto::crm::data_quality::v2 as quality_wire;
+use proto::crm::data_quality::v3 as quality_v3_wire;
 use proto::crm::identity_resolution::v2 as identity_wire;
 use proto::crm::parties::v3 as party_v3;
 use proto::crm::party_relationships::v2 as rel_wire;
@@ -67,6 +68,7 @@ mod member_handlers;
 mod overview_handlers;
 mod party_handlers;
 mod quality_handlers;
+mod quality_stewardship_handlers;
 mod relationship_handlers;
 mod sales_handlers;
 mod task_handlers;
@@ -1637,6 +1639,66 @@ impl ServiceRegistry<'_> {
     }
 }
 
+macro_rules! quality_v3_service_adapter {
+    ($adapter:ident, $service:ident, {$($method:ident, $request:ident, $response:ident;)+}) => {
+        #[derive(Clone)]
+        struct $adapter(Arc<quality_stewardship_handlers::DataQualityStewardshipV3Service>);
+        impl OwnedService for $adapter {
+            const OWNER: &'static str = crm_data_quality::MODULE_ID;
+        }
+        impl quality_v3_wire::$service for $adapter {
+            $(
+                #[worker::send]
+                async fn $method(
+                    &self,
+                    ctx: RequestContext,
+                    req: ServiceRequest<'_, quality_v3_wire::$request>,
+                ) -> ServiceResult<quality_v3_wire::$response> {
+                    <quality_stewardship_handlers::DataQualityStewardshipV3Service as quality_v3_wire::$service>::$method(
+                        &self.0, ctx, req
+                    ).await
+                }
+            )+
+        }
+    };
+}
+
+quality_v3_service_adapter!(
+    DataQualityDefinitionV3Service,
+    DataQualityDefinitionService,
+    {
+        publish_party_rule_set_version, PublishPartyRuleSetVersionRequest, PublishPartyRuleSetVersionResponse;
+        get_party_rule_set_version, GetPartyRuleSetVersionRequest, GetPartyRuleSetVersionResponse;
+        get_latest_party_rule_set_version, GetLatestPartyRuleSetVersionRequest, GetLatestPartyRuleSetVersionResponse;
+        publish_party_completeness_profile_version, PublishPartyCompletenessProfileVersionRequest, PublishPartyCompletenessProfileVersionResponse;
+        get_party_completeness_profile_version, GetPartyCompletenessProfileVersionRequest, GetPartyCompletenessProfileVersionResponse;
+        get_latest_party_completeness_profile_version, GetLatestPartyCompletenessProfileVersionRequest, GetLatestPartyCompletenessProfileVersionResponse;
+    }
+);
+
+quality_v3_service_adapter!(
+    DataQualityEvaluationV3Service,
+    DataQualityEvaluationService,
+    {
+        request_party_evaluation, RequestPartyEvaluationRequest, RequestPartyEvaluationResponse;
+        get_party_evaluation_job, GetPartyEvaluationJobRequest, GetPartyEvaluationJobResponse;
+        get_party_completeness_result, GetPartyCompletenessResultRequest, GetPartyCompletenessResultResponse;
+    }
+);
+
+quality_v3_service_adapter!(
+    DataQualityFindingV3Service,
+    DataQualityFindingService,
+    {
+        get_data_quality_finding, GetDataQualityFindingRequest, GetDataQualityFindingResponse;
+        list_data_quality_findings_by_party, ListDataQualityFindingsByPartyRequest, ListDataQualityFindingsByPartyResponse;
+        list_assigned_data_quality_findings, ListAssignedDataQualityFindingsRequest, ListAssignedDataQualityFindingsResponse;
+        assign_data_quality_finding, AssignDataQualityFindingRequest, AssignDataQualityFindingResponse;
+        acknowledge_data_quality_finding, AcknowledgeDataQualityFindingRequest, AcknowledgeDataQualityFindingResponse;
+        waive_data_quality_finding, WaiveDataQualityFindingRequest, WaiveDataQualityFindingResponse;
+    }
+);
+
 pub(super) fn router(
     env: Env,
     verified: &access::Actor,
@@ -1653,6 +1715,13 @@ pub(super) fn router(
         admin: verified.role == "admin",
         request_id: request_id.to_owned(),
     };
+    let quality_v3 = Arc::new(
+        quality_stewardship_handlers::DataQualityStewardshipV3Service::new(
+            Arc::clone(&env),
+            verified.clone(),
+            request_id.to_owned(),
+        ),
+    );
     ServiceRegistry {
         router: ConnectRouter::new(),
         owners,
@@ -1703,6 +1772,13 @@ pub(super) fn router(
         tenant: tenant.to_owned(),
         request_id: request_id.to_owned(),
     }))
+    .add_service(Arc::new(DataQualityDefinitionV3Service(Arc::clone(
+        &quality_v3,
+    ))))
+    .add_service(Arc::new(DataQualityEvaluationV3Service(Arc::clone(
+        &quality_v3,
+    ))))
+    .add_service(Arc::new(DataQualityFindingV3Service(quality_v3)))
     .add_service(Arc::new(IdentityV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

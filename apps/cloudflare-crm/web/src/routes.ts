@@ -17,6 +17,7 @@ export const sectionLabels={
   team:"Команда",
   consents:"Коммуникации",
   review:"Качество и совпадения",
+  quality:"Качество данных",
   privacy:"Запросы о данных",
   enrichment:"Обогащение",
   data:"Импорт и экспорт",
@@ -198,7 +199,10 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const partyIds=params.getAll("partyId");
     const partyId=partyIds[0]??"";
     const focusedPartyRecord=contacts.length>0||relations.length>0;
-    if(params.getAll("accountId").length>1||partyIds.length>1||ids.length>1||deals.length>1||searches.length>1||
+    const invalidQualityParams=path==="quality"&&[...params.keys()].some(key=>key!=="partyId");
+    const invalidQualityParty=path==="quality"&&partyIds.length>0&&(!partyId||partyId.length>128||
+      partyId.includes("/")||partyId.includes(String.fromCharCode(92))||partyId==="."||partyId===".."||partyId.includes("%"));
+    if(params.getAll("accountId").length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||ids.length>1||deals.length>1||searches.length>1||
        overdueValues.length>1||overdueValues.some(value=>value!=="1")||
        (taskId&&overdueValues.length>0)||assignees.length>1||mineFlags.length>1||
        teamIds.length>1||(teamIds.length>0&&(!validTeamId(teamId)||assignees.length>0||mineFlags.length>0||!!taskId))||
@@ -354,4 +358,10 @@ export function dealHref(dealId:string):string {
 export function searchHref(query:string):string {
   const term=query.trim();
   return "#search"+(term?"?"+new URLSearchParams({query:term}).toString():"");
+}
+
+
+/** A focused Data Quality view is a route selection, never an authorization input. */
+export function qualityHref(partyId:string):string {
+  return "#quality?"+new URLSearchParams({partyId}).toString();
 }

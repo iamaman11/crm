@@ -1,0 +1,349 @@
+syntax = "proto3";
+
+package crm.data_quality.v3;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+enum QualitySeverity {
+  QUALITY_SEVERITY_UNSPECIFIED = 0;
+  QUALITY_SEVERITY_INFO = 1;
+  QUALITY_SEVERITY_WARNING = 2;
+  QUALITY_SEVERITY_ERROR = 3;
+  QUALITY_SEVERITY_CRITICAL = 4;
+}
+
+enum PartyQualityEvaluatorSemanticVersion {
+  PARTY_QUALITY_EVALUATOR_SEMANTIC_VERSION_UNSPECIFIED = 0;
+  PARTY_QUALITY_EVALUATOR_SEMANTIC_VERSION_V1 = 1;
+}
+
+enum PartyCompletenessSemanticVersion {
+  PARTY_COMPLETENESS_SEMANTIC_VERSION_UNSPECIFIED = 0;
+  PARTY_COMPLETENESS_SEMANTIC_VERSION_V1 = 1;
+}
+
+enum PartyEvaluationJobStatus {
+  PARTY_EVALUATION_JOB_STATUS_UNSPECIFIED = 0;
+  PARTY_EVALUATION_JOB_STATUS_CREATED = 1;
+  PARTY_EVALUATION_JOB_STATUS_STAGED = 2;
+  PARTY_EVALUATION_JOB_STATUS_COMPLETED = 3;
+}
+
+enum DataQualityFindingStatus {
+  DATA_QUALITY_FINDING_STATUS_UNSPECIFIED = 0;
+  DATA_QUALITY_FINDING_STATUS_OPEN = 1;
+  DATA_QUALITY_FINDING_STATUS_ACKNOWLEDGED = 2;
+  DATA_QUALITY_FINDING_STATUS_WAIVED = 3;
+  DATA_QUALITY_FINDING_STATUS_REMEDIATED = 4;
+}
+
+message PartyRuleSetVersionRef {
+  string rule_set_version_id = 1;
+}
+message PartyCompletenessProfileVersionRef {
+  string completeness_profile_version_id = 1;
+}
+message PartyEvaluationJobRef {
+  string evaluation_job_id = 1;
+}
+message PartyCompletenessResultRef {
+  string completeness_result_id = 1;
+}
+message DataQualityFindingRef {
+  string finding_id = 1;
+}
+message DataQualityFindingObservationRef {
+  string finding_observation_id = 1;
+}
+
+message PartyDisplayNameMinUtf8BytesEvaluator {
+  uint32 minimum_utf8_bytes = 1;
+}
+message PartyDisplayNamePlaceholderExactAsciiCasefoldEvaluator {
+  repeated string placeholder_tokens = 1;
+}
+
+message PartyQualityRule {
+  string rule_key = 1;
+  QualitySeverity severity = 2;
+  oneof evaluator {
+    PartyDisplayNameMinUtf8BytesEvaluator display_name_min_utf8_bytes = 3;
+    PartyDisplayNamePlaceholderExactAsciiCasefoldEvaluator display_name_placeholder_exact_ascii_casefold = 4;
+  }
+  string title = 5;
+  string remediation_guidance = 6;
+}
+
+message PartyRuleSetDefinition {
+  PartyQualityEvaluatorSemanticVersion evaluator_semantic_version = 1;
+  repeated PartyQualityRule rules = 2;
+}
+
+message PartyRuleSetVersion {
+  PartyRuleSetVersionRef rule_set_version_ref = 1;
+  PartyRuleSetDefinition definition = 2;
+}
+
+message PublishPartyRuleSetVersionRequest {
+  PartyRuleSetDefinition definition = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PublishPartyRuleSetVersionResponse {
+  PartyRuleSetVersion rule_set_version = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartyRuleSetVersionRequest {
+  PartyRuleSetVersionRef rule_set_version_ref = 1;
+}
+message GetPartyRuleSetVersionResponse {
+  PartyRuleSetVersion rule_set_version = 1;
+}
+message GetLatestPartyRuleSetVersionRequest {
+  // Optional original key for read-only commit reconciliation.
+  optional string receipt_idempotency_key = 1;
+}
+message GetLatestPartyRuleSetVersionResponse {
+  PartyRuleSetVersion rule_set_version = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message PartyCompletenessComponent {
+  string component_key = 1;
+  string rule_key = 2;
+  uint32 weight_basis_points = 3;
+}
+message PartyCompletenessProfileDefinition {
+  PartyCompletenessSemanticVersion completeness_semantic_version = 1;
+  PartyRuleSetVersionRef rule_set_version_ref = 2;
+  repeated PartyCompletenessComponent components = 3;
+}
+message PartyCompletenessProfileVersion {
+  PartyCompletenessProfileVersionRef completeness_profile_version_ref = 1;
+  PartyCompletenessProfileDefinition definition = 2;
+}
+message PublishPartyCompletenessProfileVersionRequest {
+  PartyCompletenessProfileDefinition definition = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PublishPartyCompletenessProfileVersionResponse {
+  PartyCompletenessProfileVersion completeness_profile_version = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartyCompletenessProfileVersionRequest {
+  PartyCompletenessProfileVersionRef completeness_profile_version_ref = 1;
+}
+message GetPartyCompletenessProfileVersionResponse {
+  PartyCompletenessProfileVersion completeness_profile_version = 1;
+}
+message GetLatestPartyCompletenessProfileVersionRequest {
+  // Optional original key for read-only commit reconciliation.
+  optional string receipt_idempotency_key = 1;
+}
+message GetLatestPartyCompletenessProfileVersionResponse {
+  PartyCompletenessProfileVersion completeness_profile_version = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message PartyEvaluationJob {
+  PartyEvaluationJobRef evaluation_job_ref = 1;
+  string party_id = 2;
+  PartyRuleSetVersionRef rule_set_version_ref = 3;
+  PartyCompletenessProfileVersionRef completeness_profile_version_ref = 4;
+  PartyEvaluationJobStatus status = 5;
+  int64 evaluated_party_resource_version = 6;
+  uint32 evaluated_rules = 7;
+  uint32 failed_rules = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+  int64 resource_version = 11;
+}
+message RequestPartyEvaluationRequest {
+  string party_id = 1;
+  PartyRuleSetVersionRef rule_set_version_ref = 2;
+  PartyCompletenessProfileVersionRef completeness_profile_version_ref = 3;
+  int64 expected_party_resource_version = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RequestPartyEvaluationResponse {
+  PartyEvaluationJob evaluation_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartyEvaluationJobRequest {
+  PartyEvaluationJobRef evaluation_job_ref = 1;
+  // Without a job ref, return the latest saved evaluation for this Party.
+  // With a receipt key, this Party identity scopes read-only commit reconciliation.
+  string party_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetPartyEvaluationJobResponse {
+  PartyEvaluationJob evaluation_job = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message PartyCompletenessComponentResult {
+  string component_key = 1;
+  string rule_key = 2;
+  string rule_outcome_id = 3;
+  uint32 awarded_basis_points = 4;
+}
+message PartyCompletenessResult {
+  PartyCompletenessResultRef completeness_result_ref = 1;
+  PartyEvaluationJobRef evaluation_job_ref = 2;
+  string party_id = 3;
+  int64 evaluated_party_resource_version = 4;
+  PartyCompletenessProfileVersionRef completeness_profile_version_ref = 5;
+  uint32 score_basis_points = 6;
+  repeated PartyCompletenessComponentResult components = 7;
+  google.protobuf.Timestamp computed_at = 8;
+}
+message GetPartyCompletenessResultRequest {
+  PartyEvaluationJobRef evaluation_job_ref = 1;
+}
+message GetPartyCompletenessResultResponse {
+  PartyCompletenessResult completeness_result = 1;
+}
+
+message DataQualityFindingObservation {
+  DataQualityFindingObservationRef finding_observation_ref = 1;
+  DataQualityFindingRef finding_ref = 2;
+  string party_id = 3;
+  PartyRuleSetVersionRef rule_set_version_ref = 4;
+  string rule_key = 5;
+  int64 evaluated_party_resource_version = 6;
+  string reason_code = 7;
+  google.protobuf.Timestamp observed_at = 8;
+}
+message DataQualityFinding {
+  DataQualityFindingRef finding_ref = 1;
+  string party_id = 2;
+  PartyRuleSetVersionRef rule_set_version_ref = 3;
+  string rule_key = 4;
+  QualitySeverity severity = 5;
+  DataQualityFindingStatus status = 6;
+  DataQualityFindingObservationRef current_observation_ref = 7;
+  int64 evaluated_party_resource_version = 8;
+  optional string assigned_actor_id = 9;
+  optional string waiver_reason = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+  int64 resource_version = 13;
+  optional string remediated_by_rule_outcome_id = 14;
+}
+message DataQualityFindingView {
+  DataQualityFinding finding = 1;
+  DataQualityFindingObservation current_observation = 2;
+  string rule_title = 3;
+  string remediation_guidance = 4;
+}
+message GetDataQualityFindingRequest {
+  DataQualityFindingRef finding_ref = 1;
+  // Optional original key for read-only commit reconciliation.
+  optional string receipt_idempotency_key = 2;
+}
+message GetDataQualityFindingResponse {
+  DataQualityFindingView finding = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDataQualityFindingsByPartyRequest {
+  string party_id = 1;
+  optional DataQualityFindingStatus status = 2;
+  optional QualitySeverity severity = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+message ListDataQualityFindingsByPartyResponse {
+  repeated DataQualityFindingView findings = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ListAssignedDataQualityFindingsRequest {
+  optional string assigned_actor_id = 1;
+  optional DataQualityFindingStatus status = 2;
+  optional QualitySeverity severity = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+message ListAssignedDataQualityFindingsResponse {
+  repeated DataQualityFindingView findings = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message AssignDataQualityFindingRequest {
+  DataQualityFindingRef finding_ref = 1;
+  string assigned_actor_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message AssignDataQualityFindingResponse {
+  DataQualityFinding finding = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message AcknowledgeDataQualityFindingRequest {
+  DataQualityFindingRef finding_ref = 1;
+  DataQualityFindingObservationRef expected_current_observation_ref = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message AcknowledgeDataQualityFindingResponse {
+  DataQualityFinding finding = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message WaiveDataQualityFindingRequest {
+  DataQualityFindingRef finding_ref = 1;
+  DataQualityFindingObservationRef expected_current_observation_ref = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message WaiveDataQualityFindingResponse {
+  DataQualityFinding finding = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+service DataQualityDefinitionService {
+  rpc PublishPartyRuleSetVersion(PublishPartyRuleSetVersionRequest) returns (PublishPartyRuleSetVersionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartyRuleSetVersion(GetPartyRuleSetVersionRequest) returns (GetPartyRuleSetVersionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetLatestPartyRuleSetVersion(GetLatestPartyRuleSetVersionRequest) returns (GetLatestPartyRuleSetVersionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PublishPartyCompletenessProfileVersion(PublishPartyCompletenessProfileVersionRequest) returns (PublishPartyCompletenessProfileVersionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartyCompletenessProfileVersion(GetPartyCompletenessProfileVersionRequest) returns (GetPartyCompletenessProfileVersionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetLatestPartyCompletenessProfileVersion(GetLatestPartyCompletenessProfileVersionRequest) returns (GetLatestPartyCompletenessProfileVersionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+service DataQualityEvaluationService {
+  rpc RequestPartyEvaluation(RequestPartyEvaluationRequest) returns (RequestPartyEvaluationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartyEvaluationJob(GetPartyEvaluationJobRequest) returns (GetPartyEvaluationJobResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPartyCompletenessResult(GetPartyCompletenessResultRequest) returns (GetPartyCompletenessResultResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+service DataQualityFindingService {
+  rpc GetDataQualityFinding(GetDataQualityFindingRequest) returns (GetDataQualityFindingResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDataQualityFindingsByParty(ListDataQualityFindingsByPartyRequest) returns (ListDataQualityFindingsByPartyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListAssignedDataQualityFindings(ListAssignedDataQualityFindingsRequest) returns (ListAssignedDataQualityFindingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AssignDataQualityFinding(AssignDataQualityFindingRequest) returns (AssignDataQualityFindingResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AcknowledgeDataQualityFinding(AcknowledgeDataQualityFindingRequest) returns (AcknowledgeDataQualityFindingResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc WaiveDataQualityFinding(WaiveDataQualityFindingRequest) returns (WaiveDataQualityFindingResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+}

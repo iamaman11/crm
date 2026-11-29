@@ -10,6 +10,7 @@ import { MemberService } from "../gen/crm/access/v2/member_pb";
 import { InteractionService } from "../gen/crm/activities/v2/interaction_pb";
 import { AutomationService } from "../gen/crm/activities/v2/automation_pb";
 import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb";
+import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../gen/crm/data_quality/v3/quality_pb";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
@@ -76,6 +77,11 @@ export function createCloudflareCrmClient(baseUrl: string) {
     interactions: createClient(InteractionService, transport),
     automations: createClient(AutomationService, transport),
     dataQuality: createClient(DataQualityService, transport),
+    dataQualityGovernance: {
+      ...createClient(DataQualityDefinitionService, transport),
+      ...createClient(DataQualityEvaluationService, transport),
+      ...createClient(DataQualityFindingService, transport),
+    },
     identityResolution: createClient(IdentityResolutionService, transport),
     consents: createClient(ConsentAuthorizationService, transport),
     leads: createClient(LeadService, transport),
