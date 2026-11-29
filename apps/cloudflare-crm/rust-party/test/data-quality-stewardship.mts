@@ -457,6 +457,11 @@ export async function verifyDataQualityStewardship({
   return {browserPartyId};
 }
 
+/**
+ * Native runner calls this after verifyDataQualityStewardship with its returned
+ * browserPartyId. The coordinator-owned route contract is #quality?partyId=...
+ * and the existing #parties?partyId=... route for editing through Party owner.
+ */
 export async function verifyDataQualityBrowser({
   base,admin,adminIdentity,partyId,sql
 }:{
