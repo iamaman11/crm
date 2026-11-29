@@ -522,6 +522,9 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
         let value = data_quality::get_job(&db, &self.actor.tenant, id).await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?;
+        if !input.party_id.is_empty() && input.party_id != value.party_id().as_str() {
+            return Err(ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"));
+        }
         RpcResponse::ok(wire::GetPartyEvaluationJobResponse {
             evaluation_job: Some(Self::job_wire(&value, 1)).into(), ..Default::default()
         })

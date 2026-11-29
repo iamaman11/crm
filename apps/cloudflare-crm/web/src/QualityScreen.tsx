@@ -1,4 +1,4 @@
-import {useCallback,useMemo,useState} from "react";
+import {useCallback,useEffect,useMemo,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {MutationReceipt,Party} from "@ultimate-crm/client/cloudflare";
 import {MemberRole} from "@ultimate-crm/client/cloudflare";
@@ -73,6 +73,7 @@ const severityLabel=(value:number)=>({
 export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:string;dataQuality:DataQualityGovernanceClient}) {
   const [jobId,setJobId]=useState("");
   const [evaluationBusy,setEvaluationBusy]=useState(false);
+  useEffect(()=>setJobId(""),[initialPartyId]);
   const [statusFilter,setStatusFilter]=useState("");
   const [severityFilter,setSeverityFilter]=useState("");
   const [assignee,setAssignee]=useState("");
@@ -115,7 +116,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   },[dataQuality,jobId,initialPartyId]));
   const refreshMutation=async(resourceId:string,key:string)=>{
     if(resourceId==="rule-set"){
-      await Promise.all([latestRules.reload(),latestProfile.reload()]);
+      await latestRules.reload();
+      await latestProfile.reload().catch(()=>undefined);
       return;
     }
     if(resourceId==="profile"){
@@ -244,7 +246,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     const finding=item.finding;
     if(!finding)return null;
     const isAssignedToMe=finding.assignedActorId===actor;
-    const canSteward=isAdmin&&membership.data?.member?.active===true&&humanMember(actor)&&isAssignedToMe&&finding.status!==FindingStatus.REMEDIATED;
+    const canSteward=isAdmin&&membership.data?.member?.active===true&&humanMember(actor)&&isAssignedToMe&&
+      finding.status!==FindingStatus.REMEDIATED&&finding.status!==FindingStatus.WAIVED;
     return <Card key={finding.findingRef?.findingId} title={item.ruleTitle||finding.ruleKey}>
       <p className={styles.qualityMeta}>{severityLabel(finding.severity)} · {statusLabel(finding.status)} · версия Party {finding.evaluatedPartyResourceVersion.toString()}</p>
       <p>{item.currentObservation?.reasonCode??"Причина не сохранена"}</p>
@@ -326,7 +329,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       <h2>Назначенные мне findings</h2>
       <QueryNotice query={assigned}/>
       {(assigned.data?.findings??[]).map(findingCard)}
-      {!assigned.busy&&!assigned.error&&(assigned.data?.findings.length??0)===0&&<p>На вас не назначены открытые findings.</p>}
+      {!assigned.busy&&!assigned.error&&(assigned.data?.findings.length??0)===0&&<p>На вас не назначены findings.</p>}
     </section>
     <MutationNotice state={mutation}/>
   </>;
