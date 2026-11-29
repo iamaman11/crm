@@ -38,8 +38,6 @@ mod customer_enrichment;
 #[cfg(feature = "native")]
 mod customer_privacy;
 #[cfg(feature = "native")]
-mod support_cases;
-#[cfg(feature = "native")]
 mod d1_write;
 #[cfg(feature = "native")]
 mod data_quality;
@@ -68,6 +66,8 @@ mod sales_routing;
 mod sales_territories;
 #[cfg(feature = "native")]
 mod sales_views;
+#[cfg(feature = "native")]
+mod support_cases;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
