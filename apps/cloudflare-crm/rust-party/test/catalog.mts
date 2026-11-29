@@ -169,7 +169,11 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const active=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId:catalogAccountId,name:account.body.account?.name,status:1,precondition:{expectedVersion:version+1n,idempotencyKey:key("account-reactivate")}});
  assert.equal(active.status,200);
  const itemV2="item-v2-"+randomUUID();
- assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:itemV2,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Widget v2",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("update"),expectedVersion:1n}})).status,200);
+  const itemUpdateInput={itemId,versionId:itemV2,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Widget v2",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("update"),expectedVersion:1n}};
+  const itemUpdate=await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,itemUpdateInput);assert.equal(itemUpdate.status,200);
+  const itemUpdateReplay=await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,itemUpdateInput);
+  assert.equal(itemUpdateReplay.body.receipt?.replayed,true,"an exact item version update retry replays the original version");
+  assert.equal(itemUpdateReplay.body.item?.versionId,itemV2);
  const unpublishedItemPrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
   priceEntryId:"unpublished-item-entry-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,
   catalogItemId:itemId,catalogItemVersionId:itemV2,unitAmount:{minorUnits:100n,currencyCode:"USD"},
@@ -187,7 +191,11 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,kind:CatalogItemKind.SERVICE,sku:serviceSku,name:"Consulting v2",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("svc-v2"),expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,precondition:{idempotencyKey:key("svc-pub-v2"),expectedVersion:2n}})).status,200);
  const bookV2="book-v2-"+randomUUID();
- assert.equal((await fixtureRpc(dispatch,rpc.createPriceBookVersion,admin,{priceBookId:bookId,versionId:bookV2,name:"Standard v2",precondition:{idempotencyKey:key("book-v2"),expectedVersion:1n}})).status,200);
+  const bookVersionInput={priceBookId:bookId,versionId:bookV2,name:"Standard v2",precondition:{idempotencyKey:key("book-v2"),expectedVersion:1n}};
+  const bookVersionCreated=await fixtureRpc(dispatch,rpc.createPriceBookVersion,admin,bookVersionInput);assert.equal(bookVersionCreated.status,200);
+  const bookVersionReplay=await fixtureRpc(dispatch,rpc.createPriceBookVersion,admin,bookVersionInput);
+  assert.equal(bookVersionReplay.body.receipt?.replayed,true,"an exact Price Book version creation retry replays the original version");
+  assert.equal(bookVersionReplay.body.priceBook?.versionId,bookV2);
  const secondBookDraft=await fixtureRpcError(dispatch,rpc.createPriceBookVersion,admin,{priceBookId:bookId,versionId:"book-v2-extra-"+randomUUID(),name:"second draft",precondition:{idempotencyKey:key("second-book-draft"),expectedVersion:2n}});
  assert.equal(secondBookDraft.status,409,"a second Price Book draft cannot be created before the current draft is published");
 
