@@ -20,29 +20,28 @@ async function verifyCatalogBrowser(input:{
    await page.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
    const itemCard=page.getByRole("button",{name:new RegExp(input.sku)});
    await itemCard.waitFor({timeout:30000});
-   const catalogSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Товары и услуги",exact:true})});
-   await catalogSection.getByLabel("Тип",{exact:true}).first().selectOption("1");
-   await catalogSection.getByLabel("Состояние",{exact:true}).first().selectOption("1");
+   await page.getByLabel("Тип",{exact:true}).first().selectOption("1");
+   await page.getByLabel("Состояние",{exact:true}).first().selectOption("1");
    await itemCard.waitFor({timeout:30000});
    await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
    await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
-   const resolveSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Рассчитать цену",exact:true})});
-   assert.equal(await resolveSection.getByLabel("Точная версия Price Book",{exact:true}).inputValue(),"",
+   const resolveBookVersion=page.getByLabel("Точная версия Price Book",{exact:true}).last();
+   assert.equal(await resolveBookVersion.inputValue(),"",
     "the UI must not silently choose a default Price Book version");
-   assert.equal(await resolveSection.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
+   assert.equal(await page.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
    const now=new Date(),pad=(value:number)=>String(value).padStart(2,"0");
    const effectiveAtLocal=now.getFullYear()+"-"+pad(now.getMonth()+1)+"-"+pad(now.getDate())+"T"+pad(now.getHours())+":"+pad(now.getMinutes());
    const runResolve=async()=>{
-    await resolveSection.getByLabel("Товар или услуга",{exact:true}).selectOption(input.itemId);
-    await resolveSection.getByLabel("Точная версия Price Book",{exact:true}).selectOption(input.bookVersionId);
-    await resolveSection.getByLabel("Количество",{exact:true}).fill("1.5");
-    await resolveSection.getByLabel("Валюта",{exact:true}).fill("USD");
-    await resolveSection.getByLabel("Момент расчёта",{exact:true}).fill(effectiveAtLocal);
-    await resolveSection.getByLabel("Account ID (необязательно)",{exact:true}).fill(input.accountId);
-    await resolveSection.getByLabel("Segment ID (необязательно)",{exact:true}).fill("enterprise");
-    await resolveSection.getByLabel("Channel ID (необязательно)",{exact:true}).fill("direct");
+    await page.getByLabel("Товар или услуга",{exact:true}).last().selectOption(input.itemId);
+    await resolveBookVersion.selectOption(input.bookVersionId);
+    await page.getByLabel("Количество",{exact:true}).fill("1.5");
+    await page.getByLabel("Валюта",{exact:true}).fill("USD");
+    await page.getByLabel("Момент расчёта",{exact:true}).fill(effectiveAtLocal);
+    await page.getByLabel("Account ID (необязательно)",{exact:true}).last().fill(input.accountId);
+    await page.getByLabel("Segment ID (необязательно)",{exact:true}).last().fill("enterprise");
+    await page.getByLabel("Channel ID (необязательно)",{exact:true}).last().fill("direct");
     const pending=page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ResolvePrice")&&response.request().method()==="POST");
-    await resolveSection.getByRole("button",{name:"Рассчитать",exact:true}).click();
+    await page.getByRole("button",{name:"Рассчитать",exact:true}).click();
     const response=await pending;
     assert.equal(response.status(),200);
     assert.equal(response.headers()["x-crm-source-sha"],input.sourceSha);
@@ -55,7 +54,7 @@ async function verifyCatalogBrowser(input:{
    await page.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
    await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
    await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
-   assert.equal(await resolveSection.getByLabel("Точная версия Price Book",{exact:true}).inputValue(),"",
+   assert.equal(await resolveBookVersion.inputValue(),"",
     "reload must not restore an implicit Price Book selection");
    await runResolve();
   } finally { await context.close(); }
