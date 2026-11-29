@@ -384,16 +384,12 @@ impl DataQualityStewardshipV3Service {
             })
             .into(),
             evaluated_party_resource_version: value.evaluated_party_resource_version(),
-            assigned_actor_id: value
-                .assigned_actor_id()
-                .map(|id| id.as_str().to_owned()),
+            assigned_actor_id: value.assigned_actor_id().map(|id| id.as_str().to_owned()),
             waiver_reason: value.waiver_reason().map(str::to_owned),
             created_at: Some(ContactPointV2Service::timestamp(value.created_at())).into(),
             updated_at: Some(ContactPointV2Service::timestamp(value.updated_at())).into(),
             resource_version: version,
-            remediated_by_rule_outcome_id: value
-                .remediated_by_rule_outcome_id()
-                .map(str::to_owned),
+            remediated_by_rule_outcome_id: value.remediated_by_rule_outcome_id().map(str::to_owned),
             ..Default::default()
         }
     }
