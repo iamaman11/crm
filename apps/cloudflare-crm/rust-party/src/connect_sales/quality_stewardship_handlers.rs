@@ -211,7 +211,7 @@ impl DataQualityStewardshipV3Service {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_RULE_SET_REQUIRED"))?;
         let db = self.d1()?;
-        let rule_set = data_quality::get_rule_set(&db, &self.actor.tenant, rule_set_id)
+        let rule_set = data_quality::get_rule_set(&db, &self.actor.tenant, &rule_set_id)
             .await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_RULE_SET_NOT_FOUND"))?;
