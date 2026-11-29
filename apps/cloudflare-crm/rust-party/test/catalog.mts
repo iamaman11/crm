@@ -59,7 +59,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const version=account.body.account?.version;assert.ok(version);
  const inactive=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId,name:account.body.account?.name,status:2,precondition:{expectedVersion:version,idempotencyKey:key("account-inactive")}});
  assert.equal(inactive.status,200);
- const inactivePrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"inactive-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:accountId,precondition:{idempotencyKey:key("inactive")}});
+ const inactivePrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"inactive-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:accountId,precondition:{idempotencyKey:key("inactive")}});
  assert.notEqual(inactivePrice.status,200);
  const active=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId,name:account.body.account?.name,status:1,precondition:{expectedVersion:version+1n,idempotencyKey:key("account-reactivate")}});
  assert.equal(active.status,200);
