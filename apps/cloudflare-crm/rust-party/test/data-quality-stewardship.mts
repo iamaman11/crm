@@ -206,10 +206,19 @@ export async function verifyDataQualityStewardship({
   assert.equal((await fixtureRpc(dispatch,finding.getDataQualityFinding,viewer,{
     findingRef:initialFinding.finding!.findingRef!
   })).body.finding?.currentObservation?.findingObservationRef?.findingObservationId,initialObservationId);
-  await fixtureRpc(dispatch,definition.getPartyRuleSetVersion,viewer,{ruleSetVersionRef:rulesRef});
-  await fixtureRpc(dispatch,definition.getPartyCompletenessProfileVersion,viewer,{
-    completenessProfileVersionRef:publishedProfile.body.completenessProfileVersion!.completenessProfileVersionRef!
+  const ruleSetAdminRead=await fixtureRpc(dispatch,definition.getPartyRuleSetVersion,admin,{ruleSetVersionRef:rulesRef});
+  const ruleSetViewerRead=await fixtureRpc(dispatch,definition.getPartyRuleSetVersion,viewer,{ruleSetVersionRef:rulesRef});
+  assert.deepEqual(ruleSetViewerRead.body.ruleSetVersion,ruleSetAdminRead.body.ruleSetVersion,
+    "viewer and admin have identical versioned rule-set projections");
+  const profileRef=publishedProfile.body.completenessProfileVersion!.completenessProfileVersionRef!;
+  const profileAdminRead=await fixtureRpc(dispatch,definition.getPartyCompletenessProfileVersion,admin,{
+    completenessProfileVersionRef:profileRef
   });
+  const profileViewerRead=await fixtureRpc(dispatch,definition.getPartyCompletenessProfileVersion,viewer,{
+    completenessProfileVersionRef:profileRef
+  });
+  assert.deepEqual(profileViewerRead.body.completenessProfileVersion,profileAdminRead.body.completenessProfileVersion,
+    "viewer and admin have identical completeness-profile projections");
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n,
     beforeReadAudits,"all Data Quality reads are audit-free");
 
