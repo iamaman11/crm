@@ -71,6 +71,43 @@ pub(super) struct FindingPage {
     pub(super) next: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct FindingWriteContext<'a> {
+    action: &'a str,
+    request_id: &'a str,
+    idem_key: Option<&'a str>,
+    idem_digest: Option<&'a str>,
+}
+
+pub(super) struct EvaluationRequest<'a> {
+    pub(super) party_id: &'a str,
+    pub(super) expected_party_version: i64,
+    pub(super) rule_set_id: &'a str,
+    pub(super) profile_id: &'a str,
+    pub(super) key: &'a str,
+    pub(super) request_id: &'a str,
+}
+
+struct FindingListFilter<'a> {
+    party_id: Option<&'a str>,
+    assigned: Option<&'a str>,
+    status: Option<&'a str>,
+    severity: Option<&'a str>,
+    after: &'a str,
+    size: usize,
+}
+
+pub(super) struct FindingMutationCommand<'a> {
+    pub(super) finding_id: &'a str,
+    pub(super) expected_version: i64,
+    pub(super) action: &'a str,
+    pub(super) assigned_actor: Option<&'a str>,
+    pub(super) expected_observation: Option<&'a str>,
+    pub(super) waiver_reason: Option<&'a str>,
+    pub(super) key: &'a str,
+    pub(super) request_id: &'a str,
+}
+
 fn error(code: impl Into<String>) -> worker::Error {
     worker::Error::RustError(code.into())
 }
@@ -531,10 +568,7 @@ async fn insert_finding_statements(
     actor: &access::Actor,
     finding: &PartyFinding,
     version: i64,
-    action: &str,
-    request_id: &str,
-    idem_key: Option<&str>,
-    idem_digest: Option<&str>,
+    context: FindingWriteContext<'_>,
 ) -> Result<()> {
     let state = encode_finding(finding)?;
     statements.push(bind(db,
@@ -542,10 +576,10 @@ async fn insert_finding_statements(
         &[JsValue::from_str(&actor.tenant), JsValue::from_str(finding.finding_id()),
           JsValue::from_str(finding.party_id().as_str()), JsValue::from_str(finding.rule_set_version_id()),
           JsValue::from_str(finding.rule_key().as_str()), JsValue::from_str(&state),
-          JsValue::from_f64(version as f64), JsValue::from_str(action),
-          idem_key.map(JsValue::from_str).unwrap_or(JsValue::NULL),
-          idem_digest.map(JsValue::from_str).unwrap_or(JsValue::NULL),
-          JsValue::from_str(request_id), JsValue::from_str(&actor.identity)])?);
+          JsValue::from_f64(version as f64), JsValue::from_str(context.action),
+          context.idem_key.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+          context.idem_digest.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+          JsValue::from_str(context.request_id), JsValue::from_str(&actor.identity)])?);
     Ok(())
 }
 async fn update_finding_statements(
@@ -554,18 +588,15 @@ async fn update_finding_statements(
     actor: &access::Actor,
     finding: &PartyFinding,
     old_version: i64,
-    action: &str,
-    request_id: &str,
-    idem_key: Option<&str>,
-    idem_digest: Option<&str>,
+    context: FindingWriteContext<'_>,
 ) -> Result<()> {
     let state = encode_finding(finding)?;
     statements.push(bind(db,
         "UPDATE crm_data_quality_findings SET state=?,version=version+1,last_action=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=?",
-        &[JsValue::from_str(&state), JsValue::from_str(action),
-          idem_key.map(JsValue::from_str).unwrap_or(JsValue::NULL),
-          idem_digest.map(JsValue::from_str).unwrap_or(JsValue::NULL),
-          JsValue::from_str(request_id), JsValue::from_str(&actor.identity),
+        &[JsValue::from_str(&state), JsValue::from_str(context.action),
+          context.idem_key.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+          context.idem_digest.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+          JsValue::from_str(context.request_id), JsValue::from_str(&actor.identity),
           JsValue::from_str(&actor.tenant), JsValue::from_str(finding.finding_id()),
           JsValue::from_f64(old_version as f64)])?);
     Ok(())
@@ -574,13 +605,16 @@ async fn update_finding_statements(
 pub(super) async fn request_evaluation(
     db: &D1Database,
     actor: &access::Actor,
-    party_id: &str,
-    expected_party_version: i64,
-    rule_set_id: &str,
-    profile_id: &str,
-    key: &str,
-    request_id: &str,
+    request: EvaluationRequest<'_>,
 ) -> Result<Saved<PartyEvaluationJob>> {
+    let EvaluationRequest {
+        party_id,
+        expected_party_version,
+        rule_set_id,
+        profile_id,
+        key,
+        request_id,
+    } = request;
     valid_key(key)?;
     if expected_party_version <= 0 {
         return Err(error("DATA_QUALITY_PARTY_VERSION_INVALID"));
@@ -743,10 +777,12 @@ pub(super) async fn request_evaluation(
                         actor,
                         &finding,
                         1,
-                        "open",
-                        request_id,
-                        None,
-                        None,
+                        FindingWriteContext {
+                            action: "open",
+                            request_id,
+                            idem_key: None,
+                            idem_digest: None,
+                        },
                     )
                     .await?;
                     statements.push(bind(db,
@@ -772,10 +808,12 @@ pub(super) async fn request_evaluation(
                             actor,
                             &updated,
                             old.version,
-                            "observe",
-                            request_id,
-                            None,
-                            None,
+                            FindingWriteContext {
+                                action: "observe",
+                                request_id,
+                                idem_key: None,
+                                idem_digest: None,
+                            },
                         )
                         .await?;
                         statements.push(bind(db,
@@ -802,10 +840,12 @@ pub(super) async fn request_evaluation(
                     actor,
                     &updated,
                     old.version,
-                    "remediate",
-                    request_id,
-                    None,
-                    None,
+                    FindingWriteContext {
+                        action: "remediate",
+                        request_id,
+                        idem_key: None,
+                        idem_digest: None,
+                    },
                 )
                 .await?;
             }
@@ -813,10 +853,10 @@ pub(super) async fn request_evaluation(
     }
 
     let batch = db.batch(statements).await;
-    if let Err(batch_error) = &batch {
-        if format!("{batch_error:?}").contains("DATA_QUALITY_STALE_OBSERVATION") {
-            return Err(error("DATA_QUALITY_STALE_OBSERVATION"));
-        }
+    if let Err(batch_error) = &batch
+        && format!("{batch_error:?}").contains("DATA_QUALITY_STALE_OBSERVATION")
+    {
+        return Err(error("DATA_QUALITY_STALE_OBSERVATION"));
     }
     if batch.is_err()
         || batch
@@ -895,13 +935,16 @@ pub(super) async fn get_finding(
 async fn list_findings(
     db: &D1Database,
     tenant: &str,
-    party_id: Option<&str>,
-    assigned: Option<&str>,
-    status: Option<&str>,
-    severity: Option<&str>,
-    after: &str,
-    size: usize,
+    filter: FindingListFilter<'_>,
 ) -> Result<FindingPage> {
+    let FindingListFilter {
+        party_id,
+        assigned,
+        status,
+        severity,
+        after,
+        size,
+    } = filter;
     let mut sql = String::from(
         "SELECT f.id,f.state,f.version,o.state AS observation_state FROM crm_data_quality_findings f JOIN crm_data_quality_finding_observations o ON o.tenant=f.tenant AND o.finding_id=f.id AND o.id=json_extract(f.state,'$.current_observation_id') WHERE f.tenant=?",
     );
@@ -960,12 +1003,14 @@ pub(super) async fn list_findings_by_party(
     list_findings(
         db,
         tenant,
-        Some(party_id),
-        None,
-        status,
-        severity,
-        after,
-        size,
+        FindingListFilter {
+            party_id: Some(party_id),
+            assigned: None,
+            status,
+            severity,
+            after,
+            size,
+        },
     )
     .await
 }
@@ -981,12 +1026,14 @@ pub(super) async fn list_assigned_findings(
     list_findings(
         db,
         tenant,
-        None,
-        Some(actor_id),
-        status,
-        severity,
-        after,
-        size,
+        FindingListFilter {
+            party_id: None,
+            assigned: Some(actor_id),
+            status,
+            severity,
+            after,
+            size,
+        },
     )
     .await
 }
@@ -1036,15 +1083,18 @@ fn replay_finding_receipt(
 pub(super) async fn mutate_finding(
     db: &D1Database,
     actor: &access::Actor,
-    finding_id: &str,
-    expected_version: i64,
-    action: &str,
-    assigned_actor: Option<&str>,
-    expected_observation: Option<&str>,
-    waiver_reason: Option<&str>,
-    key: &str,
-    request_id: &str,
+    command: FindingMutationCommand<'_>,
 ) -> Result<Saved<PartyFinding>> {
+    let FindingMutationCommand {
+        finding_id,
+        expected_version,
+        action,
+        assigned_actor,
+        expected_observation,
+        waiver_reason,
+        key,
+        request_id,
+    } = command;
     valid_key(key)?;
     if actor.role != "admin" {
         return Err(error("DATA_QUALITY_ADMIN_REQUIRED"));
@@ -1075,7 +1125,7 @@ pub(super) async fn mutate_finding(
         }
     }
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
-        return Ok(replay_finding_receipt(old, actor, action, &hash)?);
+        return replay_finding_receipt(old, actor, action, &hash);
     }
     let old = finding_row(db, &actor.tenant, finding_id)
         .await?
@@ -1084,7 +1134,7 @@ pub(super) async fn mutate_finding(
         // The same idempotent command may have committed between the first
         // receipt lookup and this version read. Reconcile before returning CAS.
         if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
-            return Ok(replay_finding_receipt(receipt, actor, action, &hash)?);
+            return replay_finding_receipt(receipt, actor, action, &hash);
         }
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     }
@@ -1153,7 +1203,7 @@ pub(super) async fn mutate_finding(
             // a row. Re-read the committed receipt to return a stable conflict
             // instead of leaking a generic D1 error.
             if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
-                return Ok(replay_finding_receipt(receipt, actor, action, &hash)?);
+                return replay_finding_receipt(receipt, actor, action, &hash);
             }
             return Err(write_error);
         }
@@ -1163,7 +1213,7 @@ pub(super) async fn mutate_finding(
         // after our initial receipt read. Reconcile that receipt before reporting
         // a CAS conflict; a zero-row UPDATE is never a successful mutation.
         if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
-            return Ok(replay_finding_receipt(receipt, actor, action, &hash)?);
+            return replay_finding_receipt(receipt, actor, action, &hash);
         }
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     };

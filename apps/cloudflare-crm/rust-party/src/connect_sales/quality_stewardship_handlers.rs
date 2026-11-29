@@ -44,7 +44,7 @@ impl DataQualityStewardshipV3Service {
             request_id: String::new(),
             resource_version: saved.version,
             replayed: saved.replayed,
-            original_request_id: saved.original_request_id.clone().into(),
+            original_request_id: saved.original_request_id.clone(),
             ..Default::default()
         }
     }
@@ -219,7 +219,7 @@ impl DataQualityStewardshipV3Service {
             .components
             .iter()
             .map(|item| {
-                Ok(PartyCompletenessComponent::try_new(
+                PartyCompletenessComponent::try_new(
                     ComponentKey::try_new(item.component_key.clone()).map_err(|_| {
                         ConnectError::invalid_argument("DATA_QUALITY_COMPONENT_KEY_INVALID")
                     })?,
@@ -228,7 +228,7 @@ impl DataQualityStewardshipV3Service {
                     })?,
                     item.weight_basis_points,
                 )
-                .map_err(|_| ConnectError::invalid_argument("DATA_QUALITY_COMPONENT_INVALID"))?)
+                .map_err(|_| ConnectError::invalid_argument("DATA_QUALITY_COMPONENT_INVALID"))
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         PartyCompletenessProfileVersion::publish(&rule_set, components)
@@ -386,16 +386,14 @@ impl DataQualityStewardshipV3Service {
             evaluated_party_resource_version: value.evaluated_party_resource_version(),
             assigned_actor_id: value
                 .assigned_actor_id()
-                .map(|id| id.as_str().to_owned())
-                .into(),
-            waiver_reason: value.waiver_reason().map(str::to_owned).into(),
+                .map(|id| id.as_str().to_owned()),
+            waiver_reason: value.waiver_reason().map(str::to_owned),
             created_at: Some(ContactPointV2Service::timestamp(value.created_at())).into(),
             updated_at: Some(ContactPointV2Service::timestamp(value.updated_at())).into(),
             resource_version: version,
             remediated_by_rule_outcome_id: value
                 .remediated_by_rule_outcome_id()
-                .map(str::to_owned)
-                .into(),
+                .map(str::to_owned),
             ..Default::default()
         }
     }
@@ -618,7 +616,7 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
             .map(|r| r.completeness_profile_version_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_PROFILE_REF_REQUIRED"))?;
-        let value = data_quality::get_profile(&self.d1()?, &self.actor.tenant, &id)
+        let value = data_quality::get_profile(&self.d1()?, &self.actor.tenant, id)
             .await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
@@ -689,12 +687,14 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
         let saved = data_quality::request_evaluation(
             &self.d1()?,
             &self.actor,
-            &input.party_id,
-            input.expected_party_resource_version,
-            &rules,
-            &profile,
-            &key,
-            &self.request_id,
+            data_quality::EvaluationRequest {
+                party_id: &input.party_id,
+                expected_party_version: input.expected_party_resource_version,
+                rule_set_id: &rules,
+                profile_id: &profile,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(Self::quality_error)?;
@@ -791,7 +791,7 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
             .map(|r| r.evaluation_job_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"))?;
-        let value = data_quality::get_completeness(&self.d1()?, &self.actor.tenant, &id)
+        let value = data_quality::get_completeness(&self.d1()?, &self.actor.tenant, id)
             .await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_COMPLETENESS_RESULT_NOT_FOUND"))?;
@@ -948,14 +948,16 @@ impl wire::DataQualityFindingService for DataQualityStewardshipV3Service {
         let saved = data_quality::mutate_finding(
             &self.d1()?,
             &self.actor,
-            id,
-            expected.unwrap_or_default(),
-            "assign",
-            Some(&input.assigned_actor_id),
-            None,
-            None,
-            &key,
-            &self.request_id,
+            data_quality::FindingMutationCommand {
+                finding_id: id,
+                expected_version: expected.unwrap_or_default(),
+                action: "assign",
+                assigned_actor: Some(&input.assigned_actor_id),
+                expected_observation: None,
+                waiver_reason: None,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(Self::quality_error)?;
@@ -992,14 +994,16 @@ impl wire::DataQualityFindingService for DataQualityStewardshipV3Service {
         let saved = data_quality::mutate_finding(
             &self.d1()?,
             &self.actor,
-            id,
-            expected.unwrap_or_default(),
-            "acknowledge",
-            None,
-            Some(observation),
-            None,
-            &key,
-            &self.request_id,
+            data_quality::FindingMutationCommand {
+                finding_id: id,
+                expected_version: expected.unwrap_or_default(),
+                action: "acknowledge",
+                assigned_actor: None,
+                expected_observation: Some(observation),
+                waiver_reason: None,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(Self::quality_error)?;
@@ -1036,14 +1040,16 @@ impl wire::DataQualityFindingService for DataQualityStewardshipV3Service {
         let saved = data_quality::mutate_finding(
             &self.d1()?,
             &self.actor,
-            id,
-            expected.unwrap_or_default(),
-            "waive",
-            None,
-            Some(observation),
-            Some(&input.reason),
-            &key,
-            &self.request_id,
+            data_quality::FindingMutationCommand {
+                finding_id: id,
+                expected_version: expected.unwrap_or_default(),
+                action: "waive",
+                assigned_actor: None,
+                expected_observation: Some(observation),
+                waiver_reason: Some(&input.reason),
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(Self::quality_error)?;
