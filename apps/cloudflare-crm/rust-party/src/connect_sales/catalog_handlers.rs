@@ -384,6 +384,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
                 ..Default::default()
             })
             .into(),
+            can_write: self.actor.role == "admin",
             ..Default::default()
         })
     }
@@ -558,6 +559,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
                 ..Default::default()
             })
             .into(),
+            can_write: self.actor.role == "admin",
             ..Default::default()
         })
     }

@@ -90,6 +90,8 @@ message ListCatalogItemsRequest {
 message ListCatalogItemsResponse {
   repeated CatalogItem items = 1;
   crm.core.v2.PageInfo page_info = 2;
+  // Effective write capability for the signed, active tenant actor.
+  bool can_write = 3;
 }
 message PriceBook {
   string price_book_id = 1;
@@ -145,6 +147,8 @@ message ListPriceBooksResponse {
   // All versions are listed so callers can explicitly select a historical published version or the current draft.
   repeated PriceBook price_books = 1;
   crm.core.v2.PageInfo page_info = 2;
+  // Effective write capability for the signed, active tenant actor.
+  bool can_write = 3;
 }
 message PriceEntry {
   string price_entry_id = 1;
