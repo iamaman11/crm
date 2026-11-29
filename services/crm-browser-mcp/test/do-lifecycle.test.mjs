@@ -51,6 +51,26 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '  async expiredCleanupReceipt() {',
     '    return JSON.stringify({detaches:this.detachCount,cdpCleared:this.handoff.cdp===null,sessionCleared:!(await this.ctx.storage.get("browser_session_id")),handoffCleared:!(await this.ctx.storage.get("browser_handoff")),baselineCleared:!(await this.ctx.storage.get("visual_baseline")),consoleCleared:this.inspection.consoleLog.length===0});',
     '  }',
+    '  async seedConnectedPageFixture(mode) {',
+    '    const pages = [];',
+    '    const context = {pages:() => pages,newCDPSession:async page => ({send:async () => ({targetInfo:{type:"page",targetId:page.syntheticTargetId,browserContextId:""}}),detach:async () => {}})};',
+    '    const targetId = mode === "exact" ? "expected-target" : "different-target";',
+    '    const page = {syntheticTargetId:targetId,isClosed:() => false,url:() => "https://example.org/",on:() => {},context:() => context};',
+    '    pages.push(page);',
+    '    this.lifecycle.browser = {isConnected:() => true,contexts:() => [context]};',
+    '    this.lifecycle.context = context;',
+    '    this.lifecycle.page = page;',
+    '    this.lifecycle.browserSessionId = "synthetic-connected-session";',
+    '    this.lifecycle.recoveredPageMissing = false;',
+    '    this.lifecycle.tabIds.clear();',
+    '    await this.ctx.storage.put("browser_session_id", "synthetic-connected-session");',
+    '    await this.ctx.storage.put("browser_page_identity", {targetId:"expected-target",browserContextId:"default"});',
+    '  }',
+    '  async connectedPageRestoreReceipt() {',
+    '    let error = null;',
+    '    try { await this.restore(); } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }',
+    '    return JSON.stringify({error,pageUrl:this.lifecycle.page?.url() ?? null,recoveredPageMissing:this.lifecycle.recoveredPageMissing});',
+    '  }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
   ].join("\n") + "\n");
@@ -176,6 +196,18 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     });
     assert.equal(await recreated.profileStorage(), savedProfile,
       "provider expiry must preserve the saved human profile");
+
+    // A provider can remain connected after the selected page target closes.
+    // The same-URL replacement must not be mistaken for the original target.
+    await recreated.seedConnectedPageFixture("exact");
+    assert.deepEqual(JSON.parse(await recreated.connectedPageRestoreReceipt()), {
+      error:null, pageUrl:"https://example.org/", recoveredPageMissing:false,
+    }, "a connected provider must reattach the exact original target");
+
+    await recreated.seedConnectedPageFixture("different");
+    assert.deepEqual(JSON.parse(await recreated.connectedPageRestoreReceipt()), {
+      error:"BROWSER_SESSION_PAGE_NOT_RESTORED", pageUrl:null, recoveredPageMissing:true,
+    }, "a different target with the same URL is not the original workspace page");
   } finally {
     if (mf) await mf.dispose();
     rmSync(storageDir, { recursive: true, force: true });

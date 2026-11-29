@@ -79,7 +79,38 @@ export async function restoreBrowser(deps: BrowserLifecycleDependencies) {
   // Block browser_open/status/action after detecting a lost incognito page;
   // otherwise browser_open would silently create a replacement tab.
   if (state.recoveredPageMissing) throw new Error("BROWSER_SESSION_PAGE_NOT_RESTORED");
-  if (state.browser?.isConnected()) return;
+  if (state.browser?.isConnected()) {
+    // The provider process can remain alive after the selected Chromium tab
+    // is closed. A connected Browser is not proof that this workspace's
+    // original page still exists. Reattach only to its exact stored target.
+    const storedPageIdentity: unknown = await storage.get("browser_page_identity");
+    const restored = await selectRestoredPublicPage(
+      state.browser.contexts(), context => context.pages(), isPermittedBrowserRequest,
+      storedPageIdentity, page => readPageIdentity(page),
+    );
+    if (!restored) {
+      state.page = null;
+      state.recoveredPageMissing = true;
+      throw new Error("BROWSER_SESSION_PAGE_NOT_RESTORED");
+    }
+    const contextChanged = state.context !== restored.context;
+    state.recoveredPageMissing = true;
+    state.context = restored.context;
+    try {
+      if (contextChanged) {
+        state.tabIds.clear();
+        await deps.installSafetyRouting(state.context);
+      }
+      for (const page of state.context.pages()) deps.attachPage(page);
+      state.page = restored.page;
+      state.recoveredPageMissing = false;
+      return;
+    } catch {
+      state.context = null;
+      state.page = null;
+      throw new Error("BROWSER_SESSION_REATTACH_FAILED");
+    }
+  }
   state.browser = null;
   state.context = null;
   state.page = null;
