@@ -1,4 +1,4 @@
-import {accountCreateHref,partyHref} from "./routes";
+import {accountCreateHref,partyHref,qualityHref} from "./routes";
 
 /** One native Browser History owner. URL is the only route snapshot; no React route mirror. */
 type Listener=()=>void;
@@ -127,6 +127,14 @@ export function openAccountFromParty(partyId:string):boolean {
   const from=partyHref(partyId);
   window.history.replaceState({crmPartyScroll:window.scrollY},"",pathWithHash(from));
   window.history.pushState({crmReturnToParty:from},"",pathWithHash(accountCreateHref(partyId)));
+  acceptLocation();
+  return true;
+}
+export function openQualityFromParty(partyId:string):boolean {
+  if(!mayLeave())return false;
+  const from=partyHref(partyId);
+  window.history.replaceState({crmPartyScroll:window.scrollY},"",pathWithHash(from));
+  window.history.pushState({crmReturnToParty:from},"",pathWithHash(qualityHref(partyId)));
   acceptLocation();
   return true;
 }

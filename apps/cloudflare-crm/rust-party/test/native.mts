@@ -1,6 +1,7 @@
 // Full generated binary Connect contract and actual React against signed workerd/D1.
 import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
+import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
 import {verifyConsent} from "./consent.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
@@ -74,6 +75,8 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
  // Original read-only DataQuality and Identity Resolution, signed binary
  // Connect from the exact generated descriptor, with tenant A/B and viewer.
  await verifyPartyNameQuality(rpcFetch,sql,id,admin,viewer,tenantB);
+ const {browserPartyId}=await verifyDataQualityStewardship({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,jwt});
+ await verifyDataQualityBrowser({base,admin,adminIdentity:"native-a@example.test",partyId:browserPartyId,sql});
 
  await verifyIdentityResolution(rpcFetch,sql,id,pagingPersonId,admin,viewer,tenantB);
 

@@ -1189,6 +1189,96 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
             permission: RpcPermission::Read,
         },
     ),
+    (
+        "/crm.data_quality.v3.DataQualityDefinitionService/PublishPartyRuleSetVersion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityDefinitionService/GetPartyRuleSetVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityDefinitionService/GetLatestPartyRuleSetVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityDefinitionService/PublishPartyCompletenessProfileVersion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityDefinitionService/GetPartyCompletenessProfileVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityDefinitionService/GetLatestPartyCompletenessProfileVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityEvaluationService/RequestPartyEvaluation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityEvaluationService/GetPartyEvaluationJob",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityEvaluationService/GetPartyCompletenessResult",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityFindingService/GetDataQualityFinding",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityFindingService/ListDataQualityFindingsByParty",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityFindingService/ListAssignedDataQualityFindings",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityFindingService/AssignDataQualityFinding",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityFindingService/AcknowledgeDataQualityFinding",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.data_quality.v3.DataQualityFindingService/WaiveDataQualityFinding",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
 ];
 
 #[cfg(feature = "native")]
