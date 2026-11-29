@@ -3,9 +3,10 @@
 use super::proto::crm::data_quality::v3 as wire;
 use super::*;
 use crm_data_quality::{
-    ComponentKey, PartyCompletenessComponent, PartyCompletenessProfileVersion, PartyCompletenessResult,
-    PartyEvaluationJob, PartyFinding, PartyFindingObservation, PartyFindingStatus, PartyQualityEvaluator,
-    PartyQualityRule, PartyRuleSetVersion, QualitySeverity, RuleKey,
+    ComponentKey, PartyCompletenessComponent, PartyCompletenessProfileVersion,
+    PartyCompletenessResult, PartyEvaluationJob, PartyFinding, PartyFindingObservation,
+    PartyFindingStatus, PartyQualityEvaluator, PartyQualityRule, PartyRuleSetVersion,
+    QualitySeverity, RuleKey,
 };
 
 pub(super) struct DataQualityStewardshipV3Service {
