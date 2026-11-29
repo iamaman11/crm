@@ -3,13 +3,13 @@
 use crate::d1_write::{self, Confirmation, Receipt, WriteResult, rejected};
 use crate::diagnostics::{MutationFailure, ReceiptUncertainty};
 use crate::{access, accounts, bind, now_nanos};
+use connectrpc::ConnectError;
 use crm_catalog::{
     CatalogItemKind, CatalogItemVersion, CatalogLifecycle, PriceBookVersion, PriceEntry,
     ResolvePriceRequest, ResolvedPrice, format_quantity, validate_no_overlap,
 };
 use crm_customer_accounts::AccountStatus;
 use crm_module_sdk::{ErrorCategory, RecordId};
-use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -25,12 +25,16 @@ pub(crate) struct CatalogV2Service {
 
 impl CatalogV2Service {
     pub(crate) fn d1(&self) -> Result<D1Database, ConnectError> {
-        self.env.d1("DB").map_err(|_| ConnectError::internal("Catalog D1 unavailable"))
+        self.env
+            .d1("DB")
+            .map_err(|_| ConnectError::internal("Catalog D1 unavailable"))
     }
 
     pub(crate) fn valid_id(raw: &str) -> Result<String, ConnectError> {
         if raw != raw.trim() || raw.contains('/') || RecordId::try_new(raw.to_owned()).is_err() {
-            return Err(ConnectError::invalid_argument("CATALOG_RESOURCE_ID_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CATALOG_RESOURCE_ID_INVALID",
+            ));
         }
         Ok(raw.to_owned())
     }
@@ -155,7 +159,11 @@ fn encode<T: Serialize>(value: &T) -> Result<String, worker::Error> {
     serde_json::to_string(value).map_err(|error| worker::Error::RustError(error.to_string()))
 }
 
-fn prior<'a>(db: &'a D1Database, tenant: &'a str, key: &'a str) -> impl std::future::Future<Output = worker::Result<Option<Receipt>>> + 'a {
+fn prior<'a>(
+    db: &'a D1Database,
+    tenant: &'a str,
+    key: &'a str,
+) -> impl std::future::Future<Output = worker::Result<Option<Receipt>>> + 'a {
     async move {
         bind(
             db,
@@ -171,13 +179,19 @@ trait CatalogResource {
     fn resource_id(&self) -> &str;
 }
 impl CatalogResource for CatalogItemVersion {
-    fn resource_id(&self) -> &str { &self.item_id }
+    fn resource_id(&self) -> &str {
+        &self.item_id
+    }
 }
 impl CatalogResource for PriceBookVersion {
-    fn resource_id(&self) -> &str { &self.price_book_id }
+    fn resource_id(&self) -> &str {
+        &self.price_book_id
+    }
 }
 impl CatalogResource for PriceEntry {
-    fn resource_id(&self) -> &str { &self.price_entry_id }
+    fn resource_id(&self) -> &str {
+        &self.price_entry_id
+    }
 }
 
 fn replay<T: DeserializeOwned + CatalogResource>(
@@ -220,7 +234,10 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
         return conflict("CATALOG_ITEM_NOT_AVAILABLE");
     }
     if message.contains("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND") {
-        return rejected("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound);
+        return rejected(
+            "CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND",
+            ErrorCategory::NotFound,
+        );
     }
     if message.contains("CATALOG_ITEM_VERSION_CONFLICT") {
         return conflict("CATALOG_ITEM_VERSION_CONFLICT");
@@ -228,13 +245,17 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
     if message.contains("CATALOG_PRICE_BOOK_VERSION_CONFLICT") {
         return conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT");
     }
-    if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.sku") {
+    if message.contains(
+        "UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.sku",
+    ) {
         return conflict("CATALOG_ITEM_SKU_CONFLICT");
     }
     if message.contains("UNIQUE constraint failed: crm_catalog_item_versions.tenant, crm_catalog_item_versions.version_id") {
         return conflict("CATALOG_ITEM_VERSION_ID_CONFLICT");
     }
-    if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.id") {
+    if message.contains(
+        "UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.id",
+    ) {
         return conflict("CATALOG_ITEM_ALREADY_EXISTS");
     }
     if message.contains("UNIQUE constraint failed: crm_catalog_price_book_versions.tenant, crm_catalog_price_book_versions.version_id") {
@@ -243,7 +264,9 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
     if message.contains("UNIQUE constraint failed: crm_catalog_price_book_records.tenant, crm_catalog_price_book_records.id") {
         return conflict("CATALOG_PRICE_BOOK_ALREADY_EXISTS");
     }
-    if message.contains("UNIQUE constraint failed: crm_catalog_price_entries.tenant, crm_catalog_price_entries.id") {
+    if message.contains(
+        "UNIQUE constraint failed: crm_catalog_price_entries.tenant, crm_catalog_price_entries.id",
+    ) {
         return conflict("CATALOG_PRICE_ENTRY_ALREADY_EXISTS");
     }
     storage_failure(error)
@@ -274,12 +297,23 @@ fn item_from_row(row: ItemVersionRow) -> worker::Result<CatalogItemVersion> {
         "active" => CatalogLifecycle::Active,
         "inactive" => CatalogLifecycle::Inactive,
         "retired" => CatalogLifecycle::Retired,
-        _ => return Err(worker::Error::RustError("CATALOG_ITEM_LIFECYCLE_CORRUPT".into())),
+        _ => {
+            return Err(worker::Error::RustError(
+                "CATALOG_ITEM_LIFECYCLE_CORRUPT".into(),
+            ));
+        }
     };
-    let created = row.created_at_unix_nanos.parse::<i64>()
+    let created = row
+        .created_at_unix_nanos
+        .parse::<i64>()
         .map_err(|_| worker::Error::RustError("CATALOG_ITEM_TIME_CORRUPT".into()))?;
-    let published = row.published_at_unix_nanos
-        .map(|value| value.parse::<i64>().map_err(|_| worker::Error::RustError("CATALOG_ITEM_TIME_CORRUPT".into())))
+    let published = row
+        .published_at_unix_nanos
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| worker::Error::RustError("CATALOG_ITEM_TIME_CORRUPT".into()))
+        })
         .transpose()?;
     let item = CatalogItemVersion {
         item_id: row.item_id,
@@ -296,17 +330,25 @@ fn item_from_row(row: ItemVersionRow) -> worker::Result<CatalogItemVersion> {
         created_at_unix_nanos: created,
         published_at_unix_nanos: published,
     };
-    item.validate_persisted().map_err(|error| worker::Error::RustError(error.code))?;
+    item.validate_persisted()
+        .map_err(|error| worker::Error::RustError(error.code))?;
     Ok(item)
 }
 
 fn book_from_row(row: BookVersionRow) -> worker::Result<PriceBookVersion> {
-    let created = row.created_at_unix_nanos.parse::<i64>()
+    let created = row
+        .created_at_unix_nanos
+        .parse::<i64>()
         .map_err(|_| worker::Error::RustError("CATALOG_PRICE_BOOK_TIME_CORRUPT".into()))?;
-    let published = row.published_at_unix_nanos
-        .map(|value| value.parse::<i64>().map_err(|_| worker::Error::RustError("CATALOG_PRICE_BOOK_TIME_CORRUPT".into())))
+    let published = row
+        .published_at_unix_nanos
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| worker::Error::RustError("CATALOG_PRICE_BOOK_TIME_CORRUPT".into()))
+        })
         .transpose()?;
-    let book=PriceBookVersion {
+    let book = PriceBookVersion {
         price_book_id: row.price_book_id,
         version_id: row.version_id,
         version_number: row.version_number,
@@ -314,33 +356,64 @@ fn book_from_row(row: BookVersionRow) -> worker::Result<PriceBookVersion> {
         created_at_unix_nanos: created,
         published_at_unix_nanos: published,
     };
-    book.validate_persisted().map_err(|error|worker::Error::RustError(error.code))?;
+    book.validate_persisted()
+        .map_err(|error| worker::Error::RustError(error.code))?;
     Ok(book)
 }
 
 fn entry_from_row(row: PriceEntryRow) -> worker::Result<PriceEntry> {
-    let amount = row.unit_amount_minor_units.parse::<i64>()
+    let amount = row
+        .unit_amount_minor_units
+        .parse::<i64>()
         .map_err(|_| worker::Error::RustError("CATALOG_PRICE_AMOUNT_CORRUPT".into()))?;
-    let min = row.quantity_min_micros.parse::<u64>()
+    let min = row
+        .quantity_min_micros
+        .parse::<u64>()
         .map_err(|_| worker::Error::RustError("CATALOG_PRICE_QUANTITY_CORRUPT".into()))?;
-    let max = row.quantity_max_micros
-        .map(|value| value.parse::<u64>().map_err(|_| worker::Error::RustError("CATALOG_PRICE_QUANTITY_CORRUPT".into())))
+    let max = row
+        .quantity_max_micros
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| worker::Error::RustError("CATALOG_PRICE_QUANTITY_CORRUPT".into()))
+        })
         .transpose()?;
-    let from = row.effective_from_unix_nanos.parse::<i64>()
+    let from = row
+        .effective_from_unix_nanos
+        .parse::<i64>()
         .map_err(|_| worker::Error::RustError("CATALOG_PRICE_TIME_CORRUPT".into()))?;
-    let to = row.effective_to_unix_nanos
-        .map(|value| value.parse::<i64>().map_err(|_| worker::Error::RustError("CATALOG_PRICE_TIME_CORRUPT".into())))
+    let to = row
+        .effective_to_unix_nanos
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| worker::Error::RustError("CATALOG_PRICE_TIME_CORRUPT".into()))
+        })
         .transpose()?;
     PriceEntry::new(
-        row.id, row.price_book_id, row.price_book_version_id, row.catalog_item_id,
-        row.catalog_item_version_id, row.currency_code, amount, &format_quantity(min),
-        max.map(format_quantity).as_deref(), from, to, row.customer_account_id,
-        row.segment_id, row.channel_id,
-    ).map_err(|error| worker::Error::RustError(error.code))
+        row.id,
+        row.price_book_id,
+        row.price_book_version_id,
+        row.catalog_item_id,
+        row.catalog_item_version_id,
+        row.currency_code,
+        amount,
+        &format_quantity(min),
+        max.map(format_quantity).as_deref(),
+        from,
+        to,
+        row.customer_account_id,
+        row.segment_id,
+        row.channel_id,
+    )
+    .map_err(|error| worker::Error::RustError(error.code))
 }
 
 pub(crate) async fn get_item_version(
-    db: &D1Database, tenant: &str, item_id: &str, version_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    item_id: &str,
+    version_id: &str,
 ) -> worker::Result<Option<CatalogItemVersion>> {
     bind(
         db,
@@ -353,7 +426,11 @@ pub(crate) async fn get_item_version(
     .transpose()
 }
 
-async fn item_identity(db: &D1Database, tenant: &str, item_id: &str) -> worker::Result<Option<IdentityRow>> {
+async fn item_identity(
+    db: &D1Database,
+    tenant: &str,
+    item_id: &str,
+) -> worker::Result<Option<IdentityRow>> {
     bind(
         db,
         "SELECT version,current_version_id,current_version_number,published_version_id FROM crm_catalog_item_records WHERE tenant=? AND id=?",
@@ -364,7 +441,10 @@ async fn item_identity(db: &D1Database, tenant: &str, item_id: &str) -> worker::
 }
 
 pub(crate) async fn get_item(
-    db: &D1Database, tenant: &str, item_id: &str, version_id: Option<&str>,
+    db: &D1Database,
+    tenant: &str,
+    item_id: &str,
+    version_id: Option<&str>,
 ) -> worker::Result<Option<CatalogItemVersion>> {
     let target = match version_id {
         Some(id) => id.to_owned(),
@@ -377,13 +457,18 @@ pub(crate) async fn get_item(
 }
 
 pub(crate) async fn list_items(
-    db: &D1Database, tenant: &str, after: &str, size: usize,
-    kind: Option<CatalogItemKind>, lifecycle: Option<CatalogLifecycle>, search: &str,
+    db: &D1Database,
+    tenant: &str,
+    after: &str,
+    size: usize,
+    kind: Option<CatalogItemKind>,
+    lifecycle: Option<CatalogLifecycle>,
+    search: &str,
 ) -> worker::Result<(Vec<CatalogItemVersion>, Option<String>)> {
     let mut query = String::from(
-        "SELECT v.item_id,v.version_id,v.version_number,v.kind,v.sku,v.name,v.description,v.category,v.family,v.unit,v.lifecycle,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_item_records r JOIN crm_catalog_item_versions v ON v.tenant=r.tenant AND v.item_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?"
+        "SELECT v.item_id,v.version_id,v.version_number,v.kind,v.sku,v.name,v.description,v.category,v.family,v.unit,v.lifecycle,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_item_records r JOIN crm_catalog_item_versions v ON v.tenant=r.tenant AND v.item_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?",
     );
-    let mut params = vec![JsValue::from_str(tenant),JsValue::from_str(after)];
+    let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if let Some(value) = kind {
         query.push_str(" AND v.kind=?");
         params.push(JsValue::from_str(kind_text(value)));
@@ -394,27 +479,59 @@ pub(crate) async fn list_items(
     }
     if !search.is_empty() {
         query.push_str(" AND (instr(v.sku,?)>0 OR instr(v.name,?)>0 OR instr(r.id,?)>0)");
-        params.extend([JsValue::from_str(search),JsValue::from_str(search),JsValue::from_str(search)]);
+        params.extend([
+            JsValue::from_str(search),
+            JsValue::from_str(search),
+            JsValue::from_str(search),
+        ]);
     }
     query.push_str(" ORDER BY r.id LIMIT ?");
     params.push(JsValue::from_f64((size + 1) as f64));
-    let rows = bind(db,&query,&params)?.all().await?.results::<ItemVersionRow>()?;
+    let rows = bind(db, &query, &params)?
+        .all()
+        .await?
+        .results::<ItemVersionRow>()?;
     let has_more = rows.len() > size;
-    let next = if has_more { rows.get(size - 1).map(|row| row.item_id.clone()) } else { None };
-    let items = rows.into_iter().take(size).map(item_from_row).collect::<worker::Result<Vec<_>>>()?;
-    Ok((items,next))
+    let next = if has_more {
+        rows.get(size - 1).map(|row| row.item_id.clone())
+    } else {
+        None
+    };
+    let items = rows
+        .into_iter()
+        .take(size)
+        .map(item_from_row)
+        .collect::<worker::Result<Vec<_>>>()?;
+    Ok((items, next))
 }
 
 pub(crate) async fn create_item(
-    db: &D1Database, actor: &access::Actor, item: CatalogItemVersion,
-    key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    item: CatalogItemVersion,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<CatalogItemVersion>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let intent = (&item.version_id,item.kind,&item.sku,&item.name,&item.description,
-        &item.category,&item.family,&item.unit,item.lifecycle);
-    let digest = hash_input("create_item",&item.item_id,&intent).map_err(storage_failure)?;
-    if let Some(receipt) = prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,&item.item_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
+    }
+    let intent = (
+        &item.version_id,
+        item.kind,
+        &item.sku,
+        &item.name,
+        &item.description,
+        &item.category,
+        &item.family,
+        &item.unit,
+        item.lifecycle,
+    );
+    let digest = hash_input("create_item", &item.item_id, &intent).map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, &item.item_id);
     }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
@@ -432,34 +549,76 @@ pub(crate) async fn create_item(
             JsValue::from_str(request_id),JsValue::from_str(&actor.identity),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write = match write { Ok(result) => Ok(result), Err(error) => return Err(sql_failure(error)) };
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_ITEM_CREATE_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied => Ok(MutationOutcome{value:item,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt) => replay(receipt,&digest,&item.item_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_ITEM_CREATE_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: item,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, &item.item_id),
     }
 }
 
 pub(crate) async fn update_item(
-    db: &D1Database, actor: &access::Actor, item_id: &str, draft: ItemDraft,
-    expected_version: i64, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    item_id: &str,
+    draft: ItemDraft,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<CatalogItemVersion>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let digest = hash_input("update_item",item_id,&(&draft,expected_version)).map_err(storage_failure)?;
-    if let Some(receipt) = prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,item_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    let identity = item_identity(db,&actor.tenant,item_id).await.map_err(storage_failure)?
-        .ok_or_else(|| rejected("CATALOG_ITEM_NOT_FOUND",ErrorCategory::NotFound))?;
-    if identity.current_version_number != expected_version { return Err(conflict("CATALOG_ITEM_VERSION_CONFLICT")); }
-    if identity.published_version_id.as_deref()!=Some(identity.current_version_id.as_str()) {
+    let digest =
+        hash_input("update_item", item_id, &(&draft, expected_version)).map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, item_id);
+    }
+    let identity = item_identity(db, &actor.tenant, item_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_ITEM_NOT_FOUND", ErrorCategory::NotFound))?;
+    if identity.current_version_number != expected_version {
+        return Err(conflict("CATALOG_ITEM_VERSION_CONFLICT"));
+    }
+    if identity.published_version_id.as_deref() != Some(identity.current_version_id.as_str()) {
         return Err(conflict("CATALOG_ITEM_DRAFT_EXISTS"));
     }
-    let version_number = identity.current_version_number.checked_add(1)
+    let version_number = identity
+        .current_version_number
+        .checked_add(1)
         .ok_or_else(|| invalid("CATALOG_ITEM_VERSION_OVERFLOW"))?;
     let item = CatalogItemVersion::new(
-        item_id.to_owned(),draft.version_id,version_number,draft.kind,draft.sku,draft.name,
-        draft.description,draft.category,draft.family,draft.unit,draft.lifecycle,now_nanos(),
-    ).map_err(|error| rejected(error.code, error.category))?;
+        item_id.to_owned(),
+        draft.version_id,
+        version_number,
+        draft.kind,
+        draft.sku,
+        draft.name,
+        draft.description,
+        draft.category,
+        draft.family,
+        draft.unit,
+        draft.lifecycle,
+        now_nanos(),
+    )
+    .map_err(|error| rejected(error.code, error.category))?;
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
         db,
@@ -477,30 +636,63 @@ pub(crate) async fn update_item(
             JsValue::from_str(&expected_version.to_string()),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write = match write { Ok(result) => Ok(result), Err(error) => return Err(sql_failure(error)) };
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_ITEM_VERSION_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied => Ok(MutationOutcome{value:item,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt) => replay(receipt,&digest,item_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_ITEM_VERSION_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: item,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, item_id),
     }
 }
 
 pub(crate) async fn publish_item(
-    db: &D1Database, actor: &access::Actor, item_id: &str, version_id: &str,
-    expected_version: i64, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    item_id: &str,
+    version_id: &str,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<CatalogItemVersion>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let digest = hash_input("publish_item",item_id,&(version_id,expected_version)).map_err(storage_failure)?;
-    if let Some(receipt) = prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,item_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    let identity = item_identity(db,&actor.tenant,item_id).await.map_err(storage_failure)?
-        .ok_or_else(|| rejected("CATALOG_ITEM_NOT_FOUND",ErrorCategory::NotFound))?;
-    if identity.current_version_number != expected_version { return Err(conflict("CATALOG_ITEM_VERSION_CONFLICT")); }
-    if identity.current_version_id != version_id || identity.published_version_id.as_deref()==Some(version_id) {
+    let digest = hash_input("publish_item", item_id, &(version_id, expected_version))
+        .map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, item_id);
+    }
+    let identity = item_identity(db, &actor.tenant, item_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_ITEM_NOT_FOUND", ErrorCategory::NotFound))?;
+    if identity.current_version_number != expected_version {
+        return Err(conflict("CATALOG_ITEM_VERSION_CONFLICT"));
+    }
+    if identity.current_version_id != version_id
+        || identity.published_version_id.as_deref() == Some(version_id)
+    {
         return Err(conflict("CATALOG_ITEM_VERSION_NOT_PUBLISHABLE"));
     }
-    let mut item = get_item_version(db,&actor.tenant,item_id,version_id).await
-        .map_err(storage_failure)?.ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
+    let mut item = get_item_version(db, &actor.tenant, item_id, version_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?;
     item.published_at_unix_nanos = Some(now_nanos());
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
@@ -515,15 +707,32 @@ pub(crate) async fn publish_item(
             JsValue::from_str(version_id),JsValue::from_str(version_id),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write = match write { Ok(result) => Ok(result), Err(error) => return Err(sql_failure(error)) };
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_ITEM_VERSION_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied => Ok(MutationOutcome{value:item,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt) => replay(receipt,&digest,item_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_ITEM_VERSION_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: item,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, item_id),
     }
 }
 
-
-async fn book_identity(db: &D1Database, tenant: &str, book_id: &str) -> worker::Result<Option<IdentityRow>> {
+async fn book_identity(
+    db: &D1Database,
+    tenant: &str,
+    book_id: &str,
+) -> worker::Result<Option<IdentityRow>> {
     bind(
         db,
         "SELECT version,current_version_id,current_version_number,published_version_id FROM crm_catalog_price_book_records WHERE tenant=? AND id=?",
@@ -534,7 +743,10 @@ async fn book_identity(db: &D1Database, tenant: &str, book_id: &str) -> worker::
 }
 
 pub(crate) async fn get_book_version(
-    db: &D1Database, tenant: &str, book_id: &str, version_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    book_id: &str,
+    version_id: &str,
 ) -> worker::Result<Option<PriceBookVersion>> {
     bind(
         db,
@@ -548,49 +760,76 @@ pub(crate) async fn get_book_version(
 }
 
 pub(crate) async fn get_book(
-    db: &D1Database, tenant: &str, book_id: &str, version_id: Option<&str>,
+    db: &D1Database,
+    tenant: &str,
+    book_id: &str,
+    version_id: Option<&str>,
 ) -> worker::Result<Option<PriceBookVersion>> {
     let target = match version_id {
         Some(id) => id.to_owned(),
-        None => match book_identity(db,tenant,book_id).await? {
+        None => match book_identity(db, tenant, book_id).await? {
             Some(identity) => identity.current_version_id,
             None => return Ok(None),
         },
     };
-    get_book_version(db,tenant,book_id,&target).await
+    get_book_version(db, tenant, book_id, &target).await
 }
 
 pub(crate) async fn list_books(
-    db: &D1Database, tenant: &str, after: &str, size: usize, search: &str,
-) -> worker::Result<(Vec<PriceBookVersion>,Option<String>)> {
+    db: &D1Database,
+    tenant: &str,
+    after: &str,
+    size: usize,
+    search: &str,
+) -> worker::Result<(Vec<PriceBookVersion>, Option<String>)> {
     let mut query = String::from(
-        "SELECT v.price_book_id,v.version_id,v.version_number,v.name,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_price_book_versions v WHERE v.tenant=? AND v.version_id>?"
+        "SELECT v.price_book_id,v.version_id,v.version_number,v.name,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_price_book_versions v WHERE v.tenant=? AND v.version_id>?",
     );
-    let mut params=vec![JsValue::from_str(tenant),JsValue::from_str(after)];
+    let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if !search.is_empty() {
         query.push_str(" AND (instr(v.name,?)>0 OR instr(v.price_book_id,?)>0)");
-        params.extend([JsValue::from_str(search),JsValue::from_str(search)]);
+        params.extend([JsValue::from_str(search), JsValue::from_str(search)]);
     }
     query.push_str(" ORDER BY v.version_id LIMIT ?");
-    params.push(JsValue::from_f64((size+1) as f64));
-    let rows=bind(db,&query,&params)?.all().await?.results::<BookVersionRow>()?;
-    let has_more=rows.len()>size;
-    let next=if has_more {rows.get(size-1).map(|row|row.version_id.clone())} else {None};
-    let books=rows.into_iter().take(size).map(book_from_row).collect::<worker::Result<Vec<_>>>()?;
-    Ok((books,next))
+    params.push(JsValue::from_f64((size + 1) as f64));
+    let rows = bind(db, &query, &params)?
+        .all()
+        .await?
+        .results::<BookVersionRow>()?;
+    let has_more = rows.len() > size;
+    let next = if has_more {
+        rows.get(size - 1).map(|row| row.version_id.clone())
+    } else {
+        None
+    };
+    let books = rows
+        .into_iter()
+        .take(size)
+        .map(book_from_row)
+        .collect::<worker::Result<Vec<_>>>()?;
+    Ok((books, next))
 }
 
 pub(crate) async fn create_book(
-    db: &D1Database, actor: &access::Actor, book: PriceBookVersion,
-    key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    book: PriceBookVersion,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<PriceBookVersion>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let intent=(&book.version_id,&book.name);
-    let digest=hash_input("create_price_book",&book.price_book_id,&intent).map_err(storage_failure)?;
-    if let Some(receipt)=prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,&book.price_book_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    let state=encode(&book).map_err(storage_failure)?;
+    let intent = (&book.version_id, &book.name);
+    let digest =
+        hash_input("create_price_book", &book.price_book_id, &intent).map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, &book.price_book_id);
+    }
+    let state = encode(&book).map_err(storage_failure)?;
     let write=bind(
         db,
         "INSERT INTO crm_catalog_price_book_records(tenant,id,current_version_id,current_version_number,published_version_id,version,name,search_name,created_at_unix_nanos,published_at_unix_nanos,state,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,1,NULL,1,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,?)",
@@ -603,33 +842,74 @@ pub(crate) async fn create_book(
             JsValue::from_str(request_id),JsValue::from_str(&actor.identity),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write=match write {Ok(result)=>Ok(result),Err(error)=>return Err(sql_failure(error))};
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_PRICE_BOOK_CREATE_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied=>Ok(MutationOutcome{value:book,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt)=>replay(receipt,&digest,&book.price_book_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_PRICE_BOOK_CREATE_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: book,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, &book.price_book_id),
     }
 }
 
 pub(crate) async fn create_book_version(
-    db: &D1Database, actor: &access::Actor, book_id: &str, draft: BookDraft,
-    expected_version: i64, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    book_id: &str,
+    draft: BookDraft,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<PriceBookVersion>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let digest=hash_input("create_price_book_version",book_id,&(&draft,expected_version)).map_err(storage_failure)?;
-    if let Some(receipt)=prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,book_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    let identity=book_identity(db,&actor.tenant,book_id).await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_PRICE_BOOK_NOT_FOUND",ErrorCategory::NotFound))?;
-    if identity.current_version_number!=expected_version {return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));}
-    if identity.published_version_id.as_deref()!=Some(identity.current_version_id.as_str()) {
+    let digest = hash_input(
+        "create_price_book_version",
+        book_id,
+        &(&draft, expected_version),
+    )
+    .map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, book_id);
+    }
+    let identity = book_identity(db, &actor.tenant, book_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_PRICE_BOOK_NOT_FOUND", ErrorCategory::NotFound))?;
+    if identity.current_version_number != expected_version {
+        return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));
+    }
+    if identity.published_version_id.as_deref() != Some(identity.current_version_id.as_str()) {
         return Err(conflict("CATALOG_PRICE_BOOK_DRAFT_EXISTS"));
     }
-    let version_number=identity.current_version_number.checked_add(1)
-        .ok_or_else(||invalid("CATALOG_PRICE_BOOK_VERSION_OVERFLOW"))?;
-    let book=PriceBookVersion::new(book_id.to_owned(),draft.version_id,version_number,draft.name,now_nanos())
-        .map_err(|error|rejected(error.code,error.category))?;
-    let state=encode(&book).map_err(storage_failure)?;
+    let version_number = identity
+        .current_version_number
+        .checked_add(1)
+        .ok_or_else(|| invalid("CATALOG_PRICE_BOOK_VERSION_OVERFLOW"))?;
+    let book = PriceBookVersion::new(
+        book_id.to_owned(),
+        draft.version_id,
+        version_number,
+        draft.name,
+        now_nanos(),
+    )
+    .map_err(|error| rejected(error.code, error.category))?;
+    let state = encode(&book).map_err(storage_failure)?;
     let write=bind(
         db,
         "UPDATE crm_catalog_price_book_records SET current_version_id=?,current_version_number=CAST(? AS INTEGER),version=version+1,name=?,search_name=?,created_at_unix_nanos=CAST(? AS INTEGER),state=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND current_version_number=CAST(? AS INTEGER)",
@@ -643,38 +923,82 @@ pub(crate) async fn create_book_version(
             JsValue::from_str(&expected_version.to_string()),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write=match write {Ok(result)=>Ok(result),Err(error)=>return Err(sql_failure(error))};
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_PRICE_BOOK_VERSION_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied=>Ok(MutationOutcome{value:book,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt)=>replay(receipt,&digest,book_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_PRICE_BOOK_VERSION_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: book,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, book_id),
     }
 }
 
 pub(crate) async fn publish_book(
-    db: &D1Database, actor: &access::Actor, book_id: &str, version_id: &str,
-    expected_version: i64, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    book_id: &str,
+    version_id: &str,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<PriceBookVersion>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let digest=hash_input("publish_price_book",book_id,&(version_id,expected_version)).map_err(storage_failure)?;
-    if let Some(receipt)=prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,book_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    let identity=book_identity(db,&actor.tenant,book_id).await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_PRICE_BOOK_NOT_FOUND",ErrorCategory::NotFound))?;
-    if identity.current_version_number!=expected_version {return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));}
-    if identity.current_version_id!=version_id || identity.published_version_id.as_deref()==Some(version_id) {
+    let digest = hash_input(
+        "publish_price_book",
+        book_id,
+        &(version_id, expected_version),
+    )
+    .map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, book_id);
+    }
+    let identity = book_identity(db, &actor.tenant, book_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_PRICE_BOOK_NOT_FOUND", ErrorCategory::NotFound))?;
+    if identity.current_version_number != expected_version {
+        return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));
+    }
+    if identity.current_version_id != version_id
+        || identity.published_version_id.as_deref() == Some(version_id)
+    {
         return Err(conflict("CATALOG_PRICE_BOOK_VERSION_NOT_PUBLISHABLE"));
     }
-    let mut book=get_book_version(db,&actor.tenant,book_id,version_id).await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
+    let mut book = get_book_version(db, &actor.tenant, book_id, version_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| {
+            rejected(
+                "CATALOG_PRICE_BOOK_VERSION_NOT_FOUND",
+                ErrorCategory::NotFound,
+            )
+        })?;
     let entries=bind(
         db,
         "SELECT COUNT(*) AS count FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=? AND price_book_version_id=?",
         &[JsValue::from_str(&actor.tenant),JsValue::from_str(book_id),JsValue::from_str(version_id)],
     ).map_err(storage_failure)?.first::<CountRow>(None).await.map_err(storage_failure)?;
-    if entries.map(|row|row.count).unwrap_or(0)==0 {return Err(conflict("CATALOG_PRICE_BOOK_EMPTY"));}
-    book.published_at_unix_nanos=Some(now_nanos());
-    let state=encode(&book).map_err(storage_failure)?;
+    if entries.map(|row| row.count).unwrap_or(0) == 0 {
+        return Err(conflict("CATALOG_PRICE_BOOK_EMPTY"));
+    }
+    book.published_at_unix_nanos = Some(now_nanos());
+    let state = encode(&book).map_err(storage_failure)?;
     let write=bind(
         db,
         "UPDATE crm_catalog_price_book_records SET published_version_id=?,published_at_unix_nanos=CAST(? AS INTEGER),version=version+1,state=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND current_version_number=CAST(? AS INTEGER) AND current_version_id=? AND (published_version_id IS NULL OR published_version_id<>?)",
@@ -687,29 +1011,57 @@ pub(crate) async fn publish_book(
             JsValue::from_str(version_id),JsValue::from_str(version_id),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write=match write {Ok(result)=>Ok(result),Err(error)=>return Err(sql_failure(error))};
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_PRICE_BOOK_VERSION_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied=>Ok(MutationOutcome{value:book,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt)=>replay(receipt,&digest,book_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_PRICE_BOOK_VERSION_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: book,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, book_id),
     }
 }
 
 #[derive(Deserialize)]
-struct CountRow { count: i64 }
+struct CountRow {
+    count: i64,
+}
 
 async fn validate_account(
-    db: &D1Database, actor: &access::Actor, account_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    account_id: &str,
 ) -> WriteResult<()> {
-    match accounts::load(db,&actor.tenant,account_id).await.map_err(storage_failure)? {
-        Some(account) if account.status()==AccountStatus::Active=>Ok(()),
+    match accounts::load(db, &actor.tenant, account_id)
+        .await
+        .map_err(storage_failure)?
+    {
+        Some(account) if account.status() == AccountStatus::Active => Ok(()),
         Some(_) => Err(conflict("CATALOG_CUSTOMER_ACCOUNT_INACTIVE")),
-        None => Err(rejected("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound)),
+        None => Err(rejected(
+            "CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND",
+            ErrorCategory::NotFound,
+        )),
     }
 }
 
 async fn existing_entries(
-    db: &D1Database, tenant: &str, book_id: &str, book_version_id: &str,
-    item_id: &str, item_version_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    book_id: &str,
+    book_version_id: &str,
+    item_id: &str,
+    item_version_id: &str,
 ) -> worker::Result<Vec<PriceEntry>> {
     let rows=bind(
         db,
@@ -720,52 +1072,106 @@ async fn existing_entries(
 }
 
 pub(crate) async fn add_price_entry(
-    db: &D1Database, actor: &access::Actor, entry: PriceEntry,
-    expected_version: i64, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    entry: PriceEntry,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
 ) -> WriteResult<MutationOutcome<PriceEntry>> {
-    if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    if expected_version<=0 { return Err(invalid("CATALOG_PRICE_BOOK_VERSION_INVALID")); }
-    let digest=hash_input("add_price_entry",&entry.price_entry_id,&(&entry,expected_version)).map_err(storage_failure)?;
-    if let Some(receipt)=prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
-        return replay(receipt,&digest,&entry.price_entry_id);
+    if !(8..=120).contains(&key.len()) {
+        return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    if let Some(account_id)=entry.customer_account_id.as_deref() {
-        validate_account(db,actor,account_id).await?;
+    if expected_version <= 0 {
+        return Err(invalid("CATALOG_PRICE_BOOK_VERSION_INVALID"));
     }
-    let book=get_book_version(db,&actor.tenant,&entry.price_book_id,&entry.price_book_version_id)
-        .await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
-    if book.published_at_unix_nanos.is_some() {return Err(conflict("CATALOG_PRICE_BOOK_VERSION_NOT_DRAFT"));}
-    let book_identity=book_identity(db,&actor.tenant,&entry.price_book_id).await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_PRICE_BOOK_NOT_FOUND",ErrorCategory::NotFound))?;
-    if book_identity.current_version_number!=expected_version
-        || book_identity.current_version_id!=entry.price_book_version_id {
+    let digest = hash_input(
+        "add_price_entry",
+        &entry.price_entry_id,
+        &(&entry, expected_version),
+    )
+    .map_err(storage_failure)?;
+    if let Some(receipt) = prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay(receipt, &digest, &entry.price_entry_id);
+    }
+    if let Some(account_id) = entry.customer_account_id.as_deref() {
+        validate_account(db, actor, account_id).await?;
+    }
+    let book = get_book_version(
+        db,
+        &actor.tenant,
+        &entry.price_book_id,
+        &entry.price_book_version_id,
+    )
+    .await
+    .map_err(storage_failure)?
+    .ok_or_else(|| {
+        rejected(
+            "CATALOG_PRICE_BOOK_VERSION_NOT_FOUND",
+            ErrorCategory::NotFound,
+        )
+    })?;
+    if book.published_at_unix_nanos.is_some() {
+        return Err(conflict("CATALOG_PRICE_BOOK_VERSION_NOT_DRAFT"));
+    }
+    let book_identity = book_identity(db, &actor.tenant, &entry.price_book_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_PRICE_BOOK_NOT_FOUND", ErrorCategory::NotFound))?;
+    if book_identity.current_version_number != expected_version
+        || book_identity.current_version_id != entry.price_book_version_id
+    {
         return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));
     }
-    let item=get_item_version(db,&actor.tenant,&entry.catalog_item_id,&entry.catalog_item_version_id)
-        .await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
-    if item.published_at_unix_nanos.is_none() {return Err(conflict("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));}
-    if item.lifecycle!=CatalogLifecycle::Active {
+    let item = get_item_version(
+        db,
+        &actor.tenant,
+        &entry.catalog_item_id,
+        &entry.catalog_item_version_id,
+    )
+    .await
+    .map_err(storage_failure)?
+    .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?;
+    if item.published_at_unix_nanos.is_none() {
+        return Err(conflict("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));
+    }
+    if item.lifecycle != CatalogLifecycle::Active {
         return Err(conflict("CATALOG_ITEM_NOT_AVAILABLE"));
     }
-    let item_identity=item_identity(db,&actor.tenant,&entry.catalog_item_id).await.map_err(storage_failure)?
-        .ok_or_else(||rejected("CATALOG_ITEM_NOT_FOUND",ErrorCategory::NotFound))?;
-    let current_lifecycle=match item_identity.published_version_id {
-        Some(ref published_id)=>get_item_version(db,&actor.tenant,&entry.catalog_item_id,published_id)
-            .await.map_err(storage_failure)?.map(|current|current.lifecycle)
-            .unwrap_or(CatalogLifecycle::Inactive),
-        None=>CatalogLifecycle::Inactive,
+    let item_identity = item_identity(db, &actor.tenant, &entry.catalog_item_id)
+        .await
+        .map_err(storage_failure)?
+        .ok_or_else(|| rejected("CATALOG_ITEM_NOT_FOUND", ErrorCategory::NotFound))?;
+    let current_lifecycle = match item_identity.published_version_id {
+        Some(ref published_id) => {
+            get_item_version(db, &actor.tenant, &entry.catalog_item_id, published_id)
+                .await
+                .map_err(storage_failure)?
+                .map(|current| current.lifecycle)
+                .unwrap_or(CatalogLifecycle::Inactive)
+        }
+        None => CatalogLifecycle::Inactive,
     };
-    if current_lifecycle!=CatalogLifecycle::Active {
+    if current_lifecycle != CatalogLifecycle::Active {
         return Err(conflict("CATALOG_ITEM_NOT_AVAILABLE"));
     }
-    let existing=existing_entries(db,&actor.tenant,&entry.price_book_id,&entry.price_book_version_id,&entry.catalog_item_id,&entry.catalog_item_version_id)
-        .await.map_err(storage_failure)?;
-    validate_no_overlap(&existing,&entry).map_err(|error|rejected(error.code,error.category))?;
-    let state=encode(&entry).map_err(storage_failure)?;
-    let max_quantity=entry.quantity_max_micros.map(|value|value.to_string());
-    let effective_to=entry.effective_to_unix_nanos.map(|value|value.to_string());
+    let existing = existing_entries(
+        db,
+        &actor.tenant,
+        &entry.price_book_id,
+        &entry.price_book_version_id,
+        &entry.catalog_item_id,
+        &entry.catalog_item_version_id,
+    )
+    .await
+    .map_err(storage_failure)?;
+    validate_no_overlap(&existing, &entry).map_err(|error| rejected(error.code, error.category))?;
+    let state = encode(&entry).map_err(storage_failure)?;
+    let max_quantity = entry.quantity_max_micros.map(|value| value.to_string());
+    let effective_to = entry.effective_to_unix_nanos.map(|value| value.to_string());
     let write=bind(
         db,
         "INSERT INTO crm_catalog_price_entries(tenant,id,price_book_id,price_book_version_id,catalog_item_id,catalog_item_version_id,currency_code,unit_amount_minor_units,quantity_min_micros,quantity_max_micros,effective_from_unix_nanos,effective_to_unix_nanos,customer_account_id,segment_id,channel_id,state,idem_key,idem_digest,request_id,actor,created_at_unix_nanos) VALUES(?,?,?,?,?,?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),CASE WHEN ? IS NULL THEN NULL ELSE CAST(? AS INTEGER) END,CAST(? AS INTEGER),CASE WHEN ? IS NULL THEN NULL ELSE CAST(? AS INTEGER) END,?,?,?,?,?,?,?, ?,CAST(? AS INTEGER))",
@@ -788,70 +1194,136 @@ pub(crate) async fn add_price_entry(
             JsValue::from_str(&now_nanos().to_string()),
         ],
     ).map_err(storage_failure)?.run().await;
-    let write=match write {Ok(result)=>Ok(result),Err(error)=>return Err(sql_failure(error))};
-    match d1_write::confirm(write,prior(db,&actor.tenant,key),"CATALOG_PRICE_ENTRY_CONFLICT","CATALOG_WRITE_UNCONFIRMED").await? {
-        Confirmation::Applied=>Ok(MutationOutcome{value:entry,replayed:false,original_request_id:Some(request_id.to_owned())}),
-        Confirmation::Replayed(receipt)=>replay(receipt,&digest,&entry.price_entry_id),
+    let write = match write {
+        Ok(result) => Ok(result),
+        Err(error) => return Err(sql_failure(error)),
+    };
+    match d1_write::confirm(
+        write,
+        prior(db, &actor.tenant, key),
+        "CATALOG_PRICE_ENTRY_CONFLICT",
+        "CATALOG_WRITE_UNCONFIRMED",
+    )
+    .await?
+    {
+        Confirmation::Applied => Ok(MutationOutcome {
+            value: entry,
+            replayed: false,
+            original_request_id: Some(request_id.to_owned()),
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest, &entry.price_entry_id),
     }
 }
 
 pub(crate) async fn resolve_price(
-    db: &D1Database, actor: &access::Actor, request: &ResolvePriceRequest,
+    db: &D1Database,
+    actor: &access::Actor,
+    request: &ResolvePriceRequest,
 ) -> worker::Result<ResolvedPrice> {
-    if let Some(account_id)=request.customer_account_id.as_deref() {
-        match accounts::load(db,&actor.tenant,account_id).await? {
-            Some(account) if account.status()==AccountStatus::Active=>{},
-            Some(_) => return Err(worker::Error::RustError("CATALOG_CUSTOMER_ACCOUNT_INACTIVE".into())),
-            None => return Err(worker::Error::RustError("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND".into())),
+    if let Some(account_id) = request.customer_account_id.as_deref() {
+        match accounts::load(db, &actor.tenant, account_id).await? {
+            Some(account) if account.status() == AccountStatus::Active => {}
+            Some(_) => {
+                return Err(worker::Error::RustError(
+                    "CATALOG_CUSTOMER_ACCOUNT_INACTIVE".into(),
+                ));
+            }
+            None => {
+                return Err(worker::Error::RustError(
+                    "CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND".into(),
+                ));
+            }
         }
     }
-    let book=get_book_version(db,&actor.tenant,&request.price_book_id,&request.price_book_version_id)
-        .await?.ok_or_else(||worker::Error::RustError("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND".into()))?;
+    let book = get_book_version(
+        db,
+        &actor.tenant,
+        &request.price_book_id,
+        &request.price_book_version_id,
+    )
+    .await?
+    .ok_or_else(|| worker::Error::RustError("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND".into()))?;
     // The item ID is obtained from the exact version, not inferred from a name or current row.
-    let item_id=item_id_for_version(db,&actor.tenant,&request.catalog_item_version_id).await?
-        .ok_or_else(||worker::Error::RustError("CATALOG_ITEM_VERSION_NOT_FOUND".into()))?;
-    let item=get_item_version(db,&actor.tenant,&item_id,&request.catalog_item_version_id)
-        .await?.ok_or_else(||worker::Error::RustError("CATALOG_ITEM_VERSION_NOT_FOUND".into()))?;
-    let identity=item_identity(db,&actor.tenant,&item.item_id).await?
-        .ok_or_else(||worker::Error::RustError("CATALOG_ITEM_NOT_FOUND".into()))?;
-    let current_lifecycle=match identity.published_version_id {
-        Some(ref published_id) => get_item_version(db,&actor.tenant,&item.item_id,published_id).await?
-            .map(|published|published.lifecycle).unwrap_or(CatalogLifecycle::Inactive),
-        None=>CatalogLifecycle::Inactive,
+    let item_id = item_id_for_version(db, &actor.tenant, &request.catalog_item_version_id)
+        .await?
+        .ok_or_else(|| worker::Error::RustError("CATALOG_ITEM_VERSION_NOT_FOUND".into()))?;
+    let item = get_item_version(
+        db,
+        &actor.tenant,
+        &item_id,
+        &request.catalog_item_version_id,
+    )
+    .await?
+    .ok_or_else(|| worker::Error::RustError("CATALOG_ITEM_VERSION_NOT_FOUND".into()))?;
+    let identity = item_identity(db, &actor.tenant, &item.item_id)
+        .await?
+        .ok_or_else(|| worker::Error::RustError("CATALOG_ITEM_NOT_FOUND".into()))?;
+    let current_lifecycle = match identity.published_version_id {
+        Some(ref published_id) => get_item_version(db, &actor.tenant, &item.item_id, published_id)
+            .await?
+            .map(|published| published.lifecycle)
+            .unwrap_or(CatalogLifecycle::Inactive),
+        None => CatalogLifecycle::Inactive,
     };
-    let entries=existing_entries(db,&actor.tenant,&request.price_book_id,&request.price_book_version_id,&item.item_id,&request.catalog_item_version_id).await?;
-    crm_catalog::resolve_price(&book,&item,current_lifecycle,&entries,request)
-        .map_err(|error|worker::Error::RustError(error.code))
+    let entries = existing_entries(
+        db,
+        &actor.tenant,
+        &request.price_book_id,
+        &request.price_book_version_id,
+        &item.item_id,
+        &request.catalog_item_version_id,
+    )
+    .await?;
+    crm_catalog::resolve_price(&book, &item, current_lifecycle, &entries, request)
+        .map_err(|error| worker::Error::RustError(error.code))
 }
 
 async fn item_id_for_version(
-    db: &D1Database, tenant: &str, version_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    version_id: &str,
 ) -> worker::Result<Option<String>> {
-    #[derive(Deserialize)] struct Row { item_id:String }
+    #[derive(Deserialize)]
+    struct Row {
+        item_id: String,
+    }
     Ok(bind(
         db,
         "SELECT item_id FROM crm_catalog_item_versions WHERE tenant=? AND version_id=?",
-        &[JsValue::from_str(tenant),JsValue::from_str(version_id)],
-    )?.first::<Row>(None).await?.map(|row|row.item_id))
+        &[JsValue::from_str(tenant), JsValue::from_str(version_id)],
+    )?
+    .first::<Row>(None)
+    .await?
+    .map(|row| row.item_id))
 }
 
 pub(crate) async fn commit_evidence(
-    db: &D1Database, tenant: &str, key: &str, owner_type: &str, resource_id: &str,
-) -> worker::Result<Option<(i64,String)>> {
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    owner_type: &str,
+    resource_id: &str,
+) -> worker::Result<Option<(i64, String)>> {
     let row=bind(
         db,
         "SELECT resource_id,state,original_request_id FROM crm_catalog_receipts WHERE tenant=? AND key=? AND owner_type=?",
         &[JsValue::from_str(tenant),JsValue::from_str(key),JsValue::from_str(owner_type)],
     )?.first::<EvidenceRow>(None).await?;
-    let Some(row)=row else {return Ok(None)};
-    if row.resource_id!=resource_id {return Ok(None);}
-    let version=match owner_type {
-        "item"=>serde_json::from_str::<CatalogItemVersion>(&row.state)
-            .map(|value|value.version_number),
-        "price_book"=>serde_json::from_str::<PriceBookVersion>(&row.state)
-            .map(|value|value.version_number),
-        "price_entry"=>Ok(1),
-        _=>return Ok(None),
-    }.map_err(|_|worker::Error::RustError("CATALOG_RECEIPT_DECODE_FAILED".into()))?;
-    Ok(row.original_request_id.map(|request_id|(version,request_id)))
+    let Some(row) = row else { return Ok(None) };
+    if row.resource_id != resource_id {
+        return Ok(None);
+    }
+    let version =
+        match owner_type {
+            "item" => serde_json::from_str::<CatalogItemVersion>(&row.state)
+                .map(|value| value.version_number),
+            "price_book" => serde_json::from_str::<PriceBookVersion>(&row.state)
+                .map(|value| value.version_number),
+            "price_entry" => Ok(1),
+            _ => return Ok(None),
+        }
+        .map_err(|_| worker::Error::RustError("CATALOG_RECEIPT_DECODE_FAILED".into()))?;
+    Ok(row
+        .original_request_id
+        .map(|request_id| (version, request_id)))
 }
