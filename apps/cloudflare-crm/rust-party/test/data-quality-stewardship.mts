@@ -108,7 +108,10 @@ export async function verifyDataQualityStewardship({
     receiptIdempotencyKey:duplicateRuleKey
   })).body.confirmedMutation?.originalRequestId,publishedRules.body.receipt?.originalRequestId);
   assert.equal((await fixtureRpcError(dispatch,definition.publishPartyRuleSetVersion,admin,{
-    definition:{...ruleDefinition,rules:[]},
+    definition:{
+      ...ruleDefinition,
+      rules:ruleDefinition.rules.map(rule=>({...rule,title:rule.title+" (changed)"}))
+    },
     precondition:publishRulesInput.precondition
   })).status,409);
 
