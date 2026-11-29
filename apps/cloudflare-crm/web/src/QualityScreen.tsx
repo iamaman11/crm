@@ -134,8 +134,9 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     minimumWeightValue+placeholderWeightValue===10000;
   const profileMatches=!!rules&&!!profile&&
     profile.definition?.ruleSetVersionRef?.ruleSetVersionId===rules.ruleSetVersionRef?.ruleSetVersionId;
-  const isAdmin=membership.data?.member?.role===MemberRole.ADMIN;
   const actor=membership.data?.member?.email??"";
+  const isAdmin=membership.data?.member?.role===MemberRole.ADMIN&&
+    membership.data?.member?.active===true&&humanMember(actor);
   const admins=useMemo(()=> (roster.data??[]).filter(m=>m.active&&m.role===MemberRole.ADMIN&&humanMember(m.email)),[roster.data]);
   const findings=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!initialPartyId)return undefined;
