@@ -66,7 +66,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const rpc=CatalogService.method,accounts=AccountService.method,itemId="item-"+randomUUID(),itemV1="item-v1-"+randomUUID();
  const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1="other-v1-"+randomUUID();
  const emptyBook="empty-book-"+randomUUID(),emptyV1="empty-v1-"+randomUUID();
- const nowSeconds=BigInt(Math.floor(Date.now()/1000)),start=ts(nowSeconds-3600n),year=ts(nowSeconds+365n*86400n),current=ts(nowSeconds),future=ts(nowSeconds+400n*86400n);
+ const nowSeconds=BigInt(Math.floor(Date.now()/1000)),start=ts(nowSeconds-3600n),year=ts(nowSeconds+365n*86400n),current=ts(nowSeconds),futureAt=ts(nowSeconds+400n*86400n);
  const accountCount=Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0);
  const activeRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a");
  const catalogAccountId=String(activeRows[0]?.id??accountId);
@@ -83,6 +83,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const serviceId="service-"+randomUUID(),serviceV1="service-v1-"+randomUUID();
  const service=await fixtureRpc(dispatch,rpc.createCatalogItem,admin,{itemId:serviceId,versionId:serviceV1,kind:CatalogItemKind.SERVICE,sku:"SVC-"+randomUUID().slice(0,8),name:"Consulting",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("service")}});
  assert.equal(service.status,200);assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV1,precondition:{idempotencyKey:key("service-pub"),expectedVersion:1n}})).status,200);
+  const serviceSku=service.body.item?.sku;assert.ok(serviceSku,"service SKU is returned by CreateCatalogItem");
  const bookCreateKey=key("book");
  const bookCreateInput={priceBookId:bookId,versionId:bookV1,name:"Standard",precondition:{idempotencyKey:bookCreateKey}};
  const bookCreated=await fixtureRpc(dispatch,rpc.createPriceBook,admin,bookCreateInput);
@@ -145,7 +146,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const atBoundary=await resolve("1.5",year,{account:catalogAccountId,segment:"enterprise",channel:"direct"});
  assert.equal(atBoundary.body.price?.priceEntryId,future.body.priceEntry?.priceEntryId,
   "effective intervals are half-open and the next interval wins exactly at its start");
- assert.equal((await resolve("1.5",future,{account:catalogAccountId,segment:"enterprise",channel:"direct"})).body.price?.priceEntryId,future.body.priceEntry?.priceEntryId);
+ assert.equal((await resolve("1.5",futureAt,{account:catalogAccountId,segment:"enterprise",channel:"direct"})).body.price?.priceEntryId,future.body.priceEntry?.priceEntryId);
  const partner=await resolve("1.5",current,{currency:"EUR",account:catalogAccountId,segment:"partner",channel:"reseller"});
  assert.equal(partner.body.price?.totalAmount?.minorUnits,4500n);assert.equal(partner.body.price?.totalAmount?.currencyCode,"EUR");
  assert.equal((await resolve("1.5",current)).body.price?.totalAmount?.minorUnits,1500n);
@@ -182,7 +183,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const filtered=await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:100,pageToken:""},search:input.sku,kind:CatalogItemKind.PRODUCT,lifecycle:CatalogLifecycle.ACTIVE});
  assert.equal(filtered.status,200);assert.ok(filtered.body.items?.some(x=>x.versionId===itemV2));
  const serviceV2="service-v2-"+randomUUID();
- assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,kind:CatalogItemKind.SERVICE,sku:service.body.item?.sku,name:"Consulting v2",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("svc-v2"),expectedVersion:1n}})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,kind:CatalogItemKind.SERVICE,sku:serviceSku,name:"Consulting v2",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("svc-v2"),expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,precondition:{idempotencyKey:key("svc-pub-v2"),expectedVersion:2n}})).status,200);
  const bookV2="book-v2-"+randomUUID();
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBookVersion,admin,{priceBookId:bookId,versionId:bookV2,name:"Standard v2",precondition:{idempotencyKey:key("book-v2"),expectedVersion:1n}})).status,200);
