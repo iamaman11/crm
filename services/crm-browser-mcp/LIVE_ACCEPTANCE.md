@@ -58,17 +58,19 @@ and assert the real CRM identity and React UI again.
 
 ### Saved CRM identity profiles (required)
 
+For #505, the two required human profiles are Rozaliya (Admin) and Pollock (Viewer). pvisakp is optional additional coverage. Incognito is the required negative test.
+
 1. Use the one connected, authorized MCP controller. Call `browser_open(profile="rozaliya")`. Require the stable profile workspace ID and `profile.status=setup_required` on first use.
 2. Start the existing `browser_handoff` with instructions to complete Cloudflare Access login as `rozaliyazaleuskaya@gmail.com`. The human opens the short-lived Live View, signs in through the real Access flow and presses **Done**.
 3. Poll `browser_handoff(status)`, then call `browser_session`. Require `profile.status=ready`, the exact verified email, and actual CRM role `admin`. Email must come from Access `/cdn-cgi/access/get-identity`; role must come from CRM `/api/session`, which returns `authenticated` and `role` but not email. Both endpoints use the same Access-authenticated browser context. A profile must not be marked ready from an email supplied by the caller or from a service principal.
 4. Call `browser_close`, then reopen `browser_open(profile="rozaliya")` with the same workspace ID. Require the same verified email and role without another login.
-5. Repeat first-time setup and verification for Pollock (`pollocklowrance801@gmail.com`, expected Viewer) and pvisakp (`pvisakp@gmail.com`, record actual role). Do not assume the third user's role; report what CRM actually returns.
-6. Confirm all three human profiles have different stable workspace IDs and different DO/profile namespaces. Open at least two profiles concurrently if current Browser Run limits permit; read `browser_session` in each and require no cross-contamination of email, role, page or cookies. If provider capacity is lower, report the exact limit and test sequentially without claiming parallel capacity.
+5. Repeat first-time setup and verification for Pollock (`pollocklowrance801@gmail.com`, expected Viewer).
+6. Confirm Rozaliya and Pollock have different stable workspace IDs and separate profile namespaces. Open both concurrently if current Browser Run limits permit; read `browser_session` in each and require no cross-contamination of email, role, page or cookies. If provider capacity is lower, report the exact limit and test sequentially without claiming parallel capacity. pvisakp is optional additional coverage; if used, record the actual role returned by CRM.
 7. From another already-authorized MCP controller, optionally select an existing profile by its stable workspace ID. It must resolve to the same profile DO; the second controller does not need the CRM user's ChatGPT account. Every request must still pass MCP controller authentication.
 8. Open `browser_open(profile="incognito")`. Require `profile.status=incognito` and an unauthenticated CRM session. Close and reopen the same Incognito profile; it must remain unauthenticated. No cookies/localStorage/IndexedDB may be loaded or saved.
 9. Force or wait for Access expiry. Require `reauth_required`, complete a real human login through Live View, then call `browser_session` and require `ready` again. A wrong email must produce `identity_mismatch`, block all CRM operations except profile recovery, and must not replace the last verified storage state.
 
-Do not mark profile LIVE PASS until each of Rozaliya, Pollock and pvisakp has a real Access identity + CRM role receipt, can be closed/reopened, and remains isolated. One controller with three ordinary workspaces is not equivalent to three named target profiles.
+Do not mark profile LIVE PASS until both Rozaliya and Pollock have real Access identity + CRM role receipts, can be closed/reopened, and remain isolated. pvisakp is optional additional coverage. One controller with two ordinary workspaces is not equivalent to two named target profiles.
 
 
 ### Cloudflare-hosted Durable Object restart and Browser Run expiry (required)
@@ -95,6 +97,21 @@ Do not mark profile LIVE PASS until each of Rozaliya, Pollock and pvisakp has a 
 
 The local workerd test proves persisted DO storage across a host restart; it is
 not this Cloudflare-hosted test. A deploy receipt alone is not recovery proof.
+
+### Pending Human Handoff after original-page loss (required regression)
+
+1. Start a Human Handoff and leave its provider status at `waiting_human`.
+2. While the original page is still alive, verify that another `browser_open`
+   remains blocked and does not close the handoff or create a second browser.
+3. Cause the original page target to be lost while the handoff record remains
+   pending. A read-only Status may report `needs_reopen`; it must not acquire
+   a browser or silently replace the page.
+4. Explicitly call `browser_open` with the same profile and workspace. It may
+   close the old Browser Run session, clear the stale handoff and acquire one
+   replacement. If closing the old session fails, the replacement must not be
+   acquired.
+5. Verify the same saved human email and CRM role after Open. No new PIN is
+   needed while the site's own Access session remains valid.
 
 ### Human Handoff — real Done and profile verification (required)
 
