@@ -36,6 +36,25 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
+    fn confirmed_mutation(
+        proof: Option<data_quality::CommitEvidence>,
+        operation: &str,
+        resource_id: Option<&str>,
+        request_id: &str,
+    ) -> Option<core_v2::MutationCommitEvidence> {
+        let proof = proof?;
+        if proof.operation != operation
+            || resource_id.is_some_and(|expected| expected != proof.resource_id)
+        {
+            return None;
+        }
+        Some(core_v2::MutationCommitEvidence {
+            request_id: request_id.to_owned(),
+            resource_version: proof.resource_version,
+            original_request_id: proof.original_request_id,
+            ..Default::default()
+        })
+    }
     fn quality_error(error: worker::Error) -> ConnectError {
         let diagnostic = format!("{error:?}");
         if diagnostic.contains("NOT_FOUND") || diagnostic.contains("PARTIES_NOT_FOUND") {
@@ -359,13 +378,24 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
     #[worker::send]
     async fn get_latest_party_rule_set_version(
         &self, _ctx: RequestContext,
-        _req: ServiceRequest<'_, wire::GetLatestPartyRuleSetVersionRequest>,
+        req: ServiceRequest<'_, wire::GetLatestPartyRuleSetVersionRequest>,
     ) -> ServiceResult<wire::GetLatestPartyRuleSetVersionResponse> {
-        let value = data_quality::latest_rule_set(&self.d1()?, &self.actor.tenant).await
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let proof = match key {
+            Some(key) => data_quality::commit_evidence(&db, &self.actor.tenant, key)
+                .await.map_err(Self::quality_error)?,
+            None => None,
+        };
+        let confirmed = Self::confirmed_mutation(proof, "publish_rule_set", None, &self.request_id);
+        let value = data_quality::latest_rule_set(&db, &self.actor.tenant).await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_RULE_SET_NOT_FOUND"))?;
         RpcResponse::ok(wire::GetLatestPartyRuleSetVersionResponse {
-            rule_set_version: Some(Self::rule_set_wire(&value)).into(), ..Default::default()
+            rule_set_version: Some(Self::rule_set_wire(&value)).into(),
+            confirmed_mutation: confirmed.into(),
+            ..Default::default()
         })
     }
     #[worker::send]
@@ -406,13 +436,24 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
     #[worker::send]
     async fn get_latest_party_completeness_profile_version(
         &self, _ctx: RequestContext,
-        _req: ServiceRequest<'_, wire::GetLatestPartyCompletenessProfileVersionRequest>,
+        req: ServiceRequest<'_, wire::GetLatestPartyCompletenessProfileVersionRequest>,
     ) -> ServiceResult<wire::GetLatestPartyCompletenessProfileVersionResponse> {
-        let value = data_quality::latest_profile(&self.d1()?, &self.actor.tenant).await
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let proof = match key {
+            Some(key) => data_quality::commit_evidence(&db, &self.actor.tenant, key)
+                .await.map_err(Self::quality_error)?,
+            None => None,
+        };
+        let confirmed = Self::confirmed_mutation(proof, "publish_completeness_profile", None, &self.request_id);
+        let value = data_quality::latest_profile(&db, &self.actor.tenant).await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
         RpcResponse::ok(wire::GetLatestPartyCompletenessProfileVersionResponse {
-            completeness_profile_version: Some(Self::profile_wire(&value)).into(), ..Default::default()
+            completeness_profile_version: Some(Self::profile_wire(&value)).into(),
+            confirmed_mutation: confirmed.into(),
+            ..Default::default()
         })
     }
 }
@@ -448,10 +489,39 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
         &self, _ctx: RequestContext,
         req: ServiceRequest<'_, wire::GetPartyEvaluationJobRequest>,
     ) -> ServiceResult<wire::GetPartyEvaluationJobResponse> {
-        let id = req.evaluation_job_ref.as_option()
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
+            let proof = data_quality::commit_evidence(&db, &self.actor.tenant, key)
+                .await.map_err(Self::quality_error)?;
+            let Some(proof) = proof.filter(|proof| proof.operation == "request_evaluation") else {
+                return RpcResponse::ok(wire::GetPartyEvaluationJobResponse::default());
+            };
+            if input.party_id.is_empty()
+                || input.party_id != data_quality::get_job(&db, &self.actor.tenant, &proof.resource_id)
+                    .await.map_err(Self::quality_error)?
+                    .as_ref().map(|job| job.party_id().as_str()).unwrap_or_default()
+                || input.evaluation_job_ref.as_option()
+                    .is_some_and(|reference| reference.evaluation_job_id != proof.resource_id)
+            {
+                return RpcResponse::ok(wire::GetPartyEvaluationJobResponse::default());
+            }
+            let value = data_quality::get_job(&db, &self.actor.tenant, &proof.resource_id).await
+                .map_err(Self::quality_error)?
+                .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?;
+            let confirmed = Self::confirmed_mutation(
+                Some(proof), "request_evaluation", None, &self.request_id
+            );
+            return RpcResponse::ok(wire::GetPartyEvaluationJobResponse {
+                evaluation_job: Some(Self::job_wire(&value, 1)).into(),
+                confirmed_mutation: confirmed.into(),
+                ..Default::default()
+            });
+        }
+        let id = input.evaluation_job_ref.as_option()
             .map(|r| r.evaluation_job_id.as_str()).filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"))?;
-        let value = data_quality::get_job(&self.d1()?, &self.actor.tenant, id).await
+        let value = data_quality::get_job(&db, &self.actor.tenant, id).await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?;
         RpcResponse::ok(wire::GetPartyEvaluationJobResponse {
@@ -481,14 +551,29 @@ impl wire::DataQualityFindingService for DataQualityStewardshipV3Service {
         &self, _ctx: RequestContext,
         req: ServiceRequest<'_, wire::GetDataQualityFindingRequest>,
     ) -> ServiceResult<wire::GetDataQualityFindingResponse> {
-        let id = req.finding_ref.as_option().map(|r| r.finding_id.as_str())
+        let input = req.to_owned_message();
+        let id = input.finding_ref.as_option().map(|r| r.finding_id.as_str())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_FINDING_REF_REQUIRED"))?;
-        let value = data_quality::get_finding(&self.d1()?, &self.actor.tenant, id).await
+        let db = self.d1()?;
+        let value = data_quality::get_finding(&db, &self.actor.tenant, id).await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_FINDING_NOT_FOUND"))?;
+        let proof = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            Some(key) => data_quality::commit_evidence(&db, &self.actor.tenant, key)
+                .await.map_err(Self::quality_error)?,
+            None => None,
+        };
+        let operation = proof.as_ref().map(|proof| proof.operation.as_str()).unwrap_or("");
+        let confirmed = if matches!(operation, "assign" | "acknowledge" | "waive") {
+            Self::confirmed_mutation(proof, operation, Some(id), &self.request_id)
+        } else {
+            None
+        };
         RpcResponse::ok(wire::GetDataQualityFindingResponse {
-            finding: Some(self.finding_view(value).await?).into(), ..Default::default()
+            finding: Some(self.finding_view(value).await?).into(),
+            confirmed_mutation: confirmed.into(),
+            ..Default::default()
         })
     }
     #[worker::send]
