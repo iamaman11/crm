@@ -61,6 +61,7 @@
       "owner": "runtime-platform",
       "path_patterns": [
         "apps/cloudflare-crm/rust-party/src/**",
+        "modules/crm-knowledge/**",
         "apps/cloudflare-crm/rust-party/test/**",
         "apps/cloudflare-crm/test/**",
         "apps/cloudflare-crm/e2e/**",

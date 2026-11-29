@@ -45,6 +45,8 @@ mod data_quality;
 mod diagnostics;
 #[cfg(feature = "native")]
 mod identity_resolution;
+#[cfg(feature = "native")]
+mod knowledge;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
@@ -156,6 +158,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_enrichment_profiles",
         "crm_enrichment_mappings",
         "crm_enrichment_receipts",
+        "crm_knowledge_articles",
+        "crm_knowledge_revisions",
+        "crm_knowledge_receipts",
     ];
     let db = env.d1("DB")?;
     let bindings: Vec<JsValue> = EXPECTED
@@ -205,6 +210,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "crm_enrichment_mappings",
                 "tenant",
             ),
+            ("knowledge", "crm_knowledge_revisions", "tenant"),
         ] {
             // Table and column names are compiled-in constants, not user input.
             let query = format!("SELECT COUNT(*) AS present FROM {table} WHERE {column} = ?");
@@ -831,6 +837,60 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.identity_resolution.v2.IdentityResolutionService/ResolveCanonicalParty",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/CreateArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/UpdateArticleDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/SubmitArticleReview",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/RejectArticleReview",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/PublishArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/RetireArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/GetArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/ListArticleRevisions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/SearchArticles",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

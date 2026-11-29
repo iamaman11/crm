@@ -467,6 +467,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-knowledge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crm-module-sdk"
 version = "0.1.0"
 dependencies = [
@@ -496,6 +504,7 @@ dependencies = [
  "crm-customer-privacy",
  "crm-data-quality",
  "crm-identity-resolution",
+ "crm-knowledge",
  "crm-module-sdk",
  "crm-parties",
  "crm-party-relationships",

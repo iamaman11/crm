@@ -1,6 +1,7 @@
 // Full generated binary Connect contract and actual React against signed workerd/D1.
 import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
+import {verifyKnowledge} from "./knowledge.mts";
 import {verifyConsent} from "./consent.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
@@ -174,6 +175,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  // Immutable configuration only: no provider I/O or Party mutation.
  await verifyEnrichment({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
+ await verifyKnowledge({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,base});
 
  const {linkedTaskId}=await verifyAccountOverview({
    dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,partyId:id,contactId,

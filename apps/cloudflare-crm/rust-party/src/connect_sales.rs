@@ -80,6 +80,8 @@ use enrichment_handlers::EnrichmentV2Service;
 use proto::crm::customer_enrichment::v2 as enrichment_wire;
 mod privacy_handlers;
 use privacy_handlers::PrivacyV2Service;
+mod knowledge_handlers;
+use knowledge_handlers::KnowledgeV2Service;
 use proto::crm::customer_privacy::v2 as privacy_wire;
 
 // The generated core.v2 oneof is the sole new owner wire contract for Tasks
@@ -912,6 +914,15 @@ impl ConsentV2Service {
 // sales->activities delivery. Neither generated wire nor React implements
 // Deal transitions, price rounding, CAS or new business policy.
 #[derive(Clone)]
+struct KnowledgeV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+impl OwnedService for KnowledgeV2Service {
+    const OWNER: &'static str = crm_knowledge::MODULE_ID;
+}
+
 struct SalesV2Service {
     env: Arc<Env>,
     tenant: String,
@@ -1729,6 +1740,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(PrivacyV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(KnowledgeV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),
