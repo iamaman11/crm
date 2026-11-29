@@ -2,14 +2,14 @@
 //! This file is registered by the coordinator in the shared Connect router.
 use super::*;
 use crate::catalog::CatalogV2Service;
-use crate::{catalog, diagnostics};
+use crate::{catalog, diagnostics, now_nanos};
 use crm_catalog::{
     CatalogItemKind, CatalogItemVersion, CatalogLifecycle, PriceBookVersion, PriceEntry,
     ResolvePriceRequest, format_quantity,
 };
 
 fn item_kind(
-    value: catalog_wire::CatalogItemKind,
+    value: buffa::EnumValue<catalog_wire::CatalogItemKind>,
 ) -> std::result::Result<CatalogItemKind, ConnectError> {
     if value == catalog_wire::CatalogItemKind::CATALOG_ITEM_KIND_PRODUCT {
         Ok(CatalogItemKind::Product)
@@ -21,7 +21,7 @@ fn item_kind(
 }
 
 fn lifecycle(
-    value: catalog_wire::CatalogLifecycle,
+    value: buffa::EnumValue<catalog_wire::CatalogLifecycle>,
 ) -> std::result::Result<CatalogLifecycle, ConnectError> {
     if value == catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_ACTIVE {
         Ok(CatalogLifecycle::Active)
