@@ -263,11 +263,11 @@ export async function verifyDataQualityStewardship({
   const jobB=evalB.body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
   assert.ok(jobB&&jobB!==firstJobId);
   const afterB=await fixtureRpc(dispatch,finding.getDataQualityFinding,secondAdmin,{findingRef});
-  assert.equal(afterB.body.finding?.status,DataQualityFindingStatus.OPEN,
+  assert.equal(afterB.body.finding?.finding?.status,DataQualityFindingStatus.OPEN,
     "a new failed Party version reopens the same finding");
-  assert.equal(afterB.body.finding?.assignedActorId,secondAdminEmail,
+  assert.equal(afterB.body.finding?.finding?.assignedActorId,secondAdminEmail,
     "new observation preserves existing steward assignment");
-  assert.equal(afterB.body.finding?.waiverReason,undefined,
+  assert.equal(afterB.body.finding?.finding?.waiverReason,undefined,
     "new failed observation clears prior waiver");
   const observationB=afterB.body.finding?.currentObservation?.findingObservationRef?.findingObservationId??"";
   assert.ok(observationB&&observationB!==initialObservationId);
@@ -289,6 +289,12 @@ export async function verifyDataQualityStewardship({
   });
   assert.equal(updateUnknown.body.party?.version,3n);
   const evalUnknown=await fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(3n,unique("dq-evaluate-v3")));
+  const jobUnknown=evalUnknown.body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
+  assert.ok(jobUnknown);
+  const unknownCompleteness=await fixtureRpc(dispatch,evaluation.getPartyCompletenessResult,viewer,{
+    evaluationJobRef:{evaluationJobId:jobUnknown}
+  });
+  assert.equal(unknownCompleteness.body.completenessResult?.scoreBasisPoints,5000);
   const placeholderFinding=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,viewer,{
     partyId:id,page:{pageSize:1,pageToken:""}
   });
