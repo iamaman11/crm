@@ -263,6 +263,14 @@ WHEN json_extract(NEW.state,'$.assigned_actor_id') IS NOT NULL
    AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'
  )
 BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN'); END;
+CREATE TRIGGER crm_data_quality_finding_admin_actor_guard
+BEFORE UPDATE ON crm_data_quality_findings
+WHEN NEW.last_action IN ('assign','acknowledge','waive')
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor AND u.active=1 AND u.role='admin'
+ )
+BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_ADMIN_REQUIRED'); END;
 CREATE TRIGGER crm_data_quality_finding_steward_guard
 BEFORE UPDATE ON crm_data_quality_findings
 WHEN NEW.last_action IN ('acknowledge','waive')
