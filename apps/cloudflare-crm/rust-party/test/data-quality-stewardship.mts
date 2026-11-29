@@ -489,6 +489,8 @@ export async function verifyDataQualityBrowser({
     await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
     await expect(page.getByText("Полнота: 60.00%",{exact:true})).toBeVisible({timeout:30_000});
     await expect(findings.getByText("Название не короче 4 байт",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Название короче установленного порога UTF-8.",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Уточните настоящее название. Проверяется длина UTF-8, а не количество букв.",{exact:true})).toBeVisible();
 
     await findings.getByLabel("Назначить активному Admin",{exact:true}).selectOption(adminIdentity);
     await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
@@ -506,6 +508,8 @@ export async function verifyDataQualityBrowser({
     await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
     await expect(page.getByText("Полнота: 40.00%",{exact:true})).toBeVisible({timeout:30_000});
     await expect(findings.getByText("Название не является заглушкой",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Название совпадает со служебной заглушкой.",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Замените точную заглушку unknown, n/a или tbd на настоящее название.",{exact:true})).toBeVisible();
 
     await findings.getByLabel("Назначить активному Admin",{exact:true}).selectOption(adminIdentity);
     await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
