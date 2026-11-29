@@ -197,6 +197,51 @@ class AffectedScopeTests(unittest.TestCase):
                                 if d.name == "Cloudflare CRM Spike CI")
                 self.assertEqual(decision.selected, expected)
 
+    def test_packet_check_excludes_markdown_before_scope_and_workflow_coverage(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        empty = {"packages": [], "workspace_members": []}
+        docs = ["apps/cloudflare-crm/AGENTS.md"]
+
+        # This is the exact false-negative: scope selection sees an app Markdown
+        # path, but the real push workflow ignores Markdown and cannot be selected.
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "scope cloudflare_product_plane requires Cloudflare CRM Spike CI",
+        ):
+            build_report(
+                root, "origin/dev", paths=docs, metadata=empty,
+                head_sha="markdown-only-unfiltered",
+            )
+
+        markdown_only = build_report(
+            root, "origin/dev", paths=docs, metadata=empty,
+            head_sha="markdown-only-filtered", exclude_markdown=True,
+        )
+        self.assertEqual(markdown_only["changed_paths"], [])
+        self.assertFalse(markdown_only["selected_scopes"])
+        self.assertNotIn(
+            "Cloudflare CRM Spike CI",
+            [workflow["name"] for workflow in markdown_only["selected_workflows"]],
+        )
+
+        code_path = "apps/cloudflare-crm/web/src/app.tsx"
+        mixed = build_report(
+            root, "origin/dev", paths=docs + [code_path], metadata=empty,
+            head_sha="mixed-code-and-docs", exclude_markdown=True,
+        )
+        self.assertEqual(mixed["changed_paths"], [code_path])
+        self.assertIn(
+            "Cloudflare CRM Spike CI",
+            [workflow["name"] for workflow in mixed["selected_workflows"]],
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "unknown affected scope"):
+            build_report(
+                root, "origin/dev", paths=docs + ["mystery/input.bin"],
+                metadata=empty, head_sha="markdown-plus-unknown",
+                exclude_markdown=True,
+            )
+
     def test_real_source_changes_still_trigger_owner_workflows(self) -> None:
         root = Path(__file__).resolve().parents[1]
         empty = {"packages": [], "workspace_members": []}

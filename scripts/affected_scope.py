@@ -308,9 +308,12 @@ def _scope_decisions(rules: tuple[ScopeRule, ...], selected: dict[str, tuple[str
 def build_report(
     root: Path, base_ref: str, *, paths: list[str] | None = None,
     metadata: dict[str, Any] | None = None, head_sha: str | None = None,
+    exclude_markdown: bool = False,
 ) -> dict[str, Any]:
     root = root.resolve()
     selected_paths = changed_paths(root, base_ref) if paths is None else sorted(set(paths))
+    if exclude_markdown:
+        selected_paths = [path for path in selected_paths if not path.lower().endswith(".md")]
     packages = package_inventory(root, load_cargo_metadata(root) if metadata is None else metadata)
     rules, neutral = load_scope_policy(root)
     selected_scope_paths = scope_paths(selected_paths, rules)

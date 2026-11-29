@@ -545,11 +545,10 @@ def packet_check(root: Path, base_ref: str, *, before: str | None = None) -> dic
         else:
             paths = _git(root, "diff", "--no-renames", "--name-only", before, "HEAD").splitlines()
         base_sha = before
-        affected = build_report(root, base_ref, paths=paths)
+        affected = build_report(root, base_ref, paths=paths, exclude_markdown=True)
     else:
-        affected = build_report(root, base_ref)
-    # Markdown is non-normative and maintained in Issues. Even mixed code/docs
-    # pushes must be checked exclusively against machine-readable inputs.
+        affected = build_report(root, base_ref, exclude_markdown=True)
+    # Keep the packet's public report restricted to machine-readable inputs too.
     paths = [path for path in (affected.get("changed_paths") or [])
              if not path.lower().endswith(".md")]
     forbidden, disallowed = evaluate_path_policy(

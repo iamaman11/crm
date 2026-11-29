@@ -181,8 +181,40 @@ class RepositoryNavigationTests(unittest.TestCase):
         ):
             report = packet_check(ROOT, "origin/dev", before="")
         self.assertTrue(report["ok"])
-        build_report.assert_called_once_with(ROOT, "origin/dev")
+        build_report.assert_called_once_with(ROOT, "origin/dev", exclude_markdown=True)
         self.assertEqual(report["base_sha"], "c75acd9fd36cd87f48fe727171be949e1295c998")
+
+    def test_packet_check_filters_markdown_before_push_scope_coverage(self) -> None:
+        affected = {
+            "head_sha": "b" * 40,
+            "changed_paths": ["apps/cloudflare-crm/web/src/app.tsx"],
+            "affected_packages": [],
+            "selected_workflows": [],
+        }
+        with (
+            patch(
+                "scripts.repository_navigation._git",
+                side_effect=[
+                    "c75acd9fd36cd87f48fe727171be949e1295c998",
+                    "apps/cloudflare-crm/AGENTS.md\\napps/cloudflare-crm/web/src/app.tsx",
+                ],
+            ),
+            patch("scripts.repository_navigation.build_report", return_value=affected) as build_report,
+            patch(
+                "scripts.repository_navigation.stale_generated_documents",
+                return_value=[],
+            ),
+        ):
+            report = packet_check(
+                ROOT, "origin/dev", before="a" * 40
+            )
+        self.assertTrue(report["ok"])
+        build_report.assert_called_once_with(
+            ROOT,
+            "origin/dev",
+            paths=["apps/cloudflare-crm/AGENTS.md", "apps/cloudflare-crm/web/src/app.tsx"],
+            exclude_markdown=True,
+        )
 
     def test_declared_baseline_enforces_scope_and_unknown_base(self) -> None:
         affected = {"head_sha": "b" * 40,
