@@ -159,11 +159,7 @@ fn encode<T: Serialize>(value: &T) -> Result<String, worker::Error> {
     serde_json::to_string(value).map_err(|error| worker::Error::RustError(error.to_string()))
 }
 
-async fn prior(
-    db: &D1Database,
-    tenant: &str,
-    key: &str,
-) -> worker::Result<Option<Receipt>> {
+async fn prior(db: &D1Database, tenant: &str, key: &str) -> worker::Result<Option<Receipt>> {
     bind(
         db,
         "SELECT digest,state,original_request_id FROM crm_catalog_receipts WHERE tenant=? AND key=?",
