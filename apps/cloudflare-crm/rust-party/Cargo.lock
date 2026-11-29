@@ -341,6 +341,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-catalog"
+version = "0.1.0"
+dependencies = [
+ "crm-core-contracts",
+ "crm-module-sdk",
+ "serde",
+]
+
+[[package]]
 name = "crm-connect-contracts"
 version = "0.1.0"
 dependencies = [
@@ -467,6 +476,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-knowledge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crm-module-sdk"
 version = "0.1.0"
 dependencies = [
@@ -485,6 +502,7 @@ dependencies = [
  "buffa-types",
  "connectrpc",
  "crm-activities",
+ "crm-catalog",
  "crm-connect-contracts",
  "crm-consents",
  "crm-contact-points",
@@ -496,6 +514,7 @@ dependencies = [
  "crm-customer-privacy",
  "crm-data-quality",
  "crm-identity-resolution",
+ "crm-knowledge",
  "crm-module-sdk",
  "crm-parties",
  "crm-party-relationships",
@@ -503,6 +522,7 @@ dependencies = [
  "crm-sales",
  "crm-sales-activities-link",
  "crm-sales-activities-link-contract-adapter",
+ "crm-support",
  "js-sys",
  "prost",
  "serde",
@@ -577,6 +597,14 @@ dependencies = [
  "crm-proto-contracts",
  "crm-sales-activities-link",
  "prost",
+]
+
+[[package]]
+name = "crm-support"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "serde",
 ]
 
 [[package]]

@@ -17,10 +17,13 @@ export const sectionLabels={
   team:"Команда",
   consents:"Коммуникации",
   review:"Качество и совпадения",
-  quality:"Качество данных",
   privacy:"Запросы о данных",
   enrichment:"Обогащение",
   data:"Импорт и экспорт",
+  catalog:"Каталог и цены",
+  knowledge:"База знаний",
+  quality:"Качество данных",
+  service:"Обращения",
 } as const;
 export type Section=keyof typeof sectionLabels;
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
@@ -33,7 +36,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;taskId?:string;dealId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -198,11 +201,21 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const contactPointId=contacts[0]??"",relationshipId=relations[0]??"";
     const partyIds=params.getAll("partyId");
     const partyId=partyIds[0]??"";
+    const accountIds=params.getAll("accountId");
+    const accountId=accountIds[0]??"";
+    const caseIds=path==="service"?params.getAll("caseId"):[];
+    const caseId=caseIds[0]??"";
+    const serviceQueryInvalid=path==="service"&&[...params.keys()].some(key=>
+      !["caseId","partyId","accountId"].includes(key));
     const focusedPartyRecord=contacts.length>0||relations.length>0;
     const invalidQualityParams=path==="quality"&&[...params.keys()].some(key=>key!=="partyId");
     const invalidQualityParty=path==="quality"&&partyIds.length>0&&(!partyId||partyId.length>128||
       partyId.includes("/")||partyId.includes(String.fromCharCode(92))||partyId==="."||partyId===".."||partyId.includes("%"));
-    if(params.getAll("accountId").length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||ids.length>1||deals.length>1||searches.length>1||
+    if(accountIds.length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||caseIds.length>1||serviceQueryInvalid||
+       (path!=="service"&&params.has("caseId"))||
+       (path==="service"&&((caseIds.length>0&&!validTeamId(caseId))||
+         (partyIds.length>0&&!validTeamId(partyId))||(accountIds.length>0&&!validTeamId(accountId))))||
+       ids.length>1||deals.length>1||searches.length>1||
        overdueValues.length>1||overdueValues.some(value=>value!=="1")||
        (taskId&&overdueValues.length>0)||assignees.length>1||mineFlags.length>1||
        teamIds.length>1||(teamIds.length>0&&(!validTeamId(teamId)||assignees.length>0||mineFlags.length>0||!!taskId))||
@@ -218,7 +231,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
          id.length>128||id.includes("/")||id.includes("\\")||id==="."||id===".."||id.includes("%")))
       return {kind:"not-found",path:source};
     return {kind:"section",screen:path,partyId,
-      accountId:params.get("accountId")??"",...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
+      accountId,...(caseId?{caseId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
       ...(contactPointId?{contactPointId}:{}),...(relationshipId?{relationshipId}:{}),
       ...(searches[0]?{search:searches[0]}:{}),
       ...(overdueValues.length?{overdue:true}:{}),
@@ -273,6 +286,18 @@ export function partyHref(partyId:string):string {
 /** Recheck Data Quality for this exact Party, including after a full reload. */
 export function reviewHref(partyId:string):string {
   return "#review?"+new URLSearchParams({partyId}).toString();
+}
+/** A focused Data Quality view is a route selection, never an authorization input. */
+export function qualityHref(partyId:string):string {
+  return "#quality?"+new URLSearchParams({partyId}).toString();
+}
+export function serviceHref(opts:{caseId?:string;partyId?:string;accountId?:string}={}):string {
+  const params=new URLSearchParams();
+  if(opts.caseId)params.set("caseId",opts.caseId);
+  if(opts.partyId)params.set("partyId",opts.partyId);
+  if(opts.accountId)params.set("accountId",opts.accountId);
+  const query=params.toString();
+  return "#service"+(query?"?"+query:"");
 }
 export function scopeHref(screen:"contacts"|"relationships"|"sales"|"tasks",id:string):string {
   const parameter=screen==="sales"||screen==="tasks"?"accountId":"partyId";
@@ -358,10 +383,4 @@ export function dealHref(dealId:string):string {
 export function searchHref(query:string):string {
   const term=query.trim();
   return "#search"+(term?"?"+new URLSearchParams({query:term}).toString():"");
-}
-
-
-/** A focused Data Quality view is a route selection, never an authorization input. */
-export function qualityHref(partyId:string):string {
-  return "#quality?"+new URLSearchParams({partyId}).toString();
 }

@@ -438,6 +438,7 @@ class AffectedScopeTests(unittest.TestCase):
                 "contracts/example.json",
                 "schemas/module.schema.json",
                 "modules/crm-sales/module.yaml",
+                "modules/crm-support/src/lib.rs",
             ),
             "protobuf_api_compatibility": (
                 "proto/crm/example/v1/example.proto",
@@ -450,6 +451,7 @@ class AffectedScopeTests(unittest.TestCase):
             "d1_migrations": ("apps/cloudflare-crm/migrations/0004.sql",),
             "d1_runtime_acceptance": (
                 "apps/cloudflare-crm/rust-party/src/lib.rs",
+                "modules/crm-knowledge/src/lib.rs",
                 "apps/cloudflare-crm/rust-party/test/native.mts",
                 "apps/cloudflare-crm/e2e/live.mjs",
             ),

@@ -1,0 +1,355 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {expect} from "playwright/test";
+import type {Locator,Page,Response} from "playwright";
+import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {AccountStatus,AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {CasePriority,CaseStatus,CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {BrowserSql} from "./browser-boundaries.mts";
+
+type Fixture={
+  dispatch:RpcDispatch;
+  sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string;knownService:string;
+};
+const pre=(expectedVersion?:bigint)=>expectedVersion===undefined
+  ?{idempotencyKey:randomUUID()}:{idempotencyKey:randomUUID(),expectedVersion};
+const c=CaseService.method;
+const m=MemberService.method;
+
+export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,knownService}:Fixture){
+  const identity=(await fixtureRpc(dispatch,m.getMyMembership,admin,{})).body.member?.email;
+  const viewerIdentity=(await fixtureRpc(dispatch,m.getMyMembership,viewer,{})).body.member?.email;
+  const foreignIdentity=(await fixtureRpc(dispatch,m.getMyMembership,tenantB,{})).body.member?.email;
+  const serviceIdentity=(await fixtureRpc(dispatch,m.getMyMembership,knownService,{})).body.member?.email;
+  assert.ok(identity&&viewerIdentity&&foreignIdentity&&serviceIdentity);
+  const second="support-"+randomUUID()+"@example.test";
+  const other="support-"+randomUUID()+"@example.test";
+  const inactive="support-"+randomUUID()+"@example.test";
+  for(const email of [second,other,inactive]){
+    assert.equal((await fixtureRpc(dispatch,m.provisionMember,admin,{
+      email,role:MemberRole.ADMIN,precondition:pre(),
+    })).status,200);
+  }
+  const teamA=randomUUID(),teamB=randomUUID(),foreignTeam=randomUUID();
+  for(const [teamId,roster,token] of [
+    [teamA,[identity,second,inactive,viewerIdentity],admin],
+    [teamB,[other],admin],
+    [foreignTeam,[foreignIdentity],tenantB],
+  ] as const){
+    assert.equal((await fixtureRpc(dispatch,m.createTeam,token,{
+      teamId,name:"Support "+teamId,description:"Support case acceptance fixture",
+      roster:{memberEmails:[...roster]},precondition:pre(),
+    })).status,200);
+  }
+  assert.equal((await fixtureRpc(dispatch,m.updateMember,admin,{
+    email:inactive,active:false,precondition:pre(1n),
+  })).status,200);
+  const party=randomUUID(),otherParty=randomUUID(),foreignParty=randomUUID();
+  for(const [partyId,token] of [[party,admin],[otherParty,admin],[foreignParty,tenantB]] as const){
+    assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,token,{
+      partyId,displayName:"Support party "+partyId,kind:PartyKind.ORGANIZATION,precondition:pre(),
+    })).status,200);
+  }
+  const account=randomUUID(),foreignAccount=randomUUID(),inactiveAccount=randomUUID();
+  for(const [accountId,primaryPartyId,token] of [
+    [account,party,admin],[foreignAccount,foreignParty,tenantB],[inactiveAccount,party,admin],
+  ] as const){
+    assert.equal((await fixtureRpc(dispatch,AccountService.method.createAccount,token,{
+      accountId,primaryPartyId,name:"Support account "+accountId,precondition:pre(),
+    })).status,200);
+  }
+  assert.equal((await fixtureRpc(dispatch,AccountService.method.updateAccount,admin,{
+    accountId:inactiveAccount,name:"Inactive support account",status:AccountStatus.INACTIVE,precondition:pre(1n),
+  })).status,200);
+  const queueId=randomUUID(),otherQueue=randomUUID(),foreignQueue=randomUUID();
+  const queue={queueId,name:"Support queue "+queueId,teamId:teamA,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.createQueue,viewer,queue)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.createQueue,admin,{...queue,teamId:foreignTeam})).status,400);
+  const createdQueue=await fixtureRpc(dispatch,c.createQueue,admin,queue);
+  assert.equal(createdQueue.status,200);
+  assert.equal(createdQueue.body.queue?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,c.createQueue,admin,queue)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.createQueue,admin,{...queue,name:"Changed"})).status,409);
+  for(const [id,teamId,token] of [[otherQueue,teamB,admin],[foreignQueue,foreignTeam,tenantB]] as const){
+    assert.equal((await fixtureRpc(dispatch,c.createQueue,token,{
+      queueId:id,name:"Support queue "+id,teamId,precondition:pre(),
+    })).status,200);
+  }
+  assert.equal((await fixtureRpcError(dispatch,c.getQueue,tenantB,{queueId})).status,404);
+  const queueRead=(await fixtureRpc(dispatch,c.getQueue,viewer,{
+    queueId,receiptIdempotencyKey:queue.precondition.idempotencyKey,
+  })).body;
+  assert.deepEqual(queueRead.queue,createdQueue.body.queue);
+  assert.equal(queueRead.confirmedMutation?.originalRequestId,createdQueue.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,c.listQueues,viewer,{page:{pageSize:1}})).body.queues.length,1);
+  const queueUpdate={queueId,name:queue.name+" renamed",active:true,teamId:teamA,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,c.updateQueue,viewer,queueUpdate)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{...queueUpdate,teamId:foreignTeam})).status,400);
+  assert.equal((await fixtureRpc(dispatch,c.updateQueue,admin,queueUpdate)).body.queue?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,c.updateQueue,admin,queueUpdate)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{...queueUpdate,precondition:pre(1n)})).status,409);
+
+  const caseId=randomUUID(),accountCase=randomUUID(),partyCase=randomUUID();
+  const create={caseId,partyId:party,accountId:account,subject:"Manual Support "+caseId,
+    description:"Private description",priority:CasePriority.NORMAL,queueId,assigneeIdentity:identity,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,viewer,create)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,tenantB,create)).status,400);
+  for(const links of [{partyId:otherParty,accountId:account},{partyId:party,accountId:inactiveAccount},
+      {partyId:foreignParty,accountId:account},{partyId:party,accountId:foreignAccount},
+      {partyId:randomUUID(),accountId:account}]){
+    assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{
+      ...create,...links,caseId:randomUUID(),precondition:pre(),
+    })).status,400);
+  }
+  const common={subject:"Support links",description:"",priority:CasePriority.NORMAL,queueId};
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...common,caseId:randomUUID(),precondition:pre()})).status,400);
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:accountCase,accountId:account,precondition:pre()})).status,200);
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:partyCase,partyId:party,precondition:pre()})).status,200);
+  for(const assigneeIdentity of [viewerIdentity,inactive,other,foreignIdentity,serviceIdentity]){
+    assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{
+      ...create,caseId:randomUUID(),assigneeIdentity,precondition:pre(),
+    })).status,400);
+  }
+  const created=await fixtureRpc(dispatch,c.createCase,admin,create);
+  assert.equal(created.status,200);
+  assert.equal(created.body.case?.status,CaseStatus.OPEN);
+  assert.equal(created.body.case?.partyId,party);
+  assert.equal(created.body.case?.accountId,account);
+  assert.equal(created.body.case?.teamId,teamA);
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,create)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...create,subject:"conflicting intent"})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.listCaseEvents,tenantB,{caseId})).status,404);
+  const read=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId,receiptIdempotencyKey:create.precondition.idempotencyKey})).body;
+  assert.deepEqual(read.case,created.body.case);
+  assert.equal(read.confirmedMutation?.originalRequestId,created.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:partyCase})).body.case?.accountId,undefined);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:accountCase})).body.case?.partyId,undefined);
+
+  const assign={caseId,queueId,assigneeIdentity:second,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,viewer,assign)).status,403);
+  for(const assigneeIdentity of [inactive,viewerIdentity,other,foreignIdentity,serviceIdentity]){
+    assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{...assign,assigneeIdentity,precondition:pre(1n)})).status,400);
+  }
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{...assign,queueId:foreignQueue,precondition:pre(1n)})).status,400);
+  const assigned=await fixtureRpc(dispatch,c.assignCase,admin,assign);
+  assert.equal(assigned.status,200);
+  assert.equal(assigned.body.case?.assigneeIdentity,second);
+  assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,assign)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{...assign,assigneeIdentity:identity,precondition:pre(1n)})).status,409);
+  const prio={caseId,priority:CasePriority.URGENT,precondition:pre(2n)};
+  assert.equal((await fixtureRpcError(dispatch,c.changeCasePriority,viewer,prio)).status,403);
+  assert.equal((await fixtureRpc(dispatch,c.changeCasePriority,admin,prio)).body.case?.priority,CasePriority.URGENT);
+  const note={caseId,text:"Internal-only fixture",precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,c.addInternalNote,viewer,note)).status,403);
+  assert.equal((await fixtureRpc(dispatch,c.addInternalNote,admin,note)).body.case?.version,4n);
+  assert.equal((await fixtureRpc(dispatch,c.addInternalNote,admin,note)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.reopenCase,admin,{caseId,reopenReason:"bad",precondition:pre(4n)})).status,409);
+  const start={caseId,precondition:pre(4n)};
+  assert.equal((await fixtureRpcError(dispatch,c.startCase,viewer,start)).status,403);
+  assert.equal((await fixtureRpc(dispatch,c.startCase,admin,start)).body.case?.status,CaseStatus.IN_PROGRESS);
+  assert.equal((await fixtureRpcError(dispatch,c.startCase,admin,{caseId,precondition:pre(5n)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.reopenCase,admin,{caseId,reopenReason:"bad",precondition:pre(5n)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.resolveCase,admin,{caseId,resolutionReason:" ",precondition:pre(5n)})).status,400);
+  const resolve={caseId,resolutionReason:"Solved internally",precondition:pre(5n)};
+  assert.equal((await fixtureRpcError(dispatch,c.resolveCase,viewer,resolve)).status,403);
+  assert.equal((await fixtureRpc(dispatch,c.resolveCase,admin,resolve)).body.case?.status,CaseStatus.RESOLVED);
+  assert.equal((await fixtureRpcError(dispatch,c.startCase,admin,{caseId,precondition:pre(6n)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.resolveCase,admin,{...resolve,precondition:pre(6n)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.reopenCase,admin,{caseId,reopenReason:" ",precondition:pre(6n)})).status,400);
+  const reopen={caseId,reopenReason:"Customer reported recurrence",precondition:pre(6n)};
+  assert.equal((await fixtureRpcError(dispatch,c.reopenCase,viewer,reopen)).status,403);
+  assert.equal((await fixtureRpc(dispatch,c.reopenCase,admin,reopen)).body.case?.status,CaseStatus.OPEN);
+  assert.equal((await fixtureRpc(dispatch,c.resolveCase,admin,{caseId:partyCase,resolutionReason:"Direct resolve",precondition:pre(1n)})).body.case?.status,CaseStatus.RESOLVED);
+  const replay=(await fixtureRpc(dispatch,c.resolveCase,admin,resolve)).body;
+  assert.equal(replay.receipt?.replayed,true);
+  assert.equal(replay.case?.status,CaseStatus.RESOLVED);
+  assert.equal(replay.case?.version,6n);
+
+  const events=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId})).body.events;
+  assert.deepEqual(events,(await fixtureRpc(dispatch,c.listCaseEvents,admin,{caseId})).body.events);
+  assert.equal(events.length,7);
+  assert.deepEqual(events.map(e=>e.kind),["create","assign","priority","note","start","resolve","reopen"]);
+  assert.equal(events[1]?.snapshot?.assigneeIdentity,second);
+  assert.equal(events[2]?.snapshot?.priority,CasePriority.URGENT);
+  assert.equal(events[3]?.visibility,"internal");
+  assert.equal(events[3]?.internalNote,note.text);
+  assert.equal(events[5]?.fromStatus,CaseStatus.IN_PROGRESS);
+  assert.equal(events[5]?.toStatus,CaseStatus.RESOLVED);
+  assert.equal(events[5]?.reason,resolve.resolutionReason);
+  assert.equal(events[6]?.reason,reopen.reopenReason);
+  assert.ok(events.every(e=>e.actor===identity&&e.requestId&&e.occurredAt));
+  const eventPage=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId,page:{pageSize:2}})).body;
+  assert.equal(eventPage.events.length,2);
+  assert.equal((await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId,page:{pageSize:2,pageToken:eventPage.pageInfo?.nextPageToken??""}})).body.events[0]?.version,3n);
+  const filtered=(await fixtureRpc(dispatch,c.listCases,viewer,{queueId,status:CaseStatus.OPEN,
+    priority:CasePriority.URGENT,assigneeIdentity:second,teamId:teamA})).body;
+  assert.deepEqual(filtered.cases.map(x=>x.caseId),[caseId]);
+  assert.equal(filtered.canWrite,false);
+  assert.equal((await fixtureRpc(dispatch,c.listCases,admin,{})).body.canWrite,true);
+  const page1=(await fixtureRpc(dispatch,c.listCases,viewer,{queueId,page:{pageSize:1}})).body;
+  assert.equal(page1.cases.length,1);assert.ok(page1.pageInfo?.nextPageToken);
+  const page2=(await fixtureRpc(dispatch,c.listCases,viewer,{queueId,page:{pageSize:1,pageToken:page1.pageInfo.nextPageToken}})).body;
+  assert.notEqual(page1.cases[0]?.caseId,page2.cases[0]?.caseId);
+  assert.deepEqual((await fixtureRpc(dispatch,c.listCases,tenantB,{queueId})).body.cases,[]);
+  const exactLinks=await fixtureRpc(dispatch,c.listCases,viewer,{partyId:party,accountId:account});
+  assert.deepEqual(exactLinks.body.cases.map(x=>x.caseId),[caseId]);
+  const byParty=await fixtureRpc(dispatch,c.listCases,viewer,{partyId:party});
+  assert.deepEqual(byParty.body.cases.map(x=>x.caseId).sort(),[caseId,partyCase].sort());
+  const byAccount=await fixtureRpc(dispatch,c.listCases,viewer,{accountId:account});
+  assert.deepEqual(byAccount.body.cases.map(x=>x.caseId).sort(),[caseId,accountCase].sort());
+  assert.deepEqual((await fixtureRpc(dispatch,c.listCases,tenantB,{partyId:party,accountId:account})).body.cases,[]);
+  assert.equal((await fixtureRpcError(dispatch,c.listCases,viewer,{partyId:"invalid/id"})).status,400);
+
+  const tenant=(await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id;
+  assert.equal(typeof tenant,"string");
+  const tenantId=String(tenant);
+  const counts=async()=>({
+    current:(await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?",tenantId,caseId))[0],
+    events:await sql("SELECT * FROM crm_support_case_events WHERE tenant=? AND case_id=? ORDER BY version",tenantId,caseId),
+    receipts:await sql("SELECT * FROM crm_support_receipts WHERE tenant=? AND resource_id=? ORDER BY version",tenantId,caseId),
+    audit:await sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY request_id",tenantId,caseId),
+  });
+  const before=await counts();
+  assert.equal(before.events.length,7);assert.equal(before.receipts.length,7);assert.equal(before.audit.length,7);
+  for(const event of events){
+    const receipt=before.receipts.find(r=>String(r.version)===String(event.version));
+    assert.equal(receipt?.original_request_id,event.requestId);
+    assert.ok(before.audit.some(row=>row.request_id===event.requestId&&row.actor===event.actor));
+  }
+  for(const [table,predicate] of [["crm_support_case_events","case_id"],["crm_support_receipts","resource_id"]] as const){
+    await assert.rejects(sql("UPDATE "+table+" SET version=version WHERE tenant=? AND "+predicate+"=?",tenantId,caseId));
+    await assert.rejects(sql("DELETE FROM "+table+" WHERE tenant=? AND "+predicate+"=?",tenantId,caseId));
+  }
+  assert.deepEqual(await counts(),before);
+  assert.equal((await fixtureRpcError(dispatch,c.addInternalNote,tenantB,{caseId,text:"foreign mutation",precondition:pre(7n)})).status,404);
+  assert.deepEqual(await counts(),before);
+  assert.equal((await fixtureRpcError(dispatch,c.changeCasePriority,admin,{...prio,precondition:pre(1n)})).status,409);
+  assert.deepEqual(await counts(),before);
+  await sql("CREATE TRIGGER fixture_support_abort BEFORE INSERT ON crm_audit WHEN NEW.action='support.case.note' BEGIN SELECT RAISE(ABORT,'fixture atomic rollback'); END");
+  const rollback={caseId,text:"Rollback must not persist",precondition:pre(7n)};
+  try {
+    assert.equal((await fixtureRpcError(dispatch,c.addInternalNote,admin,rollback)).status,503);
+    assert.deepEqual(await counts(),before);
+  } finally {await sql("DROP TRIGGER fixture_support_abort");}
+  assert.equal((await fixtureRpc(dispatch,c.addInternalNote,admin,rollback)).body.case?.version,8n);
+
+  const raceKey=pre(8n);
+  const race={caseId,text:"One note under retry",precondition:raceKey};
+  const results=await Promise.all([fixtureRpcRace(dispatch,c.addInternalNote,admin,race),fixtureRpcRace(dispatch,c.addInternalNote,admin,race)]);
+  assert.ok(results.every(r=>r.status===200));
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_receipts WHERE tenant=? AND key=?",tenantId,raceKey.idempotencyKey))[0]?.n,1);
+  assert.deepEqual(results.map(r=>r.body?.receipt?.replayed).sort(),[false,true]);
+  assert.equal(results[0]?.body?.receipt?.originalRequestId,results[1]?.body?.receipt?.originalRequestId);
+  const competing=await Promise.all(["CAS A","CAS B"].map(text=>fixtureRpcRace(dispatch,c.addInternalNote,admin,{caseId,text,precondition:pre(9n)})));
+  assert.deepEqual(competing.map(r=>r.status).sort(),[200,409]);
+  const afterRace=await counts();
+  assert.equal(afterRace.events.length,10);assert.equal(afterRace.receipts.length,10);assert.equal(afterRace.audit.length,10);
+
+  assert.equal((await fixtureRpc(dispatch,c.updateQueue,admin,{
+    queueId,name:queueUpdate.name,active:false,teamId:teamA,precondition:pre(2n),
+  })).body.queue?.active,false);
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{caseId,queueId,precondition:pre(10n)})).status,400);
+  assert.equal((await fixtureRpc(dispatch,c.updateQueue,admin,{
+    queueId,name:queueUpdate.name,active:true,teamId:teamA,precondition:pre(3n),
+  })).body.queue?.active,true);
+  assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{caseId,queueId:otherQueue,assigneeIdentity:other,precondition:pre(10n)})).body.case?.teamId,teamB);
+  assert.equal((await fixtureRpc(dispatch,m.updateTeam,admin,{teamId:teamB,active:false,precondition:pre(1n)})).status,200);
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{caseId,queueId:otherQueue,precondition:pre(11n)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{queueId:otherQueue,name:"Inactive team",active:true,teamId:teamB,precondition:pre(1n)})).status,400);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.teamId,teamB);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount}};
+}
+
+type BrowserFixture={
+  page:Page;sql:BrowserSql;tenantA:string;partyId:string;accountId:string;adminIdentity:string;runId:string;
+  navigate:(hash:string,title:string)=>Promise<void>;
+  reloadDocument:()=>Promise<unknown>;
+  checkpoint:(label:string)=>void;
+  selectPagedPicker:(scope:Page|Locator,label:string,id:string,kind?:string)=>Promise<void>;
+  assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>;
+};
+
+export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
+  navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation}:BrowserFixture){
+  const mutate=async(button:Locator,method:Parameters<typeof fixtureRpcPath>[0])=>{
+    const pending=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
+    await button.click();await assertMutation(await pending,method.name);
+    await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
+  };
+  // Use the existing Access Team UI; this is the same native signed human
+  // admin fixture, not a fabricated Support roster or service assignee.
+  const teamName="Browser support team "+runId;
+  await navigate("team","Команда и распределение работы");
+  await page.getByRole("button",{name:"Создать команду",exact:true}).click();
+  await page.getByLabel("Название команды",{exact:true}).fill(teamName);
+  const teamForm=page.getByRole("form",{name:"Настройка команды"});
+  await teamForm.getByLabel(adminIdentity,{exact:true}).check();
+  await mutate(teamForm.getByRole("button",{name:"Сохранить команду",exact:true}),m.createTeam);
+  const teamId=(await sql("SELECT id FROM crm_access_teams WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,teamName))[0]?.id;
+  assert.equal(typeof teamId,"string");
+  await navigate("service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId),"Обращения");
+  const queueName="Browser support queue "+runId;
+  await page.getByRole("button",{name:"Новая очередь",exact:true}).click();
+  await page.getByLabel("Название очереди",{exact:true}).fill(queueName);
+  await page.getByLabel("Команда очереди",{exact:true}).selectOption(String(teamId));
+  await mutate(page.getByRole("button",{name:"Сохранить очередь",exact:true}),c.createQueue);
+  const queueId=String((await sql("SELECT id FROM crm_support_queues WHERE tenant=? AND name=?",tenantA,queueName))[0]?.id);
+  assert.ok(queueId&&queueId!=="undefined");
+  const subject="Browser support case "+runId;
+  await page.getByRole("button",{name:"Новое обращение",exact:true}).click();
+  await selectPagedPicker(page,"Участник",partyId);
+  await selectPagedPicker(page,"Клиент",accountId,"account");
+  await page.getByLabel("Тема обращения",{exact:true}).fill(subject);
+  await page.getByLabel("Описание",{exact:true}).fill("Browser internal description");
+  await page.getByLabel("Очередь обращения",{exact:true}).selectOption(queueId);
+  const save=()=>page.getByRole("button",{name:"Сохранить",exact:true});
+  await mutate(save(),c.createCase);
+  const caseId=String((await sql("SELECT id FROM crm_support_cases WHERE tenant=? AND subject=?",tenantA,subject))[0]?.id);
+  assert.ok(caseId&&caseId!=="undefined");
+  await page.getByRole("button",{name:"Назначить",exact:true}).click();
+  await page.getByLabel("Ответственный сотрудник",{exact:true}).selectOption(adminIdentity);
+  await mutate(save(),c.assignCase);
+  await page.getByRole("button",{name:"Изменить приоритет",exact:true}).click();
+  await page.getByLabel("Приоритет",{exact:true}).last().selectOption(String(CasePriority.HIGH));
+  await mutate(save(),c.changeCasePriority);
+  await page.getByRole("button",{name:"В работу",exact:true}).click();
+  await mutate(save(),c.startCase);
+  await page.getByRole("button",{name:"Добавить внутреннюю заметку",exact:true}).click();
+  await page.getByLabel("Текст внутренней заметки",{exact:true}).fill("Browser internal note "+runId);
+  await mutate(save(),c.addInternalNote);
+  await page.getByRole("button",{name:"Решить",exact:true}).click();
+  await page.getByLabel("Причина",{exact:true}).fill("Browser resolution");
+  await mutate(save(),c.resolveCase);
+  await page.getByRole("button",{name:"Открыть повторно",exact:true}).click();
+  await page.getByLabel("Причина",{exact:true}).fill("Browser reopen");
+  await mutate(save(),c.reopenCase);
+  await page.getByRole("link",{name:"Постоянная ссылка на обращение",exact:true}).click();
+  await expect(page).toHaveURL(new RegExp("#service\\?caseId="+caseId+"$"));
+  await reloadDocument();
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await expect(page.getByText("Внутренняя заметка: Browser internal note "+runId,{exact:true})).toBeVisible();
+  await expect(page.getByText("Browser resolution",{exact:true})).toBeVisible();
+  await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();
+  const row=(await sql("SELECT party_id,account_id,queue_id,assignee,status,priority,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
+  assert.deepEqual(row,{party_id:partyId,account_id:accountId,queue_id:queueId,assignee:adminIdentity,status:"open",priority:"high",version:7});
+  checkpoint("service-cases-create-assign-note-resolve-reopen-reload");
+  return {caseId,subject};
+}
+
+export async function verifyBrowserServiceCasesViewer(page:Page,base:string,caseId:string,subject:string) {
+  await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:subject,exact:true}).last()).toBeVisible();
+  await expect(page.getByText("Browser resolution",{exact:true})).toBeVisible();
+  for(const name of ["Новое обращение","Новая очередь","Назначить","Изменить приоритет","В работу","Решить","Добавить внутреннюю заметку"]){
+    await expect(page.getByRole("button",{name,exact:true})).toHaveCount(0);
+  }
+  await page.reload();
+  await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();
+}

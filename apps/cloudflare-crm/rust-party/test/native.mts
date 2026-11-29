@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
+import {verifyKnowledge} from "./knowledge.mts";
 import {verifyConsent} from "./consent.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
@@ -15,6 +16,7 @@ import {verifyParties} from "./parties.mts";
 import {verifyTaskDueOrdering} from "./task-due-order.mts";
 import {verifyPrivacyIntake} from "./privacy-intake.mts";
 import {verifyPrivacySubject} from "./privacy-subject.mts";
+import {verifyServiceCases} from "./service-cases.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
 import {verifyAutomation} from "./automation.mts";
@@ -22,6 +24,7 @@ import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview} from "./account-overview.mts";
+import {verifyCatalogPricebook} from "./catalog.mts";
 import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -56,6 +59,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
 
  // Accounts v2: original Account aggregate and D1 trigger, not a pilot record.
  const {accountId,accountInput,accountCreated,accountNextId,accountRetryInput}=await verifyAccounts({dispatch:rpcFetch,sql,id,admin,viewer,tenantB,knownService,unknownService});
+ await verifyCatalogPricebook({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
 
  // ContactPoints v2 uses the original Party-owned contact aggregate, NEVER
  // the removed pilot crm_contacts table. No browser-written verified=true.
@@ -177,6 +181,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  // Immutable configuration only: no provider I/O or Party mutation.
  await verifyEnrichment({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
+ await verifyKnowledge({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,base});
 
  const {linkedTaskId}=await verifyAccountOverview({
    dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,partyId:id,contactId,
@@ -244,7 +249,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyRecentInteractions({dispatch:rpcFetch,sql,accountId,accountNextId,dealId,eventLater,eventEarlier,eventNote,failedId,sourceSha,admin,viewer,tenantB});
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
- await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test"});
+ const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
+ await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(rpcFetch,sales.listDeals,viewer,{...filter,page:{pageSize,pageToken}});

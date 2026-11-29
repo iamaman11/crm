@@ -1,0 +1,194 @@
+syntax = "proto3";
+
+package crm.knowledge.v2;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+// An exact revision belongs to exactly one article and locale. Revision
+// numbers are monotonic within that locale; version is the mutation CAS.
+enum ArticleRevisionStatus {
+  ARTICLE_REVISION_STATUS_UNSPECIFIED = 0;
+  ARTICLE_REVISION_STATUS_DRAFT = 1;
+  ARTICLE_REVISION_STATUS_IN_REVIEW = 2;
+  ARTICLE_REVISION_STATUS_PUBLISHED = 3;
+  ARTICLE_REVISION_STATUS_RETIRED = 4;
+}
+
+message ArticleContent {
+  string title = 1;
+  string summary = 2;
+  // Plain text or Markdown source; never executable HTML.
+  string body = 3;
+  string category = 4;
+  repeated string tags = 5;
+  string source = 6;
+  google.protobuf.Timestamp expires_at = 7;
+}
+
+message ArticleRevision {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  int64 revision_number = 4;
+  int64 version = 5;
+  ArticleRevisionStatus status = 6;
+  ArticleContent content = 7;
+  string author_identity = 8;
+  string reviewer_identity = 9;
+  string review_reason = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp published_at = 12;
+  google.protobuf.Timestamp retired_at = 13;
+}
+
+message CreateArticleRevisionRequest {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  ArticleContent content = 4;
+  // Zero creates the first revision of this locale; subsequent creates must
+  // match the last allocated revision number, including drafts and retired.
+  int64 expected_previous_revision = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+
+message UpdateArticleDraftRequest {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  ArticleContent content = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message SubmitArticleReviewRequest {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message RejectArticleReviewRequest {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  string reason = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message PublishArticleRevisionRequest {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message RetireArticleRevisionRequest {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message CreateArticleRevisionResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message UpdateArticleDraftResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message SubmitArticleReviewResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RejectArticleReviewResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message PublishArticleRevisionResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RetireArticleRevisionResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetArticleRevisionRequest {
+  string article_id = 1;
+  string locale = 2;
+  // Omitted means current, non-expired publication. Viewer exact reads
+  // are also restricted to the current, non-expired publication.
+  optional string revision_id = 3;
+  optional string receipt_idempotency_key = 4;
+}
+
+message GetArticleRevisionResponse {
+  ArticleRevision revision = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListArticleRevisionsRequest {
+  string article_id = 1;
+  string locale = 2;
+  string category = 3;
+  string tag = 4;
+  ArticleRevisionStatus status = 5;
+  // Admin-only locale history, including superseded and expired revisions.
+  bool include_history = 6;
+  crm.core.v2.PageRequest page = 7;
+}
+
+message SearchArticlesRequest {
+  string query = 1;
+  string locale = 2;
+  string category = 3;
+  string tag = 4;
+  crm.core.v2.PageRequest page = 5;
+}
+
+message ListArticleRevisionsResponse {
+  repeated ArticleRevision revisions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message SearchArticlesResponse {
+  repeated ArticleRevision revisions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+service KnowledgeService {
+  rpc CreateArticleRevision(CreateArticleRevisionRequest) returns (CreateArticleRevisionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateArticleDraft(UpdateArticleDraftRequest) returns (UpdateArticleDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SubmitArticleReview(SubmitArticleReviewRequest) returns (SubmitArticleReviewResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RejectArticleReview(RejectArticleReviewRequest) returns (RejectArticleReviewResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc PublishArticleRevision(PublishArticleRevisionRequest) returns (PublishArticleRevisionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RetireArticleRevision(RetireArticleRevisionRequest) returns (RetireArticleRevisionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetArticleRevision(GetArticleRevisionRequest) returns (GetArticleRevisionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListArticleRevisions(ListArticleRevisionsRequest) returns (ListArticleRevisionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SearchArticles(SearchArticlesRequest) returns (SearchArticlesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

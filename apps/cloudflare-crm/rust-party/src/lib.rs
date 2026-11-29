@@ -26,6 +26,8 @@ mod activity_scheduled;
 #[cfg(feature = "native")]
 mod activity_tasks;
 #[cfg(feature = "native")]
+mod catalog;
+#[cfg(feature = "native")]
 mod connect_sales;
 #[cfg(feature = "native")]
 mod consents;
@@ -45,6 +47,8 @@ mod data_quality;
 mod diagnostics;
 #[cfg(feature = "native")]
 mod identity_resolution;
+#[cfg(feature = "native")]
+mod knowledge;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
@@ -66,6 +70,8 @@ mod sales_routing;
 mod sales_territories;
 #[cfg(feature = "native")]
 mod sales_views;
+#[cfg(feature = "native")]
+mod support_cases;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -149,6 +155,10 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_sales_link_delivery_records",
         "crm_privacy_case_records",
         "crm_privacy_case_receipts",
+        "crm_support_queues",
+        "crm_support_cases",
+        "crm_support_receipts",
+        "crm_support_case_events",
         "crm_party_import_receipts",
         "crm_party_import_sources",
         "crm_party_import_source_receipts",
@@ -156,6 +166,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_enrichment_profiles",
         "crm_enrichment_mappings",
         "crm_enrichment_receipts",
+        "crm_knowledge_articles",
+        "crm_knowledge_revisions",
+        "crm_knowledge_receipts",
     ];
     let db = env.d1("DB")?;
     let bindings: Vec<JsValue> = EXPECTED
@@ -195,6 +208,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "tenant",
             ),
             ("customer-privacy", "crm_privacy_case_records", "tenant"),
+            ("support-cases", "crm_support_cases", "tenant"),
             (
                 "customer-enrichment-profiles",
                 "crm_enrichment_profiles",
@@ -205,6 +219,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "crm_enrichment_mappings",
                 "tenant",
             ),
+            ("knowledge", "crm_knowledge_revisions", "tenant"),
         ] {
             // Table and column names are compiled-in constants, not user input.
             let query = format!("SELECT COUNT(*) AS present FROM {table} WHERE {column} = ?");
@@ -306,6 +321,11 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                     "subject_verification":"NOT_CONNECTED",
                     "restriction_enforcement":"NOT_CONNECTED",
                     "erasure_execution":"NOT_CONNECTED",
+                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
+                "crm.support": {"read":read_checks.get("support-cases"),
+                    "business_owner":"original-crm-support",
+                    "api":"native-workers-rs", "ui":"REACT_CASE_MANAGEMENT_CONNECTED",
+                    "queues":"ORIGINAL_DOMAIN_D1", "case_history":"ORIGINAL_DOMAIN_D1",
                     "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
                 "crm.customer-data-operations": {"read":read_checks.get("parties"),
                     "business_owner":"original-crm-customer-data-operations",
@@ -644,6 +664,90 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.support.v2.CaseService/CreateQueue",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/UpdateQueue",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/CreateCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/AssignCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ChangeCasePriority",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/StartCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ResolveCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ReopenCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/AddInternalNote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetQueue",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListQueues",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetCase",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCases",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCaseEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.parties.v3.PartyService/CreateParty",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -831,6 +935,60 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.identity_resolution.v2.IdentityResolutionService/ResolveCanonicalParty",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/CreateArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/UpdateArticleDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/SubmitArticleReview",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/RejectArticleReview",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/PublishArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/RetireArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/GetArticleRevision",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/ListArticleRevisions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.knowledge.v2.KnowledgeService/SearchArticles",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -1277,6 +1435,78 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.data_quality.v3.DataQualityFindingService/WaiveDataQualityFinding",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/CreateCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/UpdateCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/PublishCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/GetCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ListCatalogItems",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/CreatePriceBook",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/CreatePriceBookVersion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/PublishPriceBook",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/GetPriceBook",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ListPriceBooks",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/AddPriceEntry",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ResolvePrice",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
 ];

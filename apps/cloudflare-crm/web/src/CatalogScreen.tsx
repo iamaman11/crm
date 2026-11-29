@@ -1,0 +1,458 @@
+import {useCallback,useEffect,useMemo,useState} from "react";
+import type {FormEvent} from "react";
+import {CatalogItemKind,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
+import type {CatalogItem,PriceBook,ResolvedPrice} from "@ultimate-crm/client/cloudflare";
+import {Button,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
+import {api,newId,timestamp,dateText} from "./api";
+import styles from "./CatalogScreen.module.css";
+
+function localDateTime() {
+  const value=new Date();
+  const pad=(part:number)=>String(part).padStart(2,"0");
+  return value.getFullYear()+"-"+pad(value.getMonth()+1)+"-"+pad(value.getDate())+
+    "T"+pad(value.getHours())+":"+pad(value.getMinutes());
+}
+function errorText(error:unknown) {
+  return error instanceof Error?error.message:"Не удалось выполнить операцию каталога.";
+}
+function itemKindLabel(kind:CatalogItemKind) {
+  return kind===CatalogItemKind.SERVICE?"Услуга":"Товар";
+}
+function lifecycleLabel(value:CatalogLifecycle) {
+  switch(value) {
+    case CatalogLifecycle.ACTIVE:return "Активен";
+    case CatalogLifecycle.INACTIVE:return "Неактивен";
+    case CatalogLifecycle.RETIRED:return "Снят с выбора";
+    default:return "Не задан";
+  }
+}
+function exactMoney(value:bigint|undefined,currency:string|undefined) {
+  return value===undefined?"—":value.toString()+" "+(currency??"")+" minor units";
+}
+
+export function CatalogScreen() {
+  const [items,setItems]=useState<CatalogItem[]>([]);
+  const [books,setBooks]=useState<PriceBook[]>([]);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [search,setSearch]=useState("");
+  const [kindFilter,setKindFilter]=useState("");
+  const [lifecycleFilter,setLifecycleFilter]=useState("");
+  const [bookSearch,setBookSearch]=useState("");
+
+  const [kind,setKind]=useState(CatalogItemKind.PRODUCT);
+  const [sku,setSku]=useState("");
+  const [name,setName]=useState("");
+  const [description,setDescription]=useState("");
+  const [category,setCategory]=useState("");
+  const [family,setFamily]=useState("");
+  const [unit,setUnit]=useState("each");
+  const [lifecycle,setLifecycle]=useState(CatalogLifecycle.ACTIVE);
+
+  const [selectedItemId,setSelectedItemId]=useState("");
+  const [editSku,setEditSku]=useState("");
+  const [editName,setEditName]=useState("");
+  const [editDescription,setEditDescription]=useState("");
+  const [editCategory,setEditCategory]=useState("");
+  const [editFamily,setEditFamily]=useState("");
+  const [editUnit,setEditUnit]=useState("");
+  const [editLifecycle,setEditLifecycle]=useState(CatalogLifecycle.ACTIVE);
+
+  const [bookName,setBookName]=useState("Основной прайс");
+  const [nextBookName,setNextBookName]=useState("");
+  const [selectedBookVersionId,setSelectedBookVersionId]=useState("");
+
+  const [amount,setAmount]=useState("1250");
+  const [currency,setCurrency]=useState("USD");
+  const [quantityMin,setQuantityMin]=useState("1");
+  const [quantityMax,setQuantityMax]=useState("");
+  const [effectiveFrom,setEffectiveFrom]=useState(localDateTime);
+  const [effectiveTo,setEffectiveTo]=useState("");
+  const [customerAccountId,setCustomerAccountId]=useState("");
+  const [segmentId,setSegmentId]=useState("");
+  const [channelId,setChannelId]=useState("");
+  const [resolveQuantity,setResolveQuantity]=useState("1");
+  const [resolveAt,setResolveAt]=useState(localDateTime);
+  const [resolveCustomerAccountId,setResolveCustomerAccountId]=useState("");
+  const [resolveSegmentId,setResolveSegmentId]=useState("");
+  const [resolveChannelId,setResolveChannelId]=useState("");
+  const [resolved,setResolved]=useState<ResolvedPrice|null>(null);
+
+  const refresh=useCallback(async()=>{
+    setBusy(true);setError("");
+    try {
+      const [itemPage,bookPage]=await Promise.all([
+        api.catalog.listCatalogItems({
+          page:{pageSize:100,pageToken:""},search,
+          ...(kindFilter?{kind:Number(kindFilter) as CatalogItemKind}:{}),
+          ...(lifecycleFilter?{lifecycle:Number(lifecycleFilter) as CatalogLifecycle}:{})
+        }),
+        api.catalog.listPriceBooks({page:{pageSize:100,pageToken:""},search:bookSearch})
+      ]);
+      setItems(itemPage.items);
+      setBooks(bookPage.priceBooks);
+      setSelectedItemId(current=>itemPage.items.some(item=>item.itemId===current)
+        ?current:itemPage.items[0]?.itemId??"");
+      setSelectedBookVersionId(current=>bookPage.priceBooks.some(book=>book.versionId===current)
+        ?current:"");
+    } catch(cause) {
+      setError(errorText(cause));
+    } finally {setBusy(false);}
+  },[search,kindFilter,lifecycleFilter,bookSearch]);
+  useEffect(()=>{void refresh();},[refresh]);
+
+  const selectedItem=useMemo(()=>items.find(item=>item.itemId===selectedItemId),[items,selectedItemId]);
+  const selectedBook=useMemo(()=>books.find(book=>book.versionId===selectedBookVersionId),[books,selectedBookVersionId]);
+  const selectedBookIsCurrent=useMemo(()=>selectedBook!==undefined&&books
+    .filter(book=>book.priceBookId===selectedBook.priceBookId)
+    .every(book=>book.versionNumber<=selectedBook.versionNumber),[books,selectedBook]);
+  const publishedItems=useMemo(()=>items.filter(item=>
+    item.publishedAt!==undefined&&item.lifecycle===CatalogLifecycle.ACTIVE
+  ),[items]);
+
+  useEffect(()=>{
+    if(!selectedItem)return;
+    setEditSku(selectedItem.sku);
+    setEditName(selectedItem.name);
+    setEditDescription(selectedItem.description);
+    setEditCategory(selectedItem.category);
+    setEditFamily(selectedItem.family);
+    setEditUnit(selectedItem.unit);
+    setEditLifecycle(selectedItem.lifecycle);
+  },[selectedItem?.versionId]);
+
+  function selectItem(item:CatalogItem) {
+    setSelectedItemId(item.itemId);
+    setEditSku(item.sku);
+    setEditName(item.name);
+    setEditDescription(item.description);
+    setEditCategory(item.category);
+    setEditFamily(item.family);
+    setEditUnit(item.unit);
+    setEditLifecycle(item.lifecycle);
+    setResolved(null);
+  }
+
+  async function createItem(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();setError("");setNotice("");
+    try {
+      const created=await api.catalog.createCatalogItem({
+        itemId:newId(),versionId:newId(),kind,sku:sku.trim(),name:name.trim(),
+        description:description.trim(),category:category.trim(),family:family.trim(),
+        unit:unit.trim(),lifecycle,
+        precondition:{idempotencyKey:newId()}
+      });
+      const item=created.item;
+      if(!item)throw Error("Сервер не вернул созданную версию товара.");
+      await api.catalog.publishCatalogItem({
+        itemId:item.itemId,versionId:item.versionId,
+        precondition:{idempotencyKey:newId(),expectedVersion:item.versionNumber}
+      });
+      setSku("");setName("");setDescription("");setCategory("");setFamily("");
+      setUnit("each");setKind(CatalogItemKind.PRODUCT);setLifecycle(CatalogLifecycle.ACTIVE);
+      setNotice("Каталожная позиция создана и опубликована.");
+      await refresh();
+      selectItem(item);
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function createItemVersion(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!selectedItem)return;
+    setError("");setNotice("");setResolved(null);
+    try {
+      const updated=await api.catalog.updateCatalogItem({
+        itemId:selectedItem.itemId,versionId:newId(),kind:selectedItem.kind,
+        sku:editSku.trim(),name:editName.trim(),description:editDescription.trim(),
+        category:editCategory.trim(),family:editFamily.trim(),unit:editUnit.trim(),
+        lifecycle:editLifecycle,
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedItem.versionNumber}
+      });
+      const item=updated.item;
+      if(!item)throw Error("Сервер не вернул новую версию позиции.");
+      await api.catalog.publishCatalogItem({
+        itemId:item.itemId,versionId:item.versionId,
+        precondition:{idempotencyKey:newId(),expectedVersion:item.versionNumber}
+      });
+      setNotice("Новая версия опубликована. Предыдущая версия сохранена.");
+      await refresh();
+      selectItem(item);
+    } catch(cause) {
+      const message=errorText(cause);
+      await refresh();
+      setError(message);
+    }
+  }
+
+  async function publishItem() {
+    if(!selectedItem)return;
+    setError("");setNotice("");
+    try {
+      await api.catalog.publishCatalogItem({
+        itemId:selectedItem.itemId,versionId:selectedItem.versionId,
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedItem.versionNumber}
+      });
+      setNotice("Текущая версия каталожной позиции опубликована.");
+      await refresh();
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function createBook(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();setError("");setNotice("");
+    try {
+      const created=await api.catalog.createPriceBook({
+        priceBookId:newId(),versionId:newId(),name:bookName.trim(),
+        precondition:{idempotencyKey:newId()}
+      });
+      const book=created.priceBook;
+      if(!book)throw Error("Сервер не вернул Price Book.");
+      setNotice("Прайс-лист создан. Добавьте цены в его черновую версию.");
+      await refresh();
+      setSelectedBookVersionId(book.versionId);
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function createBookVersion(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!selectedBook)return;
+    setError("");setNotice("");setResolved(null);
+    try {
+      const created=await api.catalog.createPriceBookVersion({
+        priceBookId:selectedBook.priceBookId,versionId:newId(),
+        name:nextBookName.trim()||selectedBook.name+" — новая версия",
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedBook.versionNumber}
+      });
+      const book=created.priceBook;
+      if(!book)throw Error("Сервер не вернул новую версию прайс-листа.");
+      setNotice("Создана новая черновая версия. Добавьте цены и опубликуйте её.");
+      setNextBookName("");
+      await refresh();
+      setSelectedBookVersionId(book.versionId);
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function addPriceEntry(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!selectedItem||!selectedBook)return;
+    setError("");setNotice("");setResolved(null);
+    try {
+      const from=timestamp(effectiveFrom),to=timestamp(effectiveTo);
+      if(!from)throw Error("Укажите начало периода действия цены.");
+      if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Цена должна быть целым числом minor units.");
+      await api.catalog.addPriceEntry({
+        priceEntryId:newId(),priceBookId:selectedBook.priceBookId,
+        priceBookVersionId:selectedBook.versionId,catalogItemId:selectedItem.itemId,
+        catalogItemVersionId:selectedItem.versionId,
+        unitAmount:{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()},
+        quantityMin:quantityMin.trim(),...(quantityMax.trim()?{quantityMax:quantityMax.trim()}:{}),
+        effectiveFrom:from,...(to?{effectiveTo:to}:{}),
+        ...(customerAccountId.trim()?{customerAccountId:customerAccountId.trim()}:{}),
+        ...(segmentId.trim()?{segmentId:segmentId.trim()}:{}),
+        ...(channelId.trim()?{channelId:channelId.trim()}:{}),
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedBook.versionNumber}
+      });
+      setNotice("Цена добавлена в черновую версию прайс-листа.");
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function publishBook() {
+    if(!selectedBook)return;
+    setError("");setNotice("");setResolved(null);
+    try {
+      await api.catalog.publishPriceBook({
+        priceBookId:selectedBook.priceBookId,versionId:selectedBook.versionId,
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedBook.versionNumber}
+      });
+      setNotice("Версия прайс-листа опубликована.");
+      await refresh();
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function resolve(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!selectedItem||!selectedBook)return;
+    setError("");setNotice("");setResolved(null);
+    try {
+      const effectiveAt=timestamp(resolveAt);
+      if(!effectiveAt)throw Error("Укажите момент расчёта цены.");
+      const result=await api.catalog.resolvePrice({
+        priceBookId:selectedBook.priceBookId,priceBookVersionId:selectedBook.versionId,
+        catalogItemVersionId:selectedItem.versionId,quantity:resolveQuantity.trim(),
+        currencyCode:currency.trim().toUpperCase(),effectiveAt,
+        ...(resolveCustomerAccountId.trim()?{customerAccountId:resolveCustomerAccountId.trim()}:{}),
+        ...(resolveSegmentId.trim()?{segmentId:resolveSegmentId.trim()}:{}),
+        ...(resolveChannelId.trim()?{channelId:resolveChannelId.trim()}: {})
+      });
+      setResolved(result.price??null);
+      if(!result.price)throw Error("Сервер не вернул рассчитанную цену.");
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  return <main className={styles.page}>
+    <PageHeader title="Каталог и цены"
+      description="Товары, услуги, неизменяемые версии прайс-листов и воспроизводимый расчёт цены."
+      actions={<Button onClick={()=>void refresh()} disabled={busy}>Обновить</Button>}/>
+    {error?<FeedbackPanel tone="danger" title="Операция не выполнена">{error}</FeedbackPanel>:null}
+    {notice?<FeedbackPanel tone="success" title="Готово">{notice}</FeedbackPanel>:null}
+
+    <section className={styles.section}>
+      <h2>Товары и услуги</h2>
+      <div className={styles.filters}>
+        <label>Поиск по каталогу<input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Название или артикул"/></label>
+        <label>Тип
+          <select value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
+            <option value="">Все типы</option>
+            <option value={CatalogItemKind.PRODUCT}>Товары</option>
+            <option value={CatalogItemKind.SERVICE}>Услуги</option>
+          </select>
+        </label>
+        <label>Состояние
+          <select value={lifecycleFilter} onChange={event=>setLifecycleFilter(event.target.value)}>
+            <option value="">Все состояния</option>
+            <option value={CatalogLifecycle.ACTIVE}>Активные</option>
+            <option value={CatalogLifecycle.INACTIVE}>Неактивные</option>
+            <option value={CatalogLifecycle.RETIRED}>Снятые с выбора</option>
+          </select>
+        </label>
+      </div>
+      <form className={styles.form} onSubmit={createItem}>
+        <h3>Новая позиция</h3>
+        <label>Тип
+          <select value={kind} onChange={event=>setKind(Number(event.target.value) as CatalogItemKind)}>
+            <option value={CatalogItemKind.PRODUCT}>Товар</option>
+            <option value={CatalogItemKind.SERVICE}>Услуга</option>
+          </select>
+        </label>
+        <label>Артикул / код<input required value={sku} onChange={event=>setSku(event.target.value)}/></label>
+        <label>Название<input required value={name} onChange={event=>setName(event.target.value)}/></label>
+        <label>Описание<input value={description} onChange={event=>setDescription(event.target.value)}/></label>
+        <label>Категория<input value={category} onChange={event=>setCategory(event.target.value)}/></label>
+        <label>Семейство<input value={family} onChange={event=>setFamily(event.target.value)}/></label>
+        <label>Единица измерения<input required value={unit} onChange={event=>setUnit(event.target.value)}/></label>
+        <label>Состояние
+          <select value={lifecycle} onChange={event=>setLifecycle(Number(event.target.value) as CatalogLifecycle)}>
+            <option value={CatalogLifecycle.ACTIVE}>Активен</option>
+            <option value={CatalogLifecycle.INACTIVE}>Неактивен</option>
+            <option value={CatalogLifecycle.RETIRED}>Снят с выбора</option>
+          </select>
+        </label>
+        <Button type="submit" disabled={busy||!sku.trim()||!name.trim()||!unit.trim()}>Создать и опубликовать</Button>
+      </form>
+      <div className={styles.list}>
+        {items.map(item=><button type="button" key={item.itemId}
+          className={item.itemId===selectedItemId?styles.selected:styles.record}
+          onClick={()=>selectItem(item)}>
+          <strong>{item.name}</strong>
+          <span>{item.sku} · {itemKindLabel(item.kind)} · v{item.versionNumber}</span>
+          <small>{lifecycleLabel(item.lifecycle)} · {item.publishedAt?dateText(item.publishedAt):"Черновик"} · {item.unit}</small>
+        </button>)}
+        {!items.length?<p className={styles.muted}>Каталог пока пуст.</p>:null}
+      </div>
+      {selectedItem?<form className={styles.form} onSubmit={createItemVersion}>
+        <h3>Новая версия: {selectedItem.sku} · v{selectedItem.versionNumber}</h3>
+        <label>Артикул / код<input required value={editSku} onChange={event=>setEditSku(event.target.value)}/></label>
+        <label>Название<input required value={editName} onChange={event=>setEditName(event.target.value)}/></label>
+        <label>Описание<input value={editDescription} onChange={event=>setEditDescription(event.target.value)}/></label>
+        <label>Категория<input value={editCategory} onChange={event=>setEditCategory(event.target.value)}/></label>
+        <label>Семейство<input value={editFamily} onChange={event=>setEditFamily(event.target.value)}/></label>
+        <label>Единица измерения<input required value={editUnit} onChange={event=>setEditUnit(event.target.value)}/></label>
+        <label>Состояние
+          <select value={editLifecycle} onChange={event=>setEditLifecycle(Number(event.target.value) as CatalogLifecycle)}>
+            <option value={CatalogLifecycle.ACTIVE}>Активен</option>
+            <option value={CatalogLifecycle.INACTIVE}>Неактивен</option>
+            <option value={CatalogLifecycle.RETIRED}>Снят с выбора</option>
+          </select>
+        </label>
+        <Button type="submit" disabled={busy||!selectedItem.publishedAt||!editSku.trim()||!editName.trim()||!editUnit.trim()}>Создать и опубликовать версию</Button>
+        {!selectedItem.publishedAt?<Button type="button" onClick={()=>void publishItem()} disabled={busy}>Опубликовать черновую версию</Button>:null}
+      </form>:null}
+    </section>
+
+    <section className={styles.section}>
+      <h2>Price Books</h2>
+      <form className={styles.form} onSubmit={createBook}>
+        <label>Название прайс-листа<input required value={bookName} onChange={event=>setBookName(event.target.value)}/></label>
+        <Button type="submit" disabled={busy||!bookName.trim()}>Создать прайс-лист</Button>
+      </form>
+      <div className={styles.filters}>
+        <label>Поиск прайс-листов<input value={bookSearch} onChange={event=>setBookSearch(event.target.value)} placeholder="Название или ID"/></label>
+      </div>
+      <div className={styles.list}>
+        {books.map(book=><button type="button" key={book.versionId}
+          className={book.versionId===selectedBookVersionId?styles.selected:styles.record}
+          onClick={()=>{setSelectedBookVersionId(book.versionId);setResolved(null);}}>
+          <strong>{book.name}</strong>
+          <span>v{book.versionNumber} · {book.versionId}</span>
+          <small>{book.publishedAt?dateText(book.publishedAt):"Черновик"} · {book.priceBookId}</small>
+        </button>)}
+        {!books.length?<p className={styles.muted}>Прайс-листов пока нет.</p>:null}
+      </div>
+      {selectedBook?<form className={styles.form} onSubmit={createBookVersion}>
+        <h3>Новая версия: {selectedBook.name} · v{selectedBook.versionNumber}</h3>
+        <label>Название новой версии<input value={nextBookName} onChange={event=>setNextBookName(event.target.value)} placeholder={selectedBook.name+" — новая версия"}/></label>
+        <Button type="submit" variant="secondary" disabled={busy||!selectedBook.publishedAt||!selectedBookIsCurrent}>Создать новую версию</Button>
+        <Button type="button" onClick={()=>void publishBook()} disabled={busy||Boolean(selectedBook.publishedAt)}>Опубликовать выбранную версию</Button>
+      </form>:null}
+    </section>
+
+    <section className={styles.section}>
+      <h2>Добавить цену</h2>
+      <form className={styles.form} onSubmit={addPriceEntry}>
+        <label>Товар или услуга<select value={selectedItem?.itemId??""} onChange={event=>{
+          const item=items.find(value=>value.itemId===event.target.value);
+          if(item)selectItem(item);
+        }}>
+          {publishedItems.map(item=><option key={item.versionId} value={item.itemId}>{item.name} · {item.versionId}</option>)}
+        </select></label>
+        <label>Точная версия Price Book<select value={selectedBookVersionId} onChange={event=>setSelectedBookVersionId(event.target.value)}>
+          <option value="">Выберите прайс-лист и версию</option>
+          {books.map(book=><option key={book.versionId} value={book.versionId}>{book.name} · v{book.versionNumber} · {book.publishedAt?"опубликована":"черновик"}</option>)}
+        </select></label>
+        <label>Цена за единицу, minor units<input inputMode="numeric" pattern="[0-9]+" required value={amount} onChange={event=>setAmount(event.target.value)}/></label>
+        <label>Валюта ISO 4217<input required maxLength={3} value={currency} onChange={event=>setCurrency(event.target.value.toUpperCase())}/></label>
+        <label>Количество от<input required value={quantityMin} onChange={event=>setQuantityMin(event.target.value)} placeholder="1"/></label>
+        <label>Количество до (не включая)<input value={quantityMax} onChange={event=>setQuantityMax(event.target.value)} placeholder="без верхней границы"/></label>
+        <label>Действует с<input type="datetime-local" required value={effectiveFrom} onChange={event=>setEffectiveFrom(event.target.value)}/></label>
+        <label>Действует до<input type="datetime-local" value={effectiveTo} onChange={event=>setEffectiveTo(event.target.value)}/></label>
+        <label>Account ID (необязательно)<input value={customerAccountId} onChange={event=>setCustomerAccountId(event.target.value)} placeholder="ID существующего активного клиента"/></label>
+        <label>Segment ID (необязательно)<input value={segmentId} onChange={event=>setSegmentId(event.target.value)}/></label>
+        <label>Channel ID (необязательно)<input value={channelId} onChange={event=>setChannelId(event.target.value)}/></label>
+        <p className={styles.hint}>Пустые поля контекста означают точное отсутствие этого измерения, а не wildcard. Дата и время вводятся в часовом поясе браузера и сохраняются как UTC. Цена добавляется только в черновую версию прайс-листа.</p>
+        <Button type="submit" disabled={busy||!publishedItems.some(item=>item.itemId===selectedItemId)||!selectedBook||Boolean(selectedBook.publishedAt)}>Добавить цену</Button>
+      </form>
+    </section>
+
+    <section className={styles.section}>
+      <h2>Рассчитать цену</h2>
+      <form className={styles.form} onSubmit={resolve}>
+        <label>Товар или услуга<select value={selectedItem?.itemId??""} onChange={event=>{
+          const item=items.find(value=>value.itemId===event.target.value);
+          if(item)selectItem(item);
+        }}>
+          {publishedItems.map(item=><option key={item.versionId} value={item.itemId}>{item.name} · {item.versionId}</option>)}
+        </select></label>
+        <label>Точная версия Price Book<select value={selectedBookVersionId} onChange={event=>setSelectedBookVersionId(event.target.value)}>
+          <option value="">Выберите прайс-лист и версию</option>
+          {books.map(book=><option key={book.versionId} value={book.versionId}>{book.name} · v{book.versionNumber}</option>)}
+        </select></label>
+        <label>Количество<input required value={resolveQuantity} onChange={event=>setResolveQuantity(event.target.value)}/></label>
+        <label>Валюта<input required maxLength={3} value={currency} onChange={event=>setCurrency(event.target.value.toUpperCase())}/></label>
+        <label>Момент расчёта<input type="datetime-local" required value={resolveAt} onChange={event=>setResolveAt(event.target.value)}/></label>
+        <label>Account ID (необязательно)<input value={resolveCustomerAccountId} onChange={event=>setResolveCustomerAccountId(event.target.value)} placeholder="ID существующего активного клиента"/></label>
+        <label>Segment ID (необязательно)<input value={resolveSegmentId} onChange={event=>setResolveSegmentId(event.target.value)}/></label>
+        <label>Channel ID (необязательно)<input value={resolveChannelId} onChange={event=>setResolveChannelId(event.target.value)}/></label>
+        <p className={styles.hint}>Пустые поля означают точное отсутствие измерения, а не wildcard. Расчёт использует только явно выбранные версии Price Book и позиции, валюту, дату, количество и заданный контекст. Автоматического выбора или fallback нет.</p>
+        <Button type="submit" disabled={busy||!selectedItem||!selectedBook||!selectedBook.publishedAt||selectedItem.lifecycle!==CatalogLifecycle.ACTIVE||!selectedItem.publishedAt}>Рассчитать</Button>
+      </form>
+      {resolved?<div className={styles.result}>
+        <strong>Итог: {exactMoney(resolved.totalAmount?.minorUnits,resolved.totalAmount?.currencyCode)}</strong>
+        <span>Цена за единицу: {exactMoney(resolved.unitAmount?.minorUnits,resolved.unitAmount?.currencyCode)} / {resolved.unit}</span>
+        <span>Price Entry: {resolved.priceEntryId}</span>
+        <span>Price Book: {resolved.priceBookId} · {resolved.priceBookVersionId}</span>
+        <span>Позиция: {resolved.catalogItemId} · {resolved.catalogItemVersionId}</span>
+        <p>{resolved.matchExplanation}</p>
+      </div>:null}
+    </section>
+  </main>;
+}

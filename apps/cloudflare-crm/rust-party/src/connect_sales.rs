@@ -46,6 +46,7 @@ use proto::crm::accounts::v2 as account_wire;
 use proto::crm::activities::v2 as auto_wire;
 use proto::crm::activities::v2 as task_wire;
 use proto::crm::activities::v2 as interaction_wire;
+use proto::crm::catalog::v2 as catalog_wire;
 use proto::crm::consents::v2 as consent_wire;
 use proto::crm::contact_points::v2 as contact_wire;
 use proto::crm::core::v2 as core_v2;
@@ -59,6 +60,7 @@ use proto::crm::sales::v2 as sale_wire;
 // Domain Connect traits live in native Rust submodules; one router below.
 mod account_handlers;
 mod automation_handlers;
+mod catalog_handlers;
 mod consent_handlers;
 mod contact_handlers;
 mod identity_handlers;
@@ -82,7 +84,10 @@ use enrichment_handlers::EnrichmentV2Service;
 use proto::crm::customer_enrichment::v2 as enrichment_wire;
 mod privacy_handlers;
 use privacy_handlers::PrivacyV2Service;
+mod knowledge_handlers;
 use proto::crm::customer_privacy::v2 as privacy_wire;
+mod support_case_handlers;
+use support_case_handlers::SupportV2Service;
 
 // The generated core.v2 oneof is the sole new owner wire contract for Tasks
 // and Deals. The old Task scalar tags are decoded only at this boundary; both
@@ -913,6 +918,15 @@ impl ConsentV2Service {
 // Sales v2 wraps the EXISTING crm-sales aggregate, D1 persistence and atomic
 // sales->activities delivery. Neither generated wire nor React implements
 // Deal transitions, price rounding, CAS or new business policy.
+struct KnowledgeV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+impl OwnedService for KnowledgeV2Service {
+    const OWNER: &'static str = crm_knowledge::MODULE_ID;
+}
+
 #[derive(Clone)]
 struct SalesV2Service {
     env: Arc<Env>,
@@ -1805,6 +1819,17 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(PrivacyV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(super::catalog::CatalogV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(SupportV2Service(sales.clone())))
+    .add_service(Arc::new(KnowledgeV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

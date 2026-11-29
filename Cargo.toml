@@ -18,10 +18,13 @@ members = [
   "modules/crm-party-relationships",
   "modules/crm-consents",
   "modules/crm-identity-resolution",
+  "modules/crm-knowledge",
   "modules/crm-customer-data-operations",
   "modules/crm-data-quality",
   "modules/crm-customer-enrichment",
   "modules/crm-customer-privacy",
+  "modules/crm-catalog",
+  "modules/crm-support",
 ]
 [workspace.package]
 edition = "2024"

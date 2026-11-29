@@ -1,4 +1,8 @@
 {
   "minimum_version": 2,
-  "domain_minimums": {"data_quality": 2, "parties": 3}
+  "domain_minimums": {
+    "catalog": 2,
+    "data_quality": 2,
+    "parties": 3
+  }
 }

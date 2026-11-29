@@ -84,6 +84,11 @@ lifecycle:
         self.assertTrue(party["linked"])
         paths = {binding["path"] for binding in party["rpc_bindings"]}
         self.assertIn("/crm.parties.v3.PartyService/GetParty", paths)
+        support = next(row for row in report["modules"] if row["module_id"] == "crm.support")
+        self.assertTrue(support["linked"], "Support owner must be linked into the one Worker")
+        support_paths = {binding["path"] for binding in support["rpc_bindings"]}
+        self.assertEqual(len(support_paths), 14)
+        self.assertIn("/crm.support.v2.CaseService/ListCaseEvents", support_paths)
 
     def test_active_rpc_without_manifest_binding_is_not_accepted(self) -> None:
         self.assertEqual(

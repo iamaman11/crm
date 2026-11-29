@@ -1,0 +1,261 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
+import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string};
+const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();
+async function verifyCatalogBrowser(input:{
+ base:string;admin:string;sourceSha:string;sku:string;bookName:string;bookVersionId:string;itemId:string;accountId:string;
+}) {
+ const browser=await chromium.launch({headless:true});
+ try {
+  const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":input.admin},timezoneId:"UTC"});
+  try {
+   const page=await context.newPage();
+   await page.goto(input.base+"/#catalog");
+   await page.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
+   await page.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
+   const itemCard=page.getByRole("button",{name:new RegExp(input.sku)});
+   await itemCard.waitFor({timeout:30000});
+   const catalogSection=page.locator("main > section").filter({has:page.getByRole("heading",{name:"Товары и услуги",exact:true})});
+   await catalogSection.locator("select").nth(0).selectOption("1");
+   await catalogSection.locator("select").nth(1).selectOption("1");
+   await itemCard.waitFor({timeout:30000});
+   await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
+   await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
+   const resolveSection=page.locator("main > section").filter({has:page.getByRole("heading",{name:"Рассчитать цену",exact:true})});
+   const resolveItem=resolveSection.locator("select").nth(0);
+   const resolveBookVersion=resolveSection.locator("select").nth(1);
+   assert.equal(await resolveBookVersion.inputValue(),"",
+    "the UI must not silently choose a default Price Book version");
+   assert.equal(await page.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
+   const now=new Date(),pad=(value:number)=>String(value).padStart(2,"0");
+   const effectiveAtLocal=now.getFullYear()+"-"+pad(now.getMonth()+1)+"-"+pad(now.getDate())+"T"+pad(now.getHours())+":"+pad(now.getMinutes());
+   const runResolve=async()=>{
+    await resolveItem.selectOption(input.itemId);
+    await resolveBookVersion.selectOption(input.bookVersionId);
+    await page.getByLabel("Количество",{exact:true}).fill("1.5");
+    await page.getByLabel("Валюта",{exact:true}).fill("USD");
+    await page.getByLabel("Момент расчёта",{exact:true}).fill(effectiveAtLocal);
+    await page.getByLabel("Account ID (необязательно)",{exact:true}).last().fill(input.accountId);
+    await page.getByLabel("Segment ID (необязательно)",{exact:true}).last().fill("enterprise");
+    await page.getByLabel("Channel ID (необязательно)",{exact:true}).last().fill("direct");
+    const pending=page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ResolvePrice")&&response.request().method()==="POST");
+    await page.getByRole("button",{name:"Рассчитать",exact:true}).click();
+    const response=await pending;
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()["x-crm-source-sha"],input.sourceSha);
+    await page.getByText("3750 USD",{exact:false}).waitFor({timeout:30000});
+   };
+   await runResolve();
+   await page.reload();
+   await page.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
+   await page.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
+   await page.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
+   await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
+   await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
+   assert.equal(await resolveBookVersion.inputValue(),"",
+    "reload must not restore an implicit Price Book selection");
+   await runResolve();
+  } finally { await context.close(); }
+ } finally { await browser.close(); }
+}
+
+export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,accountId,base,sourceSha}:Fixture){
+ const rpc=CatalogService.method,accounts=AccountService.method,itemId="item-"+randomUUID(),itemV1="item-v1-"+randomUUID();
+ const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1="other-v1-"+randomUUID();
+ const emptyBook="empty-book-"+randomUUID(),emptyV1="empty-v1-"+randomUUID();
+ const nowSeconds=BigInt(Math.floor(Date.now()/1000)),start=ts(nowSeconds-3600n),year=ts(nowSeconds+365n*86400n),current=ts(nowSeconds),futureAt=ts(nowSeconds+400n*86400n);
+ const accountCount=Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0);
+ const activeRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a");
+ const catalogAccountId=String(activeRows[0]?.id??accountId);
+ const foreignRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? LIMIT 1","tenant-b");
+ const foreignId=String(foreignRows[0]?.id??("foreign-"+randomUUID()));
+ const input={itemId,versionId:itemV1,kind:CatalogItemKind.PRODUCT,sku:"CAT-"+randomUUID().slice(0,8),name:"Widget",description:"fixture",category:"hardware",family:"parts",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("create")}};
+ const created=await fixtureRpc(dispatch,rpc.createCatalogItem,admin,input);assert.equal(created.status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.createCatalogItem,admin,input)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,{...input,name:"changed"})).status,409);
+ const pubKey=key("pub");assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:itemV1,precondition:{idempotencyKey:pubKey,expectedVersion:1n}})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:itemV1,precondition:{idempotencyKey:pubKey,expectedVersion:1n}})).body.receipt?.replayed,true);
+ const duplicateVersion=await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,{...input,itemId:"duplicate-"+randomUUID(),versionId:itemV1,sku:"DUP-"+randomUUID().slice(0,8),precondition:{idempotencyKey:key("duplicate-version")}});
+ assert.equal(duplicateVersion.status,409,"catalog item version IDs are tenant-unique for exact version lookup");
+ const serviceId="service-"+randomUUID(),serviceV1="service-v1-"+randomUUID();
+ const service=await fixtureRpc(dispatch,rpc.createCatalogItem,admin,{itemId:serviceId,versionId:serviceV1,kind:CatalogItemKind.SERVICE,sku:"SVC-"+randomUUID().slice(0,8),name:"Consulting",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("service")}});
+ assert.equal(service.status,200);assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV1,precondition:{idempotencyKey:key("service-pub"),expectedVersion:1n}})).status,200);
+  const serviceSku=service.body.item?.sku;assert.ok(serviceSku,"service SKU is returned by CreateCatalogItem");
+ const bookCreateKey=key("book");
+ const bookCreateInput={priceBookId:bookId,versionId:bookV1,name:"Standard",precondition:{idempotencyKey:bookCreateKey}};
+ const bookCreated=await fixtureRpc(dispatch,rpc.createPriceBook,admin,bookCreateInput);
+ assert.equal(bookCreated.status,200);
+ const bookReplay=await fixtureRpc(dispatch,rpc.createPriceBook,admin,bookCreateInput);
+ assert.equal(bookReplay.body.receipt?.replayed,true,"server-owned creation time does not change the Price Book idempotency digest");
+ const add=(v:{id:string;amount:bigint;currency?:string;min:string;max?:string;from:ReturnType<typeof ts>;to?:ReturnType<typeof ts>;account?:string;segment?:string;channel?:string;book?:string;bookVersion?:string;item?:string;itemVersion?:string;expectedVersion?:bigint;idemKey?:string})=>
+  fixtureRpc(dispatch,rpc.addPriceEntry,admin,{priceEntryId:v.id,priceBookId:v.book??bookId,priceBookVersionId:v.bookVersion??bookV1,catalogItemId:v.item??itemId,catalogItemVersionId:v.itemVersion??itemV1,unitAmount:{minorUnits:v.amount,currencyCode:v.currency??"USD"},quantityMin:v.min,...(v.max?{quantityMax:v.max}:{}),effectiveFrom:v.from,...(v.to?{effectiveTo:v.to}:{}),...(v.account?{customerAccountId:v.account}:{}),...(v.segment?{segmentId:v.segment}:{}),...(v.channel?{channelId:v.channel}:{}),precondition:{idempotencyKey:v.idemKey??key("entry"),expectedVersion:v.expectedVersion??1n}});
+ const lowInput={id:"low-"+randomUUID(),amount:1000n,min:"1",max:"5",from:start,to:year,idemKey:key("low")};
+ const low=await add(lowInput);
+ const lowReplay=await add(lowInput);assert.equal(lowReplay.body.receipt?.replayed,true);
+ const lowChanged=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:lowInput.id,priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:1100n,currencyCode:"USD"},quantityMin:"1",quantityMax:"5",effectiveFrom:start,effectiveTo:year,precondition:{idempotencyKey:lowInput.idemKey,expectedVersion:1n}});
+ assert.equal(lowChanged.status,409);
+ const high=await add({id:"high-"+randomUUID(),amount:800n,min:"5",from:start,to:year});
+ const enterprise=await add({id:"enterprise-"+randomUUID(),amount:2500n,min:"1",from:start,to:year,account:catalogAccountId,segment:"enterprise",channel:"direct"});
+ const future=await add({id:"future-"+randomUUID(),amount:3000n,min:"1",from:year,account:catalogAccountId,segment:"enterprise",channel:"direct"});
+ const euro=await add({id:"euro-"+randomUUID(),amount:3000n,currency:"EUR",min:"1",from:start,to:year,account:catalogAccountId,segment:"partner",channel:"reseller"});
+ for(const r of [low,high,enterprise,future,euro])assert.equal(r.status,200);
+ const staleEntryVersion=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
+  priceEntryId:"stale-entry-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,
+  catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},
+  quantityMin:"1",effectiveFrom:start,precondition:{idempotencyKey:key("stale-entry"),expectedVersion:2n}
+ });
+ assert.equal(staleEntryVersion.status,409,"price entry creation must compare-and-swap the selected draft Price Book version");
+ assert.equal((await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"overlap-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:900n,currencyCode:"USD"},quantityMin:"4",quantityMax:"6",effectiveFrom:current,effectiveTo:ts(nowSeconds+200n),precondition:{idempotencyKey:key("overlap"),expectedVersion:1n}})).status,409);
+ assert.equal((await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"bad-currency-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"XXX"},quantityMin:"1",effectiveFrom:start,precondition:{idempotencyKey:key("bad-currency"),expectedVersion:1n}})).status,400);
+ assert.equal((await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"negative-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:-1n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,precondition:{idempotencyKey:key("negative"),expectedVersion:1n}})).status,400);
+ const unknownAccount=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
+  priceEntryId:"unknown-account-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,
+  catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},
+  quantityMin:"1",effectiveFrom:start,customerAccountId:"missing-account-"+randomUUID(),
+  precondition:{idempotencyKey:key("unknown-account"),expectedVersion:1n}
+ });
+ assert.equal(unknownAccount.status,404);
+ const foreign=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"foreign-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:foreignId,precondition:{idempotencyKey:key("foreign"),expectedVersion:1n}});
+ assert.equal(foreign.status,404);
+ const duplicateBookVersion=await fixtureRpcError(dispatch,rpc.createPriceBook,admin,{priceBookId:"book-version-collision-"+randomUUID(),versionId:bookV1,name:"Collision",precondition:{idempotencyKey:key("book-version-collision")}});
+ assert.equal(duplicateBookVersion.status,409,"Price Book version IDs are tenant-unique");
+ const bookPub=key("book-pub");assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV1,precondition:{idempotencyKey:bookPub,expectedVersion:1n}})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV1,precondition:{idempotencyKey:bookPub,expectedVersion:1n}})).body.receipt?.replayed,true);
+ const latePublishedBookWrite=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
+  priceEntryId:"late-entry-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,
+  catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},
+  quantityMin:"1",effectiveFrom:current,precondition:{idempotencyKey:key("late-entry"),expectedVersion:1n}
+ });
+ assert.equal(latePublishedBookWrite.status,409,"published Price Book versions reject new entries");
+ const viewerBook=await fixtureRpc(dispatch,rpc.getPriceBook,viewer,{priceBookId:bookId,versionId:bookV1});
+ const adminBook=await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:bookId,versionId:bookV1});
+ assert.deepEqual(viewerBook.body.priceBook,adminBook.body.priceBook);
+ assert.equal(viewerBook.body.priceBook?.versionId,bookV1);
+ assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,name:"Empty",precondition:{idempotencyKey:key("empty-book")}})).status,200);
+ assert.equal((await fixtureRpcError(dispatch,rpc.publishPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,precondition:{idempotencyKey:key("empty-publish"),expectedVersion:1n}})).status,409);
+ assert.equal((await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1})).body.priceBook?.publishedAt,undefined);
+ const resolve=(q:string,at:ReturnType<typeof ts>,o:{currency?:string;account?:string;segment?:string;channel?:string;book?:string;bookVersion?:string;itemVersion?:string}={})=>
+  fixtureRpc(dispatch,rpc.resolvePrice,admin,{priceBookId:o.book??bookId,priceBookVersionId:o.bookVersion??bookV1,catalogItemVersionId:o.itemVersion??itemV1,quantity:q,currencyCode:o.currency??"USD",effectiveAt:at,...(o.account?{customerAccountId:o.account}:{}),...(o.segment?{segmentId:o.segment}:{}),...(o.channel?{channelId:o.channel}:{})});
+ const exact=await resolve("1.5",current,{account:catalogAccountId,segment:"enterprise",channel:"direct"});
+ assert.equal(exact.status,200);assert.equal(exact.body.price?.unitAmount?.minorUnits,2500n);assert.equal(exact.body.price?.totalAmount?.minorUnits,3750n);assert.equal(exact.body.price?.unit,"each");
+ const viewerExact=await fixtureRpc(dispatch,rpc.resolvePrice,viewer,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1.5",currencyCode:"USD",effectiveAt:current,customerAccountId:catalogAccountId,segmentId:"enterprise",channelId:"direct"});
+ assert.deepEqual(viewerExact.body.price,exact.body.price,"Admin and Viewer receive the same resolved business price");
+ const atBoundary=await resolve("1.5",year,{account:catalogAccountId,segment:"enterprise",channel:"direct"});
+ assert.equal(atBoundary.body.price?.priceEntryId,future.body.priceEntry?.priceEntryId,
+  "effective intervals are half-open and the next interval wins exactly at its start");
+ assert.equal((await resolve("1.5",futureAt,{account:catalogAccountId,segment:"enterprise",channel:"direct"})).body.price?.priceEntryId,future.body.priceEntry?.priceEntryId);
+ const partner=await resolve("1.5",current,{currency:"EUR",account:catalogAccountId,segment:"partner",channel:"reseller"});
+ assert.equal(partner.body.price?.totalAmount?.minorUnits,4500n);assert.equal(partner.body.price?.totalAmount?.currencyCode,"EUR");
+ assert.equal((await resolve("1.5",current)).body.price?.totalAmount?.minorUnits,1500n);
+ assert.equal((await resolve("5",current)).body.price?.priceEntryId,high.body.priceEntry?.priceEntryId);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:"missing-item-version",quantity:"1",currencyCode:"USD",effectiveAt:current})).status,404);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:"missing-book-version",catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current})).status,404);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1e2",currencyCode:"USD",effectiveAt:current})).status,400);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"EUR",effectiveAt:current})).status,404);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current,customerAccountId:catalogAccountId,segmentId:"other",channelId:"direct"})).status,404);
+ await verifyCatalogBrowser({base,admin,sourceSha,sku:input.sku,bookName:"Standard",bookVersionId:bookV1,itemId,accountId:catalogAccountId});
+ const account=await fixtureRpc(dispatch,accounts.getAccount,admin,{accountId:catalogAccountId});assert.equal(account.status,200);
+ const version=account.body.account?.version;assert.ok(version);assert.equal(account.body.account?.status,1);
+ const inactive=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId:catalogAccountId,name:account.body.account?.name,status:2,precondition:{expectedVersion:version,idempotencyKey:key("account-inactive")}});
+ assert.equal(inactive.status,200);
+ const inactivePrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"inactive-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:catalogAccountId,precondition:{idempotencyKey:key("inactive"),expectedVersion:1n}});
+ assert.equal(inactivePrice.status,409);
+ const inactiveResolve=await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current,customerAccountId:catalogAccountId,segmentId:"enterprise",channelId:"direct"});
+ assert.equal(inactiveResolve.status,409,"inactive customer Accounts are pricing conflicts");
+ const active=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId:catalogAccountId,name:account.body.account?.name,status:1,precondition:{expectedVersion:version+1n,idempotencyKey:key("account-reactivate")}});
+ assert.equal(active.status,200);
+ const itemV2="item-v2-"+randomUUID();
+  const itemUpdateInput={itemId,versionId:itemV2,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Widget v2",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("update"),expectedVersion:1n}};
+  const itemUpdate=await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,itemUpdateInput);assert.equal(itemUpdate.status,200);
+  const itemUpdateReplay=await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,itemUpdateInput);
+  assert.equal(itemUpdateReplay.body.receipt?.replayed,true,"an exact item version update retry replays the original version");
+  assert.equal(itemUpdateReplay.body.item?.versionId,itemV2);
+ const unpublishedItemPrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
+  priceEntryId:"unpublished-item-entry-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,
+  catalogItemId:itemId,catalogItemVersionId:itemV2,unitAmount:{minorUnits:100n,currencyCode:"USD"},
+  quantityMin:"1",effectiveFrom:current,precondition:{idempotencyKey:key("unpublished-item"),expectedVersion:1n}
+ });
+ assert.equal(unpublishedItemPrice.status,409,"unpublished exact item versions cannot receive prices");
+ const secondItemDraft=await fixtureRpcError(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:"item-v2-extra-"+randomUUID(),kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"second draft",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("second-item-draft"),expectedVersion:2n}});
+ assert.equal(secondItemDraft.status,409,"a second item draft cannot be created before the current draft is published");
+
+ assert.equal((await fixtureRpcError(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:"stale-"+randomUUID(),kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"stale",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("stale"),expectedVersion:1n}})).status,409);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:itemV2,precondition:{idempotencyKey:key("pub-v2"),expectedVersion:2n}})).status,200);
+ const filtered=await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:100,pageToken:""},search:input.sku,kind:CatalogItemKind.PRODUCT,lifecycle:CatalogLifecycle.ACTIVE});
+ assert.equal(filtered.status,200);assert.ok(filtered.body.items?.some(x=>x.versionId===itemV2));
+ const serviceV2="service-v2-"+randomUUID();
+ assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,kind:CatalogItemKind.SERVICE,sku:serviceSku,name:"Consulting v2",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("svc-v2"),expectedVersion:1n}})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,precondition:{idempotencyKey:key("svc-pub-v2"),expectedVersion:2n}})).status,200);
+ const bookV2="book-v2-"+randomUUID();
+  const bookVersionInput={priceBookId:bookId,versionId:bookV2,name:"Standard v2",precondition:{idempotencyKey:key("book-v2"),expectedVersion:1n}};
+  const bookVersionCreated=await fixtureRpc(dispatch,rpc.createPriceBookVersion,admin,bookVersionInput);assert.equal(bookVersionCreated.status,200);
+  const bookVersionReplay=await fixtureRpc(dispatch,rpc.createPriceBookVersion,admin,bookVersionInput);
+  assert.equal(bookVersionReplay.body.receipt?.replayed,true,"an exact Price Book version creation retry replays the original version");
+  assert.equal(bookVersionReplay.body.priceBook?.versionId,bookV2);
+ const secondBookDraft=await fixtureRpcError(dispatch,rpc.createPriceBookVersion,admin,{priceBookId:bookId,versionId:"book-v2-extra-"+randomUUID(),name:"second draft",precondition:{idempotencyKey:key("second-book-draft"),expectedVersion:2n}});
+ assert.equal(secondBookDraft.status,409,"a second Price Book draft cannot be created before the current draft is published");
+
+ assert.equal((await fixtureRpcError(dispatch,rpc.createPriceBookVersion,admin,{priceBookId:bookId,versionId:"stale-book-v2-"+randomUUID(),name:"stale",precondition:{idempotencyKey:key("stale-book"),expectedVersion:1n}})).status,409);
+ assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,name:"Strategic",precondition:{idempotencyKey:key("other-book")}})).status,200);
+ assert.equal((await add({id:"v2-price-"+randomUUID(),book:bookId,bookVersion:bookV2,itemVersion:itemV2,amount:3500n,min:"1",from:start,expectedVersion:2n})).status,200);
+ assert.equal((await add({id:"other-old-"+randomUUID(),book:otherBook,bookVersion:otherV1,itemVersion:itemV1,amount:4000n,min:"1",from:start})).status,200);
+ assert.equal((await add({id:"other-item-"+randomUUID(),book:otherBook,bookVersion:otherV1,itemVersion:itemV2,amount:5000n,min:"1",from:start})).status,200);
+ assert.equal((await add({id:"other-service-"+randomUUID(),book:otherBook,bookVersion:otherV1,item:serviceId,itemVersion:serviceV2,amount:12000n,min:"1",from:start})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV2,precondition:{idempotencyKey:key("pub-book-v2"),expectedVersion:2n}})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,precondition:{idempotencyKey:key("pub-other"),expectedVersion:1n}})).status,200);
+ assert.equal((await resolve("1",current,{book:otherBook,bookVersion:otherV1,itemVersion:itemV1})).body.price?.totalAmount?.minorUnits,4000n);
+ assert.equal((await resolve("1",current,{book:otherBook,bookVersion:otherV1,itemVersion:itemV2})).body.price?.totalAmount?.minorUnits,5000n);
+ const servicePrice=await resolve("1",current,{book:otherBook,bookVersion:otherV1,itemVersion:serviceV2});
+ assert.equal(servicePrice.body.price?.unit,"hour");assert.equal(servicePrice.body.price?.totalAmount?.minorUnits,12000n);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:otherBook,priceBookVersionId:bookV2,catalogItemVersionId:itemV2,quantity:"1",currencyCode:"USD",effectiveAt:current})).status,404);
+ const retired="retired-"+randomUUID();
+ assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:retired,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Retired",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.RETIRED,precondition:{idempotencyKey:key("retire"),expectedVersion:2n}})).status,200);
+ assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:retired,precondition:{idempotencyKey:key("retire-pub"),expectedVersion:3n}})).status,200);
+ const retiredEntry=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
+  priceEntryId:"retired-item-entry-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,
+  catalogItemId:itemId,catalogItemVersionId:retired,unitAmount:{minorUnits:100n,currencyCode:"USD"},
+  quantityMin:"1",effectiveFrom:current,precondition:{idempotencyKey:key("retired-entry"),expectedVersion:1n}
+ });
+ assert.equal(retiredEntry.status,409,"retired current items cannot receive new Price Entries");
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current})).status,409,"a retired current item cannot be selected for new pricing");
+ const view=await fixtureRpc(dispatch,rpc.getCatalogItem,viewer,{itemId,versionId:itemV1}),adminView=await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId,versionId:itemV1});
+ assert.deepEqual(view.body.item,adminView.body.item);assert.equal(view.body.item?.name,input.name);
+ assert.ok((await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:1,pageToken:""}})).body.pageInfo?.nextPageToken);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,viewer,{...input,itemId:"viewer-"+randomUUID(),versionId:"viewer-v1-"+randomUUID(),precondition:{idempotencyKey:key("viewer")}})).status,403);
+ const viewerBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,viewer,{page:{pageSize:100,pageToken:""}});
+ const adminBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,admin,{page:{pageSize:100,pageToken:""}});
+ assert.deepEqual(viewerBooks.body.priceBooks,adminBooks.body.priceBooks);
+ assert.ok(viewerBooks.body.priceBooks?.some(x=>x.versionId===bookV1));
+ assert.ok(viewerBooks.body.priceBooks?.some(x=>x.versionId===bookV2));
+ assert.ok(viewerBooks.body.priceBooks?.some(x=>x.versionId===otherV1));
+ const firstBookPage=await fixtureRpc(dispatch,rpc.listPriceBooks,viewer,{page:{pageSize:1,pageToken:""}});
+ assert.ok(firstBookPage.body.pageInfo?.nextPageToken,"Price Book versions must be paginated");
+ const bookAdminHistory=await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:bookId,versionId:bookV1});
+ assert.deepEqual(bookAdminHistory.body.priceBook,viewerBook.body.priceBook);
+ assert.deepEqual((await fixtureRpc(dispatch,rpc.listCatalogItems,tenantB,{page:{pageSize:100,pageToken:""}})).body.items,[]);
+ assert.deepEqual((await fixtureRpc(dispatch,rpc.listPriceBooks,tenantB,{page:{pageSize:100,pageToken:""}})).body.priceBooks,[]);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId})).status,404);
+ const rollbackId="catalog-rollback-"+randomUUID();
+ await sql("CREATE TRIGGER fixture_fail_catalog_audit BEFORE INSERT ON crm_audit WHEN NEW.action='catalog.item.create' AND NEW.subject_id='"+rollbackId+"' BEGIN SELECT RAISE(ABORT,'fixture_catalog_audit_failure'); END");
+ try {
+  const failed=await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,{itemId:rollbackId,versionId:"rollback-v1-"+randomUUID(),kind:CatalogItemKind.PRODUCT,sku:"ROLL-"+randomUUID().slice(0,8),name:"Rollback probe",description:"",category:"",family:"",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("rollback")}});
+  assert.equal(failed.status,503,"audit failure is reported as an unconfirmed transaction");
+  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_item_records WHERE tenant=? AND id=?","tenant-a",rollbackId))[0]?.n??0),0);
+  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_receipts WHERE tenant=? AND resource_id=?","tenant-a",rollbackId))[0]?.n??0),0);
+  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",rollbackId))[0]?.n??0),0);
+ } finally { await sql("DROP TRIGGER fixture_fail_catalog_audit"); }
+ const counts=await sql("SELECT (SELECT COUNT(*) FROM crm_catalog_item_versions WHERE tenant=?) AS iv,(SELECT COUNT(*) FROM crm_catalog_price_book_versions WHERE tenant=?) AS bv,(SELECT COUNT(*) FROM crm_catalog_price_entries WHERE tenant=?) AS pe,(SELECT COUNT(*) FROM crm_catalog_receipts WHERE tenant=?) AS rc","tenant-a","tenant-a","tenant-a","tenant-a");
+ assert.equal(Number(counts[0]?.iv),5);assert.equal(Number(counts[0]?.bv),4);assert.equal(Number(counts[0]?.pe),9);assert.equal(Number(counts[0]?.rc),26);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0),accountCount);
+ assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE type='table' AND name='crm_catalog_account_records'"),[]);
+ const audit=await sql("SELECT action,actor FROM crm_audit WHERE tenant_id=? AND subject_id IN (?,?,?)","tenant-a",itemId,bookId,String(low.body.priceEntry?.priceEntryId??""));
+ assert.ok(audit.some(r=>r.action==="catalog.item.create"&&r.actor==="native-a@example.test"));
+ assert.ok(audit.some(r=>r.action==="catalog.price_book.create"&&r.actor==="native-a@example.test"));
+ assert.ok(audit.some(r=>r.action==="catalog.price_entry.create"&&r.actor==="native-a@example.test"));
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action LIKE 'catalog.%'","tenant-a"))[0]?.n??0),26);
+}

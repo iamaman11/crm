@@ -16,6 +16,7 @@ import {browserFirstId,matchesRpcPath,reportBrowserFailure,withBrowserCleanup} f
 import {browserRecovery} from "./browser-recovery.mts";
 import {verifyBrowserMobile} from "./browser-mobile.mts";
 import {verifyBrowserAutomation} from "./browser-automation.mts";
+import {verifyBrowserServiceCases,verifyBrowserServiceCasesViewer} from "./service-cases.mts";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -42,6 +43,7 @@ type BrowserOptions = {
  runScheduled: WorkerHandle["scheduled"];
  adminIdentity: string; adminHeaders?: Record<string,string>; viewerHeaders?: Record<string,string>;
  tenantBHeaders?: Record<string,string>; tenantA?: string; features?: string[];
+ foreignAccount?: {id:string;name:string};
  beforeViewer?: () => Promise<() => Promise<void>>; directory?: string;
 };
 type Recovery = {kind: "replay" | "lookup"; original_request_id: string; subsequent_request_id: string};
@@ -51,7 +53,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  adminHeaders={"cf-access-jwt-assertion":admin},
  viewerHeaders={"cf-access-jwt-assertion":viewer},
  tenantBHeaders={"cf-access-jwt-assertion":tenantB},tenantA="tenant-a",
- features=["native-ci"],beforeViewer=async()=>async()=>{},
+ features=["native-ci"],foreignAccount,beforeViewer=async()=>async()=>{},
  directory=fileURLToPath(new URL("../../e2e-evidence-native/",import.meta.url))}: BrowserOptions) {
  const tenantSql=tenantA.replaceAll("'","''");
  assert.ok(adminIdentity,"Expected signed actor is required for browser audit assertions");
@@ -237,6 +239,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  },key));
  const runId=Date.now().toString();
  let partyId: string,accountId: string;
+ let browserServiceCase: {caseId:string;subject:string}|undefined;
    phase="scenario";
    await navigate("parties","Люди и организации");
    // Use only synthetic markers; signed browser sends a real Cookie and a
@@ -3387,6 +3390,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      reloadDocument,checkpoint,assertMutation,runScheduled};
    await verifyBrowserAutomation(automationScenario);
 
+   browserServiceCase=await verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
+     navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
+   await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
+   // The primary navigation also has an "Обращения" link. Assert the owner
+   // card's link in main content, not the unfiltered navigation destination.
+   const partyCaseLink=page.getByRole("main").getByRole("link",{name:"Обращения",exact:true});
+   await expect(partyCaseLink).toHaveAttribute("href","#service?partyId="+encodeURIComponent(partyId));
+   await partyCaseLink.click();
+   await expect(page.getByRole("main").getByRole("heading",{name:browserServiceCase.subject,exact:true})).toBeVisible();
+   await navigate("accounts/"+encodeURIComponent(accountId),"Карточка клиента");
+   const accountCaseLink=page.getByRole("main").getByRole("link",{name:"Обращения клиента",exact:true});
+   await expect(accountCaseLink).toHaveAttribute(
+     "href","#service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId));
+   await accountCaseLink.click();
+   await expect(page.getByRole("main").getByRole("heading",{name:browserServiceCase.subject,exact:true})).toBeVisible();
+   checkpoint("Service Cases Party and Account cards link to scoped service routes");
+
    await navigate("leads","Лиды");
    const leadName="Browser referral "+runId;
    await page.getByRole("button",{name:"Новый лид",exact:true}).click();
@@ -3418,6 +3438,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const denied=await browser.newContext({extraHTTPHeaders:viewerHeaders});
    watch(denied);
    const deniedPage=await denied.newPage();
+   assert.ok(browserServiceCase,"Service Cases Admin browser scenario must create a persisted case");
+   await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
+   checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
    await deniedPage.goto(base+"/#parties");
    await deniedPage.getByRole("button",{name:"Создать участника",exact:true}).click();
    await deniedPage.getByLabel("Имя или название",{exact:true}).fill("Browser Denied "+runId);
@@ -3451,8 +3474,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    watch(other);
    const otherPage=await other.newPage();
    await otherPage.goto(base+"/#accounts");
-   await otherPage.getByText("Клиентов пока нет.",{exact:true}).waitFor();
-   assert.equal(await otherPage.getByRole("heading",{name:"Browser Account "+runId,exact:true}).count(),0);
+   // Support's signed tenant B fixture owns an Account. Preserve the empty
+   // tenant assertion for callers without that fixture; otherwise prove the
+   // foreign tenant sees its own record, not tenant A's account.
+   if(foreignAccount){
+     await otherPage.getByRole("heading",{name:foreignAccount.name,exact:true}).waitFor();
+     await expect(otherPage.locator('a[href="#accounts/'+encodeURIComponent(foreignAccount.id)+'"]')).toHaveCount(1);
+   }else{
+     await otherPage.getByText("Клиентов пока нет.",{exact:true}).waitFor();
+   }
+   await expect(otherPage.getByRole("heading",{name:"Browser Account "+runId,exact:true})).toHaveCount(0);
+   await expect(otherPage.locator('a[href="#accounts/'+encodeURIComponent(accountId)+'"]')).toHaveCount(0);
    await flushHeaderReads();
    await other.close();
    phase="anonymous-denial";

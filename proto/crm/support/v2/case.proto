@@ -1,0 +1,270 @@
+syntax = "proto3";
+
+package crm.support.v2;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+enum CaseStatus {
+  CASE_STATUS_UNSPECIFIED = 0;
+  CASE_STATUS_OPEN = 1;
+  CASE_STATUS_IN_PROGRESS = 2;
+  CASE_STATUS_RESOLVED = 3;
+}
+
+enum CasePriority {
+  CASE_PRIORITY_UNSPECIFIED = 0;
+  CASE_PRIORITY_LOW = 1;
+  CASE_PRIORITY_NORMAL = 2;
+  CASE_PRIORITY_HIGH = 3;
+  CASE_PRIORITY_URGENT = 4;
+}
+
+message SupportQueue {
+  string queue_id = 1;
+  string name = 2;
+  bool active = 3;
+  string team_id = 4;
+  int64 version = 5;
+}
+
+message Case {
+  string case_id = 1;
+  optional string party_id = 2;
+  optional string account_id = 3;
+  string subject = 4;
+  string description = 5;
+  CasePriority priority = 6;
+  CaseStatus status = 7;
+  string queue_id = 8;
+  string team_id = 9;
+  optional string assignee_identity = 10;
+  int64 version = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+}
+
+message CaseEvent {
+  int64 version = 1;
+  string kind = 2;
+  CaseStatus from_status = 3;
+  CaseStatus to_status = 4;
+  string reason = 5;
+  string actor = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+  string request_id = 8;
+  optional string internal_note = 9;
+  optional string visibility = 10;
+  Case snapshot = 11;
+}
+
+message CreateQueueRequest {
+  string queue_id = 1;
+  string name = 2;
+  string team_id = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message CreateQueueResponse {
+  SupportQueue queue = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message UpdateQueueRequest {
+  string queue_id = 1;
+  string name = 2;
+  bool active = 3;
+  string team_id = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message UpdateQueueResponse {
+  SupportQueue queue = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message CreateCaseRequest {
+  string case_id = 1;
+  optional string party_id = 2;
+  optional string account_id = 3;
+  string subject = 4;
+  string description = 5;
+  CasePriority priority = 6;
+  string queue_id = 7;
+  optional string assignee_identity = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+
+message CreateCaseResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message AssignCaseRequest {
+  string case_id = 1;
+  string queue_id = 2;
+  optional string assignee_identity = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message AssignCaseResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ChangeCasePriorityRequest {
+  string case_id = 1;
+  CasePriority priority = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message ChangeCasePriorityResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message StartCaseRequest {
+  string case_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message StartCaseResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ResolveCaseRequest {
+  string case_id = 1;
+  string resolution_reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message ResolveCaseResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ReopenCaseRequest {
+  string case_id = 1;
+  string reopen_reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message ReopenCaseResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message AddInternalNoteRequest {
+  string case_id = 1;
+  string text = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message AddInternalNoteResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetQueueRequest {
+  string queue_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+
+message GetQueueResponse {
+  SupportQueue queue = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListQueuesRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+
+message ListQueuesResponse {
+  repeated SupportQueue queues = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message GetCaseRequest {
+  string case_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+
+message GetCaseResponse {
+  Case case = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListCasesRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string queue_id = 2;
+  optional CaseStatus status = 3;
+  optional CasePriority priority = 4;
+  optional string assignee_identity = 5;
+  optional string team_id = 6;
+  // Restrict lists opened from a customer card to the exact linked records.
+  optional string party_id = 7;
+  optional string account_id = 8;
+}
+
+message ListCasesResponse {
+  repeated Case cases = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message ListCaseEventsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListCaseEventsResponse {
+  repeated CaseEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+service CaseService {
+  rpc CreateQueue(CreateQueueRequest) returns (CreateQueueResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateQueue(UpdateQueueRequest) returns (UpdateQueueResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CreateCase(CreateCaseRequest) returns (CreateCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AssignCase(AssignCaseRequest) returns (AssignCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ChangeCasePriority(ChangeCasePriorityRequest) returns (ChangeCasePriorityResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc StartCase(StartCaseRequest) returns (StartCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ResolveCase(ResolveCaseRequest) returns (ResolveCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ReopenCase(ReopenCaseRequest) returns (ReopenCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AddInternalNote(AddInternalNoteRequest) returns (AddInternalNoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetQueue(GetQueueRequest) returns (GetQueueResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListQueues(ListQueuesRequest) returns (ListQueuesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCase(GetCaseRequest) returns (GetCaseResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCases(ListCasesRequest) returns (ListCasesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCaseEvents(ListCaseEventsRequest) returns (ListCaseEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
