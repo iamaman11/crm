@@ -216,6 +216,9 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
     if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.sku") {
         return conflict("CATALOG_ITEM_SKU_CONFLICT");
     }
+    if message.contains("UNIQUE constraint failed: crm_catalog_item_versions.tenant, crm_catalog_item_versions.version_id") {
+        return conflict("CATALOG_ITEM_VERSION_ID_CONFLICT");
+    }
     if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.id") {
         return conflict("CATALOG_ITEM_ALREADY_EXISTS");
     }
@@ -679,12 +682,13 @@ async fn validate_account(
 }
 
 async fn existing_entries(
-    db: &D1Database, tenant: &str, book_version_id: &str, item_version_id: &str,
+    db: &D1Database, tenant: &str, book_id: &str, book_version_id: &str,
+    item_id: &str, item_version_id: &str,
 ) -> worker::Result<Vec<PriceEntry>> {
     let rows=bind(
         db,
-        "SELECT id,price_book_id,price_book_version_id,catalog_item_id,catalog_item_version_id,currency_code,CAST(unit_amount_minor_units AS TEXT) unit_amount_minor_units,CAST(quantity_min_micros AS TEXT) quantity_min_micros,CASE WHEN quantity_max_micros IS NULL THEN NULL ELSE CAST(quantity_max_micros AS TEXT) END quantity_max_micros,CAST(effective_from_unix_nanos AS TEXT) effective_from_unix_nanos,CASE WHEN effective_to_unix_nanos IS NULL THEN NULL ELSE CAST(effective_to_unix_nanos AS TEXT) END effective_to_unix_nanos,customer_account_id,segment_id,channel_id FROM crm_catalog_price_entries WHERE tenant=? AND price_book_version_id=? AND catalog_item_version_id=?",
-        &[JsValue::from_str(tenant),JsValue::from_str(book_version_id),JsValue::from_str(item_version_id)],
+        "SELECT id,price_book_id,price_book_version_id,catalog_item_id,catalog_item_version_id,currency_code,CAST(unit_amount_minor_units AS TEXT) unit_amount_minor_units,CAST(quantity_min_micros AS TEXT) quantity_min_micros,CASE WHEN quantity_max_micros IS NULL THEN NULL ELSE CAST(quantity_max_micros AS TEXT) END quantity_max_micros,CAST(effective_from_unix_nanos AS TEXT) effective_from_unix_nanos,CASE WHEN effective_to_unix_nanos IS NULL THEN NULL ELSE CAST(effective_to_unix_nanos AS TEXT) END effective_to_unix_nanos,customer_account_id,segment_id,channel_id FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=? AND price_book_version_id=? AND catalog_item_id=? AND catalog_item_version_id=?",
+        &[JsValue::from_str(tenant),JsValue::from_str(book_id),JsValue::from_str(book_version_id),JsValue::from_str(item_id),JsValue::from_str(item_version_id)],
     )?.all().await?.results::<PriceEntryRow>()?;
     rows.into_iter().map(entry_from_row).collect()
 }
@@ -709,7 +713,7 @@ pub(crate) async fn add_price_entry(
         .await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
     if item.published_at_unix_nanos.is_none() {return Err(invalid("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));}
-    let existing=existing_entries(db,&actor.tenant,&entry.price_book_version_id,&entry.catalog_item_version_id)
+    let existing=existing_entries(db,&actor.tenant,&entry.price_book_id,&entry.price_book_version_id,&entry.catalog_item_id,&entry.catalog_item_version_id)
         .await.map_err(storage_failure)?;
     validate_no_overlap(&existing,&entry).map_err(|error|rejected(error.code,error.category))?;
     let state=encode(&entry).map_err(storage_failure)?;
@@ -768,7 +772,7 @@ pub(crate) async fn resolve_price(
             .map(|published|published.lifecycle).unwrap_or(CatalogLifecycle::Inactive),
         None=>CatalogLifecycle::Inactive,
     };
-    let entries=existing_entries(db,&actor.tenant,&request.price_book_version_id,&request.catalog_item_version_id).await?;
+    let entries=existing_entries(db,&actor.tenant,&request.price_book_id,&request.price_book_version_id,&item.item_id,&request.catalog_item_version_id).await?;
     crm_catalog::resolve_price(&book,&item,current_lifecycle,&entries,request)
         .map_err(|error|worker::Error::RustError(error.code))
 }

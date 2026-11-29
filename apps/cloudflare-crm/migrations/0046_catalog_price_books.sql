@@ -47,6 +47,8 @@ CREATE TABLE crm_catalog_item_versions (
   UNIQUE(tenant,item_id,version_id),
   FOREIGN KEY(tenant,item_id) REFERENCES crm_catalog_item_records(tenant,id)
 );
+CREATE UNIQUE INDEX idx_crm_catalog_item_versions_version ON crm_catalog_item_versions(tenant,version_id);
+
 CREATE TRIGGER crm_catalog_item_version_immutable BEFORE UPDATE ON crm_catalog_item_versions WHEN OLD.published_at_unix_nanos IS NOT NULL BEGIN SELECT RAISE(ABORT,'CATALOG_PUBLISHED_ITEM_VERSION_IMMUTABLE'); END;
 CREATE TRIGGER crm_catalog_item_version_retain BEFORE DELETE ON crm_catalog_item_versions BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_VERSION_RETAINED'); END;
 CREATE TRIGGER crm_catalog_item_record_retain BEFORE DELETE ON crm_catalog_item_records BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_RETAINED'); END;
@@ -148,15 +150,7 @@ WHEN NEW.current_version_id <> OLD.current_version_id BEGIN
   );
 END;
 
-CREATE TRIGGER crm_catalog_price_book_publish_version
-AFTER UPDATE OF published_version_id ON crm_catalog_price_book_records
-WHEN NEW.published_version_id IS NOT NULL
- AND NEW.published_version_id IS NOT OLD.published_version_id BEGIN
-  SELECT CASE WHEN NOT EXISTS (
-    SELECT 1 FROM crm_catalog_price_entries
-     WHERE tenant=NEW.tenant AND price_book_id=NEW.id
-       AND price_book_version_id=NEW.published_version_id
-  ) THEN RAISE(ABORT,'CATALOG_PRICE_BOOK_EMPTY') END;
+
   UPDATE crm_catalog_price_book_versions
      SET published_at_unix_nanos=NEW.published_at_unix_nanos
    WHERE tenant=NEW.tenant AND price_book_id=NEW.id
@@ -234,7 +228,9 @@ BEFORE INSERT ON crm_catalog_price_entries
 WHEN EXISTS (
   SELECT 1 FROM crm_catalog_price_entries existing
    WHERE existing.tenant=NEW.tenant
+     AND existing.price_book_id=NEW.price_book_id
      AND existing.price_book_version_id=NEW.price_book_version_id
+     AND existing.catalog_item_id=NEW.catalog_item_id
      AND existing.catalog_item_version_id=NEW.catalog_item_version_id
      AND existing.customer_account_id IS NEW.customer_account_id
      AND existing.segment_id IS NEW.segment_id

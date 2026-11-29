@@ -287,7 +287,9 @@ pub fn validate_no_overlap(existing: &[PriceEntry], candidate: &PriceEntry) -> R
     let candidate_time_end = candidate.effective_to_unix_nanos.unwrap_or(i64::MAX);
     let candidate_quantity_end = candidate.quantity_max_micros.unwrap_or(u64::MAX);
     let overlaps = existing.iter().any(|entry| {
-        if entry.price_book_version_id != candidate.price_book_version_id
+        if entry.price_book_id != candidate.price_book_id
+            || entry.price_book_version_id != candidate.price_book_version_id
+            || entry.catalog_item_id != candidate.catalog_item_id
             || entry.catalog_item_version_id != candidate.catalog_item_version_id
             || entry.customer_account_id != candidate.customer_account_id
             || entry.segment_id != candidate.segment_id

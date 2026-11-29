@@ -8,7 +8,7 @@ type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>
 const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();
 export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,accountId}:Fixture){
  const rpc=CatalogService.method,accounts=AccountService.method,itemId="item-"+randomUUID(),itemV1="item-v1-"+randomUUID();
- const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1="other-v1-"+randomUUID();
+ const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1=bookV1;
  const emptyBook="empty-book-"+randomUUID(),emptyV1="empty-v1-"+randomUUID(),start=ts(1767225600n),year=ts(1798761600n);
  const accountCount=Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0);
  const foreignRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? LIMIT 1","tenant-b");
@@ -19,6 +19,8 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,{...input,name:"changed"})).status,409);
  const pubKey=key("pub");assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:itemV1,precondition:{idempotencyKey:pubKey,expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:itemV1,precondition:{idempotencyKey:pubKey,expectedVersion:1n}})).body.receipt?.replayed,true);
+ const duplicateVersion=await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,{...input,itemId:"duplicate-"+randomUUID(),versionId:itemV1,sku:"DUP-"+randomUUID().slice(0,8),precondition:{idempotencyKey:key("duplicate-version")}});
+ assert.equal(duplicateVersion.status,409,"catalog item version IDs are tenant-unique for exact version lookup");
  const serviceId="service-"+randomUUID(),serviceV1="service-v1-"+randomUUID();
  const service=await fixtureRpc(dispatch,rpc.createCatalogItem,admin,{itemId:serviceId,versionId:serviceV1,kind:CatalogItemKind.SERVICE,sku:"SVC-"+randomUUID().slice(0,8),name:"Consulting",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("service")}});
  assert.equal(service.status,200);assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV1,precondition:{idempotencyKey:key("service-pub"),expectedVersion:1n}})).status,200);
@@ -75,14 +77,16 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpcError(dispatch,rpc.createPriceBookVersion,admin,{priceBookId:bookId,versionId:"stale-book-v2-"+randomUUID(),name:"stale",precondition:{idempotencyKey:key("stale-book"),expectedVersion:1n}})).status,409);
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,name:"Strategic",precondition:{idempotencyKey:key("other-book")}})).status,200);
  assert.equal((await add({id:"v2-price-"+randomUUID(),book:bookId,bookVersion:bookV2,itemVersion:itemV2,amount:3500n,min:"1",from:start})).status,200);
+ assert.equal((await add({id:"other-old-"+randomUUID(),book:otherBook,bookVersion:otherV1,itemVersion:itemV1,amount:4000n,min:"1",from:start})).status,200);
  assert.equal((await add({id:"other-item-"+randomUUID(),book:otherBook,bookVersion:otherV1,itemVersion:itemV2,amount:5000n,min:"1",from:start})).status,200);
  assert.equal((await add({id:"other-service-"+randomUUID(),book:otherBook,bookVersion:otherV1,item:serviceId,itemVersion:serviceV2,amount:12000n,min:"1",from:start})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV2,precondition:{idempotencyKey:key("pub-book-v2"),expectedVersion:2n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,precondition:{idempotencyKey:key("pub-other"),expectedVersion:1n}})).status,200);
+ assert.equal((await resolve("1",ts(1780000000n),{book:otherBook,bookVersion:otherV1,itemVersion:itemV1})).body.price?.totalAmount?.minorUnits,4000n);
  assert.equal((await resolve("1",ts(1780000000n),{book:otherBook,bookVersion:otherV1,itemVersion:itemV2})).body.price?.totalAmount?.minorUnits,5000n);
  const servicePrice=await resolve("1",ts(1780000000n),{book:otherBook,bookVersion:otherV1,itemVersion:serviceV2});
  assert.equal(servicePrice.body.price?.unit,"hour");assert.equal(servicePrice.body.price?.totalAmount?.minorUnits,12000n);
- assert.notEqual((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:otherBook,priceBookVersionId:bookV1,catalogItemVersionId:itemV2,quantity:"1",currencyCode:"USD",effectiveAt:ts(1780000000n)})).status,200);
+ assert.notEqual((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:otherBook,priceBookVersionId:bookV2,catalogItemVersionId:itemV2,quantity:"1",currencyCode:"USD",effectiveAt:ts(1780000000n)})).status,200);
  const retired="retired-"+randomUUID();
  assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:retired,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Retired",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.RETIRED,precondition:{idempotencyKey:key("retire"),expectedVersion:2n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:retired,precondition:{idempotencyKey:key("retire-pub"),expectedVersion:3n}})).status,200);
@@ -94,7 +98,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.deepEqual((await fixtureRpc(dispatch,rpc.listCatalogItems,tenantB,{page:{pageSize:100,pageToken:""}})).body.items,[]);
  assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId})).status,404);
  const counts=await sql("SELECT (SELECT COUNT(*) FROM crm_catalog_item_versions WHERE tenant=?) AS iv,(SELECT COUNT(*) FROM crm_catalog_price_book_versions WHERE tenant=?) AS bv,(SELECT COUNT(*) FROM crm_catalog_price_entries WHERE tenant=?) AS pe,(SELECT COUNT(*) FROM crm_catalog_receipts WHERE tenant=?) AS rc","tenant-a","tenant-a","tenant-a","tenant-a");
- assert.equal(Number(counts[0]?.iv),5);assert.equal(Number(counts[0]?.bv),4);assert.equal(Number(counts[0]?.pe),8);assert.equal(Number(counts[0]?.rc),25);
+ assert.equal(Number(counts[0]?.iv),5);assert.equal(Number(counts[0]?.bv),4);assert.equal(Number(counts[0]?.pe),9);assert.equal(Number(counts[0]?.rc),26);
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0),accountCount);
  assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE type='table' AND name='crm_catalog_account_records'"),[]);
  const audit=await sql("SELECT action,actor FROM crm_audit WHERE tenant_id=? AND subject_id IN (?,?)","tenant-a",itemId,bookId);
