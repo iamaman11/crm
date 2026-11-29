@@ -391,11 +391,6 @@ export async function verifyDataQualityStewardship({
     item.finding?.status===DataQualityFindingStatus.REMEDIATED));
   assert.equal((await fixtureRpcError(dispatch,finding.getDataQualityFinding,tenantB,{findingRef})).status,404);
 
-  const finalReceipts=(await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a'"))[0]?.n;
-  assert.ok(Number(finalReceipts)>=9);
-  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,4);
-  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant='tenant-a' AND f.party_id=?",id))[0]?.n,3);
-
   const versionTwoRules=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,{
     definition:{...ruleDefinition,rules:ruleDefinition.rules.map(rule=>({...rule,title:rule.title+" v2"}))},
     precondition:{idempotencyKey:unique("dq-publish-rules-v2")}
@@ -426,4 +421,10 @@ export async function verifyDataQualityStewardship({
     .body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesV2);
   assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyCompletenessProfileVersion,viewer,{}))
     .body.completenessProfileVersion?.completenessProfileVersionRef?.completenessProfileVersionId,profileV2);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_rule_set_versions WHERE tenant='tenant-a'"))[0]?.n,2);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_completeness_profile_versions WHERE tenant='tenant-a'"))[0]?.n,2);
+  const finalReceipts=(await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a'"))[0]?.n;
+  assert.ok(Number(finalReceipts)>=11);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,4);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant='tenant-a' AND f.party_id=?",id))[0]?.n,3);
 }
