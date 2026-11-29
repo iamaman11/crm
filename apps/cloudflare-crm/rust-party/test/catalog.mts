@@ -25,14 +25,16 @@ async function verifyCatalogBrowser(input:{
    await itemCard.waitFor({timeout:30000});
    await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
    await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
-   const resolveBookVersion=page.getByLabel("Точная версия Price Book",{exact:true}).last();
+   const resolveSection=page.locator("main > section").nth(3);
+   const resolveItem=resolveSection.locator("select").nth(0);
+   const resolveBookVersion=resolveSection.locator("select").nth(1);
    assert.equal(await resolveBookVersion.inputValue(),"",
     "the UI must not silently choose a default Price Book version");
    assert.equal(await page.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
    const now=new Date(),pad=(value:number)=>String(value).padStart(2,"0");
    const effectiveAtLocal=now.getFullYear()+"-"+pad(now.getMonth()+1)+"-"+pad(now.getDate())+"T"+pad(now.getHours())+":"+pad(now.getMinutes());
    const runResolve=async()=>{
-    await page.getByLabel("Товар или услуга",{exact:true}).last().selectOption(input.itemId);
+    await resolveItem.selectOption(input.itemId);
     await resolveBookVersion.selectOption(input.bookVersionId);
     await page.getByLabel("Количество",{exact:true}).fill("1.5");
     await page.getByLabel("Валюта",{exact:true}).fill("USD");
