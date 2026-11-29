@@ -20,7 +20,7 @@ export async function executeWorkspaceCommand(env: Env, controllerEmail: string,
       ? selectProfileWorkspaceId(verifiedProfile, payload.workspaceId)
       : selectWorkspaceId(payload.op, payload.workspaceId);
   const profile = profileForWorkspaceId(workspaceId);
-  const sessionId = env.SESSIONS.idFromName(workspaceObjectName(controllerEmail, workspaceId, Boolean(savedProfile)));
+  const sessionId = env.SESSIONS.idFromName(workspaceObjectName(controllerEmail, workspaceId));
   const stub = env.SESSIONS.get(sessionId);
   // Workspace identity is solely a routing selector, never page-supplied.
   // Profile handles select a stable DO independent of the authenticated controller.

@@ -12,8 +12,8 @@ test("saved profiles have stable origin/name handles shared across authorized co
   assert.equal(await savedWebsiteWorkspaceId(websiteProfile("tester","https://example.org/other")), id);
   assert.notEqual(await savedWebsiteWorkspaceId(websiteProfile("tester","https://example.com/")), id);
   assert.notEqual(await savedWebsiteWorkspaceId(websiteProfile("other","https://example.org/")), id);
-  assert.equal(workspaceObjectName("a@example.org",id,true),workspaceObjectName("b@example.org",id,true));
-  assert.notEqual(workspaceObjectName("a@example.org",id),workspaceObjectName("b@example.org",id));
+  assert.equal(workspaceObjectName("a@example.org",id),workspaceObjectName("b@example.org",id));
+  assert.equal(workspaceObjectName("a@example.org",id),"website-profile:"+id);
   await assert.rejects(savedWebsiteWorkspaceId(a,"a0e9c2a1-4d7b-4b2f-9e31-1d3f5a7c9b01"));
   for (const url of ["http://example.org","https://localhost","https://example.org:8443","https://a:b@example.org"]) assert.throws(()=>websiteProfile("tester",url));
   assert.throws(()=>websiteProfile("incognito","https://example.org"));

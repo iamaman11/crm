@@ -9,6 +9,13 @@ export type RecoveryOutcome<Browser> =
   | { kind: "expired" }
   | { kind: "connected"; sessionId: string; browser: Browser };
 
+// The binding reports an expired provider session as this specific 404.
+// Other 404s, network errors and permission failures must remain failures.
+export function isBrowserSessionNotFound(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /^(?:BrowserBindingError:\s*)?Session not found \(status=404\)$/.test(message);
+}
+
 export async function recoverExistingBrowserSession<Browser>(
   sessionId: string | undefined,
   getSession: (sessionId: string) => Promise<ExistingSession>,
@@ -17,14 +24,21 @@ export async function recoverExistingBrowserSession<Browser>(
   if (!sessionId) return { kind: "missing" };
   // If lookup fails, propagate the error and preserve the stored session ID.
   // An API outage is not proof of closure and must not create a second browser.
-  const session = await getSession(sessionId);
+  let session: ExistingSession;
+  try {
+    session = await getSession(sessionId);
+  } catch (error) {
+    if (isBrowserSessionNotFound(error)) return { kind: "expired" };
+    throw error;
+  }
   const status = typeof session?.status === "string" ? session.status.toLowerCase() : undefined;
   if (!session || status === "closed" || status === "closing" || status === "expired") {
     return { kind: "expired" };
   }
   try {
     return { kind: "connected", sessionId, browser: await reconnect(sessionId) };
-  } catch {
+  } catch (error) {
+    if (isBrowserSessionNotFound(error)) return { kind: "expired" };
     // Session might still be alive. Do not erase the stored ID or acquire a
     // replacement, and never return an ambiguous success or raw credentials.
     throw new Error("BROWSER_SESSION_RECONNECT_FAILED");

@@ -31,13 +31,15 @@ export function selectProfileWorkspaceId(
 }
 
 export function workspaceObjectName(
-  controllerEmail: string, workspaceId: string, sharedWebsiteProfile = false,
+  controllerEmail: string, workspaceId: string,
 ): string {
   const controller = controllerEmail.trim().toLowerCase();
   if (!controller || !UUID.test(workspaceId)) throw new Error("BROWSER_WORKSPACE_INVALID");
   const profile = profileForWorkspaceId(workspaceId);
   if (profile) return "profile:" + profile;
-  if (sharedWebsiteProfile) return "website-profile:" + workspaceId.toLowerCase();
+  // Version 8 is reserved for stable website-profile handles. Ordinary
+  // workspaces are generated as v4. The handle alone routes every command.
+  if (workspaceId[14] === "8") return "website-profile:" + workspaceId.toLowerCase();
   // Keep the historical "owner:" prefix so existing controller workspaces
   // remain addressable after the allowlist becomes multi-user.
   return "owner:" + controller + ":workspace:" + workspaceId.toLowerCase();
