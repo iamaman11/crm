@@ -67,7 +67,10 @@ impl DataQualityStewardshipV3Service {
         {
             return ConnectError::permission_denied("DATA_QUALITY_PERMISSION_DENIED");
         }
-        if diagnostic.contains("CONFLICT") || diagnostic.contains("STALE_OBSERVATION") {
+        if diagnostic.contains("CONFLICT")
+            || diagnostic.contains("STALE_OBSERVATION")
+            || diagnostic.contains("SOURCE_STALE")
+        {
             return ConnectError::aborted("DATA_QUALITY_VERSION_CONFLICT");
         }
         if diagnostic.contains("INVALID") || diagnostic.contains("REQUIRED")
