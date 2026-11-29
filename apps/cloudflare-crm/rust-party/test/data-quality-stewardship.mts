@@ -479,9 +479,14 @@ export async function verifyDataQualityBrowser({
     await page.goto(qualityUrl);
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
     await expect(page.getByText("Активная пара версий согласована.",{exact:true})).toBeVisible();
+    await page.getByLabel("Минимум UTF-8 байт в названии",{exact:true}).fill("4");
+    await page.getByRole("button",{name:"Опубликовать новую версию правил",exact:true}).click();
+    await expect(page.getByRole("button",{name:"Опубликовать профиль полноты для текущих правил",exact:true})).toBeVisible();
+    await page.getByRole("button",{name:"Опубликовать профиль полноты для текущих правил",exact:true}).click();
+    await expect(page.getByText("Активная пара версий согласована.",{exact:true})).toBeVisible();
     await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
     await expect(page.getByText("Полнота: 60.00%",{exact:true})).toBeVisible({timeout:30_000});
-    await expect(findings.getByText("Название не короче трёх байт v2",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Название не короче 4 байт",{exact:true})).toBeVisible();
 
     await findings.getByLabel("Назначить активному Admin",{exact:true}).selectOption(adminIdentity);
     await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
@@ -498,7 +503,7 @@ export async function verifyDataQualityBrowser({
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
     await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
     await expect(page.getByText("Полнота: 40.00%",{exact:true})).toBeVisible({timeout:30_000});
-    await expect(findings.getByText("Название не является заглушкой v2",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Название не является заглушкой",{exact:true})).toBeVisible();
 
     await findings.getByLabel("Назначить активному Admin",{exact:true}).selectOption(adminIdentity);
     await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
