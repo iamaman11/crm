@@ -21,7 +21,7 @@ import { attachDialogHandling, interactionCommand, type InteractionState } from 
 import { artifactCommand, recordingCommand } from "./browser/artifacts";
 import { structuredHandoff, closeHandoff, liveView, type HandoffState } from "./browser/handoff";
 import { BROWSER_RUNTIME_EPOCH, requireRuntimeEpoch } from "./runtime-epoch";
-import type { HumanHandoffRecord } from "./browser-handoff";
+import { handoffBlocksOperation, isPendingHumanHandoff, type HumanHandoffRecord } from "./browser-handoff";
 
 type Result = { ok: true; data: unknown; image?: string } | { ok: false; error: string };
 
@@ -127,13 +127,22 @@ export class CrmBrowserSession extends DurableObject<Env> {
     // A conclusively expired Browser Run cannot still host a human handoff.
     // Restore only on an explicit Open, never cancel a live human handoff.
     let activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
-    if (command.op === "open" && (activeHandoff?.status === "waiting_human" || activeHandoff?.status === "unconfirmed")) {
-      await this.restore();
+    if (command.op === "open" && isPendingHumanHandoff(activeHandoff?.status)) {
+      try {
+        await this.restore();
+      } catch (error) {
+        // A missing original page ends the old handoff. Only explicit Open may
+        // close that lost session and acquire a replacement; other failures
+        // preserve the pending handoff and fail closed.
+        if (!isOriginalPageMissing(error)) throw error;
+      }
       activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
     }
-    const handoffPending = activeHandoff?.status === "waiting_human" || activeHandoff?.status === "unconfirmed";
-    if (handoffPending && !["handoff", "status", "close", "live_view"].includes(command.op))
+    const handoffPending = isPendingHumanHandoff(activeHandoff?.status) &&
+      !(command.op === "open" && this.lifecycle.recoveredPageMissing);
+    if (handoffBlocksOperation(activeHandoff?.status, command.op, this.lifecycle.recoveredPageMissing)) {
       throw new Error("BROWSER_HANDOFF_WAITING_FOR_HUMAN");
+    }
     const storedProfile = await this.ctx.storage.get<BrowserProfileName>("browser_profile");
     if (command.profile && storedProfile && command.profile !== storedProfile) {
       throw new Error("BROWSER_PROFILE_IDENTITY_MISMATCH");
@@ -235,11 +244,10 @@ export class CrmBrowserSession extends DurableObject<Env> {
     // The lightweight probe must NOT launch, restore or mutate a browser.
     if (command.op === "runtime") return { data: { epoch: BROWSER_RUNTIME_EPOCH } };
     const activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
-    if ((activeHandoff?.status === "waiting_human" ||
-         activeHandoff?.status === "unconfirmed") &&
-        !["handoff", "status", "close", "live_view"].includes(command.op)) {
-      // No agent actions may race an active human operator, including Open,
-      // arbitrary CDP, tab changes, file uploads and background scenarios.
+    if (handoffBlocksOperation(activeHandoff?.status, command.op, this.lifecycle.recoveredPageMissing)) {
+      // No agent actions may race an active human operator. Explicit Open
+      // is allowed only after the original page is proven lost; lifecycle then
+      // closes the old provider session before acquiring a replacement.
       throw new Error("BROWSER_HANDOFF_WAITING_FOR_HUMAN");
     }
     if (command.op === "open") return {

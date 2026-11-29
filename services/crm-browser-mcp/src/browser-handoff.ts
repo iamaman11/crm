@@ -14,6 +14,22 @@ export const HANDOFF_MIN_MS = 30_000;
 export const HANDOFF_MAX_MS = 1_800_000;
 export const HANDOFF_DEFAULT_MS = 600_000;
 
+const HUMAN_HANDOFF_ALLOWED_OPERATIONS = new Set(["handoff", "status", "close", "live_view"]);
+
+export function isPendingHumanHandoff(status: unknown): status is "waiting_human" | "unconfirmed" {
+  return status === "waiting_human" || status === "unconfirmed";
+}
+
+/** Keep the human in control while the original handoff page is alive.
+ * Only an explicit Open may replace a session after that page is proven lost. */
+export function handoffBlocksOperation(
+  status: unknown, operation: string, originalPageMissing = false,
+): boolean {
+  if (!isPendingHumanHandoff(status)) return false;
+  if (operation === "open" && originalPageMissing) return false;
+  return !HUMAN_HANDOFF_ALLOWED_OPERATIONS.has(operation);
+}
+
 export function validateHandoffRequest(instructions: unknown, timeoutMs: unknown): {
   instructions: string;
   timeoutMs: number;

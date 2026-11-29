@@ -364,3 +364,17 @@ test("actual provider Session not found 404 is terminal; unrelated 404s stay fai
     await assert.rejects(recoverExistingBrowserSession(id,async()=>{throw new Error(message)},async()=>null));
   }
 });
+
+
+test("pending handoff permits only explicit Open after the original page is proven missing", async () => {
+  const { readFileSync } = await import("node:fs");
+  const session = readFileSync(new URL("../src/session.ts", import.meta.url), "utf8");
+  assert.match(session,
+    /if \(command\.op === "open" && isPendingHumanHandoff\(activeHandoff\?\.status\)\) \{\s*try \{\s*await this\.restore\(\);\s*\} catch \(error\) \{[\s\S]*?if \(!isOriginalPageMissing\(error\)\) throw error;/,
+    "only the proven lost-page condition may release the pending handoff for Open");
+  assert.match(session,
+    /const handoffPending = isPendingHumanHandoff\(activeHandoff\?\.status\) &&\s*!\(command\.op === "open" && this\.lifecycle\.recoveredPageMissing\)/,
+    "a lost-page Open must not be treated as an active handoff after replacement");
+  const gates = session.match(/handoffBlocksOperation\(activeHandoff\?\.status, command\.op, this\.lifecycle\.recoveredPageMissing\)/g) ?? [];
+  assert.equal(gates.length, 2, "both execution gates use the same handoff policy");
+});

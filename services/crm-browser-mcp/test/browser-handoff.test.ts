@@ -1,13 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { completedHandoff, handoffIdentifier, handoffLiveViewUrl,
-  isProviderHandoffActive, validateHandoffRequest, type HumanHandoffRecord,
+import { completedHandoff, handoffBlocksOperation, handoffIdentifier, handoffLiveViewUrl,
+  isPendingHumanHandoff, isProviderHandoffActive, validateHandoffRequest, type HumanHandoffRecord,
 } from "../src/browser-handoff.ts";
 
 const fixture: HumanHandoffRecord = {
   sessionId: "original-live-browser", handoffId: "handoff-123",
   status: "waiting_human", startedAt: 1_000, deadline: 600_000,
 };
+
+test("a live handoff blocks agent actions; explicit Open is allowed only after original page loss", () => {
+  for (const status of ["waiting_human", "unconfirmed"] as const) {
+    assert.equal(isPendingHumanHandoff(status), true);
+    assert.equal(handoffBlocksOperation(status, "open"), true);
+    assert.equal(handoffBlocksOperation(status, "click"), true);
+    for (const operation of ["handoff", "status", "close", "live_view"]) {
+      assert.equal(handoffBlocksOperation(status, operation), false);
+    }
+    assert.equal(handoffBlocksOperation(status, "open", true), false);
+    assert.equal(handoffBlocksOperation(status, "click", true), true,
+      "losing the page permits only explicit Open, never agent actions");
+  }
+  for (const status of ["completed", "failed", "timed_out", undefined]) {
+    assert.equal(isPendingHumanHandoff(status), false);
+    assert.equal(handoffBlocksOperation(status, "click"), false);
+  }
+});
 
 test("human handoff validates all options before acquiring CDP or pausing automation", () => {
   assert.deepEqual(validateHandoffRequest("Please sign in to the account",undefined), {
