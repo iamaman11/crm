@@ -43,7 +43,7 @@ export type DataQualityGovernanceClient={
   publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
   publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
   requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
-  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId?:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};confirmedMutation?:MutationCommitEvidence}>;
+  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};confirmedMutation?:MutationCommitEvidence}>;
   getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{scoreBasisPoints:number;components:readonly {componentKey:string;awardedBasisPoints:number}[]}}>;
   getDataQualityFinding:(input:{findingRef:{findingId:string};receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{finding?:FindingView;confirmedMutation?:MutationCommitEvidence}>;
   listDataQualityFindingsByParty:(input:{partyId:string;page:{pageSize:number;pageToken:string};status?:number;severity?:number},options?:RpcOptions)=>Promise<ListResponse>;
@@ -111,7 +111,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   },[dataQuality,jobId]));
   const job=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
-    return dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId}},{signal});
+    return dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId},partyId:initialPartyId},{signal});
   },[dataQuality,jobId]));
   const refreshMutation=async(resourceId:string,key:string)=>{
     if(resourceId==="rule-set"){
