@@ -159,12 +159,12 @@ impl DataQualityStewardshipV3Service {
                     wire::party_quality_rule::Evaluator::DisplayNameMinUtf8Bytes(
                         Box::new(wire::PartyDisplayNameMinUtf8BytesEvaluator {
                             minimum_utf8_bytes: input.minimum_utf8_bytes(), ..Default::default()
-                        }),
+                        })),
                 PartyQualityEvaluator::DisplayNamePlaceholderExactAsciiCasefold(input) =>
                     wire::party_quality_rule::Evaluator::DisplayNamePlaceholderExactAsciiCasefold(
                         Box::new(wire::PartyDisplayNamePlaceholderExactAsciiCasefoldEvaluator {
                             placeholder_tokens: input.placeholder_tokens().to_vec(), ..Default::default()
-                        }),
+                        })),
             };
             wire::PartyQualityRule {
                 rule_key: rule.rule_key().as_str().to_owned(),
