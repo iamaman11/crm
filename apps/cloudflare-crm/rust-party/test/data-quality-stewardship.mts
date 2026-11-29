@@ -157,11 +157,19 @@ export async function verifyDataQualityStewardship({
   });
   assert.equal(completeness.body.completenessResult?.scoreBasisPoints,5000);
   assert.equal(completeness.body.completenessResult?.evaluatedPartyResourceVersion,1n);
+  const completenessAdmin=await fixtureRpc(dispatch,evaluation.getPartyCompletenessResult,admin,{
+    evaluationJobRef:{evaluationJobId:firstJobId}
+  });
+  assert.deepEqual(completeness.body.completenessResult,completenessAdmin.body.completenessResult,
+    "viewer and admin have identical completeness projections");
   const job=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,admin,{
     evaluationJobRef:{evaluationJobId:firstJobId},partyId:id
   });
   assert.equal(job.body.evaluationJob?.status,3);
   assert.equal(job.body.evaluationJob?.failedRules,1);
+  assert.equal((await fixtureRpcError(dispatch,evaluation.getPartyEvaluationJob,viewer,{
+    evaluationJobRef:{evaluationJobId:firstJobId},partyId:unique("dq-wrong-party-scope")
+  })).status,404,"evaluation job reads remain bound to the requested Party");
   const beforeReadAudits=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n;
   const ruleCommitProof=await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,viewer,{
     receiptIdempotencyKey:duplicateRuleKey
@@ -177,6 +185,11 @@ export async function verifyDataQualityStewardship({
   assert.equal(evaluationCommitProof.body.evaluationJob?.evaluationJobRef?.evaluationJobId,firstJobId);
   assert.equal(evaluationCommitProof.body.confirmedMutation?.resourceVersion,1n);
   assert.ok(evaluationCommitProof.body.confirmedMutation?.originalRequestId);
+  const wrongEvaluationReceipt=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{
+    partyId:unique("dq-wrong-receipt-party"),receiptIdempotencyKey:raceKey
+  });
+  assert.equal(wrongEvaluationReceipt.body.confirmedMutation,undefined,
+    "receipt evidence cannot be replayed against a different Party identity");
   const byPartyAdmin=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,admin,{
     partyId:id,page:{pageSize:10,pageToken:""}
   });
@@ -247,6 +260,13 @@ export async function verifyDataQualityStewardship({
   assert.equal(acknowledged.body.finding?.status,DataQualityFindingStatus.ACKNOWLEDGED);
   assert.equal(acknowledged.body.finding?.resourceVersion,4n);
 
+  const invalidWaiver=await fixtureRpcError(dispatch,finding.waiveDataQualityFinding,secondAdmin,{
+    findingRef,expectedCurrentObservationRef:currentObservationRef,reason:"   ",
+    precondition:{idempotencyKey:unique("dq-waive-invalid"),expectedVersion:4n}
+  });
+  assert.equal(invalidWaiver.status,400,"waiver requires a non-empty canonical reason");
+  assert.equal((await sql("SELECT version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
+    findingRef.findingId))[0]?.version,4,"invalid waiver leaves finding unchanged");
   const beforeFailureState=await sql("SELECT state,version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
     findingRef.findingId);
   const beforeFailureReceipts=(await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a'"))[0]?.n;
@@ -288,6 +308,9 @@ export async function verifyDataQualityStewardship({
     precondition:{idempotencyKey:unique("dq-party-version-2"),expectedVersion:1n}
   });
   assert.equal(updateB.body.party?.version,2n);
+  const stalePartyEvaluation=await fixtureRpcError(dispatch,evaluation.requestPartyEvaluation,admin,
+    evalInput(1n,unique("dq-stale-party-evaluation")));
+  assert.equal(stalePartyEvaluation.status,409,"evaluation cannot run against a stale Party version");
   const evalB=await fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(2n,unique("dq-evaluate-v2")));
   const jobB=evalB.body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
   assert.ok(jobB&&jobB!==firstJobId);
@@ -372,4 +395,35 @@ export async function verifyDataQualityStewardship({
   assert.ok(Number(finalReceipts)>=9);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,4);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant='tenant-a' AND f.party_id=?",id))[0]?.n,3);
+
+  const versionTwoRules=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,{
+    definition:{...ruleDefinition,rules:ruleDefinition.rules.map(rule=>({...rule,title:rule.title+" v2"}))},
+    precondition:{idempotencyKey:unique("dq-publish-rules-v2")}
+  });
+  const rulesV2=versionTwoRules.body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId??"";
+  assert.ok(rulesV2&&rulesV2!==rulesId,"changed rule definition publishes a new immutable version");
+  const versionTwoProfile=await fixtureRpc(dispatch,definition.publishPartyCompletenessProfileVersion,admin,{
+    definition:{...profileDefinition,ruleSetVersionRef:{ruleSetVersionId:rulesV2},
+      components:[
+        {componentKey:"party.name.minimum",ruleKey,weightBasisPoints:4000},
+        {componentKey:"party.name.not_placeholder",ruleKey:placeholderRuleKey,weightBasisPoints:6000}
+      ]},
+    precondition:{idempotencyKey:unique("dq-publish-profile-v2")}
+  });
+  const profileV2=versionTwoProfile.body.completenessProfileVersion?.completenessProfileVersionRef?.completenessProfileVersionId??"";
+  assert.ok(profileV2&&profileV2!==profileId,"changed completeness definition publishes a new immutable version");
+  const originalJobAfterPublish=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{
+    evaluationJobRef:{evaluationJobId:firstJobId},partyId:id
+  });
+  const originalCompletenessAfterPublish=await fixtureRpc(dispatch,evaluation.getPartyCompletenessResult,viewer,{
+    evaluationJobRef:{evaluationJobId:firstJobId}
+  });
+  assert.equal(originalJobAfterPublish.body.evaluationJob?.ruleSetVersionRef?.ruleSetVersionId,rulesId);
+  assert.equal(originalJobAfterPublish.body.evaluationJob?.completenessProfileVersionRef?.completenessProfileVersionId,profileId);
+  assert.equal(originalCompletenessAfterPublish.body.completenessResult?.scoreBasisPoints,5000,
+    "publishing newer rule/profile versions never changes a saved evaluation");
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,viewer,{}))
+    .body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesV2);
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyCompletenessProfileVersion,viewer,{}))
+    .body.completenessProfileVersion?.completenessProfileVersionRef?.completenessProfileVersionId,profileV2);
 }
