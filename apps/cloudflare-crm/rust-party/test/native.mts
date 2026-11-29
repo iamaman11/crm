@@ -1,4 +1,5 @@
 // Full generated binary Connect contract and actual React against signed workerd/D1.
+// Preview controller smoke: comment-only source change; no runtime behavior.
 import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyConsent} from "./consent.mts";
