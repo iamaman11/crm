@@ -63,6 +63,7 @@ impl DataQualityStewardshipV3Service {
         if diagnostic.contains("ADMIN_REQUIRED")
             || diagnostic.contains("ASSIGNEE_NOT_ACTIVE_ADMIN")
             || diagnostic.contains("STEWARD_ACTOR_MISMATCH")
+            || diagnostic.contains("IDEMPOTENCY_ACTOR_MISMATCH")
         {
             return ConnectError::permission_denied("DATA_QUALITY_PERMISSION_DENIED");
         }

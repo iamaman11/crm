@@ -269,6 +269,8 @@ export async function verifyDataQualityStewardship({
   });
   assert.equal(reassigned.body.finding?.assignedActorId,secondAdminEmail);
   assert.equal(reassigned.body.finding?.resourceVersion,3n);
+  assert.equal((await fixtureRpcError(dispatch,finding.assignDataQualityFinding,secondAdmin,assignInput)).status,403,
+    "another Admin cannot replay an assignment receipt created by the original Admin");
   const currentObservationRef=initialFinding.currentObservation!.findingObservationRef!;
   const wrongSteward=await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,admin,{
     findingRef,expectedCurrentObservationRef:currentObservationRef,
