@@ -359,7 +359,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       {party.data&&<p><strong>{party.data.displayName}</strong> · версия {party.data.version.toString()} · <a href={partyHref(party.data.partyId)}>Открыть Party</a></p>}
       <Button disabled={!isAdmin||!party.data||!profileMatches||evaluationBusy||mutation.busy||mutation.pending}
         onClick={startEvaluation}>{evaluationBusy?"Оцениваем…":"Выполнить оценку текущей версии Party"}</Button>
-      {activeJobId&&<><QueryNotice query={job}/><QueryNotice query={completeness}/>
+      {initialPartyId&&<QueryNotice query={job}/>}
+      {activeJobId&&<><QueryNotice query={completeness}/>
         {job.data?.evaluationJob?.evaluatedPartyResourceVersion!==undefined&&party.data&&
           job.data.evaluationJob.evaluatedPartyResourceVersion!==party.data.version&&
           <p role="status">Последняя оценка относится к версии Party {job.data.evaluationJob.evaluatedPartyResourceVersion.toString()}; текущая версия {party.data.version.toString()}. Выполните повторную оценку.</p>}
