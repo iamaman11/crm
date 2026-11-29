@@ -6,7 +6,10 @@ CREATE TABLE crm_support_queues (
  active INTEGER NOT NULL CHECK(active IN (0,1)),
  team_id TEXT NOT NULL,
  version INTEGER NOT NULL CHECK(version>0),
- idem_key TEXT NOT NULL, idem_digest TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(trim(idem_key))>0),
+ idem_digest TEXT NOT NULL CHECK(length(trim(idem_digest))>0),
+ request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+ actor TEXT NOT NULL CHECK(length(trim(actor))>0),
  PRIMARY KEY(tenant,id),
  FOREIGN KEY(tenant,team_id) REFERENCES crm_access_teams(tenant,id)
 );
@@ -20,9 +23,14 @@ CREATE TABLE crm_support_cases (
  status TEXT NOT NULL CHECK(status IN ('open','in_progress','resolved')),
  queue_id TEXT NOT NULL, team_id TEXT NOT NULL, assignee TEXT,
  version INTEGER NOT NULL CHECK(version>0),
- created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
- event_kind TEXT NOT NULL, reason TEXT NOT NULL, note_text TEXT NOT NULL,
- idem_key TEXT NOT NULL, idem_digest TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL,
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL CHECK(updated_at>=created_at),
+ event_kind TEXT NOT NULL CHECK(event_kind IN ('create','assign','priority','start','resolve','reopen','note')),
+ reason TEXT NOT NULL DEFAULT '',
+ note_text TEXT NOT NULL DEFAULT '',
+ idem_key TEXT NOT NULL CHECK(length(trim(idem_key))>0),
+ idem_digest TEXT NOT NULL CHECK(length(trim(idem_digest))>0),
+ request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+ actor TEXT NOT NULL CHECK(length(trim(actor))>0),
  PRIMARY KEY(tenant,id),
  CHECK(party_id IS NOT NULL OR account_id IS NOT NULL),
  FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
@@ -40,7 +48,8 @@ CREATE TABLE crm_support_receipts (
  resource_kind TEXT NOT NULL CHECK(resource_kind IN ('case','queue')),
  resource_id TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0),
  state TEXT NOT NULL CHECK(json_valid(state)), original_request_id TEXT NOT NULL,
- PRIMARY KEY(tenant,key)
+ PRIMARY KEY(tenant,key),
+ UNIQUE(tenant,resource_kind,resource_id,version)
 );
 CREATE TABLE crm_support_case_events (
  tenant TEXT NOT NULL, case_id TEXT NOT NULL, version INTEGER NOT NULL,

@@ -172,6 +172,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           <strong>{eventLabels[e.kind]??e.kind}</strong>{" · "}{dateText(e.occurredAt)}{" · "}{e.actor}
           {e.fromStatus!==e.toStatus&&<p>{statusLabels[e.fromStatus]} → {statusLabels[e.toStatus]}</p>}
           {e.reason&&<p>{e.reason}</p>}
+          {e.kind==="assign"&&e.snapshot&&<p>Очередь: {queueName(e.snapshot.queueId)} · Команда: {teamName(e.snapshot.teamId)} · {e.snapshot.assigneeIdentity??"Назначено команде"}</p>}
+          {e.kind==="priority"&&e.snapshot&&<p>Приоритет: {priorityLabels[e.snapshot.priority]}</p>}
           {e.visibility==="internal"&&<p>Внутренняя заметка: {e.internalNote}</p>}
           <p>Версия {e.version.toString()} · Запрос {e.requestId}</p>
         </li>)}</ol>

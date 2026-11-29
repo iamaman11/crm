@@ -84,8 +84,10 @@ fn case_wire(c: owner::Case) -> wire::Case {
     }
 }
 
-fn event_wire(e: owner::Event) -> wire::CaseEvent {
-    wire::CaseEvent {
+fn event_wire(e: owner::Event) -> std::result::Result<wire::CaseEvent, ConnectError> {
+    let snapshot = serde_json::from_str::<owner::Case>(&e.snapshot)
+        .map_err(|_| ConnectError::internal("SUPPORT_EVENT_DECODE_FAILED"))?;
+    Ok(wire::CaseEvent {
         version: e.version,
         kind: e.kind,
         from_status: e.from_status.map(wire_status).unwrap_or(wire::CaseStatus::CASE_STATUS_UNSPECIFIED).into(),
@@ -96,8 +98,9 @@ fn event_wire(e: owner::Event) -> wire::CaseEvent {
         request_id: e.request_id,
         internal_note: e.visibility.as_ref().map(|_| e.note_text),
         visibility: e.visibility,
+        snapshot: case_wire(snapshot).into(),
         ..Default::default()
-    }
+    })
 }
 
 fn page(page: Option<&core_v2::PageRequest>) -> std::result::Result<(&str, usize), ConnectError> {
@@ -413,6 +416,9 @@ impl wire::CaseService for SupportV2Service {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
         if !cursor.is_empty() { checked_id(cursor)?; }
+        for id in [input.queue_id.as_deref(), input.team_id.as_deref()].into_iter().flatten() {
+            checked_id(id)?;
+        }
         let filters = owner::Filters {
             queue: input.queue_id,
             status: input.status.map(parse_status).transpose()?,
@@ -451,7 +457,7 @@ impl wire::CaseService for SupportV2Service {
         let (events, next) = owner::list_events(&db, &self.0.tenant, &input.case_id, cursor, size)
             .await.map_err(|e| self.read_error(e))?;
         RpcResponse::ok(wire::ListCaseEventsResponse {
-            events: events.into_iter().map(event_wire).collect(),
+            events: events.into_iter().map(event_wire).collect::<std::result::Result<Vec<_>, _>>()?,
             page_info: page_info(next).into(),
             ..Default::default()
         })

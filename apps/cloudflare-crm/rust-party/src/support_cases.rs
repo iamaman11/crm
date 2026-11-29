@@ -63,6 +63,7 @@ pub(super) struct Event {
     pub actor: String,
     pub occurred_at: i64,
     pub request_id: String,
+    pub snapshot: String,
 }
 
 #[derive(Serialize)]
@@ -247,7 +248,8 @@ async fn assignment(
         return Ok(Err(invalid("SUPPORT_QUEUE_INACTIVE")));
     }
     if let Some(email) = assignee {
-        if email.starts_with("service:") || !team.member_emails.iter().any(|e| e == email) {
+        if access_members::email(email).ok().as_deref() != Some(email)
+            || !team.member_emails.iter().any(|e| e == email) {
             return Ok(Err(invalid("SUPPORT_ASSIGNEE_INELIGIBLE")));
         }
         if !access_members::get(ctx.db, ctx.tenant, email).await?
@@ -456,7 +458,7 @@ pub(super) async fn list_events(
     db: &D1Database, tenant: &str, case_id: &str, cursor: i64, size: usize,
 ) -> Result<(Vec<Event>, Option<String>)> {
     let mut rows = bind(db,
-        "SELECT version,kind,from_status,to_status,reason,note_text,visibility,actor,occurred_at,request_id FROM crm_support_case_events WHERE tenant=? AND case_id=? AND version>CAST(? AS INTEGER) ORDER BY version LIMIT ?",
+        "SELECT e.version,e.kind,e.from_status,e.to_status,e.reason,e.note_text,e.visibility,e.actor,e.occurred_at,e.request_id,r.state AS snapshot FROM crm_support_case_events e JOIN crm_support_receipts r ON r.tenant=e.tenant AND r.resource_kind='case' AND r.resource_id=e.case_id AND r.version=e.version WHERE e.tenant=? AND e.case_id=? AND e.version>CAST(? AS INTEGER) ORDER BY e.version LIMIT ?",
         &[text(tenant), text(case_id), number(cursor), number((size + 1) as i64)])?.all().await?.results::<Event>()?;
     let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.version.to_string()) } else { None };
     Ok((rows, next))

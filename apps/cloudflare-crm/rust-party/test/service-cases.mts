@@ -174,6 +174,8 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.deepEqual(events,(await fixtureRpc(dispatch,c.listCaseEvents,admin,{caseId})).body.events);
   assert.equal(events.length,7);
   assert.deepEqual(events.map(e=>e.kind),["create","assign","priority","note","start","resolve","reopen"]);
+  assert.equal(events[1]?.snapshot?.assigneeIdentity,second);
+  assert.equal(events[2]?.snapshot?.priority,CasePriority.URGENT);
   assert.equal(events[3]?.visibility,"internal");
   assert.equal(events[3]?.internalNote,note.text);
   assert.equal(events[5]?.fromStatus,CaseStatus.IN_PROGRESS);
@@ -218,7 +220,7 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
 
   const raceKey=pre(8n);
   const race={caseId,text:"One note under retry",precondition:raceKey};
-  const results=await fixtureRpcRace(dispatch,c.addInternalNote,admin,race,race);
+  const results=await Promise.all([fixtureRpcRace(dispatch,c.addInternalNote,admin,race),fixtureRpcRace(dispatch,c.addInternalNote,admin,race)]);
   assert.ok(results.every(r=>r.status===200));
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_receipts WHERE tenant=? AND key=?",tenantId,raceKey.idempotencyKey))[0]?.n,1);
 
@@ -253,11 +255,17 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
     await button.click();await assertMutation(await pending,method.name);
     await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
   };
-  // Reuse an existing active Access team; the native fixture proves every
-  // negative assignment and role, and the UI consumes the exact same roster.
-  const teamRows=await sql("SELECT id FROM crm_access_teams t WHERE tenant=? AND json_extract(state,'$.active')=1 AND EXISTS (SELECT 1 FROM json_each(t.state,'$.member_emails') r WHERE r.value=?) ORDER BY id LIMIT 1",tenantA,adminIdentity);
-  const teamId=teamRows[0]?.id;
-  assert.equal(typeof teamId,"string","browser fixture needs an active team containing a human Admin");
+  // Use the existing Access Team UI; this is the same native signed human
+  // admin fixture, not a fabricated Support roster or service assignee.
+  const teamName="Browser support team "+runId;
+  await navigate("team","Команда и распределение работы");
+  await page.getByRole("button",{name:"Создать команду",exact:true}).click();
+  await page.getByLabel("Название команды",{exact:true}).fill(teamName);
+  const teamForm=page.getByRole("form",{name:"Настройка команды"});
+  await teamForm.getByLabel(adminIdentity,{exact:true}).check();
+  await mutate(teamForm.getByRole("button",{name:"Сохранить команду",exact:true}),m.createTeam);
+  const teamId=(await sql("SELECT id FROM crm_access_teams WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,teamName))[0]?.id;
+  assert.equal(typeof teamId,"string");
   await navigate("service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId),"Обращения");
   const queueName="Browser support queue "+runId;
   await page.getByRole("button",{name:"Новая очередь",exact:true}).click();
@@ -303,4 +311,17 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   const row=(await sql("SELECT party_id,account_id,queue_id,assignee,status,priority,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
   assert.deepEqual(row,{party_id:partyId,account_id:accountId,queue_id:queueId,assignee:adminIdentity,status:"open",priority:"high",version:7});
   checkpoint("service-cases-create-assign-note-resolve-reopen-reload");
+  return {caseId,subject};
+}
+
+export async function verifyBrowserServiceCasesViewer(page:Page,base:string,caseId:string,subject:string) {
+  await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:subject,exact:true}).last()).toBeVisible();
+  await expect(page.getByText("Browser resolution",{exact:true})).toBeVisible();
+  for(const name of ["Новое обращение","Новая очередь","Назначить","Изменить приоритет","В работу","Решить","Добавить внутреннюю заметку"]){
+    await expect(page.getByRole("button",{name,exact:true})).toHaveCount(0);
+  }
+  await page.reload();
+  await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();
 }

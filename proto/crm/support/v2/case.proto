@@ -55,6 +55,7 @@ message CaseEvent {
   string request_id = 8;
   optional string internal_note = 9;
   optional string visibility = 10;
+  Case snapshot = 11;
 }
 
 message CreateQueueRequest {
