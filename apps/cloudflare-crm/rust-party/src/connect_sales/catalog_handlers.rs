@@ -196,12 +196,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::CreateCatalogItemRequest>,
     ) -> ServiceResult<catalog_wire::CreateCatalogItemResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let item = CatalogItemVersion::new(
@@ -243,12 +237,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::UpdateCatalogItemRequest>,
     ) -> ServiceResult<catalog_wire::UpdateCatalogItemResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let draft = catalog::ItemDraft {
@@ -294,12 +282,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::PublishCatalogItemRequest>,
     ) -> ServiceResult<catalog_wire::PublishCatalogItemResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let saved = catalog::publish_item(
@@ -412,12 +394,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::CreatePriceBookRequest>,
     ) -> ServiceResult<catalog_wire::CreatePriceBookResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let book = PriceBookVersion::new(
@@ -452,12 +428,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::CreatePriceBookVersionRequest>,
     ) -> ServiceResult<catalog_wire::CreatePriceBookVersionResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let saved = catalog::create_book_version(
@@ -495,12 +465,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::PublishPriceBookRequest>,
     ) -> ServiceResult<catalog_wire::PublishPriceBookResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let saved = catalog::publish_book(
@@ -604,12 +568,6 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, catalog_wire::AddPriceEntryRequest>,
     ) -> ServiceResult<catalog_wire::AddPriceEntryResponse> {
-        if self.actor.role != "admin" {
-            return Err(ConnectError::new(
-                connectrpc::ErrorCode::PermissionDenied,
-                "CATALOG_ADMIN_REQUIRED",
-            ));
-        }
         let input = req.to_owned_message();
         let (key, expected_version) = wire_precondition(input.precondition.as_option(), false)?;
         let expected_version = expected_version
