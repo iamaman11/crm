@@ -276,7 +276,7 @@ export class CrmBrowserSession extends DurableObject<Env> {
         path: this.lifecycle.page && !this.lifecycle.page.isClosed() ? safePagePath(this.lifecycle.page.url()) : null,
         recording: this.lifecycle.recordingEnabled,
         device: await this.ctx.storage.get<BrowserDevice>("browser_device") ?? null,
-        humanHandoff: activeHandoff?.status ?? null,
+        humanHandoff: (await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff"))?.status ?? null,
         lastRecordedSessionId: await this.ctx.storage.get<string>("last_recording_session_id") ?? null,
         // Official @cloudflare/playwright /v1/limits readback. No Browser Run
         // acquire, no connection, no full provider session IDs in MCP output.

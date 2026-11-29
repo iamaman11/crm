@@ -38,6 +38,19 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '  async profileRecord() { return JSON.stringify(await this.ctx.storage.get("browser_profile_record")); }',
     '  async profileStorage() { return JSON.stringify(await this.ctx.storage.get("browser_profile_storage_state")); }',
     '  async memoryMarker() { return this.syntheticMemoryMarker ?? null; }',
+    '  async seedExpiredHandoff() {',
+    '    const deps = this.lifecycleDependencies();',
+    '    const id = await this.ctx.storage.get("browser_session_id");',
+    '    await this.ctx.storage.put("browser_handoff", {sessionId:id,handoffId:"synthetic-handoff",status:"waiting_human",startedAt:1,deadline:600000});',
+    '    await this.ctx.storage.put("visual_baseline", {synthetic:true});',
+    '    this.detachCount = 0;',
+    '    this.handoff.cdp = {detach: async () => {this.detachCount++; throw new Error("Target already closed");}};',
+    '    this.inspection.consoleLog = [{text:"old browser"}];',
+    '    this.lifecycleDependencies = () => ({...deps,binding:{getSession:async () => {throw new Error("Session not found (status=404)");}}});',
+    '  }',
+    '  async expiredCleanupReceipt() {',
+    '    return {detaches:this.detachCount,cdpCleared:this.handoff.cdp===null,sessionCleared:!(await this.ctx.storage.get("browser_session_id")),handoffCleared:!(await this.ctx.storage.get("browser_handoff")),baselineCleared:!(await this.ctx.storage.get("visual_baseline")),consoleCleared:this.inspection.consoleLog.length===0};',
+    '  }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
   ].join("\n") + "\n");
@@ -146,6 +159,23 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     assert.equal(await recreated.recorded(), true);
     assert.deepEqual(JSON.parse(await recreated.pageIdentity()), {targetId:"target-before-restart",browserContextId:"incognito-before-restart"},
       "provider outage must not erase the original incognito target identity");
+
+    // Same physical DO, simulated authoritative provider 404. Run the real
+    // production status/restore path with an orphaned handoff CDP handle.
+    const savedProfile = await recreated.profileStorage();
+    await recreated.seedExpiredHandoff();
+    const expired = await command(recreated, {
+      op: "status", expectedRuntimeEpoch: reprobe.data.epoch,
+    });
+    assert.equal(expired.ok, true);
+    assert.equal(expired.data.state, "closed");
+    assert.equal(expired.data.humanHandoff, null, "status must not report a deleted handoff");
+    assert.deepEqual(await recreated.expiredCleanupReceipt(), {
+      detaches: 1, cdpCleared: true, sessionCleared: true, handoffCleared: true,
+      baselineCleared: true, consoleCleared: true,
+    });
+    assert.equal(await recreated.profileStorage(), savedProfile,
+      "provider expiry must preserve the saved human profile");
   } finally {
     if (mf) await mf.dispose();
     rmSync(storageDir, { recursive: true, force: true });
