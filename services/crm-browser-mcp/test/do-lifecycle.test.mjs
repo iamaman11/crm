@@ -49,7 +49,7 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '    this.lifecycleDependencies = () => ({...deps,binding:{getSession:async () => {throw new Error("Session not found (status=404)");}}});',
     '  }',
     '  async expiredCleanupReceipt() {',
-    '    return {detaches:this.detachCount,cdpCleared:this.handoff.cdp===null,sessionCleared:!(await this.ctx.storage.get("browser_session_id")),handoffCleared:!(await this.ctx.storage.get("browser_handoff")),baselineCleared:!(await this.ctx.storage.get("visual_baseline")),consoleCleared:this.inspection.consoleLog.length===0};',
+    '    return JSON.stringify({detaches:this.detachCount,cdpCleared:this.handoff.cdp===null,sessionCleared:!(await this.ctx.storage.get("browser_session_id")),handoffCleared:!(await this.ctx.storage.get("browser_handoff")),baselineCleared:!(await this.ctx.storage.get("visual_baseline")),consoleCleared:this.inspection.consoleLog.length===0});',
     '  }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
@@ -170,7 +170,7 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     assert.equal(expired.ok, true);
     assert.equal(expired.data.state, "closed");
     assert.equal(expired.data.humanHandoff, null, "status must not report a deleted handoff");
-    assert.deepEqual(await recreated.expiredCleanupReceipt(), {
+    assert.deepEqual(JSON.parse(await recreated.expiredCleanupReceipt()), {
       detaches: 1, cdpCleared: true, sessionCleared: true, handoffCleared: true,
       baselineCleared: true, consoleCleared: true,
     });
