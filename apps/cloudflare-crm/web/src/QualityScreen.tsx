@@ -37,7 +37,7 @@ type FindingView={
   ruleTitle:string;remediationGuidance:string;
 };
 type ListResponse={findings:FindingView[];pageInfo?:{nextPageToken?:string}};
-type DataQualityGovernanceClient={
+export type DataQualityGovernanceClient={
   getLatestPartyRuleSetVersion:(input:Record<string,never>,options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet}>;
   getLatestPartyCompletenessProfileVersion:(input:Record<string,never>,options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile}>;
   publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
@@ -51,19 +51,17 @@ type DataQualityGovernanceClient={
   acknowledgeDataQualityFinding:(input:{findingRef:{findingId:string};expectedCurrentObservationRef:{findingObservationId:string};precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
   waiveDataQualityFinding:(input:{findingRef:{findingId:string};expectedCurrentObservationRef:{findingObservationId:string};reason:string;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
 };
-type RuleSet = Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyRuleSetVersion"]>>["ruleSetVersion"];
-type Profile = Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyCompletenessProfileVersion"]>>["completenessProfileVersion"];
 const FindingStatus={OPEN:1,ACKNOWLEDGED:2,WAIVED:3,REMEDIATED:4} as const;
 const Severity={INFO:1,WARNING:2,ERROR:3,CRITICAL:4} as const;
 const SemanticVersionV1=1;
-const statusLabel=(value:DataQualityFindingStatus)=>({
+const statusLabel=(value:number)=>({
   [FindingStatus.OPEN]:"Открыто",
   [FindingStatus.ACKNOWLEDGED]:"Принято в работу",
   [FindingStatus.WAIVED]:"Снято с контроля",
   [FindingStatus.REMEDIATED]:"Исправлено",
   [0]:"Неизвестно",
 }[value]??"Неизвестно");
-const severityLabel=(value:QualitySeverity)=>({
+const severityLabel=(value:number)=>({
   [Severity.INFO]:"Информация",
   [Severity.WARNING]:"Предупреждение",
   [Severity.ERROR]:"Ошибка",
