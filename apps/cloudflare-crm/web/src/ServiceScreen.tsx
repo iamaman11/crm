@@ -5,7 +5,6 @@ import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflar
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
-import {accountHref,partyHref} from "./routes";
 import {enumValue} from "./enumFields";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
@@ -157,8 +156,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <p>{record.description}</p>
         <p>Статус: {statusLabels[record.status]} · Приоритет: {priorityLabels[record.priority]}</p>
         <p>Очередь: {queueName(record.queueId)} · Команда: {teamName(record.teamId)} · Ответственный: {record.assigneeIdentity??"Не назначен"}</p>
-        {record.partyId&&<p><a href={partyHref(record.partyId)}><PartyName partyId={record.partyId}/></a></p>}
-        {record.accountId&&<p><a href={accountHref(record.accountId)}><AccountName accountId={record.accountId}/></a></p>}
+        {record.partyId&&<p><PartyName partyId={record.partyId}/></p>}
+        {record.accountId&&<p><AccountName accountId={record.accountId}/></p>}
         <p>Создано: {dateText(record.createdAt)} · Изменено: {dateText(record.updatedAt)} · Версия: {record.version.toString()}</p>
         {canWrite&&!detail.stale&&<>
           <Button disabled={locked||!eligibleQueue} onClick={()=>open({kind:"assign",record})}>Назначить</Button>{" "}
