@@ -261,6 +261,10 @@ export async function verifyDataQualityStewardship({
     "SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a' AND key=?",
     assignInput.precondition.idempotencyKey
   ))[0]?.n),1,"parallel assignment creates exactly one receipt");
+  assert.equal((await fixtureRpcError(dispatch,finding.assignDataQualityFinding,admin,{
+    findingRef,assignedActorId:secondAdminEmail,
+    precondition:{idempotencyKey:assignInput.precondition.idempotencyKey,expectedVersion:version}
+  })).status,409,"reusing an assignment key with a different payload is a stable idempotency conflict");
   const reassigned=await fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,{
     findingRef,assignedActorId:secondAdminEmail,
     precondition:{idempotencyKey:unique("dq-reassign"),expectedVersion:2n}
