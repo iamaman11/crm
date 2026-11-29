@@ -2,13 +2,14 @@ import {useCallback,useMemo,useState} from "react";
 import type {Client} from "@connectrpc/connect";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Party} from "@ultimate-crm/client/cloudflare";
-import {
-  DataQualityFindingStatus,MemberRole,PartyCompletenessSemanticVersion,
-  PartyQualityEvaluatorSemanticVersion,QualitySeverity
-} from "@ultimate-crm/client/cloudflare";
+import {MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import styles from "./QualityScreen.module.css";
-import {DataQualityDefinitionService,DataQualityEvaluationService,DataQualityFindingService} from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
+import {
+  DataQualityDefinitionService,DataQualityEvaluationService,DataQualityFindingService,
+  DataQualityFindingStatus,PartyCompletenessSemanticVersion,
+  PartyQualityEvaluatorSemanticVersion,QualitySeverity
+} from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import {allMembers,humanMember} from "./memberCatalog";
 import {partyHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
