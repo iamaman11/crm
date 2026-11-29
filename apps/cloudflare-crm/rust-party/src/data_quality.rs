@@ -1139,13 +1139,25 @@ pub(super) async fn mutate_finding(
         _ => return Err(error("DATA_QUALITY_FINDING_ACTION_INVALID")),
     };
     let state = encode_finding(&updated)?;
-    let saved = bind(db,
+    let saved = match bind(db,
         "UPDATE crm_data_quality_findings SET state=?,version=version+1,last_action=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? RETURNING state,version,request_id",
         &[JsValue::from_str(&state), JsValue::from_str(action), JsValue::from_str(key),
           JsValue::from_str(&hash), JsValue::from_str(request_id), JsValue::from_str(&actor.identity),
           JsValue::from_str(&actor.tenant), JsValue::from_str(finding_id),
           JsValue::from_f64(expected_version as f64)])?
-        .first::<StoredVersioned>(None).await?;
+        .first::<StoredVersioned>(None).await {
+        Ok(saved) => saved,
+        Err(write_error) => {
+            // A concurrent command with the same key but a different payload
+            // can fail in the receipt trigger before UPDATE ... RETURNING yields
+            // a row. Re-read the committed receipt to return a stable conflict
+            // instead of leaking a generic D1 error.
+            if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
+                return Ok(replay_finding_receipt(receipt, actor, action, &hash)?);
+            }
+            return Err(write_error);
+        }
+    };
     let Some(saved) = saved else {
         // A concurrent request may have committed the exact same idempotency key
         // after our initial receipt read. Reconcile that receipt before reporting
