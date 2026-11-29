@@ -3,8 +3,9 @@
 use super::proto::crm::data_quality::v3 as wire;
 use super::*;
 use crm_data_quality::{
-    ComponentKey, PartyCompletenessComponent, PartyCompletenessProfileVersion, PartyFindingStatus,
-    PartyQualityEvaluator, PartyQualityRule, PartyRuleSetVersion, QualitySeverity, RuleKey,
+    ComponentKey, PartyCompletenessComponent, PartyCompletenessProfileVersion, PartyCompletenessResult,
+    PartyEvaluationJob, PartyFinding, PartyFindingObservation, PartyFindingStatus, PartyQualityEvaluator,
+    PartyQualityRule, PartyRuleSetVersion, QualitySeverity, RuleKey,
 };
 
 pub(super) struct DataQualityStewardshipV3Service {
@@ -156,12 +157,12 @@ impl DataQualityStewardshipV3Service {
             let evaluator = match rule.evaluator() {
                 PartyQualityEvaluator::DisplayNameMinUtf8Bytes(input) =>
                     wire::party_quality_rule::Evaluator::DisplayNameMinUtf8Bytes(
-                        wire::PartyDisplayNameMinUtf8BytesEvaluator {
+                        Box::new(wire::PartyDisplayNameMinUtf8BytesEvaluator {
                             minimum_utf8_bytes: input.minimum_utf8_bytes(), ..Default::default()
                         }),
                 PartyQualityEvaluator::DisplayNamePlaceholderExactAsciiCasefold(input) =>
                     wire::party_quality_rule::Evaluator::DisplayNamePlaceholderExactAsciiCasefold(
-                        wire::PartyDisplayNamePlaceholderExactAsciiCasefoldEvaluator {
+                        Box::new(wire::PartyDisplayNamePlaceholderExactAsciiCasefoldEvaluator {
                             placeholder_tokens: input.placeholder_tokens().to_vec(), ..Default::default()
                         }),
             };
@@ -205,7 +206,7 @@ impl DataQualityStewardshipV3Service {
         let rule_set_id = value
             .rule_set_version_ref
             .as_option()
-            .map(|r| r.rule_set_version_id.as_str())
+            .map(|r| r.rule_set_version_id)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_RULE_SET_REQUIRED"))?;
         let db = self.d1()?;
@@ -538,7 +539,7 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
         let id = req
             .rule_set_version_ref
             .as_option()
-            .map(|r| r.rule_set_version_id.as_str())
+            .map(|r| r.rule_set_version_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_RULE_SET_REF_REQUIRED"))?;
         let value = data_quality::get_rule_set(&self.d1()?, &self.actor.tenant, id)
@@ -613,7 +614,7 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
         let id = req
             .completeness_profile_version_ref
             .as_option()
-            .map(|r| r.completeness_profile_version_id.as_str())
+            .map(|r| r.completeness_profile_version_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_PROFILE_REF_REQUIRED"))?;
         let value = data_quality::get_profile(&self.d1()?, &self.actor.tenant, id)
@@ -674,13 +675,13 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
         let rules = input
             .rule_set_version_ref
             .as_option()
-            .map(|r| r.rule_set_version_id.as_str())
+            .map(|r| r.rule_set_version_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_RULE_SET_REF_REQUIRED"))?;
         let profile = input
             .completeness_profile_version_ref
             .as_option()
-            .map(|r| r.completeness_profile_version_id.as_str())
+            .map(|r| r.completeness_profile_version_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_PROFILE_REF_REQUIRED"))?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
@@ -743,7 +744,7 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
             });
         }
         let value = if let Some(reference) = input.evaluation_job_ref.as_option() {
-            let id = reference.evaluation_job_id.as_str();
+            let id = reference.evaluation_job_id;
             if id.is_empty() {
                 return Err(ConnectError::invalid_argument(
                     "DATA_QUALITY_JOB_REF_REQUIRED",
@@ -786,7 +787,7 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
         let id = req
             .evaluation_job_ref
             .as_option()
-            .map(|r| r.evaluation_job_id.as_str())
+            .map(|r| r.evaluation_job_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"))?;
         let value = data_quality::get_completeness(&self.d1()?, &self.actor.tenant, id)
@@ -857,7 +858,7 @@ impl wire::DataQualityFindingService for DataQualityStewardshipV3Service {
             return Err(ConnectError::not_found("PARTIES_NOT_FOUND"));
         }
         let size = Self::page_size(input.page.page_size)?;
-        let after = input.page.page_token;
+        let after = input.page.page_token.clone();
         let status = Self::status_filter(input.status)?;
         let severity = Self::severity_filter(input.severity)?;
         let page = data_quality::list_findings_by_party(

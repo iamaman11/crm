@@ -71,8 +71,8 @@ pub(super) struct FindingPage {
     pub(super) next: Option<String>,
 }
 
-fn error(code: &'static str) -> worker::Error {
-    worker::Error::RustError(code.to_owned())
+fn error(code: impl Into<String>) -> worker::Error {
+    worker::Error::RustError(code.into())
 }
 fn encode_text(bytes: Vec<u8>) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| error("DATA_QUALITY_STATE_ENCODING_INVALID"))
