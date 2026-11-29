@@ -205,13 +205,13 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
         return conflict("CATALOG_PRICE_ENTRY_OVERLAP");
     }
     if message.contains("CATALOG_PRICE_BOOK_EMPTY") {
-        return invalid("CATALOG_PRICE_BOOK_EMPTY");
+        return conflict("CATALOG_PRICE_BOOK_EMPTY");
     }
     if message.contains("CATALOG_PRICE_BOOK_VERSION_NOT_DRAFT") {
         return conflict("CATALOG_PRICE_BOOK_VERSION_NOT_DRAFT");
     }
     if message.contains("CATALOG_ITEM_VERSION_NOT_PUBLISHED") {
-        return invalid("CATALOG_ITEM_VERSION_NOT_PUBLISHED");
+        return conflict("CATALOG_ITEM_VERSION_NOT_PUBLISHED");
     }
     if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.sku") {
         return conflict("CATALOG_ITEM_SKU_CONFLICT");
