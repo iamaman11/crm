@@ -106,11 +106,11 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const configuredPlaceholderWeight=profile?.definition?.components?.find(component=>component.componentKey==="party.name.not_placeholder")?.weightBasisPoints;
   useEffect(()=>{
     if(minimumRuleBytes!==undefined)setMinimumNameBytes(String(minimumRuleBytes));
-  },[rules?.ruleSetVersionRef?.ruleSetVersionId]);
+  },[minimumRuleBytes]);
   useEffect(()=>{
     if(configuredMinimumWeight!==undefined)setMinimumWeight(String(configuredMinimumWeight));
     if(configuredPlaceholderWeight!==undefined)setPlaceholderWeight(String(configuredPlaceholderWeight));
-  },[profile?.completenessProfileVersionRef?.completenessProfileVersionId]);
+  },[configuredMinimumWeight,configuredPlaceholderWeight]);
   const minimumNameBytesValue=Number(minimumNameBytes);
   const minimumNameBytesValid=Number.isInteger(minimumNameBytesValue)&&minimumNameBytesValue>=1&&minimumNameBytesValue<=128;
   const minimumWeightValue=Number(minimumWeight);
