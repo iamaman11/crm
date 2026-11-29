@@ -353,13 +353,12 @@ async fn validate_create(ctx: &Context<'_>, input: &CreateInput) -> Result<Write
     {
         return Ok(Err(invalid("SUPPORT_CASE_INVALID")));
     }
-    if let Some(party_id) = input.party_id.as_deref() {
-        if parties::stored(ctx.db, ctx.tenant, party_id)
+    if let Some(party_id) = input.party_id.as_deref()
+        && parties::stored(ctx.db, ctx.tenant, party_id)
             .await?
             .is_none()
-        {
-            return Ok(Err(invalid("SUPPORT_PARTY_NOT_FOUND")));
-        }
+    {
+        return Ok(Err(invalid("SUPPORT_PARTY_NOT_FOUND")));
     }
     if let Some(account_id) = input.account_id.as_deref() {
         let Some(account) = accounts::load(ctx.db, ctx.tenant, account_id).await? else {
