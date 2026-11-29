@@ -1011,6 +1011,28 @@ fn receipt_finding_state(receipt: &StoredReceipt) -> Result<(PartyFinding, i64, 
     let finding = decode_finding_state(state.as_bytes()).map_err(|e| error(e.code))?;
     Ok((finding, version, actor))
 }
+fn replay_finding_receipt(
+    receipt: StoredReceipt,
+    actor: &access::Actor,
+    action: &str,
+    hash: &str,
+) -> Result<Saved<PartyFinding>> {
+    check_receipt(&receipt, action, hash)?;
+    let (finding, version, original_actor) = receipt_finding_state(&receipt)?;
+    if original_actor != actor.identity {
+        return Err(if action == "acknowledge" || action == "waive" {
+            error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH")
+        } else {
+            error("DATA_QUALITY_IDEMPOTENCY_ACTOR_MISMATCH")
+        });
+    }
+    Ok(Saved {
+        value: finding,
+        version,
+        replayed: true,
+        original_request_id: Some(receipt.original_request_id),
+    })
+}
 pub(super) async fn mutate_finding(
     db: &D1Database,
     actor: &access::Actor,
@@ -1053,26 +1075,17 @@ pub(super) async fn mutate_finding(
         }
     }
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
-        check_receipt(&old, action, &hash)?;
-        let (finding, version, original_actor) = receipt_finding_state(&old)?;
-        if original_actor != actor.identity {
-            return Err(if action == "acknowledge" || action == "waive" {
-                error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH")
-            } else {
-                error("DATA_QUALITY_IDEMPOTENCY_ACTOR_MISMATCH")
-            });
-        }
-        return Ok(Saved {
-            value: finding,
-            version,
-            replayed: true,
-            original_request_id: Some(old.original_request_id),
-        });
+        return Ok(replay_finding_receipt(old, actor, action, &hash)?);
     }
     let old = finding_row(db, &actor.tenant, finding_id)
         .await?
         .ok_or_else(|| error("DATA_QUALITY_FINDING_NOT_FOUND"))?;
     if old.version != expected_version {
+        // The same idempotent command may have committed between the first
+        // receipt lookup and this version read. Reconcile before returning CAS.
+        if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
+            return Ok(replay_finding_receipt(receipt, actor, action, &hash)?);
+        }
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     }
     let current = decode_finding_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
@@ -1138,21 +1151,7 @@ pub(super) async fn mutate_finding(
         // after our initial receipt read. Reconcile that receipt before reporting
         // a CAS conflict; a zero-row UPDATE is never a successful mutation.
         if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
-            check_receipt(&receipt, action, &hash)?;
-            let (finding, version, original_actor) = receipt_finding_state(&receipt)?;
-            if original_actor != actor.identity {
-                return Err(if action == "acknowledge" || action == "waive" {
-                    error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH")
-                } else {
-                    error("DATA_QUALITY_IDEMPOTENCY_ACTOR_MISMATCH")
-                });
-            }
-            return Ok(Saved {
-                value: finding,
-                version,
-                replayed: true,
-                original_request_id: Some(receipt.original_request_id),
-            });
+            return Ok(replay_finding_receipt(receipt, actor, action, &hash)?);
         }
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     };
