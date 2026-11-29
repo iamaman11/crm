@@ -11,10 +11,10 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} 
 export type DataQualityGovernanceClient=typeof api.dataQualityGovernance;
 type RuleSet=NonNullable<Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyRuleSetVersion"]>>["ruleSetVersion"]>;
 type Profile=NonNullable<Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyCompletenessProfileVersion"]>>["completenessProfileVersion"]>;
-type RuleSetDefinition=Parameters<DataQualityGovernanceClient["publishPartyRuleSetVersion"]>[0]["definition"];
-type RuleDefinition=RuleSetDefinition["rules"][number];
-type ProfileDefinition=Parameters<DataQualityGovernanceClient["publishPartyCompletenessProfileVersion"]>[0]["definition"];
-type ProfileComponent=ProfileDefinition["components"][number];
+type RuleSetDefinition=NonNullable<Parameters<DataQualityGovernanceClient["publishPartyRuleSetVersion"]>[0]["definition"]>;
+type RuleDefinition=NonNullable<RuleSetDefinition["rules"]>[number];
+type ProfileDefinition=NonNullable<Parameters<DataQualityGovernanceClient["publishPartyCompletenessProfileVersion"]>[0]["definition"]>;
+type ProfileComponent=NonNullable<ProfileDefinition["components"]>[number];
 type FindingView=NonNullable<Awaited<ReturnType<DataQualityGovernanceClient["getDataQualityFinding"]>>["finding"]>;
 type ListResponse=Awaited<ReturnType<DataQualityGovernanceClient["listDataQualityFindingsByParty"]>>;
 const FindingStatus={OPEN:1,ACKNOWLEDGED:2,WAIVED:3,REMEDIATED:4} as const;
