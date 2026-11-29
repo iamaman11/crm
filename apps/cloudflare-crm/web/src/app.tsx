@@ -17,6 +17,7 @@ import {ConsentScreen} from "./ConsentScreen";
 import {ReviewScreen} from "./ReviewScreen";
 import {PrivacyScreen} from "./PrivacyScreen";
 import {EnrichmentScreen} from "./EnrichmentScreen";
+import {KnowledgeScreen} from "./KnowledgeScreen";
 import {DataScreen} from "./DataScreen";
 import {SearchScreen} from "./SearchScreen";
 import {parseRoute,sectionLabels} from "./routes";
@@ -64,7 +65,8 @@ function App() {
     route.screen==="consents"?<ConsentScreen/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen/>:
-    route.screen==="enrichment"?<EnrichmentScreen/>:route.screen==="data"?<DataScreen/>:unreachable(route.screen);
+    route.screen==="enrichment"?<EnrichmentScreen/>:route.screen==="data"?<DataScreen/>:
+     route.screen==="knowledge"?<KnowledgeScreen/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>

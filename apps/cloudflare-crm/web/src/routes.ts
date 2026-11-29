@@ -20,6 +20,7 @@ export const sectionLabels={
   privacy:"Запросы о данных",
   enrichment:"Обогащение",
   data:"Импорт и экспорт",
+  knowledge:"База знаний",
 } as const;
 export type Section=keyof typeof sectionLabels;
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
