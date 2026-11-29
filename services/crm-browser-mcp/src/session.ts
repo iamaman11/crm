@@ -19,9 +19,9 @@ import { navigateTo, configuredSiteAccess, installSafetyRouting, navigationComma
 import { attachInspection, inspectionCommand, type InspectionState } from "./browser/inspection";
 import { attachDialogHandling, interactionCommand, type InteractionState } from "./browser/interactions";
 import { artifactCommand, recordingCommand } from "./browser/artifacts";
-import { structuredHandoff, closeHandoff, liveView, handoffBlocksOperation, isPendingHumanHandoff, type HandoffState } from "./browser/handoff";
+import { structuredHandoff, closeHandoff, liveView, type HandoffState } from "./browser/handoff";
 import { BROWSER_RUNTIME_EPOCH, requireRuntimeEpoch } from "./runtime-epoch";
-import type { HumanHandoffRecord } from "./browser-handoff";
+import { handoffBlocksOperation, isPendingHumanHandoff, type HumanHandoffRecord } from "./browser-handoff";
 
 type Result = { ok: true; data: unknown; image?: string } | { ok: false; error: string };
 
@@ -245,8 +245,9 @@ export class CrmBrowserSession extends DurableObject<Env> {
     if (command.op === "runtime") return { data: { epoch: BROWSER_RUNTIME_EPOCH } };
     const activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
     if (handoffBlocksOperation(activeHandoff?.status, command.op, this.lifecycle.recoveredPageMissing)) {
-      // No agent actions may race an active human operator, including Open,
-      // arbitrary CDP, tab changes, file uploads and background scenarios.
+      // No agent actions may race an active human operator. Explicit Open
+      // is allowed only after the original page is proven lost; lifecycle then
+      // closes the old provider session before acquiring a replacement.
       throw new Error("BROWSER_HANDOFF_WAITING_FOR_HUMAN");
     }
     if (command.op === "open") return {
