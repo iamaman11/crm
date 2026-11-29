@@ -529,6 +529,7 @@ export async function verifyDataQualityBrowser({
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
     await expect(page.getByText("Полнота: 100.00%",{exact:true})).toBeVisible({timeout:30_000});
     await expect(findings.getByText("Исправлено",{exact:true})).toHaveCount(2);
+    await expect(findings.getByText("Ответственный: "+adminIdentity,{exact:true})).toHaveCount(2);
     await expect(page.getByText("Мария",{exact:true})).toBeVisible();
     assert.deepEqual(pageErrors,[],"Data Quality UI has no uncaught browser errors");
 
