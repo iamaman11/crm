@@ -115,11 +115,11 @@ fn price_read_error(request_id: &str, error: worker::Error) -> ConnectError {
         || code.contains("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND") {
         ConnectError::not_found("CATALOG_PRICE_NOT_FOUND")
     } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_INACTIVE") {
-        ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_CUSTOMER_ACCOUNT_INACTIVE")
+        ConnectError::aborted("CATALOG_CUSTOMER_ACCOUNT_INACTIVE")
     } else if code.contains("CATALOG_ITEM_VERSION_UNAVAILABLE") {
-        ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_ITEM_VERSION_UNAVAILABLE")
+        ConnectError::aborted("CATALOG_ITEM_VERSION_UNAVAILABLE")
     } else if code.contains("CATALOG_PRICE_BOOK_VERSION_MISMATCH") {
-        ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_PRICE_BOOK_VERSION_MISMATCH")
+        ConnectError::aborted("CATALOG_PRICE_BOOK_VERSION_MISMATCH")
     } else if code.contains("CATALOG_PRICE_AMBIGUOUS") {
         ConnectError::new(connectrpc::ErrorCode::Aborted,"CATALOG_PRICE_AMBIGUOUS")
     } else if code.contains("CATALOG_QUANTITY_INVALID") {

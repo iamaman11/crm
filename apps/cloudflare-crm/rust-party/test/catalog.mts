@@ -163,7 +163,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const inactivePrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"inactive-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:catalogAccountId,precondition:{idempotencyKey:key("inactive"),expectedVersion:1n}});
  assert.equal(inactivePrice.status,409);
  const inactiveResolve=await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current,customerAccountId:catalogAccountId,segmentId:"enterprise",channelId:"direct"});
- assert.notEqual(inactiveResolve.status,200);
+ assert.equal(inactiveResolve.status,409,"inactive customer Accounts are pricing conflicts");
  const active=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId:catalogAccountId,name:account.body.account?.name,status:1,precondition:{expectedVersion:version+1n,idempotencyKey:key("account-reactivate")}});
  assert.equal(active.status,200);
  const itemV2="item-v2-"+randomUUID();
@@ -211,7 +211,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
   quantityMin:"1",effectiveFrom:current,precondition:{idempotencyKey:key("retired-entry"),expectedVersion:1n}
  });
  assert.equal(retiredEntry.status,409,"retired current items cannot receive new Price Entries");
- assert.notEqual((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current})).status,200);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current})).status,409,"a retired current item cannot be selected for new pricing");
  const view=await fixtureRpc(dispatch,rpc.getCatalogItem,viewer,{itemId,versionId:itemV1}),adminView=await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId,versionId:itemV1});
  assert.deepEqual(view.body.item,adminView.body.item);assert.equal(view.body.item?.name,input.name);
  assert.ok((await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:1,pageToken:""}})).body.pageInfo?.nextPageToken);
