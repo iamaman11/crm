@@ -513,6 +513,7 @@ export async function verifyDataQualityBrowser({
     await findings.getByLabel("Причина waiver",{exact:true}).fill("Подтверждённое исключение в UI acceptance");
     await findings.getByRole("button",{name:"Снять с контроля",exact:true}).click();
     await expect(findings.getByText("Снято с контроля",{exact:true})).toBeVisible();
+    await expect(findings.getByText("Причина снятия: Подтверждённое исключение в UI acceptance",{exact:true})).toBeVisible();
 
     await findings.getByRole("link",{name:"Открыть исходную Party",exact:true}).first().click();
     await page.getByRole("button",{name:"Редактировать",exact:true}).click();
@@ -524,6 +525,7 @@ export async function verifyDataQualityBrowser({
     await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
     await expect(page.getByText("Полнота: 100.00%",{exact:true})).toBeVisible({timeout:30_000});
     await expect(findings.getByText("Исправлено",{exact:true})).toHaveCount(2);
+    await expect(findings.getByText(/Причина снятия:/)).toHaveCount(0);
 
     await page.reload();
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
