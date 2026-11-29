@@ -23,7 +23,7 @@ export function KnowledgeScreen() {
   const [article,setArticle]=useState("");
   const [selected,setSelected]=useState<ArticleRevision>();
   const [editing,setEditing]=useState<"new"|"edit"|undefined>();
-  const [newArticle,setNewArticle]=useState(newId);
+  const [newArticle,setNewArticle]=useState<string>(newId);
   const [newRevision,setNewRevision]=useState(newId);
   const [reason,setReason]=useState("");
   const [draftLocale,setDraftLocale]=useState("ru");
