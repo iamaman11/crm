@@ -229,6 +229,7 @@ provides:
     - data_quality.finding_observation
     - data_quality.party_completeness_result
     - data_quality.remediation_attempt
+    - data_quality.mutation_receipt
   ui_extensions: []
 consumes:
   capabilities: []
@@ -279,4 +280,3 @@ lifecycle:
     - data_quality.finding_observation
     - data_quality.party_completeness_result
     - data_quality.remediation_attempt
-    - data_quality.mutation_receipt
