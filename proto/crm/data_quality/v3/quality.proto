@@ -99,9 +99,13 @@ message GetPartyRuleSetVersionRequest {
 message GetPartyRuleSetVersionResponse {
   PartyRuleSetVersion rule_set_version = 1;
 }
-message GetLatestPartyRuleSetVersionRequest {}
+message GetLatestPartyRuleSetVersionRequest {
+  // Optional original key for read-only commit reconciliation.
+  optional string receipt_idempotency_key = 1;
+}
 message GetLatestPartyRuleSetVersionResponse {
   PartyRuleSetVersion rule_set_version = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
 message PartyCompletenessComponent {
@@ -132,9 +136,13 @@ message GetPartyCompletenessProfileVersionRequest {
 message GetPartyCompletenessProfileVersionResponse {
   PartyCompletenessProfileVersion completeness_profile_version = 1;
 }
-message GetLatestPartyCompletenessProfileVersionRequest {}
+message GetLatestPartyCompletenessProfileVersionRequest {
+  // Optional original key for read-only commit reconciliation.
+  optional string receipt_idempotency_key = 1;
+}
 message GetLatestPartyCompletenessProfileVersionResponse {
   PartyCompletenessProfileVersion completeness_profile_version = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
 message PartyEvaluationJob {
@@ -163,9 +171,13 @@ message RequestPartyEvaluationResponse {
 }
 message GetPartyEvaluationJobRequest {
   PartyEvaluationJobRef evaluation_job_ref = 1;
+  // Receipt lookup uses the original Party identity instead of a client-owned job ID.
+  string party_id = 2;
+  optional string receipt_idempotency_key = 3;
 }
 message GetPartyEvaluationJobResponse {
   PartyEvaluationJob evaluation_job = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
 message PartyCompletenessComponentResult {
@@ -225,9 +237,12 @@ message DataQualityFindingView {
 }
 message GetDataQualityFindingRequest {
   DataQualityFindingRef finding_ref = 1;
+  // Optional original key for read-only commit reconciliation.
+  optional string receipt_idempotency_key = 2;
 }
 message GetDataQualityFindingResponse {
   DataQualityFindingView finding = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 message ListDataQualityFindingsByPartyRequest {
   string party_id = 1;
