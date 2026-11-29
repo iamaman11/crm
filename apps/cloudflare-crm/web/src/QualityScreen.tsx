@@ -1,38 +1,74 @@
 import {useCallback,useMemo,useState} from "react";
-import type {Client} from "@connectrpc/connect";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Party} from "@ultimate-crm/client/cloudflare";
 import {MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import styles from "./QualityScreen.module.css";
-import {
-  DataQualityDefinitionService,DataQualityEvaluationService,DataQualityFindingService,
-  DataQualityFindingStatus,PartyCompletenessSemanticVersion,
-  PartyQualityEvaluatorSemanticVersion,QualitySeverity
-} from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import {allMembers,humanMember} from "./memberCatalog";
 import {partyHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-type DataQualityGovernanceClient = Client<typeof DataQualityDefinitionService> &
-  Client<typeof DataQualityEvaluationService> & Client<typeof DataQualityFindingService>;
+type RpcOptions={signal?:AbortSignal};
+type MutationPrecondition={idempotencyKey:string;expectedVersion?:bigint};
+type RuleSetDefinition={
+  evaluatorSemanticVersion:number;
+  rules:readonly {
+    ruleKey:string;severity:number;title:string;remediationGuidance:string;
+    evaluator:
+      |{case:"displayNameMinUtf8Bytes";value:{minimumUtf8Bytes:number}}
+      |{case:"displayNamePlaceholderExactAsciiCasefold";value:{placeholderTokens:readonly string[]}};
+  }[];
+};
+type ProfileDefinition={
+  completenessSemanticVersion:number;
+  ruleSetVersionRef:{ruleSetVersionId:string};
+  components:readonly {componentKey:string;ruleKey:string;weightBasisPoints:number}[];
+};
+type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly unknown[]}};
+type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components:readonly unknown[]}};
+type MutationReceipt={resourceVersion:bigint;replayed:boolean;requestId?:string;originalRequestId?:string};
+type FindingView={
+  finding?:{
+    findingRef?:{findingId:string};partyId:string;ruleKey:string;severity:number;status:number;
+    evaluatedPartyResourceVersion:bigint;assignedActorId?:string;waiverReason?:string;
+    remediatedByRuleOutcomeId?:string;resourceVersion:bigint;
+  };
+  currentObservation?:{findingObservationRef?:{findingObservationId:string};reasonCode:string};
+  ruleTitle:string;remediationGuidance:string;
+};
+type ListResponse={findings:FindingView[];pageInfo?:{nextPageToken?:string}};
+type DataQualityGovernanceClient={
+  getLatestPartyRuleSetVersion:(input:Record<string,never>,options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet}>;
+  getLatestPartyCompletenessProfileVersion:(input:Record<string,never>,options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile}>;
+  publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
+  publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
+  requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
+  getPartyEvaluationJob:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{evaluationJob?:unknown}>;
+  getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{scoreBasisPoints:number;components:readonly {componentKey:string;awardedBasisPoints:number}[]}}>;
+  listDataQualityFindingsByParty:(input:{partyId:string;page:{pageSize:number;pageToken:string};status?:number;severity?:number},options?:RpcOptions)=>Promise<ListResponse>;
+  listAssignedDataQualityFindings:(input:{page:{pageSize:number;pageToken:string}},options?:RpcOptions)=>Promise<ListResponse>;
+  assignDataQualityFinding:(input:{findingRef:{findingId:string};assignedActorId:string;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
+  acknowledgeDataQualityFinding:(input:{findingRef:{findingId:string};expectedCurrentObservationRef:{findingObservationId:string};precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
+  waiveDataQualityFinding:(input:{findingRef:{findingId:string};expectedCurrentObservationRef:{findingObservationId:string};reason:string;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
+};
 type RuleSet = Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyRuleSetVersion"]>>["ruleSetVersion"];
 type Profile = Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyCompletenessProfileVersion"]>>["completenessProfileVersion"];
-type FindingView = Awaited<ReturnType<DataQualityGovernanceClient["listDataQualityFindingsByParty"]>>["findings"][number];
-
+const FindingStatus={OPEN:1,ACKNOWLEDGED:2,WAIVED:3,REMEDIATED:4} as const;
+const Severity={INFO:1,WARNING:2,ERROR:3,CRITICAL:4} as const;
+const SemanticVersionV1=1;
 const statusLabel=(value:DataQualityFindingStatus)=>({
-  [DataQualityFindingStatus.OPEN]:"Открыто",
-  [DataQualityFindingStatus.ACKNOWLEDGED]:"Принято в работу",
-  [DataQualityFindingStatus.WAIVED]:"Снято с контроля",
-  [DataQualityFindingStatus.REMEDIATED]:"Исправлено",
-  [DataQualityFindingStatus.UNSPECIFIED]:"Неизвестно",
+  [FindingStatus.OPEN]:"Открыто",
+  [FindingStatus.ACKNOWLEDGED]:"Принято в работу",
+  [FindingStatus.WAIVED]:"Снято с контроля",
+  [FindingStatus.REMEDIATED]:"Исправлено",
+  [0]:"Неизвестно",
 }[value]??"Неизвестно");
 const severityLabel=(value:QualitySeverity)=>({
-  [QualitySeverity.INFO]:"Информация",
-  [QualitySeverity.WARNING]:"Предупреждение",
-  [QualitySeverity.ERROR]:"Ошибка",
-  [QualitySeverity.CRITICAL]:"Критично",
-  [QualitySeverity.UNSPECIFIED]:"Неизвестно",
+  [Severity.INFO]:"Информация",
+  [Severity.WARNING]:"Предупреждение",
+  [Severity.ERROR]:"Ошибка",
+  [Severity.CRITICAL]:"Критично",
+  [0]:"Неизвестно",
 }[value]??"Неизвестно");
 
 export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:string;dataQuality:DataQualityGovernanceClient}) {
@@ -65,8 +101,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     if(!initialPartyId)return undefined;
     return dataQuality.listDataQualityFindingsByParty({
       partyId:initialPartyId,page:{pageSize:50,pageToken:""},
-      ...(statusFilter?{status:Number(statusFilter) as DataQualityFindingStatus}:{}),
-      ...(severityFilter?{severity:Number(severityFilter) as QualitySeverity}:{})
+      ...(statusFilter?{status:Number(statusFilter) as number}:{}),
+      ...(severityFilter?{severity:Number(severityFilter) as number}:{})
     },{signal});
   },[dataQuality,initialPartyId,statusFilter,severityFilter]));
   const assigned=useQuery(useCallback((signal:AbortSignal)=>
@@ -82,13 +118,13 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const publishRules=()=>{
     void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyRuleSetVersion,{
       definition:{
-        evaluatorSemanticVersion:PartyQualityEvaluatorSemanticVersion.V1,
+        evaluatorSemanticVersion:SemanticVersionV1,
         rules:[
-          {ruleKey:"party.name.minimum.3bytes",severity:QualitySeverity.WARNING,
+          {ruleKey:"party.name.minimum.3bytes",severity:Severity.WARNING,
             evaluator:{case:"displayNameMinUtf8Bytes",value:{minimumUtf8Bytes:3}},
             title:"Название содержит не менее 3 байт UTF-8",
             remediationGuidance:"Уточните короткое название. Проверяется длина UTF-8, а не количество букв."},
-          {ruleKey:"party.name.placeholder",severity:QualitySeverity.WARNING,
+          {ruleKey:"party.name.placeholder",severity:Severity.WARNING,
             evaluator:{case:"displayNamePlaceholderExactAsciiCasefold",value:{placeholderTokens:["unknown","n/a","tbd"]}},
             title:"Название не является служебной заглушкой",
             remediationGuidance:"Замените точную заглушку unknown, n/a или tbd на настоящее название."}
@@ -102,7 +138,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     if(!ruleSetId)return;
     void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyCompletenessProfileVersion,{
       definition:{
-        completenessSemanticVersion:PartyCompletenessSemanticVersion.V1,
+        completenessSemanticVersion:SemanticVersionV1,
         ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
         components:[
           {componentKey:"party.name.minimum",ruleKey:"party.name.minimum.3bytes",weightBasisPoints:5000},
@@ -163,7 +199,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     const finding=item.finding;
     if(!finding)return null;
     const isAssignedToMe=finding.assignedActorId===actor;
-    const canSteward=isAdmin&&membership.data?.member?.active===true&&humanMember(actor)&&isAssignedToMe&&finding.status!==DataQualityFindingStatus.REMEDIATED;
+    const canSteward=isAdmin&&membership.data?.member?.active===true&&humanMember(actor)&&isAssignedToMe&&finding.status!==FindingStatus.REMEDIATED;
     return <Card key={finding.findingRef?.findingId} title={item.ruleTitle||finding.ruleKey}>
       <p className={styles.qualityMeta}>{severityLabel(finding.severity)} · {statusLabel(finding.status)} · версия Party {finding.evaluatedPartyResourceVersion.toString()}</p>
       <p>{item.currentObservation?.reasonCode??"Причина не сохранена"}</p>
@@ -172,7 +208,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       {finding.waiverReason&&<p>Причина снятия: {finding.waiverReason}</p>}
       {finding.remediatedByRuleOutcomeId&&<p>Подтверждение исправления: {finding.remediatedByRuleOutcomeId}</p>}
       <p><a href={partyHref(finding.partyId)}>Открыть исходную Party</a></p>
-      {isAdmin&&finding.status!==DataQualityFindingStatus.REMEDIATED&&<div className={styles.qualityActions}>
+      {isAdmin&&finding.status!==FindingStatus.REMEDIATED&&<div className={styles.qualityActions}>
         <SelectField label="Назначить активному Admin" value={finding.assignedActorId??""}
           onChange={event=>setAssignee(event.target.value)}>
           <option value="">Выберите сотрудника</option>
@@ -222,17 +258,17 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         <div className={styles.qualityFilters}>
           <SelectField label="Статус" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}>
             <option value="">Все статусы</option>
-            <option value={DataQualityFindingStatus.OPEN}>Открыто</option>
-            <option value={DataQualityFindingStatus.ACKNOWLEDGED}>Принято в работу</option>
-            <option value={DataQualityFindingStatus.WAIVED}>Снято с контроля</option>
-            <option value={DataQualityFindingStatus.REMEDIATED}>Исправлено</option>
+            <option value={FindingStatus.OPEN}>Открыто</option>
+            <option value={FindingStatus.ACKNOWLEDGED}>Принято в работу</option>
+            <option value={FindingStatus.WAIVED}>Снято с контроля</option>
+            <option value={FindingStatus.REMEDIATED}>Исправлено</option>
           </SelectField>
           <SelectField label="Критичность" value={severityFilter} onChange={event=>setSeverityFilter(event.target.value)}>
             <option value="">Любая</option>
-            <option value={QualitySeverity.INFO}>Информация</option>
-            <option value={QualitySeverity.WARNING}>Предупреждение</option>
-            <option value={QualitySeverity.ERROR}>Ошибка</option>
-            <option value={QualitySeverity.CRITICAL}>Критично</option>
+            <option value={Severity.INFO}>Информация</option>
+            <option value={Severity.WARNING}>Предупреждение</option>
+            <option value={Severity.ERROR}>Ошибка</option>
+            <option value={Severity.CRITICAL}>Критично</option>
           </SelectField>
         </div>
         <QueryNotice query={findings}/>
