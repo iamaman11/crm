@@ -10,6 +10,7 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from ".
 
 type RpcOptions={signal?:AbortSignal};
 type MutationPrecondition={idempotencyKey:string;expectedVersion?:bigint};
+type MutationCommitEvidence={requestId:string;originalRequestId:string;resourceVersion:bigint};
 type RuleSetDefinition={
   evaluatorSemanticVersion:number;
   rules:readonly {
@@ -37,13 +38,14 @@ type FindingView={
 };
 type ListResponse={findings:FindingView[];pageInfo?:{nextPageToken?:string}};
 export type DataQualityGovernanceClient={
-  getLatestPartyRuleSetVersion:(input:Record<string,never>,options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet}>;
-  getLatestPartyCompletenessProfileVersion:(input:Record<string,never>,options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile}>;
+  getLatestPartyRuleSetVersion:(input:{receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;confirmedMutation?:MutationCommitEvidence}>;
+  getLatestPartyCompletenessProfileVersion:(input:{receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;confirmedMutation?:MutationCommitEvidence}>;
   publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
   publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
   requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
-  getPartyEvaluationJob:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{evaluationJob?:unknown}>;
+  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId?:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};confirmedMutation?:MutationCommitEvidence}>;
   getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{scoreBasisPoints:number;components:readonly {componentKey:string;awardedBasisPoints:number}[]}}>;
+  getDataQualityFinding:(input:{findingRef:{findingId:string};receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{finding?:FindingView;confirmedMutation?:MutationCommitEvidence}>;
   listDataQualityFindingsByParty:(input:{partyId:string;page:{pageSize:number;pageToken:string};status?:number;severity?:number},options?:RpcOptions)=>Promise<ListResponse>;
   listAssignedDataQualityFindings:(input:{page:{pageSize:number;pageToken:string}},options?:RpcOptions)=>Promise<ListResponse>;
   assignDataQualityFinding:(input:{findingRef:{findingId:string};assignedActorId:string;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
@@ -75,7 +77,6 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const [severityFilter,setSeverityFilter]=useState("");
   const [assignee,setAssignee]=useState("");
   const [waiverReason,setWaiverReason]=useState("");
-  const mutation=useMutation();
   const party=useQuery(useCallback(async(signal:AbortSignal):Promise<Party|undefined>=>{
     if(!initialPartyId)return undefined;
     return (await api.partyRecords.getParty({partyId:initialPartyId},{signal})).party;
@@ -112,6 +113,52 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     if(!jobId)return undefined;
     return dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId}},{signal});
   },[dataQuality,jobId]));
+  const refreshMutation=async(resourceId:string,key:string)=>{
+    if(resourceId==="rule-set"){
+      await Promise.all([latestRules.reload(),latestProfile.reload()]);
+      return;
+    }
+    if(resourceId==="profile"){
+      await latestProfile.reload();
+      return;
+    }
+    if(resourceId.startsWith("evaluation:")){
+      const partyId=resourceId.slice("evaluation:".length);
+      const response=await dataQuality.getPartyEvaluationJob({partyId,receiptIdempotencyKey:key});
+      const id=response.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
+      if(!id)throw Error("Подтверждённая оценка не содержит идентификатор задания.");
+      setJobId(id);
+      await Promise.all([findings.reload(),assigned.reload()]);
+      return;
+    }
+    if(resourceId.startsWith("finding:")){
+      await Promise.all([findings.reload(),assigned.reload()]);
+      return;
+    }
+    throw Error("Неизвестный тип операции Data Quality.");
+  };
+  const mutation=useMutation({
+    storageKey:"crm.data-quality.pending.v1",
+    lookup:async(marker,signal)=>{
+      if(marker.resourceId==="rule-set")
+        return (await dataQuality.getLatestPartyRuleSetVersion({receiptIdempotencyKey:marker.key},{signal})).confirmedMutation;
+      if(marker.resourceId==="profile")
+        return (await dataQuality.getLatestPartyCompletenessProfileVersion({receiptIdempotencyKey:marker.key},{signal})).confirmedMutation;
+      if(marker.resourceId.startsWith("evaluation:")){
+        const partyId=marker.resourceId.slice("evaluation:".length);
+        return (await dataQuality.getPartyEvaluationJob({partyId,receiptIdempotencyKey:marker.key},{signal})).confirmedMutation;
+      }
+      if(marker.resourceId.startsWith("finding:")){
+        const [,action,findingId]=marker.resourceId.split(":",3);
+        if(!action||!findingId)return undefined;
+        return (await dataQuality.getDataQualityFinding({
+          findingRef:{findingId},receiptIdempotencyKey:marker.key
+        },{signal})).confirmedMutation;
+      }
+      return undefined;
+    },
+    refresh:marker=>refreshMutation(marker.resourceId,marker.key)
+  });
   const publishRules=()=>{
     void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyRuleSetVersion,{
       definition:{
@@ -128,7 +175,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         ]
       },
       precondition:{idempotencyKey:mutation.key}
-    },newId()),async()=>{await latestRules.reload();await latestProfile.reload();});
+    },"rule-set"),()=>refreshMutation("rule-set",mutation.key));
   };
   const publishProfile=()=>{
     const ruleSetId=rules?.ruleSetVersionRef?.ruleSetVersionId??"";
@@ -143,58 +190,55 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         ]
       },
       precondition:{idempotencyKey:mutation.key}
-    },newId()),async()=>{await latestProfile.reload();});
+    },"profile"),()=>refreshMutation("profile",mutation.key));
   };
-  const startEvaluation=async()=>{
+  const startEvaluation=()=>{
     const ruleSetId=rules?.ruleSetVersionRef?.ruleSetVersionId;
     const completenessProfileId=profile?.completenessProfileVersionRef?.completenessProfileVersionId;
     if(!party.data||!ruleSetId||!completenessProfileId||!profileMatches)return;
     if(evaluationBusy||mutation.busy||mutation.pending)return;
     setEvaluationBusy(true);
-    try{
-      const response=await dataQuality.requestPartyEvaluation({
-        partyId:party.data.partyId,
-        ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
-        completenessProfileVersionRef:{completenessProfileVersionId:completenessProfileId},
-        expectedPartyResourceVersion:party.data.version,
-        precondition:{idempotencyKey:newId()}
-      });
-      const id=response.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
-      if(!id||!response.receipt||response.receipt.resourceVersion!==1n)
-        throw Error("Оценка не подтверждена сохранённой квитанцией.");
-      setJobId(id);
-      await Promise.all([findings.reload(),assigned.reload()]);
-    }catch(error){await mutation.reportError(error);}
-    finally{setEvaluationBusy(false);}
+    const resourceId="evaluation:"+party.data.partyId;
+    void mutation.runIntent(()=>prepareMutation(dataQuality.requestPartyEvaluation,{
+      partyId:party.data!.partyId,
+      ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
+      completenessProfileVersionRef:{completenessProfileVersionId:completenessProfileId},
+      expectedPartyResourceVersion:party.data!.version,
+      precondition:{idempotencyKey:mutation.key}
+    },resourceId),()=>refreshMutation(resourceId,mutation.key))
+      .finally(()=>setEvaluationBusy(false));
   };
   const assignFinding=(item:FindingView)=>{
     const finding=item.finding;
     if(!finding||!assignee)return;
+    const resourceId="finding:assign:"+finding.findingRef!.findingId;
     void mutation.runIntent(()=>prepareMutation(dataQuality.assignDataQualityFinding,{
       findingRef:finding.findingRef!,assignedActorId:assignee,
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
-    },finding.findingRef!.findingId),async()=>{await findings.reload();await assigned.reload();});
+    },resourceId),()=>refreshMutation(resourceId,mutation.key));
   };
   const acknowledge=(item:FindingView)=>{
     const finding=item.finding;
     const observationRef=item.currentObservation?.findingObservationRef;
     if(!finding||!observationRef)return;
+    const resourceId="finding:acknowledge:"+finding.findingRef!.findingId;
     void mutation.runIntent(()=>prepareMutation(dataQuality.acknowledgeDataQualityFinding,{
       findingRef:finding.findingRef!,
       expectedCurrentObservationRef:observationRef,
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
-    },finding.findingRef!.findingId),async()=>{await findings.reload();await assigned.reload();});
+    },resourceId),()=>refreshMutation(resourceId,mutation.key));
   };
   const waive=(item:FindingView)=>{
     const finding=item.finding;
     const observationRef=item.currentObservation?.findingObservationRef;
     if(!finding||!observationRef||!waiverReason.trim())return;
+    const resourceId="finding:waive:"+finding.findingRef!.findingId;
     void mutation.runIntent(()=>prepareMutation(dataQuality.waiveDataQualityFinding,{
       findingRef:finding.findingRef!,
       expectedCurrentObservationRef:observationRef,
       reason:waiverReason.trim(),
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
-    },finding.findingRef!.findingId),async()=>{setWaiverReason("");await findings.reload();await assigned.reload();});
+    },resourceId),async()=>{setWaiverReason("");await refreshMutation(resourceId,mutation.key);});
   };
   const findingCard=(item:FindingView)=>{
     const finding=item.finding;
@@ -248,7 +292,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         {completeness.data?.completenessResult&&<div className={styles.qualityScore}>
           <strong>Полнота: {(completeness.data.completenessResult.scoreBasisPoints/100).toFixed(2)}%</strong>
           <ul>{completeness.data.completenessResult.components.map(component=><li key={component.componentKey}>
-            {component.componentKey}: {component.awardedBasisPoints.toString()} / 10000 bps
+            {component.componentKey}: начислено {component.awardedBasisPoints.toString()} bps
           </li>)}</ul>
         </div>}
       </>}
