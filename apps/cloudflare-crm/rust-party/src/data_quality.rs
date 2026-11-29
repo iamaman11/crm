@@ -813,6 +813,11 @@ pub(super) async fn request_evaluation(
     }
 
     let batch = db.batch(statements).await;
+    if let Err(batch_error) = &batch {
+        if format!("{batch_error:?}").contains("DATA_QUALITY_STALE_OBSERVATION") {
+            return Err(error("DATA_QUALITY_STALE_OBSERVATION"));
+        }
+    }
     if batch.is_err()
         || batch
             .as_ref()
