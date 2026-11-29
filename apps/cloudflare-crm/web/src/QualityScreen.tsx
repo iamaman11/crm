@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useMemo,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {MutationReceipt,Party} from "@ultimate-crm/client/cloudflare";
+import type {Party} from "@ultimate-crm/client/cloudflare";
 import {MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import styles from "./QualityScreen.module.css";
@@ -8,61 +8,15 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {partyHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
-type RpcOptions={signal?:AbortSignal};
-type MutationPrecondition={idempotencyKey:string;expectedVersion?:bigint};
-type MutationCommitEvidence={requestId:string;originalRequestId:string;resourceVersion:bigint};
-type RuleDefinition={
-  ruleKey:string;severity:number;title:string;remediationGuidance:string;
-  evaluator:
-    |{case:"displayNameMinUtf8Bytes";value:{minimumUtf8Bytes:number}}
-    |{case:"displayNamePlaceholderExactAsciiCasefold";value:{placeholderTokens:readonly string[]}};
-};
-type RuleSetDefinition={evaluatorSemanticVersion:number;rules:readonly RuleDefinition[]};
-type RuleSetViewRule={
-  ruleKey:string;
-  evaluator?:{case?:string;value?:{minimumUtf8Bytes?:number}};
-};
-type ProfileComponent={componentKey:string;ruleKey:string;weightBasisPoints:number};
-type ProfileDefinition={
-  completenessSemanticVersion:number;
-  ruleSetVersionRef:{ruleSetVersionId:string};
-  components:readonly ProfileComponent[];
-};
-type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly RuleSetViewRule[]}};
-type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components?:readonly ProfileComponent[]}};
-type FindingView={
-  finding?:{
-    findingRef?:{findingId:string};partyId:string;ruleKey:string;severity:number;status:number;
-    evaluatedPartyResourceVersion:bigint;assignedActorId?:string;waiverReason?:string;
-    remediatedByRuleOutcomeId?:string;resourceVersion:bigint;
-  };
-  currentObservation?:{findingObservationRef?:{findingObservationId:string};reasonCode:string};
-  ruleTitle:string;remediationGuidance:string;
-};
-type ListResponse={findings:FindingView[];pageInfo?:{nextPageToken?:string}};
-export type DataQualityGovernanceClient={
-  getLatestPartyRuleSetVersion:(input:{receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;confirmedMutation?:MutationCommitEvidence}>;
-  getLatestPartyCompletenessProfileVersion:(input:{receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;confirmedMutation?:MutationCommitEvidence}>;
-  publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
-  publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
-  requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
-  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{
-    evaluationJobRef?:{evaluationJobId?:string};evaluatedPartyResourceVersion?:bigint;
-    ruleSetVersionRef?:{ruleSetVersionId?:string};
-    completenessProfileVersionRef?:{completenessProfileVersionId?:string};
-  };confirmedMutation?:MutationCommitEvidence}>;
-  getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{
-    scoreBasisPoints:number;evaluatedPartyResourceVersion:bigint;
-    completenessProfileVersionRef?:{completenessProfileVersionId?:string};
-    components:readonly {componentKey:string;ruleKey:string;ruleOutcomeId:string;awardedBasisPoints:number}[]
-  }}>;
-  getDataQualityFinding:(input:{findingRef:{findingId:string};receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{finding?:FindingView;confirmedMutation?:MutationCommitEvidence}>;
-  listDataQualityFindingsByParty:(input:{partyId:string;page:{pageSize:number;pageToken:string};status?:number;severity?:number},options?:RpcOptions)=>Promise<ListResponse>;
-  listAssignedDataQualityFindings:(input:{page:{pageSize:number;pageToken:string}},options?:RpcOptions)=>Promise<ListResponse>;
-  assignDataQualityFinding:(input:{findingRef:{findingId:string};assignedActorId:string;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
-  acknowledgeDataQualityFinding:(input:{findingRef:{findingId:string};expectedCurrentObservationRef:{findingObservationId:string};precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
-  waiveDataQualityFinding:(input:{findingRef:{findingId:string};expectedCurrentObservationRef:{findingObservationId:string};reason:string;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{finding?:FindingView["finding"];receipt?:MutationReceipt}>;
-};
+export type DataQualityGovernanceClient=typeof api.dataQualityGovernance;
+type RuleSet=NonNullable<Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyRuleSetVersion"]>>["ruleSetVersion"]>;
+type Profile=NonNullable<Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyCompletenessProfileVersion"]>>["completenessProfileVersion"]>;
+type RuleSetDefinition=Parameters<DataQualityGovernanceClient["publishPartyRuleSetVersion"]>[0]["definition"];
+type RuleDefinition=RuleSetDefinition["rules"][number];
+type ProfileDefinition=Parameters<DataQualityGovernanceClient["publishPartyCompletenessProfileVersion"]>[0]["definition"];
+type ProfileComponent=ProfileDefinition["components"][number];
+type FindingView=NonNullable<Awaited<ReturnType<DataQualityGovernanceClient["getDataQualityFinding"]>>["finding"]>;
+type ListResponse=Awaited<ReturnType<DataQualityGovernanceClient["listDataQualityFindingsByParty"]>>;
 const FindingStatus={OPEN:1,ACKNOWLEDGED:2,WAIVED:3,REMEDIATED:4} as const;
 const Severity={INFO:1,WARNING:2,ERROR:3,CRITICAL:4} as const;
 const SemanticVersionV1=1;
