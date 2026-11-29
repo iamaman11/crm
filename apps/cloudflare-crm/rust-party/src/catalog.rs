@@ -561,15 +561,8 @@ pub(crate) async fn create_item(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                &item.item_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, &item.item_id, error)
+                .await;
         }
     };
     match d1_write::confirm(
@@ -658,15 +651,7 @@ pub(crate) async fn update_item(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                item_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, item_id, error).await;
         }
     };
     match d1_write::confirm(
@@ -739,15 +724,7 @@ pub(crate) async fn publish_item(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                item_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, item_id, error).await;
         }
     };
     match d1_write::confirm(
@@ -884,15 +861,8 @@ pub(crate) async fn create_book(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                &book.price_book_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, &book.price_book_id, error)
+                .await;
         }
     };
     match d1_write::confirm(
@@ -975,15 +945,7 @@ pub(crate) async fn create_book_version(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                book_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, book_id, error).await;
         }
     };
     match d1_write::confirm(
@@ -1073,15 +1035,7 @@ pub(crate) async fn publish_book(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                book_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, book_id, error).await;
         }
     };
     match d1_write::confirm(
@@ -1266,15 +1220,8 @@ pub(crate) async fn add_price_entry(
     let write = match write {
         Ok(result) => Ok(result),
         Err(error) => {
-            return reconcile_write_error(
-                db,
-                &actor.tenant,
-                key,
-                &digest,
-                &entry.price_entry_id,
-                error,
-            )
-            .await;
+            return reconcile_write_error(db, &actor.tenant, key, &digest, &entry.price_entry_id, error)
+                .await;
         }
     };
     match d1_write::confirm(
