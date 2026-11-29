@@ -222,6 +222,9 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
     if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.id") {
         return conflict("CATALOG_ITEM_ALREADY_EXISTS");
     }
+    if message.contains("UNIQUE constraint failed: crm_catalog_price_book_versions.tenant, crm_catalog_price_book_versions.version_id") {
+        return conflict("CATALOG_PRICE_BOOK_VERSION_ID_CONFLICT");
+    }
     if message.contains("UNIQUE constraint failed: crm_catalog_price_book_records.tenant, crm_catalog_price_book_records.id") {
         return conflict("CATALOG_PRICE_BOOK_ALREADY_EXISTS");
     }

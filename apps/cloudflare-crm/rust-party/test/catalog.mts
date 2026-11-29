@@ -11,6 +11,8 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1="other-v1-"+randomUUID();
  const emptyBook="empty-book-"+randomUUID(),emptyV1="empty-v1-"+randomUUID(),start=ts(1767225600n),year=ts(1798761600n);
  const accountCount=Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0);
+ const activeRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a");
+ const catalogAccountId=String(activeRows[0]?.id??accountId);
  const foreignRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? LIMIT 1","tenant-b");
  const foreignId=String(foreignRows[0]?.id??("foreign-"+randomUUID()));
  const input={itemId,versionId:itemV1,kind:CatalogItemKind.PRODUCT,sku:"CAT-"+randomUUID().slice(0,8),name:"Widget",description:"fixture",category:"hardware",family:"parts",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("create")}};
@@ -29,15 +31,17 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
   fixtureRpc(dispatch,rpc.addPriceEntry,admin,{priceEntryId:v.id,priceBookId:v.book??bookId,priceBookVersionId:v.bookVersion??bookV1,catalogItemId:v.item??itemId,catalogItemVersionId:v.itemVersion??itemV1,unitAmount:{minorUnits:v.amount,currencyCode:v.currency??"USD"},quantityMin:v.min,...(v.max?{quantityMax:v.max}:{}),effectiveFrom:v.from,...(v.to?{effectiveTo:v.to}:{}),...(v.account?{customerAccountId:v.account}:{}),...(v.segment?{segmentId:v.segment}:{}),...(v.channel?{channelId:v.channel}:{}),precondition:{idempotencyKey:key("entry")}});
  const low=await add({id:"low-"+randomUUID(),amount:1000n,min:"1",max:"5",from:start,to:year});
  const high=await add({id:"high-"+randomUUID(),amount:800n,min:"5",from:start,to:year});
- const enterprise=await add({id:"enterprise-"+randomUUID(),amount:2500n,min:"1",from:start,to:year,account:accountId,segment:"enterprise",channel:"direct"});
- const future=await add({id:"future-"+randomUUID(),amount:3000n,min:"1",from:year,account:accountId,segment:"enterprise",channel:"direct"});
- const euro=await add({id:"euro-"+randomUUID(),amount:3000n,currency:"EUR",min:"1",from:start,to:year,account:accountId,segment:"partner",channel:"reseller"});
+ const enterprise=await add({id:"enterprise-"+randomUUID(),amount:2500n,min:"1",from:start,to:year,account:catalogAccountId,segment:"enterprise",channel:"direct"});
+ const future=await add({id:"future-"+randomUUID(),amount:3000n,min:"1",from:year,account:catalogAccountId,segment:"enterprise",channel:"direct"});
+ const euro=await add({id:"euro-"+randomUUID(),amount:3000n,currency:"EUR",min:"1",from:start,to:year,account:catalogAccountId,segment:"partner",channel:"reseller"});
  for(const r of [low,high,enterprise,future,euro])assert.equal(r.status,200);
  assert.equal((await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"overlap-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:900n,currencyCode:"USD"},quantityMin:"4",quantityMax:"6",effectiveFrom:ts(1780000000n),effectiveTo:ts(1790000000n),precondition:{idempotencyKey:key("overlap")}})).status,409);
  assert.equal((await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"bad-currency-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"XXX"},quantityMin:"1",effectiveFrom:start,precondition:{idempotencyKey:key("bad-currency")}})).status,400);
  assert.equal((await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"negative-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:-1n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,precondition:{idempotencyKey:key("negative")}})).status,400);
  const foreign=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"foreign-"+randomUUID(),priceBookId:bookId,priceBookVersionId:bookV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:foreignId,precondition:{idempotencyKey:key("foreign")}});
  assert.equal(foreign.status,404);
+ const duplicateBookVersion=await fixtureRpcError(dispatch,rpc.createPriceBook,admin,{priceBookId:"book-version-collision-"+randomUUID(),versionId:bookV1,name:"Collision",precondition:{idempotencyKey:key("book-version-collision")}});
+ assert.equal(duplicateBookVersion.status,409,"Price Book version IDs are tenant-unique");
  const bookPub=key("book-pub");assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV1,precondition:{idempotencyKey:bookPub,expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV1,precondition:{idempotencyKey:bookPub,expectedVersion:1n}})).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,name:"Empty",precondition:{idempotencyKey:key("empty-book")}})).status,200);
@@ -45,10 +49,10 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1})).body.priceBook?.publishedAt,undefined);
  const resolve=(q:string,at:ReturnType<typeof ts>,o:{currency?:string;account?:string;segment?:string;channel?:string;book?:string;bookVersion?:string;itemVersion?:string}={})=>
   fixtureRpc(dispatch,rpc.resolvePrice,admin,{priceBookId:o.book??bookId,priceBookVersionId:o.bookVersion??bookV1,catalogItemVersionId:o.itemVersion??itemV1,quantity:q,currencyCode:o.currency??"USD",effectiveAt:at,...(o.account?{customerAccountId:o.account}:{}),...(o.segment?{segmentId:o.segment}:{}),...(o.channel?{channelId:o.channel}:{})});
- const exact=await resolve("1.5",ts(1780000000n),{account:accountId,segment:"enterprise",channel:"direct"});
+ const exact=await resolve("1.5",ts(1780000000n),{account:catalogAccountId,segment:"enterprise",channel:"direct"});
  assert.equal(exact.status,200);assert.equal(exact.body.price?.unitAmount?.minorUnits,2500n);assert.equal(exact.body.price?.totalAmount?.minorUnits,3750n);assert.equal(exact.body.price?.unit,"each");
- assert.equal((await resolve("1.5",ts(1800000000n),{account:accountId,segment:"enterprise",channel:"direct"})).body.price?.priceEntryId,future.body.priceEntry?.priceEntryId);
- const partner=await resolve("1.5",ts(1780000000n),{currency:"EUR",account:accountId,segment:"partner",channel:"reseller"});
+ assert.equal((await resolve("1.5",ts(1800000000n),{account:catalogAccountId,segment:"enterprise",channel:"direct"})).body.price?.priceEntryId,future.body.priceEntry?.priceEntryId);
+ const partner=await resolve("1.5",ts(1780000000n),{currency:"EUR",account:catalogAccountId,segment:"partner",channel:"reseller"});
  assert.equal(partner.body.price?.totalAmount?.minorUnits,4500n);assert.equal(partner.body.price?.totalAmount?.currencyCode,"EUR");
  assert.equal((await resolve("1.5",ts(1780000000n))).body.price?.totalAmount?.minorUnits,1500n);
  assert.equal((await resolve("5",ts(1780000000n))).body.price?.priceEntryId,high.body.priceEntry?.priceEntryId);
@@ -56,12 +60,12 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.notEqual((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:"missing-book-version",catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:ts(1780000000n)})).status,200);
  assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1e2",currencyCode:"USD",effectiveAt:ts(1780000000n)})).status,400);
  assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"EUR",effectiveAt:ts(1780000000n)})).status,404);
- assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:ts(1780000000n),customerAccountId:accountId,segmentId:"other",channelId:"direct"})).status,404);
+ assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:ts(1780000000n),customerAccountId:catalogAccountId,segmentId:"other",channelId:"direct"})).status,404);
  const account=await fixtureRpc(dispatch,accounts.getAccount,admin,{accountId});assert.equal(account.status,200);
  const version=account.body.account?.version;assert.ok(version);
  const inactive=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId,name:account.body.account?.name,status:2,precondition:{expectedVersion:version,idempotencyKey:key("account-inactive")}});
  assert.equal(inactive.status,200);
- const inactivePrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"inactive-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:accountId,precondition:{idempotencyKey:key("inactive")}});
+ const inactivePrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{priceEntryId:"inactive-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,catalogItemId:itemId,catalogItemVersionId:itemV1,unitAmount:{minorUnits:100n,currencyCode:"USD"},quantityMin:"1",effectiveFrom:start,customerAccountId:catalogAccountId,precondition:{idempotencyKey:key("inactive")}});
  assert.notEqual(inactivePrice.status,200);
  const active=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId,name:account.body.account?.name,status:1,precondition:{expectedVersion:version+1n,idempotencyKey:key("account-reactivate")}});
  assert.equal(active.status,200);
