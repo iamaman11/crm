@@ -44,6 +44,10 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal(duplicateBookVersion.status,409,"Price Book version IDs are tenant-unique");
  const bookPub=key("book-pub");assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV1,precondition:{idempotencyKey:bookPub,expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:bookId,versionId:bookV1,precondition:{idempotencyKey:bookPub,expectedVersion:1n}})).body.receipt?.replayed,true);
+ const viewerBook=await fixtureRpc(dispatch,rpc.getPriceBook,viewer,{priceBookId:bookId,versionId:bookV1});
+ const adminBook=await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:bookId,versionId:bookV1});
+ assert.deepEqual(viewerBook.body.priceBook,adminBook.body.priceBook);
+ assert.equal(viewerBook.body.priceBook?.versionId,bookV1);
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,name:"Empty",precondition:{idempotencyKey:key("empty-book")}})).status,200);
  assert.notEqual((await fixtureRpcError(dispatch,rpc.publishPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,precondition:{idempotencyKey:key("empty-publish"),expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1})).body.priceBook?.publishedAt,undefined);
@@ -75,6 +79,8 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:itemV2,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Widget v2",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("update"),expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpcError(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:"stale-"+randomUUID(),kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"stale",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("stale"),expectedVersion:1n}})).status,409);
  assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId,versionId:itemV2,precondition:{idempotencyKey:key("pub-v2"),expectedVersion:2n}})).status,200);
+ const filtered=await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:100,pageToken:""},search:input.sku,kind:CatalogItemKind.PRODUCT,lifecycle:CatalogLifecycle.ACTIVE});
+ assert.equal(filtered.status,200);assert.ok(filtered.body.items?.some(x=>x.versionId===itemV2));
  const serviceV2="service-v2-"+randomUUID();
  assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,kind:CatalogItemKind.SERVICE,sku:service.body.item?.sku,name:"Consulting v2",description:"fixture",category:"professional",family:"delivery",unit:"hour",lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("svc-v2"),expectedVersion:1n}})).status,200);
  assert.equal((await fixtureRpc(dispatch,rpc.publishCatalogItem,admin,{itemId:serviceId,versionId:serviceV2,precondition:{idempotencyKey:key("svc-pub-v2"),expectedVersion:2n}})).status,200);
@@ -101,7 +107,12 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.deepEqual(view.body.item,adminView.body.item);assert.equal(view.body.item?.name,input.name);
  assert.ok((await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:1,pageToken:""}})).body.pageInfo?.nextPageToken);
  assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,viewer,{...input,itemId:"viewer-"+randomUUID(),versionId:"viewer-v1-"+randomUUID(),precondition:{idempotencyKey:key("viewer")}})).status,403);
+ const viewerBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,viewer,{page:{pageSize:100,pageToken:""}});
+ const adminBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,admin,{page:{pageSize:100,pageToken:""}});
+ assert.deepEqual(viewerBooks.body.priceBooks,adminBooks.body.priceBooks);
+ assert.ok(viewerBooks.body.priceBooks?.some(x=>x.priceBookId===bookId));
  assert.deepEqual((await fixtureRpc(dispatch,rpc.listCatalogItems,tenantB,{page:{pageSize:100,pageToken:""}})).body.items,[]);
+ assert.deepEqual((await fixtureRpc(dispatch,rpc.listPriceBooks,tenantB,{page:{pageSize:100,pageToken:""}})).body.priceBooks,[]);
  assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId})).status,404);
  const counts=await sql("SELECT (SELECT COUNT(*) FROM crm_catalog_item_versions WHERE tenant=?) AS iv,(SELECT COUNT(*) FROM crm_catalog_price_book_versions WHERE tenant=?) AS bv,(SELECT COUNT(*) FROM crm_catalog_price_entries WHERE tenant=?) AS pe,(SELECT COUNT(*) FROM crm_catalog_receipts WHERE tenant=?) AS rc","tenant-a","tenant-a","tenant-a","tenant-a");
  assert.equal(Number(counts[0]?.iv),5);assert.equal(Number(counts[0]?.bv),4);assert.equal(Number(counts[0]?.pe),9);assert.equal(Number(counts[0]?.rc),26);
