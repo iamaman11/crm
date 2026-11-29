@@ -1,7 +1,19 @@
 #![forbid(unsafe_code)]
+
 pub mod domain;
+
 pub use domain::*;
+
 pub const CRATE_NAME: &str = "crm-catalog";
 pub const MODULE_ID: &str = "crm.catalog";
+
 #[cfg(test)]
-mod tests { use super::*; #[test] fn owner_identity_is_explicit(){assert_eq!(CRATE_NAME,"crm-catalog");assert_eq!(MODULE_ID,"crm.catalog");} }
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_identity_is_explicit() {
+        assert_eq!(CRATE_NAME, "crm-catalog");
+        assert_eq!(MODULE_ID, "crm.catalog");
+    }
+}
