@@ -497,18 +497,16 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
             let Some(proof) = proof.filter(|proof| proof.operation == "request_evaluation") else {
                 return RpcResponse::ok(wire::GetPartyEvaluationJobResponse::default());
             };
+            let value = data_quality::get_job(&db, &self.actor.tenant, &proof.resource_id).await
+                .map_err(Self::quality_error)?
+                .ok_or_else(|| ConnectError::internal("Data Quality receipt references a missing job"))?;
             if input.party_id.is_empty()
-                || input.party_id != data_quality::get_job(&db, &self.actor.tenant, &proof.resource_id)
-                    .await.map_err(Self::quality_error)?
-                    .as_ref().map(|job| job.party_id().as_str()).unwrap_or_default()
+                || input.party_id != value.party_id().as_str()
                 || input.evaluation_job_ref.as_option()
                     .is_some_and(|reference| reference.evaluation_job_id != proof.resource_id)
             {
                 return RpcResponse::ok(wire::GetPartyEvaluationJobResponse::default());
             }
-            let value = data_quality::get_job(&db, &self.actor.tenant, &proof.resource_id).await
-                .map_err(Self::quality_error)?
-                .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?;
             let confirmed = Self::confirmed_mutation(
                 Some(proof), "request_evaluation", None, &self.request_id
             );
