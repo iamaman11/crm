@@ -47,7 +47,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     return (await api.partyRecords.getParty({partyId:initialPartyId},{signal})).party;
   },[initialPartyId]));
   const latestRules=useQuery(useCallback((signal:AbortSignal)=>
-    dataQuality.getLatestPartyRuleSetVersion({}, {signal}),[]));
+    dataQuality.getLatestPartyRuleSetVersion({}, {signal}),[dataQuality]));
   const latestProfile=useQuery(useCallback((signal:AbortSignal)=>
     api.dataQualityGovernance.getLatestPartyCompletenessProfileVersion({}, {signal}),[]));
   const membership=useQuery(useCallback((signal:AbortSignal)=>
@@ -67,13 +67,13 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       ...(statusFilter?{status:Number(statusFilter) as DataQualityFindingStatus}:{}),
       ...(severityFilter?{severity:Number(severityFilter) as QualitySeverity}:{})
     },{signal});
-  },[initialPartyId,statusFilter,severityFilter]));
+  },[dataQuality,initialPartyId,statusFilter,severityFilter]));
   const assigned=useQuery(useCallback((signal:AbortSignal)=>
     api.dataQualityGovernance.listAssignedDataQualityFindings({page:{pageSize:50,pageToken:""}},{signal}),[]));
   const completeness=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
     return api.dataQualityGovernance.getPartyCompletenessResult({evaluationJobRef:{evaluationJobId:jobId}},{signal});
-  },[jobId]));
+  },[dataQuality,jobId]));
   const job=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
     return api.dataQualityGovernance.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId}},{signal});
