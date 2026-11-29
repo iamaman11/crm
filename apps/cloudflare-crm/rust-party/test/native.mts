@@ -14,6 +14,7 @@ import {verifyParties} from "./parties.mts";
 import {verifyTaskDueOrdering} from "./task-due-order.mts";
 import {verifyPrivacyIntake} from "./privacy-intake.mts";
 import {verifyPrivacySubject} from "./privacy-subject.mts";
+import {verifyServiceCases} from "./service-cases.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
 import {verifyAutomation} from "./automation.mts";
@@ -241,6 +242,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyRecentInteractions({dispatch:rpcFetch,sql,accountId,accountNextId,dealId,eventLater,eventEarlier,eventNote,failedId,sourceSha,admin,viewer,tenantB});
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
+ await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test"});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{

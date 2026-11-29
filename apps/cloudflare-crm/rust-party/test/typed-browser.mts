@@ -16,6 +16,7 @@ import {browserFirstId,matchesRpcPath,reportBrowserFailure,withBrowserCleanup} f
 import {browserRecovery} from "./browser-recovery.mts";
 import {verifyBrowserMobile} from "./browser-mobile.mts";
 import {verifyBrowserAutomation} from "./browser-automation.mts";
+import {verifyBrowserServiceCases,verifyBrowserServiceCasesViewer} from "./service-cases.mts";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -237,6 +238,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  },key));
  const runId=Date.now().toString();
  let partyId: string,accountId: string;
+ let browserServiceCase: {caseId:string;subject:string}|undefined;
    phase="scenario";
    await navigate("parties","Люди и организации");
    // Use only synthetic markers; signed browser sends a real Cookie and a
@@ -3387,6 +3389,16 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      reloadDocument,checkpoint,assertMutation,runScheduled};
    await verifyBrowserAutomation(automationScenario);
 
+   browserServiceCase=await verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
+     navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
+   await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
+   await expect(page.getByRole("link",{name:"Обращения",exact:true})).toHaveAttribute(
+     "href","#service?partyId="+encodeURIComponent(partyId));
+   await navigate("accounts/"+encodeURIComponent(accountId),"Карточка клиента");
+   await expect(page.getByRole("link",{name:"Обращения клиента",exact:true})).toHaveAttribute(
+     "href","#service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId));
+   checkpoint("Service Cases Party and Account cards link to scoped service routes");
+
    await navigate("leads","Лиды");
    const leadName="Browser referral "+runId;
    await page.getByRole("button",{name:"Новый лид",exact:true}).click();
@@ -3418,6 +3430,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const denied=await browser.newContext({extraHTTPHeaders:viewerHeaders});
    watch(denied);
    const deniedPage=await denied.newPage();
+   assert.ok(browserServiceCase,"Service Cases Admin browser scenario must create a persisted case");
+   await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
+   checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
    await deniedPage.goto(base+"/#parties");
    await deniedPage.getByRole("button",{name:"Создать участника",exact:true}).click();
    await deniedPage.getByLabel("Имя или название",{exact:true}).fill("Browser Denied "+runId);

@@ -8,6 +8,7 @@
         "contracts/**",
         "evidence/contract-lifecycle/**",
         "modules/*/module.yaml",
+        "modules/crm-support/**",
         "schemas/**",
         "scripts/contract_lifecycle.py",
         "scripts/contract_lifecycle_preproduction.py",

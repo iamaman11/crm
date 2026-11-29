@@ -83,6 +83,7 @@ crm-customer-data-operations = { path = "../../../modules/crm-customer-data-oper
 crm-data-quality = { path = "../../../modules/crm-data-quality" }
 crm-customer-enrichment = { path = "../../../modules/crm-customer-enrichment" }
 crm-customer-privacy = { path = "../../../modules/crm-customer-privacy" }
+crm-support = { path = "../../../modules/crm-support" }
 crm-module-sdk = { path = "../../../crates/crm-module-sdk" }
 crm-core-contracts = { path = "../../../crates/crm-core-contracts" }
 serde = { version = "1", features = ["derive"] }

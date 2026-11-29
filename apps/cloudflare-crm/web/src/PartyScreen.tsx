@@ -7,7 +7,7 @@ import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {SearchField} from "./SearchField";
 import {openAccountFromParty,savedPartyListScroll} from "./navigation";
-import {partyHref,reviewHref} from "./routes";
+import {partyHref,reviewHref,serviceHref} from "./routes";
 
 export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [cursor,setCursor]=useState("");
@@ -61,7 +61,8 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
       <p>{p.kind===PartyKind.PERSON?"Человек":p.kind===PartyKind.ORGANIZATION?"Организация":"Неизвестный тип"} · версия {p.version.toString()}</p>
       <p><small>ID: {p.partyId}</small></p>
       <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void edit(p.partyId)}>Редактировать</Button>{" "}
-      <Button variant="secondary" onClick={()=>openAccountFromParty(p.partyId)}>Создать клиента</Button>
+      <Button variant="secondary" onClick={()=>openAccountFromParty(p.partyId)}>Создать клиента</Button>{" "}
+      <a href={serviceHref({partyId:p.partyId})}>Обращения</a>
     </Card>)}</div>
     {!initialPartyId&&!query.busy&&!query.error&&query.data?.parties.length===0&&<p>{search?"Участники не найдены.":"Записей пока нет."}</p>}
     {initialPartyId&&!focused.busy&&!focused.error&&!focused.data&&<p>Участник не найден.</p>}

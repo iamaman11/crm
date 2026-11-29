@@ -438,6 +438,7 @@ class AffectedScopeTests(unittest.TestCase):
                 "contracts/example.json",
                 "schemas/module.schema.json",
                 "modules/crm-sales/module.yaml",
+                "modules/crm-support/src/lib.rs",
             ),
             "protobuf_api_compatibility": (
                 "proto/crm/example/v1/example.proto",

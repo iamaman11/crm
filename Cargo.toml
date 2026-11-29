@@ -22,6 +22,7 @@ members = [
   "modules/crm-data-quality",
   "modules/crm-customer-enrichment",
   "modules/crm-customer-privacy",
+  "modules/crm-support",
 ]
 [workspace.package]
 edition = "2024"

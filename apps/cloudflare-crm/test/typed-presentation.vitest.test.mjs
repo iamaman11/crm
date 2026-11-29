@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {currencyCatalog,minorUnits,decimalUnits,basisPoints,weightedMoneyText} from "../web/src/money.ts";
 import {inputDate,parseDate} from "../web/src/calendarInput.ts";
 import {panelFailureCode} from "../rust-party/test/ui-diagnostics.mts";
+import {parseRoute,serviceHref} from "../web/src/routes.ts";
 
 const currencies=currencyCatalog([
   {currencyCode:"USD",minorUnitExponent:2},
@@ -129,4 +130,21 @@ test("scorecard URL round-trips real generated enum values and rejects ambiguous
     const params=new URLSearchParams(hash.split("?")[1]);params.set(key,value);
     assert.equal(route("#team?"+params.toString()).kind,"not-found",key);
   }
+});
+test("Service Cases routes preserve focused case and Party/Account scope",()=>{
+  const route=hash=>parseRoute(hash,[1,2]);
+  const caseId="case-123",partyId="party-123",accountId="account-123";
+  assert.equal(serviceHref(),"#service");
+  assert.deepEqual(route(serviceHref()),{kind:"section",screen:"service",partyId:"",accountId:""});
+  assert.equal(serviceHref({caseId}),"#service?caseId="+caseId);
+  assert.deepEqual(route(serviceHref({caseId})),
+    {kind:"section",screen:"service",partyId:"",accountId:"",caseId});
+  assert.equal(serviceHref({partyId,accountId}),"#service?partyId="+partyId+"&accountId="+accountId);
+  assert.deepEqual(route(serviceHref({partyId,accountId})),
+    {kind:"section",screen:"service",partyId,accountId});
+  for(const invalid of [
+    "#service?caseId=", "#service?caseId=a&caseId=b", "#service?partyId=a&partyId=b",
+    "#service?accountId=a&accountId=b", "#service?caseId=a%2Fb", "#service?unknown=1",
+    "#parties?caseId=case-123",
+  ]) assert.equal(route(invalid).kind,"not-found",invalid);
 });

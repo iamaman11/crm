@@ -38,6 +38,8 @@ mod customer_enrichment;
 #[cfg(feature = "native")]
 mod customer_privacy;
 #[cfg(feature = "native")]
+mod support_cases;
+#[cfg(feature = "native")]
 mod d1_write;
 #[cfg(feature = "native")]
 mod data_quality;
@@ -149,6 +151,10 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_sales_link_delivery_records",
         "crm_privacy_case_records",
         "crm_privacy_case_receipts",
+        "crm_support_queues",
+        "crm_support_cases",
+        "crm_support_receipts",
+        "crm_support_case_events",
         "crm_party_import_receipts",
         "crm_party_import_sources",
         "crm_party_import_source_receipts",
@@ -195,6 +201,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "tenant",
             ),
             ("customer-privacy", "crm_privacy_case_records", "tenant"),
+            ("support-cases", "crm_support_cases", "tenant"),
             (
                 "customer-enrichment-profiles",
                 "crm_enrichment_profiles",
@@ -306,6 +313,11 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                     "subject_verification":"NOT_CONNECTED",
                     "restriction_enforcement":"NOT_CONNECTED",
                     "erasure_execution":"NOT_CONNECTED",
+                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
+                "crm.support": {"read":read_checks.get("support-cases"),
+                    "business_owner":"original-crm-support",
+                    "api":"native-workers-rs", "ui":"REACT_CASE_MANAGEMENT_CONNECTED",
+                    "queues":"ORIGINAL_DOMAIN_D1", "case_history":"ORIGINAL_DOMAIN_D1",
                     "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
                 "crm.customer-data-operations": {"read":read_checks.get("parties"),
                     "business_owner":"original-crm-customer-data-operations",
@@ -639,6 +651,90 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.customer_privacy.v2.PrivacyCaseService/ListPrivacyCases",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/CreateQueue",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/UpdateQueue",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/CreateCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/AssignCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ChangeCasePriority",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/StartCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ResolveCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ReopenCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/AddInternalNote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetQueue",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListQueues",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetCase",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCases",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCaseEvents",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

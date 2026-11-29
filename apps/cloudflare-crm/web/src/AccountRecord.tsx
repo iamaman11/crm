@@ -5,7 +5,7 @@ import type {Account,AccountOverview,Deal,Party} from "@ultimate-crm/client/clou
 import {api,field,dateText,newId} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
-import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref} from "./routes";
+import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref,serviceHref} from "./routes";
 import {PartyPicker,PartyName} from "./Pickers";
 import {allPipelines,stageName} from "./salesPipelineCatalog";
 import {InteractionTimeline} from "./InteractionTimeline";
@@ -52,6 +52,7 @@ export function AccountDetails({accountId}:{accountId:string}) {
     <p>Статус: {card.account?accountStatusLabel(card.account.status):"Неизвестно"}</p>
     <p>ID: {accountId} · версия {card.account?.version.toString()??"—"}</p>
     <p>Основной участник: {card.primaryParty?<a href={partyHref(card.primaryParty.partyId)}>{card.primaryParty.displayName}</a>:"Не указан"}</p>
+    <p><a href={serviceHref({...(card.primaryParty?{partyId:card.primaryParty.partyId}:{}),accountId})}>Обращения клиента</a></p>
     <AccountSalesAssignment accountId={accountId}/>
     <h3>Контакты</h3><ul>{card.contactPoints.map(p=><li key={p.contactPointId}>
       <a href={contactHref(p.contactPointId,p.partyId)}>{p.displayValue}</a>{p.verified?" · подтверждён":""}</li>)}</ul>

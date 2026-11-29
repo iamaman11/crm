@@ -503,6 +503,7 @@ dependencies = [
  "crm-sales",
  "crm-sales-activities-link",
  "crm-sales-activities-link-contract-adapter",
+ "crm-support",
  "js-sys",
  "prost",
  "serde",
@@ -577,6 +578,14 @@ dependencies = [
  "crm-proto-contracts",
  "crm-sales-activities-link",
  "prost",
+]
+
+[[package]]
+name = "crm-support"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "serde",
 ]
 
 [[package]]

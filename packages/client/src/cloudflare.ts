@@ -19,6 +19,7 @@ import { PrivacyCaseService } from "../gen/crm/customer_privacy/v2/case_pb";
 import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb";
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
 import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
+import { CaseService } from "../gen/crm/support/v2/case_pb";
 
 export type { Party } from "../gen/crm/parties/v3/party_pb";
 export type { Account } from "../gen/crm/accounts/v2/account_pb";
@@ -45,6 +46,7 @@ export { SalesOverlayRole, SalesDispatchMode, SalesCapacityOverflow, SalesRoutin
 export type { SalesRoutingRule, SalesRoutingRuleConfiguration, SalesRoutingCriteria, SalesRoutingDecision, PreviewSalesRoutingRequest, PreviewSalesRoutingResponse } from "../gen/crm/sales/v2/deal_pb";
 export type { SalesPipeline, SalesDealView } from "../gen/crm/sales/v2/deal_pb";
 export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb";
+export type { Case, SupportQueue } from "../gen/crm/support/v2/case_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb";
 export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb";
@@ -61,6 +63,7 @@ export { DealStatus, DealEventKind, ProbabilitySource, ForecastCategory } from "
 export { CommunicationChannel, ConsentEffect, ConsentStatus, EvaluationReason } from "../gen/crm/consents/v2/consent_pb";
 export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
+export { CasePriority, CaseStatus } from "../gen/crm/support/v2/case_pb";
 
 // One generated binary Connect client for the single Rust Worker.
 // Cloudflare Access supplies identity. Browser NEVER supplies tenant/actor.
@@ -84,6 +87,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     enrichment: createClient(EnrichmentConfigurationService, transport),
     csv: createClient(PartyCsvService, transport),
     overview: createClient(Customer360Service, transport),
+    support: createClient(CaseService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
     decodeError: decodeCrmError,
   };
