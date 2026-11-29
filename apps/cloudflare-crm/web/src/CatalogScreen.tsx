@@ -33,6 +33,7 @@ function exactMoney(value:bigint|undefined,currency:string|undefined) {
 export function CatalogScreen() {
   const [items,setItems]=useState<CatalogItem[]>([]);
   const [books,setBooks]=useState<PriceBook[]>([]);
+  const [canWrite,setCanWrite]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
@@ -80,7 +81,7 @@ export function CatalogScreen() {
   const [resolved,setResolved]=useState<ResolvedPrice|null>(null);
 
   const refresh=useCallback(async()=>{
-    setBusy(true);setError("");
+    setBusy(true);setError("");setCanWrite(false);
     try {
       const [itemPage,bookPage]=await Promise.all([
         api.catalog.listCatalogItems({
@@ -90,6 +91,7 @@ export function CatalogScreen() {
         }),
         api.catalog.listPriceBooks({page:{pageSize:100,pageToken:""},search:bookSearch})
       ]);
+      setCanWrite(itemPage.canWrite && bookPage.canWrite);
       setItems(itemPage.items);
       setBooks(bookPage.priceBooks);
       setSelectedItemId(current=>itemPage.items.some(item=>item.itemId===current)
@@ -135,7 +137,7 @@ export function CatalogScreen() {
   }
 
   async function createItem(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();setError("");setNotice("");
+    event.preventDefault();if(!canWrite)return;setError("");setNotice("");
     try {
       const created=await api.catalog.createCatalogItem({
         itemId:newId(),versionId:newId(),kind,sku:sku.trim(),name:name.trim(),
@@ -159,7 +161,7 @@ export function CatalogScreen() {
 
   async function createItemVersion(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if(!selectedItem)return;
+    if(!canWrite||!selectedItem)return;
     setError("");setNotice("");setResolved(null);
     try {
       const updated=await api.catalog.updateCatalogItem({
@@ -186,7 +188,7 @@ export function CatalogScreen() {
   }
 
   async function publishItem() {
-    if(!selectedItem)return;
+    if(!canWrite||!selectedItem)return;
     setError("");setNotice("");
     try {
       await api.catalog.publishCatalogItem({
@@ -199,7 +201,7 @@ export function CatalogScreen() {
   }
 
   async function createBook(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();setError("");setNotice("");
+    event.preventDefault();if(!canWrite)return;setError("");setNotice("");
     try {
       const created=await api.catalog.createPriceBook({
         priceBookId:newId(),versionId:newId(),name:bookName.trim(),
@@ -215,7 +217,7 @@ export function CatalogScreen() {
 
   async function createBookVersion(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if(!selectedBook)return;
+    if(!canWrite||!selectedBook)return;
     setError("");setNotice("");setResolved(null);
     try {
       const created=await api.catalog.createPriceBookVersion({
@@ -234,7 +236,7 @@ export function CatalogScreen() {
 
   async function addPriceEntry(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if(!selectedItem||!selectedBook)return;
+    if(!canWrite||!selectedItem||!selectedBook)return;
     setError("");setNotice("");setResolved(null);
     try {
       const from=timestamp(effectiveFrom),to=timestamp(effectiveTo);
@@ -257,7 +259,7 @@ export function CatalogScreen() {
   }
 
   async function publishBook() {
-    if(!selectedBook)return;
+    if(!canWrite||!selectedBook)return;
     setError("");setNotice("");setResolved(null);
     try {
       await api.catalog.publishPriceBook({
@@ -316,7 +318,7 @@ export function CatalogScreen() {
           </select>
         </label>
       </div>
-      <form className={styles.form} onSubmit={createItem}>
+      {canWrite&&<form className={styles.form} onSubmit={createItem}>
         <h3>Новая позиция</h3>
         <label>Тип
           <select value={kind} onChange={event=>setKind(Number(event.target.value) as CatalogItemKind)}>
@@ -338,7 +340,7 @@ export function CatalogScreen() {
           </select>
         </label>
         <Button type="submit" disabled={busy||!sku.trim()||!name.trim()||!unit.trim()}>Создать и опубликовать</Button>
-      </form>
+      </form>}
       <div className={styles.list}>
         {items.map(item=><button type="button" key={item.itemId}
           className={item.itemId===selectedItemId?styles.selected:styles.record}
@@ -349,7 +351,7 @@ export function CatalogScreen() {
         </button>)}
         {!items.length?<p className={styles.muted}>Каталог пока пуст.</p>:null}
       </div>
-      {selectedItem?<form className={styles.form} onSubmit={createItemVersion}>
+      {canWrite&&selectedItem?<form className={styles.form} onSubmit={createItemVersion}>
         <h3>Новая версия: {selectedItem.sku} · v{selectedItem.versionNumber}</h3>
         <label>Артикул / код<input required value={editSku} onChange={event=>setEditSku(event.target.value)}/></label>
         <label>Название<input required value={editName} onChange={event=>setEditName(event.target.value)}/></label>
@@ -371,10 +373,10 @@ export function CatalogScreen() {
 
     <section className={styles.section}>
       <h2>Price Books</h2>
-      <form className={styles.form} onSubmit={createBook}>
+      {canWrite&&<form className={styles.form} onSubmit={createBook}>
         <label>Название прайс-листа<input required value={bookName} onChange={event=>setBookName(event.target.value)}/></label>
         <Button type="submit" disabled={busy||!bookName.trim()}>Создать прайс-лист</Button>
-      </form>
+      </form>}
       <div className={styles.filters}>
         <label>Поиск прайс-листов<input value={bookSearch} onChange={event=>setBookSearch(event.target.value)} placeholder="Название или ID"/></label>
       </div>
@@ -388,7 +390,7 @@ export function CatalogScreen() {
         </button>)}
         {!books.length?<p className={styles.muted}>Прайс-листов пока нет.</p>:null}
       </div>
-      {selectedBook?<form className={styles.form} onSubmit={createBookVersion}>
+      {canWrite&&selectedBook?<form className={styles.form} onSubmit={createBookVersion}>
         <h3>Новая версия: {selectedBook.name} · v{selectedBook.versionNumber}</h3>
         <label>Название новой версии<input value={nextBookName} onChange={event=>setNextBookName(event.target.value)} placeholder={selectedBook.name+" — новая версия"}/></label>
         <Button type="submit" variant="secondary" disabled={busy||!selectedBook.publishedAt||!selectedBookIsCurrent}>Создать новую версию</Button>
@@ -396,7 +398,7 @@ export function CatalogScreen() {
       </form>:null}
     </section>
 
-    <section className={styles.section}>
+    {canWrite&&<section className={styles.section}>
       <h2>Добавить цену</h2>
       <form className={styles.form} onSubmit={addPriceEntry}>
         <label>Товар или услуга<select value={selectedItem?.itemId??""} onChange={event=>{
@@ -421,7 +423,7 @@ export function CatalogScreen() {
         <p className={styles.hint}>Пустые поля контекста означают точное отсутствие этого измерения, а не wildcard. Дата и время вводятся в часовом поясе браузера и сохраняются как UTC. Цена добавляется только в черновую версию прайс-листа.</p>
         <Button type="submit" disabled={busy||!publishedItems.some(item=>item.itemId===selectedItemId)||!selectedBook||Boolean(selectedBook.publishedAt)}>Добавить цену</Button>
       </form>
-    </section>
+    </section>}
 
     <section className={styles.section}>
       <h2>Рассчитать цену</h2>

@@ -8,15 +8,25 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string};
 const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();
 async function verifyCatalogBrowser(input:{
- base:string;admin:string;sourceSha:string;sku:string;bookName:string;bookVersionId:string;itemId:string;accountId:string;
+ base:string;admin:string;viewer:string;sourceSha:string;sku:string;bookName:string;bookVersionId:string;itemId:string;accountId:string;
 }) {
  const browser=await chromium.launch({headless:true});
  try {
   const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":input.admin},timezoneId:"UTC"});
   try {
    const page=await context.newPage();
+   const itemList=page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")&&response.request().method()==="POST");
+   const bookList=page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")&&response.request().method()==="POST");
    await page.goto(input.base+"/#catalog");
    await page.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
+   await Promise.all([itemList,bookList]);
+   await page.getByRole("button",{name:"Создать и опубликовать",exact:true}).waitFor({state:"visible",timeout:30000});
+   await page.getByRole("button",{name:"Создать прайс-лист",exact:true}).waitFor({state:"visible",timeout:30000});
+   assert.equal(await page.getByRole("button",{name:"Создать и опубликовать",exact:true}).count(),1,
+    "Admin receives Rust's catalog write capability");
+   assert.equal(await page.getByRole("button",{name:"Создать прайс-лист",exact:true}).count(),1,
+    "Admin receives Rust's Price Book write capability");
+   assert.equal(await page.getByRole("heading",{name:"Добавить цену",exact:true}).count(),1);
    await page.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
    const itemCard=page.getByRole("button",{name:new RegExp(input.sku)});
    await itemCard.waitFor({timeout:30000});
@@ -32,6 +42,13 @@ async function verifyCatalogBrowser(input:{
    assert.equal(await resolveBookVersion.inputValue(),"",
     "the UI must not silently choose a default Price Book version");
    assert.equal(await page.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
+   await itemCard.click();
+   const bookCard=page.getByRole("button",{name:new RegExp(input.bookVersionId)});
+   await bookCard.click();
+   await page.getByRole("button",{name:"Создать и опубликовать версию",exact:true}).waitFor({state:"visible",timeout:30000});
+   await page.getByRole("button",{name:"Создать новую версию",exact:true}).waitFor({state:"visible",timeout:30000});
+   await page.getByRole("button",{name:"Опубликовать выбранную версию",exact:true}).waitFor({state:"visible",timeout:30000});
+   assert.equal(await page.getByRole("button",{name:"Добавить цену",exact:true}).count(),1);
    const now=new Date(),pad=(value:number)=>String(value).padStart(2,"0");
    const effectiveAtLocal=now.getFullYear()+"-"+pad(now.getMonth()+1)+"-"+pad(now.getDate())+"T"+pad(now.getHours())+":"+pad(now.getMinutes());
    const runResolve=async()=>{
@@ -61,6 +78,61 @@ async function verifyCatalogBrowser(input:{
     "reload must not restore an implicit Price Book selection");
    await runResolve();
   } finally { await context.close(); }
+  const viewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":input.viewer},timezoneId:"UTC"});
+  try {
+   const viewerPage=await viewerContext.newPage();
+   const viewerItemList=viewerPage.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")&&response.request().method()==="POST");
+   const viewerBookList=viewerPage.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")&&response.request().method()==="POST");
+   await viewerPage.goto(input.base+"/#catalog");
+   await viewerPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
+   await Promise.all([viewerItemList,viewerBookList]);
+   await viewerPage.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
+   const viewerItemCard=viewerPage.getByRole("button",{name:new RegExp(input.sku)});
+   await viewerItemCard.waitFor({timeout:30000});
+   await viewerItemCard.click();
+   await viewerPage.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
+   const viewerBookCard=viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)});
+   await viewerBookCard.waitFor({timeout:30000});
+   await viewerBookCard.click();
+   for(const label of [
+    "Создать и опубликовать","Создать и опубликовать версию","Опубликовать черновую версию",
+    "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену"
+   ]){
+    assert.equal(await viewerPage.getByRole("button",{name:label,exact:true}).count(),0,
+     "Viewer must not see the catalog write action: "+label);
+   }
+   assert.equal(await viewerPage.getByRole("heading",{name:"Добавить цену",exact:true}).count(),0,
+    "Viewer must not see the Price Entry editor");
+   const viewerResolveSection=viewerPage.locator("main > section").filter({has:viewerPage.getByRole("heading",{name:"Рассчитать цену",exact:true})});
+   const viewerResolveItem=viewerResolveSection.locator("select").nth(0);
+   const viewerResolveBookVersion=viewerResolveSection.locator("select").nth(1);
+   await viewerResolveItem.selectOption(input.itemId);
+   await viewerResolveBookVersion.selectOption(input.bookVersionId);
+   await viewerPage.getByLabel("Количество",{exact:true}).fill("1.5");
+   await viewerPage.getByLabel("Валюта",{exact:true}).fill("USD");
+   const viewerNow=new Date(),viewerPad=(value:number)=>String(value).padStart(2,"0");
+   const viewerEffectiveAtLocal=viewerNow.getFullYear()+"-"+viewerPad(viewerNow.getMonth()+1)+"-"+viewerPad(viewerNow.getDate())+"T"+viewerPad(viewerNow.getHours())+":"+viewerPad(viewerNow.getMinutes());
+   await viewerPage.getByLabel("Момент расчёта",{exact:true}).fill(viewerEffectiveAtLocal);
+   await viewerPage.getByLabel("Account ID (необязательно)",{exact:true}).last().fill(input.accountId);
+   await viewerPage.getByLabel("Segment ID (необязательно)",{exact:true}).last().fill("enterprise");
+   await viewerPage.getByLabel("Channel ID (необязательно)",{exact:true}).last().fill("direct");
+   const viewerResolve=viewerPage.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ResolvePrice")&&response.request().method()==="POST");
+   await viewerPage.getByRole("button",{name:"Рассчитать",exact:true}).click();
+   const viewerResponse=await viewerResolve;
+   assert.equal(viewerResponse.status(),200,"Viewer retains catalog read and price-resolution access");
+   assert.equal(viewerResponse.headers()["x-crm-source-sha"],input.sourceSha);
+   await viewerPage.getByText("3750 USD",{exact:false}).waitFor({timeout:30000});
+   const reloadItemList=viewerPage.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")&&response.request().method()==="POST");
+   const reloadBookList=viewerPage.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")&&response.request().method()==="POST");
+   await viewerPage.reload();
+   await Promise.all([reloadItemList,reloadBookList]);
+   await viewerPage.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
+   await viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
+   for(const label of ["Создать и опубликовать","Создать прайс-лист","Добавить цену"]){
+    assert.equal(await viewerPage.getByRole("button",{name:label,exact:true}).count(),0,
+     "Viewer remains read-only after reload: "+label);
+   }
+  } finally { await viewerContext.close(); }
  } finally { await browser.close(); }
 }
 
@@ -158,7 +230,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1e2",currencyCode:"USD",effectiveAt:current})).status,400);
  assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"EUR",effectiveAt:current})).status,404);
  assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current,customerAccountId:catalogAccountId,segmentId:"other",channelId:"direct"})).status,404);
- await verifyCatalogBrowser({base,admin,sourceSha,sku:input.sku,bookName:"Standard",bookVersionId:bookV1,itemId,accountId:catalogAccountId});
+ await verifyCatalogBrowser({base,admin,viewer,sourceSha,sku:input.sku,bookName:"Standard",bookVersionId:bookV1,itemId,accountId:catalogAccountId});
  const account=await fixtureRpc(dispatch,accounts.getAccount,admin,{accountId:catalogAccountId});assert.equal(account.status,200);
  const version=account.body.account?.version;assert.ok(version);assert.equal(account.body.account?.status,1);
  const inactive=await fixtureRpc(dispatch,accounts.updateAccount,admin,{accountId:catalogAccountId,name:account.body.account?.name,status:2,precondition:{expectedVersion:version,idempotencyKey:key("account-inactive")}});
@@ -225,10 +297,20 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpcError(dispatch,rpc.resolvePrice,admin,{priceBookId:bookId,priceBookVersionId:bookV1,catalogItemVersionId:itemV1,quantity:"1",currencyCode:"USD",effectiveAt:current})).status,409,"a retired current item cannot be selected for new pricing");
  const view=await fixtureRpc(dispatch,rpc.getCatalogItem,viewer,{itemId,versionId:itemV1}),adminView=await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId,versionId:itemV1});
  assert.deepEqual(view.body.item,adminView.body.item);assert.equal(view.body.item?.name,input.name);
- assert.ok((await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:1,pageToken:""}})).body.pageInfo?.nextPageToken);
+ const viewerItems=await fixtureRpc(dispatch,rpc.listCatalogItems,viewer,{page:{pageSize:1,pageToken:""}});
+ const adminItems=await fixtureRpc(dispatch,rpc.listCatalogItems,admin,{page:{pageSize:1,pageToken:""}});
+ assert.equal(viewerItems.body.canWrite,false,"Rust must report no Catalog write capability for Viewer");
+ assert.equal(adminItems.body.canWrite,true,"Rust must report Catalog write capability for Admin");
+ assert.ok(viewerItems.body.pageInfo?.nextPageToken);
  assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,viewer,{...input,itemId:"viewer-"+randomUUID(),versionId:"viewer-v1-"+randomUUID(),precondition:{idempotencyKey:key("viewer")}})).status,403);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createPriceBook,viewer,{
+  priceBookId:"viewer-book-"+randomUUID(),versionId:"viewer-book-v1-"+randomUUID(),name:"Viewer denied",
+  precondition:{idempotencyKey:key("viewer-book")}
+ })).status,403,"Viewer cannot create Price Books through the server policy");
  const viewerBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,viewer,{page:{pageSize:100,pageToken:""}});
  const adminBooks=await fixtureRpc(dispatch,rpc.listPriceBooks,admin,{page:{pageSize:100,pageToken:""}});
+ assert.equal(viewerBooks.body.canWrite,false,"Rust must report no Price Book write capability for Viewer");
+ assert.equal(adminBooks.body.canWrite,true,"Rust must report Price Book write capability for Admin");
  assert.deepEqual(viewerBooks.body.priceBooks,adminBooks.body.priceBooks);
  assert.ok(viewerBooks.body.priceBooks?.some(x=>x.versionId===bookV1));
  assert.ok(viewerBooks.body.priceBooks?.some(x=>x.versionId===bookV2));
