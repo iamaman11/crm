@@ -94,16 +94,52 @@ fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
 }
 
 fn mutation_receipt<T>(
+    operation: &'static str,
     request_id: &str,
     version: i64,
     outcome: &catalog::MutationOutcome<T>,
 ) -> core_v2::MutationReceipt {
-    core_v2::MutationReceipt {
-        request_id: request_id.to_owned(),
-        resource_version: version,
-        replayed: outcome.replayed,
-        original_request_id: outcome.original_request_id.clone(),
-        ..Default::default()
+    diagnostics::receipt(
+        operation, request_id, outcome.original_request_id.as_deref(),
+        version, outcome.replayed, None,
+    )
+}
+
+fn price_read_error(request_id: &str, error: worker::Error) -> ConnectError {
+    let code=error.to_string();
+    if code.contains("CATALOG_PRICE_NOT_FOUND")
+        || code.contains("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND")
+        || code.contains("CATALOG_PRICE_BOOK_NOT_FOUND")
+        || code.contains("CATALOG_ITEM_VERSION_NOT_FOUND")
+        || code.contains("CATALOG_ITEM_NOT_FOUND")
+        || code.contains("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND") {
+        ConnectError::not_found("CATALOG_PRICE_NOT_FOUND")
+    } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_INACTIVE") {
+        ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_CUSTOMER_ACCOUNT_INACTIVE")
+    } else if code.contains("CATALOG_ITEM_VERSION_UNAVAILABLE") {
+        ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_ITEM_VERSION_UNAVAILABLE")
+    } else if code.contains("CATALOG_PRICE_BOOK_VERSION_MISMATCH") {
+        ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_PRICE_BOOK_VERSION_MISMATCH")
+    } else if code.contains("CATALOG_PRICE_AMBIGUOUS") {
+        ConnectError::new(connectrpc::ErrorCode::Aborted,"CATALOG_PRICE_AMBIGUOUS")
+    } else if code.contains("CATALOG_QUANTITY_INVALID") {
+        ConnectError::invalid_argument("CATALOG_QUANTITY_INVALID")
+    } else if code.contains("CATALOG_CURRENCY_INVALID") {
+        ConnectError::invalid_argument("CATALOG_CURRENCY_INVALID")
+    } else if code.contains("CATALOG_EFFECTIVE_AT_INVALID") {
+        ConnectError::invalid_argument("CATALOG_EFFECTIVE_AT_INVALID")
+    } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_ID_INVALID") {
+        ConnectError::invalid_argument("CATALOG_CUSTOMER_ACCOUNT_ID_INVALID")
+    } else if code.contains("CATALOG_SEGMENT_ID_INVALID") {
+        ConnectError::invalid_argument("CATALOG_SEGMENT_ID_INVALID")
+    } else if code.contains("CATALOG_CHANNEL_ID_INVALID") {
+        ConnectError::invalid_argument("CATALOG_CHANNEL_ID_INVALID")
+    } else if code.contains("CATALOG_PRICE_PRECISION") {
+        ConnectError::invalid_argument("CATALOG_PRICE_PRECISION")
+    } else if code.contains("CATALOG_PRICE_OVERFLOW") {
+        ConnectError::invalid_argument("CATALOG_PRICE_OVERFLOW")
+    } else {
+        diagnostics::read_error(request_id,&error)
     }
 }
 
@@ -145,7 +181,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .await.map_err(|failure|diagnostics::mutation_error("CreateCatalogItem",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::CreateCatalogItemResponse{
             item:Some(item_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            receipt:Some(mutation_receipt("CreateCatalogItem",&self.request_id,saved.value.version_number,&saved)).into(),
             ..Default::default()
         })
     }
@@ -171,7 +207,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .await.map_err(|failure|diagnostics::mutation_error("UpdateCatalogItem",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::UpdateCatalogItemResponse{
             item:Some(item_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            receipt:Some(mutation_receipt("UpdateCatalogItem",&self.request_id,saved.value.version_number,&saved)).into(),
             ..Default::default()
         })
     }
@@ -194,7 +230,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .await.map_err(|failure|diagnostics::mutation_error("PublishCatalogItem",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::PublishCatalogItemResponse{
             item:Some(item_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            receipt:Some(mutation_receipt("PublishCatalogItem",&self.request_id,saved.value.version_number,&saved)).into(),
             ..Default::default()
         })
     }
@@ -265,7 +301,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .await.map_err(|failure|diagnostics::mutation_error("CreatePriceBook",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::CreatePriceBookResponse{
             price_book:Some(book_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            receipt:Some(mutation_receipt("CreatePriceBook",&self.request_id,saved.value.version_number,&saved)).into(),
             ..Default::default()
         })
     }
@@ -288,7 +324,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .await.map_err(|failure|diagnostics::mutation_error("CreatePriceBookVersion",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::CreatePriceBookVersionResponse{
             price_book:Some(book_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            receipt:Some(mutation_receipt("CreatePriceBookVersion",&self.request_id,saved.value.version_number,&saved)).into(),
             ..Default::default()
         })
     }
@@ -311,7 +347,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .await.map_err(|failure|diagnostics::mutation_error("PublishPriceBook",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::PublishPriceBookResponse{
             price_book:Some(book_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            receipt:Some(mutation_receipt("PublishPriceBook",&self.request_id,saved.value.version_number,&saved)).into(),
             ..Default::default()
         })
     }
@@ -351,7 +387,8 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         let size=if input.page.page_size==0{25}else{input.page.page_size as usize};
         if size>100{return Err(ConnectError::invalid_argument("page_size exceeds 100"));}
         let after=if input.page.page_token.is_empty(){String::new()}else{CatalogV2Service::valid_id(&input.page.page_token)?};
-        let (books,next)=catalog::list_books(&self.d1()?,&self.actor.tenant,&after,size,"")
+        let search=wire_search(&input.search)?;
+        let (books,next)=catalog::list_books(&self.d1()?,&self.actor.tenant,&after,size,search)
             .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?;
         RpcResponse::ok(catalog_wire::ListPriceBooksResponse{
             price_books:books.iter().map(book_wire).collect(),
@@ -370,7 +407,8 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
         }
         let input=req.to_owned_message();
-        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let (key,expected_version)=wire_precondition(input.precondition.as_option(),false)?;
+        let expected_version=expected_version.ok_or_else(||ConnectError::invalid_argument("expected_version required"))?;
         let money=input.unit_amount.as_option().ok_or_else(||ConnectError::invalid_argument("unit_amount required"))?;
         let from=input.effective_from.as_option().ok_or_else(||ConnectError::invalid_argument("effective_from required"))?;
         let effective_from=ContactPointV2Service::nanos(from)?;
@@ -385,11 +423,11 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             input.quantity_max.as_deref(),effective_from,effective_to,
             input.customer_account_id.clone(),input.segment_id.clone(),input.channel_id.clone(),
         ).map_err(|error|ConnectError::invalid_argument(error.code))?;
-        let saved=catalog::add_price_entry(&self.d1()?,&self.actor,entry,&key,&self.request_id)
+        let saved=catalog::add_price_entry(&self.d1()?,&self.actor,entry,expected_version,&key,&self.request_id)
             .await.map_err(|failure|diagnostics::mutation_error("AddPriceEntry",&self.request_id,failure))?;
         RpcResponse::ok(catalog_wire::AddPriceEntryResponse{
             price_entry:Some(entry_wire(&saved.value)).into(),
-            receipt:Some(mutation_receipt(&self.request_id,1,&saved)).into(),
+            receipt:Some(mutation_receipt("AddPriceEntry",&self.request_id,1,&saved)).into(),
             ..Default::default()
         })
     }
@@ -408,24 +446,12 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             catalog_item_version_id:CatalogV2Service::valid_id(&input.catalog_item_version_id)?,
             quantity:input.quantity,currency_code:input.currency_code,
             effective_at_unix_nanos:ContactPointV2Service::nanos(effective_at)?,
-            customer_account_id:input.customer_account_id,
-            segment_id:input.segment_id,channel_id:input.channel_id,
+            customer_account_id:input.customer_account_id.map(|value|CatalogV2Service::valid_id(&value)).transpose()?,
+            segment_id:input.segment_id.map(|value|CatalogV2Service::valid_id(&value)).transpose()?,
+            channel_id:input.channel_id.map(|value|CatalogV2Service::valid_id(&value)).transpose()?,
         };
         let price=catalog::resolve_price(&self.d1()?,&self.actor,&request).await
-            .map_err(|error|{
-                let code=error.to_string();
-                if code.contains("CATALOG_PRICE_NOT_FOUND")||code.contains("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND") {
-                    ConnectError::not_found("CATALOG_PRICE_NOT_FOUND")
-                } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_INACTIVE") {
-                    ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_CUSTOMER_ACCOUNT_INACTIVE")
-                } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND") {
-                    ConnectError::not_found("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND")
-                } else if code.contains("CATALOG_ITEM_VERSION_UNAVAILABLE") {
-                    ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_ITEM_VERSION_UNAVAILABLE")
-                } else {
-                    diagnostics::read_error(&self.request_id,&error)
-                }
-            })?;
+            .map_err(|error|price_read_error(&self.request_id,error))?;
         RpcResponse::ok(catalog_wire::ResolvePriceResponse{
             price:Some(catalog_wire::ResolvedPrice{
                 price_book_id:price.price_book_id,

@@ -213,6 +213,21 @@ fn sql_failure(error: worker::Error) -> MutationFailure {
     if message.contains("CATALOG_ITEM_VERSION_NOT_PUBLISHED") {
         return conflict("CATALOG_ITEM_VERSION_NOT_PUBLISHED");
     }
+    if message.contains("CATALOG_CUSTOMER_ACCOUNT_INACTIVE") {
+        return conflict("CATALOG_CUSTOMER_ACCOUNT_INACTIVE");
+    }
+    if message.contains("CATALOG_ITEM_NOT_AVAILABLE") {
+        return conflict("CATALOG_ITEM_NOT_AVAILABLE");
+    }
+    if message.contains("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND") {
+        return rejected("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound);
+    }
+    if message.contains("CATALOG_ITEM_VERSION_CONFLICT") {
+        return conflict("CATALOG_ITEM_VERSION_CONFLICT");
+    }
+    if message.contains("CATALOG_PRICE_BOOK_VERSION_CONFLICT") {
+        return conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT");
+    }
     if message.contains("UNIQUE constraint failed: crm_catalog_item_records.tenant, crm_catalog_item_records.sku") {
         return conflict("CATALOG_ITEM_SKU_CONFLICT");
     }
@@ -291,14 +306,16 @@ fn book_from_row(row: BookVersionRow) -> worker::Result<PriceBookVersion> {
     let published = row.published_at_unix_nanos
         .map(|value| value.parse::<i64>().map_err(|_| worker::Error::RustError("CATALOG_PRICE_BOOK_TIME_CORRUPT".into())))
         .transpose()?;
-    Ok(PriceBookVersion {
+    let book=PriceBookVersion {
         price_book_id: row.price_book_id,
         version_id: row.version_id,
         version_number: row.version_number,
         name: row.name,
         created_at_unix_nanos: created,
         published_at_unix_nanos: published,
-    })
+    };
+    book.validate_persisted().map_err(|error|worker::Error::RustError(error.code))?;
+    Ok(book)
 }
 
 fn entry_from_row(row: PriceEntryRow) -> worker::Result<PriceEntry> {
@@ -434,6 +451,9 @@ pub(crate) async fn update_item(
     let identity = item_identity(db,&actor.tenant,item_id).await.map_err(storage_failure)?
         .ok_or_else(|| rejected("CATALOG_ITEM_NOT_FOUND",ErrorCategory::NotFound))?;
     if identity.current_version_number != expected_version { return Err(conflict("CATALOG_ITEM_VERSION_CONFLICT")); }
+    if identity.published_version_id.as_deref()!=Some(identity.current_version_id.as_str()) {
+        return Err(conflict("CATALOG_ITEM_DRAFT_EXISTS"));
+    }
     let version_number = identity.current_version_number.checked_add(1)
         .ok_or_else(|| invalid("CATALOG_ITEM_VERSION_OVERFLOW"))?;
     let item = CatalogItemVersion::new(
@@ -544,18 +564,18 @@ pub(crate) async fn list_books(
     db: &D1Database, tenant: &str, after: &str, size: usize, search: &str,
 ) -> worker::Result<(Vec<PriceBookVersion>,Option<String>)> {
     let mut query = String::from(
-        "SELECT v.price_book_id,v.version_id,v.version_number,v.name,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_price_book_records r JOIN crm_catalog_price_book_versions v ON v.tenant=r.tenant AND v.price_book_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?"
+        "SELECT v.price_book_id,v.version_id,v.version_number,v.name,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_price_book_versions v WHERE v.tenant=? AND v.version_id>?"
     );
     let mut params=vec![JsValue::from_str(tenant),JsValue::from_str(after)];
     if !search.is_empty() {
-        query.push_str(" AND (instr(v.name,?)>0 OR instr(r.id,?)>0)");
+        query.push_str(" AND (instr(v.name,?)>0 OR instr(v.price_book_id,?)>0)");
         params.extend([JsValue::from_str(search),JsValue::from_str(search)]);
     }
-    query.push_str(" ORDER BY r.id LIMIT ?");
+    query.push_str(" ORDER BY v.version_id LIMIT ?");
     params.push(JsValue::from_f64((size+1) as f64));
     let rows=bind(db,&query,&params)?.all().await?.results::<BookVersionRow>()?;
     let has_more=rows.len()>size;
-    let next=if has_more {rows.get(size-1).map(|row|row.price_book_id.clone())} else {None};
+    let next=if has_more {rows.get(size-1).map(|row|row.version_id.clone())} else {None};
     let books=rows.into_iter().take(size).map(book_from_row).collect::<worker::Result<Vec<_>>>()?;
     Ok((books,next))
 }
@@ -602,6 +622,9 @@ pub(crate) async fn create_book_version(
     let identity=book_identity(db,&actor.tenant,book_id).await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_PRICE_BOOK_NOT_FOUND",ErrorCategory::NotFound))?;
     if identity.current_version_number!=expected_version {return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));}
+    if identity.published_version_id.as_deref()!=Some(identity.current_version_id.as_str()) {
+        return Err(conflict("CATALOG_PRICE_BOOK_DRAFT_EXISTS"));
+    }
     let version_number=identity.current_version_number.checked_add(1)
         .ok_or_else(||invalid("CATALOG_PRICE_BOOK_VERSION_OVERFLOW"))?;
     let book=PriceBookVersion::new(book_id.to_owned(),draft.version_id,version_number,draft.name,now_nanos())
@@ -698,10 +721,11 @@ async fn existing_entries(
 
 pub(crate) async fn add_price_entry(
     db: &D1Database, actor: &access::Actor, entry: PriceEntry,
-    key: &str, request_id: &str,
+    expected_version: i64, key: &str, request_id: &str,
 ) -> WriteResult<MutationOutcome<PriceEntry>> {
     if !(8..=120).contains(&key.len()) { return Err(invalid("IDEMPOTENCY_KEY_REQUIRED")); }
-    let digest=hash_input("add_price_entry",&entry.price_entry_id,&entry).map_err(storage_failure)?;
+    if expected_version<=0 { return Err(invalid("CATALOG_PRICE_BOOK_VERSION_INVALID")); }
+    let digest=hash_input("add_price_entry",&entry.price_entry_id,&(&entry,expected_version)).map_err(storage_failure)?;
     if let Some(receipt)=prior(db,&actor.tenant,key).await.map_err(storage_failure)? {
         return replay(receipt,&digest,&entry.price_entry_id);
     }
@@ -712,10 +736,27 @@ pub(crate) async fn add_price_entry(
         .await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
     if book.published_at_unix_nanos.is_some() {return Err(conflict("CATALOG_PRICE_BOOK_VERSION_NOT_DRAFT"));}
+    let book_identity=book_identity(db,&actor.tenant,&entry.price_book_id).await.map_err(storage_failure)?
+        .ok_or_else(||rejected("CATALOG_PRICE_BOOK_NOT_FOUND",ErrorCategory::NotFound))?;
+    if book_identity.current_version_number!=expected_version
+        || book_identity.current_version_id!=entry.price_book_version_id {
+        return Err(conflict("CATALOG_PRICE_BOOK_VERSION_CONFLICT"));
+    }
     let item=get_item_version(db,&actor.tenant,&entry.catalog_item_id,&entry.catalog_item_version_id)
         .await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
     if item.published_at_unix_nanos.is_none() {return Err(invalid("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));}
+    let item_identity=item_identity(db,&actor.tenant,&entry.catalog_item_id).await.map_err(storage_failure)?
+        .ok_or_else(||rejected("CATALOG_ITEM_NOT_FOUND",ErrorCategory::NotFound))?;
+    let current_lifecycle=match item_identity.published_version_id {
+        Some(ref published_id)=>get_item_version(db,&actor.tenant,&entry.catalog_item_id,published_id)
+            .await.map_err(storage_failure)?.map(|current|current.lifecycle)
+            .unwrap_or(CatalogLifecycle::Inactive),
+        None=>CatalogLifecycle::Inactive,
+    };
+    if current_lifecycle!=CatalogLifecycle::Active {
+        return Err(conflict("CATALOG_ITEM_NOT_AVAILABLE"));
+    }
     let existing=existing_entries(db,&actor.tenant,&entry.price_book_id,&entry.price_book_version_id,&entry.catalog_item_id,&entry.catalog_item_version_id)
         .await.map_err(storage_failure)?;
     validate_no_overlap(&existing,&entry).map_err(|error|rejected(error.code,error.category))?;

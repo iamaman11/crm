@@ -19,13 +19,28 @@ CREATE TABLE crm_catalog_item_records (
   created_at_unix_nanos INTEGER NOT NULL CHECK(created_at_unix_nanos >= 0),
   published_at_unix_nanos INTEGER,
   state TEXT NOT NULL CHECK(json_valid(state)),
-  idem_key TEXT NOT NULL,
-  idem_digest TEXT NOT NULL,
-  request_id TEXT NOT NULL,
-  actor TEXT NOT NULL,
+  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+  idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
   PRIMARY KEY(tenant,id),
   UNIQUE(tenant,sku)
 );
+
+CREATE TRIGGER crm_catalog_item_record_version_guard
+BEFORE UPDATE ON crm_catalog_item_records
+WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id
+ OR NEW.version<>OLD.version+1
+ OR (NEW.current_version_id=OLD.current_version_id
+     AND NEW.current_version_number<>OLD.current_version_number)
+ OR (NEW.current_version_id<>OLD.current_version_id
+     AND NEW.current_version_number<>OLD.current_version_number+1)
+ OR (NEW.published_version_id IS NOT OLD.published_version_id
+     AND (NEW.published_version_id IS NOT NEW.current_version_id
+          OR NEW.published_at_unix_nanos IS NULL))
+ OR (NEW.published_version_id IS OLD.published_version_id
+     AND NEW.published_at_unix_nanos IS NOT OLD.published_at_unix_nanos)
+BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_VERSION_CONFLICT'); END;
 
 CREATE TABLE crm_catalog_item_versions (
   tenant TEXT NOT NULL,
@@ -47,9 +62,28 @@ CREATE TABLE crm_catalog_item_versions (
   UNIQUE(tenant,item_id,version_id),
   FOREIGN KEY(tenant,item_id) REFERENCES crm_catalog_item_records(tenant,id)
 );
-CREATE TRIGGER crm_catalog_item_version_immutable BEFORE UPDATE ON crm_catalog_item_versions WHEN OLD.published_at_unix_nanos IS NOT NULL BEGIN SELECT RAISE(ABORT,'CATALOG_PUBLISHED_ITEM_VERSION_IMMUTABLE'); END;
-CREATE TRIGGER crm_catalog_item_version_retain BEFORE DELETE ON crm_catalog_item_versions BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_VERSION_RETAINED'); END;
-CREATE TRIGGER crm_catalog_item_record_retain BEFORE DELETE ON crm_catalog_item_records BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_RETAINED'); END;
+CREATE TRIGGER crm_catalog_item_version_immutable
+BEFORE UPDATE ON crm_catalog_item_versions
+WHEN OLD.published_at_unix_nanos IS NOT NULL
+ OR NEW.tenant IS NOT OLD.tenant OR NEW.item_id IS NOT OLD.item_id
+ OR NEW.version_id IS NOT OLD.version_id OR NEW.version_number IS NOT OLD.version_number
+ OR NEW.kind IS NOT OLD.kind OR NEW.sku IS NOT OLD.sku OR NEW.name IS NOT OLD.name
+ OR NEW.description IS NOT OLD.description OR NEW.category IS NOT OLD.category
+ OR NEW.family IS NOT OLD.family OR NEW.unit IS NOT OLD.unit
+ OR NEW.lifecycle IS NOT OLD.lifecycle
+ OR NEW.created_at_unix_nanos IS NOT OLD.created_at_unix_nanos
+ OR NEW.published_at_unix_nanos IS NULL BEGIN
+  SELECT RAISE(ABORT,'CATALOG_PUBLISHED_ITEM_VERSION_IMMUTABLE');
+END;
+CREATE TRIGGER crm_catalog_item_version_retain
+BEFORE DELETE ON crm_catalog_item_versions BEGIN
+  SELECT RAISE(ABORT,'CATALOG_ITEM_VERSION_RETAINED');
+END;
+CREATE TRIGGER crm_catalog_item_record_retain
+BEFORE DELETE ON crm_catalog_item_records BEGIN
+  SELECT RAISE(ABORT,'CATALOG_ITEM_RETAINED');
+END;
+
 CREATE INDEX idx_crm_catalog_item_versions_history
   ON crm_catalog_item_versions(tenant,item_id,version_number);
 
@@ -101,12 +135,27 @@ CREATE TABLE crm_catalog_price_book_records (
   created_at_unix_nanos INTEGER NOT NULL CHECK(created_at_unix_nanos >= 0),
   published_at_unix_nanos INTEGER,
   state TEXT NOT NULL CHECK(json_valid(state)),
-  idem_key TEXT NOT NULL,
-  idem_digest TEXT NOT NULL,
-  request_id TEXT NOT NULL,
-  actor TEXT NOT NULL,
+  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+  idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
   PRIMARY KEY(tenant,id)
 );
+
+CREATE TRIGGER crm_catalog_price_book_record_version_guard
+BEFORE UPDATE ON crm_catalog_price_book_records
+WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id
+ OR NEW.version<>OLD.version+1
+ OR (NEW.current_version_id=OLD.current_version_id
+     AND NEW.current_version_number<>OLD.current_version_number)
+ OR (NEW.current_version_id<>OLD.current_version_id
+     AND NEW.current_version_number<>OLD.current_version_number+1)
+ OR (NEW.published_version_id IS NOT OLD.published_version_id
+     AND (NEW.published_version_id IS NOT NEW.current_version_id
+          OR NEW.published_at_unix_nanos IS NULL))
+ OR (NEW.published_version_id IS OLD.published_version_id
+     AND NEW.published_at_unix_nanos IS NOT OLD.published_at_unix_nanos)
+BEGIN SELECT RAISE(ABORT,'CATALOG_PRICE_BOOK_VERSION_CONFLICT'); END;
 
 CREATE TABLE crm_catalog_price_book_versions (
   tenant TEXT NOT NULL,
@@ -121,9 +170,25 @@ CREATE TABLE crm_catalog_price_book_versions (
   UNIQUE(tenant,price_book_id,version_id),
   FOREIGN KEY(tenant,price_book_id) REFERENCES crm_catalog_price_book_records(tenant,id)
 );
-CREATE TRIGGER crm_catalog_price_book_version_immutable BEFORE UPDATE ON crm_catalog_price_book_versions WHEN OLD.published_at_unix_nanos IS NOT NULL BEGIN SELECT RAISE(ABORT,'CATALOG_PUBLISHED_PRICE_BOOK_VERSION_IMMUTABLE'); END;
-CREATE TRIGGER crm_catalog_price_book_version_retain BEFORE DELETE ON crm_catalog_price_book_versions BEGIN SELECT RAISE(ABORT,'CATALOG_PRICE_BOOK_VERSION_RETAINED'); END;
-CREATE TRIGGER crm_catalog_price_book_record_retain BEFORE DELETE ON crm_catalog_price_book_records BEGIN SELECT RAISE(ABORT,'CATALOG_PRICE_BOOK_RETAINED'); END;
+CREATE TRIGGER crm_catalog_price_book_version_immutable
+BEFORE UPDATE ON crm_catalog_price_book_versions
+WHEN OLD.published_at_unix_nanos IS NOT NULL
+ OR NEW.tenant IS NOT OLD.tenant OR NEW.price_book_id IS NOT OLD.price_book_id
+ OR NEW.version_id IS NOT OLD.version_id OR NEW.version_number IS NOT OLD.version_number
+ OR NEW.name IS NOT OLD.name
+ OR NEW.created_at_unix_nanos IS NOT OLD.created_at_unix_nanos
+ OR NEW.published_at_unix_nanos IS NULL BEGIN
+  SELECT RAISE(ABORT,'CATALOG_PUBLISHED_PRICE_BOOK_VERSION_IMMUTABLE');
+END;
+CREATE TRIGGER crm_catalog_price_book_version_retain
+BEFORE DELETE ON crm_catalog_price_book_versions BEGIN
+  SELECT RAISE(ABORT,'CATALOG_PRICE_BOOK_VERSION_RETAINED');
+END;
+CREATE TRIGGER crm_catalog_price_book_record_retain
+BEFORE DELETE ON crm_catalog_price_book_records BEGIN
+  SELECT RAISE(ABORT,'CATALOG_PRICE_BOOK_RETAINED');
+END;
+
 CREATE INDEX idx_crm_catalog_price_book_versions_history
   ON crm_catalog_price_book_versions(tenant,price_book_id,version_number);
 
@@ -148,14 +213,6 @@ WHEN NEW.current_version_id <> OLD.current_version_id BEGIN
   );
 END;
 
-
-  UPDATE crm_catalog_price_book_versions
-     SET published_at_unix_nanos=NEW.published_at_unix_nanos
-   WHERE tenant=NEW.tenant AND price_book_id=NEW.id
-     AND version_id=NEW.published_version_id
-     AND published_at_unix_nanos IS NULL;
-END;
-
 CREATE TABLE crm_catalog_price_entries (
   tenant TEXT NOT NULL REFERENCES crm_tenants(id),
   id TEXT NOT NULL,
@@ -163,7 +220,7 @@ CREATE TABLE crm_catalog_price_entries (
   price_book_version_id TEXT NOT NULL,
   catalog_item_id TEXT NOT NULL,
   catalog_item_version_id TEXT NOT NULL,
-  currency_code TEXT NOT NULL CHECK(length(currency_code)=3),
+  currency_code TEXT NOT NULL CHECK(length(currency_code)=3 AND currency_code GLOB '[A-Z][A-Z][A-Z]'),
   unit_amount_minor_units INTEGER NOT NULL CHECK(unit_amount_minor_units >= 0),
   quantity_min_micros INTEGER NOT NULL CHECK(quantity_min_micros > 0),
   quantity_max_micros INTEGER,
@@ -173,10 +230,10 @@ CREATE TABLE crm_catalog_price_entries (
   segment_id TEXT,
   channel_id TEXT,
   state TEXT NOT NULL CHECK(json_valid(state)),
-  idem_key TEXT NOT NULL,
-  idem_digest TEXT NOT NULL,
-  request_id TEXT NOT NULL,
-  actor TEXT NOT NULL,
+  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+  idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
   created_at_unix_nanos INTEGER NOT NULL CHECK(created_at_unix_nanos >= 0),
   PRIMARY KEY(tenant,id),
   CHECK(quantity_max_micros IS NULL OR quantity_max_micros > quantity_min_micros),
@@ -198,9 +255,44 @@ CREATE INDEX idx_crm_catalog_price_context
 
 CREATE TRIGGER crm_catalog_price_book_publish_version
 AFTER UPDATE OF published_version_id ON crm_catalog_price_book_records
-WHEN NEW.published_version_id IS NOT NULL AND NEW.published_version_id IS NOT OLD.published_version_id BEGIN
-  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_catalog_price_entries WHERE tenant=NEW.tenant AND price_book_id=NEW.id AND price_book_version_id=NEW.published_version_id) THEN RAISE(ABORT,'CATALOG_PRICE_BOOK_EMPTY') END;
-  UPDATE crm_catalog_price_book_versions SET published_at_unix_nanos=NEW.published_at_unix_nanos WHERE tenant=NEW.tenant AND price_book_id=NEW.id AND version_id=NEW.published_version_id AND published_at_unix_nanos IS NULL;
+WHEN NEW.published_version_id IS NOT NULL
+ AND NEW.published_version_id IS NOT OLD.published_version_id BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_catalog_price_entries
+     WHERE tenant=NEW.tenant AND price_book_id=NEW.id
+       AND price_book_version_id=NEW.published_version_id
+  ) THEN RAISE(ABORT,'CATALOG_PRICE_BOOK_EMPTY') END;
+  UPDATE crm_catalog_price_book_versions
+     SET published_at_unix_nanos=NEW.published_at_unix_nanos
+   WHERE tenant=NEW.tenant AND price_book_id=NEW.id
+     AND version_id=NEW.published_version_id
+     AND published_at_unix_nanos IS NULL;
+END;
+
+CREATE TRIGGER crm_catalog_price_entry_current_item_active
+BEFORE INSERT ON crm_catalog_price_entries BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_catalog_item_records r
+    JOIN crm_catalog_item_versions v
+      ON v.tenant=r.tenant AND v.item_id=r.id
+     AND v.version_id=r.published_version_id
+    WHERE r.tenant=NEW.tenant AND r.id=NEW.catalog_item_id
+      AND v.lifecycle='active'
+  ) THEN RAISE(ABORT,'CATALOG_ITEM_NOT_AVAILABLE') END;
+END;
+
+CREATE TRIGGER crm_catalog_price_entry_account_active
+BEFORE INSERT ON crm_catalog_price_entries
+WHEN NEW.customer_account_id IS NOT NULL BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_account_records
+     WHERE tenant=NEW.tenant AND id=NEW.customer_account_id
+  ) THEN RAISE(ABORT,'CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND') END;
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_account_records
+     WHERE tenant=NEW.tenant AND id=NEW.customer_account_id
+       AND json_extract(state,'$.status')='active'
+  ) THEN RAISE(ABORT,'CATALOG_CUSTOMER_ACCOUNT_INACTIVE') END;
 END;
 
 CREATE TRIGGER crm_catalog_price_entry_versions
@@ -219,8 +311,15 @@ BEFORE INSERT ON crm_catalog_price_entries BEGIN
   ) THEN RAISE(ABORT,'CATALOG_ITEM_VERSION_NOT_PUBLISHED') END;
 END;
 
-CREATE TRIGGER crm_catalog_price_entry_immutable BEFORE UPDATE ON crm_catalog_price_entries BEGIN SELECT RAISE(ABORT,'CATALOG_PRICE_ENTRY_IMMUTABLE'); END;
-CREATE TRIGGER crm_catalog_price_entry_retain BEFORE DELETE ON crm_catalog_price_entries BEGIN SELECT RAISE(ABORT,'CATALOG_PRICE_ENTRY_RETAINED'); END;
+CREATE TRIGGER crm_catalog_price_entry_immutable
+BEFORE UPDATE ON crm_catalog_price_entries BEGIN
+  SELECT RAISE(ABORT,'CATALOG_PRICE_ENTRY_IMMUTABLE');
+END;
+CREATE TRIGGER crm_catalog_price_entry_retain
+BEFORE DELETE ON crm_catalog_price_entries BEGIN
+  SELECT RAISE(ABORT,'CATALOG_PRICE_ENTRY_RETAINED');
+END;
+
 CREATE TRIGGER crm_catalog_price_entry_overlap
 BEFORE INSERT ON crm_catalog_price_entries
 WHEN EXISTS (
@@ -243,16 +342,25 @@ END;
 
 CREATE TABLE crm_catalog_receipts (
   tenant TEXT NOT NULL REFERENCES crm_tenants(id),
-  key TEXT NOT NULL,
+  key TEXT NOT NULL CHECK(length(key) BETWEEN 8 AND 120),
   owner_type TEXT NOT NULL CHECK(owner_type IN ('item','price_book','price_entry')),
   resource_id TEXT NOT NULL,
-  digest TEXT NOT NULL,
+  digest TEXT NOT NULL CHECK(length(digest)=64),
   state TEXT NOT NULL CHECK(json_valid(state)),
-  request_id TEXT NOT NULL,
-  original_request_id TEXT NOT NULL,
-  created_at TEXT NOT NULL,
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  original_request_id TEXT NOT NULL CHECK(length(trim(original_request_id))>0),
+  created_at TEXT NOT NULL CHECK(length(trim(created_at))>0),
   PRIMARY KEY(tenant,key)
 );
+CREATE TRIGGER crm_catalog_receipt_immutable
+BEFORE UPDATE ON crm_catalog_receipts BEGIN
+  SELECT RAISE(ABORT,'CATALOG_RECEIPT_IMMUTABLE');
+END;
+CREATE TRIGGER crm_catalog_receipt_retain
+BEFORE DELETE ON crm_catalog_receipts BEGIN
+  SELECT RAISE(ABORT,'CATALOG_RECEIPT_RETAINED');
+END;
+
 CREATE INDEX idx_crm_catalog_receipts_resource
   ON crm_catalog_receipts(tenant,owner_type,resource_id);
 

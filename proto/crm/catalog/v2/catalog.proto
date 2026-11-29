@@ -39,8 +39,12 @@ message PublishPriceBookRequest { string price_book_id = 1; string version_id = 
 message PublishPriceBookResponse { PriceBook price_book = 1; crm.core.v2.MutationReceipt receipt = 2; }
 message GetPriceBookRequest { string price_book_id = 1; optional string version_id = 2; optional string receipt_idempotency_key = 3; }
 message GetPriceBookResponse { PriceBook price_book = 1; crm.core.v2.MutationCommitEvidence confirmed_mutation = 2; }
-message ListPriceBooksRequest { crm.core.v2.PageRequest page = 1; }
-message ListPriceBooksResponse { repeated PriceBook price_books = 1; crm.core.v2.PageInfo page_info = 2; }
+message ListPriceBooksRequest { crm.core.v2.PageRequest page = 1; string search = 2; }
+message ListPriceBooksResponse {
+ // All versions are listed so callers can explicitly select a historical published version or the current draft.
+ repeated PriceBook price_books = 1;
+ crm.core.v2.PageInfo page_info = 2;
+}
 message PriceEntry {
  string price_entry_id = 1; string price_book_id = 2; string price_book_version_id = 3; string catalog_item_id = 4;
  string catalog_item_version_id = 5; crm.core.v2.ExactMoney unit_amount = 6; string quantity_min = 7; optional string quantity_max = 8;

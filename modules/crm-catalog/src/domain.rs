@@ -21,14 +21,14 @@ fn validate_id(value: &str, code: &'static str) -> Result<(), SdkError> {
 }
 
 fn required_text(value: &str, maximum: usize, code: &'static str) -> Result<(), SdkError> {
-    if value.trim().is_empty() || value != value.trim() || value.len() > maximum {
+    if value.trim().is_empty() || value != value.trim() || value.len() > maximum || value.chars().any(char::is_control) {
         return Err(failure(code, ErrorCategory::InvalidArgument, "The value is empty, padded or too long."));
     }
     Ok(())
 }
 
 fn optional_text(value: &str, maximum: usize, code: &'static str) -> Result<(), SdkError> {
-    if value != value.trim() || value.len() > maximum {
+    if value != value.trim() || value.len() > maximum || value.chars().any(char::is_control) {
         return Err(failure(code, ErrorCategory::InvalidArgument, "The value is padded or too long."));
     }
     Ok(())
@@ -144,6 +144,17 @@ impl PriceBookVersion {
             price_book_id, version_id, version_number, name, created_at_unix_nanos,
             published_at_unix_nanos: None,
         })
+    }
+
+    pub fn validate_persisted(&self) -> Result<(), SdkError> {
+        Self::new(
+            self.price_book_id.clone(), self.version_id.clone(), self.version_number,
+            self.name.clone(), self.created_at_unix_nanos,
+        )?;
+        if self.published_at_unix_nanos.is_some_and(|at| at < self.created_at_unix_nanos) {
+            return Err(failure("CATALOG_PRICE_BOOK_PERSISTED_TIME_INVALID", ErrorCategory::InvalidArgument, "Published time cannot precede creation time."));
+        }
+        Ok(())
     }
 }
 
@@ -483,6 +494,8 @@ mod tests {
         assert_eq!(parse_quantity("1.25").unwrap(), 1_250_000);
         assert_eq!(parse_quantity("0.000001").unwrap(), 1);
         assert_eq!(format_quantity(1_250_000), "1.25");
+        assert_eq!(parse_quantity("9223372036854.775807").unwrap(), i64::MAX as u64);
+        assert!(parse_quantity("9223372036854.775808").is_err());
         for invalid in ["", "0", "0.0", "01", "01.2", "1.0", "1.250", "1e2", " 1", "1 ", "+1", "-1", ".5", "1.", "1.0000001"] {
             assert!(parse_quantity(invalid).is_err(), "{invalid}");
         }
@@ -546,6 +559,43 @@ mod tests {
         let result = resolve_price(&book(true), &item(CatalogLifecycle::Active, true),
             CatalogLifecycle::Active, &entries, &request("0.000001", 0, None, None, None));
         assert_eq!(result.unwrap_err().code, "CATALOG_PRICE_PRECISION");
+    }
+
+    #[test]
+    fn ambiguous_matches_and_total_overflow_are_rejected() {
+        let duplicate = vec![
+            entry("duplicate-a", 100, "1", None, 100, Some(200), None, None, None),
+            entry("duplicate-b", 200, "1", None, 100, Some(200), None, None, None),
+        ];
+        let ambiguous = resolve_price(
+            &book(true), &item(CatalogLifecycle::Active, true),
+            CatalogLifecycle::Active, &duplicate, &request("1", 150, None, None, None),
+        );
+        assert_eq!(ambiguous.unwrap_err().code, "CATALOG_PRICE_AMBIGUOUS");
+
+        let overflowing = vec![entry("overflow", i64::MAX, "1", None, 100, None, None, None, None)];
+        let total = resolve_price(
+            &book(true), &item(CatalogLifecycle::Active, true),
+            CatalogLifecycle::Active, &overflowing, &request("2", 150, None, None, None),
+        );
+        assert_eq!(total.unwrap_err().code, "CATALOG_PRICE_OVERFLOW");
+    }
+
+    #[test]
+    fn overlapping_context_is_not_avoided_by_a_different_currency() {
+        let existing = vec![entry("usd", 100, "1", Some("5"), 100, Some(200), None, None, None)];
+        let mut eur = entry("eur", 100, "1", Some("5"), 100, Some(200), None, None, None);
+        eur.currency_code = "EUR".into();
+        assert_eq!(validate_no_overlap(&existing, &eur).unwrap_err().code,
+            "CATALOG_PRICE_ENTRY_OVERLAP");
+    }
+
+    #[test]
+    fn published_price_book_time_is_immutable_and_ordered() {
+        let mut value = book(true);
+        value.published_at_unix_nanos = Some(5);
+        assert_eq!(value.validate_persisted().unwrap_err().code,
+            "CATALOG_PRICE_BOOK_PERSISTED_TIME_INVALID");
     }
 
     #[test]
