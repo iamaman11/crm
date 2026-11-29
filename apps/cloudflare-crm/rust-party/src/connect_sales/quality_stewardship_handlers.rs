@@ -562,11 +562,16 @@ impl wire::DataQualityFindingService for DataQualityStewardshipV3Service {
                 .await.map_err(Self::quality_error)?,
             None => None,
         };
-        let operation = proof.as_ref().map(|proof| proof.operation.as_str()).unwrap_or("");
-        let confirmed = if matches!(operation, "assign" | "acknowledge" | "waive") {
-            Self::confirmed_mutation(proof, operation, Some(id), &self.request_id)
-        } else {
+        let operation = match proof.as_ref().map(|proof| proof.operation.as_str()) {
+            Some("assign") => "assign",
+            Some("acknowledge") => "acknowledge",
+            Some("waive") => "waive",
+            _ => "",
+        };
+        let confirmed = if operation.is_empty() {
             None
+        } else {
+            Self::confirmed_mutation(proof, operation, Some(id), &self.request_id)
         };
         RpcResponse::ok(wire::GetDataQualityFindingResponse {
             finding: Some(self.finding_view(value).await?).into(),
