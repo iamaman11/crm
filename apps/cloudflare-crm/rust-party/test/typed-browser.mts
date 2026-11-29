@@ -3392,11 +3392,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    browserServiceCase=await verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
      navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
-   await expect(page.getByRole("link",{name:"Обращения",exact:true})).toHaveAttribute(
-     "href","#service?partyId="+encodeURIComponent(partyId));
+   // The primary navigation also has an "Обращения" link. Assert the owner
+   // card's link in main content, not the unfiltered navigation destination.
+   const partyCaseLink=page.getByRole("main").getByRole("link",{name:"Обращения",exact:true});
+   await expect(partyCaseLink).toHaveAttribute("href","#service?partyId="+encodeURIComponent(partyId));
+   await partyCaseLink.click();
+   await expect(page.getByRole("main").getByRole("heading",{name:browserServiceCase.subject,exact:true})).toBeVisible();
    await navigate("accounts/"+encodeURIComponent(accountId),"Карточка клиента");
-   await expect(page.getByRole("link",{name:"Обращения клиента",exact:true})).toHaveAttribute(
+   const accountCaseLink=page.getByRole("main").getByRole("link",{name:"Обращения клиента",exact:true});
+   await expect(accountCaseLink).toHaveAttribute(
      "href","#service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId));
+   await accountCaseLink.click();
+   await expect(page.getByRole("main").getByRole("heading",{name:browserServiceCase.subject,exact:true})).toBeVisible();
    checkpoint("Service Cases Party and Account cards link to scoped service routes");
 
    await navigate("leads","Лиды");
