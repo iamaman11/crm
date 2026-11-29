@@ -1715,9 +1715,13 @@ pub(super) fn router(
         admin: verified.role == "admin",
         request_id: request_id.to_owned(),
     };
-    let quality_v3 = Arc::new(quality_stewardship_handlers::DataQualityStewardshipV3Service::new(
-        Arc::clone(&env), verified.clone(), request_id.to_owned(),
-    ));
+    let quality_v3 = Arc::new(
+        quality_stewardship_handlers::DataQualityStewardshipV3Service::new(
+            Arc::clone(&env),
+            verified.clone(),
+            request_id.to_owned(),
+        ),
+    );
     ServiceRegistry {
         router: ConnectRouter::new(),
         owners,
@@ -1768,8 +1772,12 @@ pub(super) fn router(
         tenant: tenant.to_owned(),
         request_id: request_id.to_owned(),
     }))
-    .add_service(Arc::new(DataQualityDefinitionV3Service(Arc::clone(&quality_v3))))
-    .add_service(Arc::new(DataQualityEvaluationV3Service(Arc::clone(&quality_v3))))
+    .add_service(Arc::new(DataQualityDefinitionV3Service(Arc::clone(
+        &quality_v3,
+    ))))
+    .add_service(Arc::new(DataQualityEvaluationV3Service(Arc::clone(
+        &quality_v3,
+    ))))
     .add_service(Arc::new(DataQualityFindingV3Service(quality_v3)))
     .add_service(Arc::new(IdentityV2Service {
         env: Arc::clone(&env),
