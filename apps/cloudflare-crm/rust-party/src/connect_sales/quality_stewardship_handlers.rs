@@ -516,12 +516,23 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
                 ..Default::default()
             });
         }
-        let id = input.evaluation_job_ref.as_option()
-            .map(|r| r.evaluation_job_id.as_str()).filter(|v| !v.is_empty())
-            .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"))?;
-        let value = data_quality::get_job(&db, &self.actor.tenant, id).await
-            .map_err(Self::quality_error)?
-            .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?;
+        let value = if let Some(reference) = input.evaluation_job_ref.as_option() {
+            let id = reference.evaluation_job_id.as_str();
+            if id.is_empty() {
+                return Err(ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"));
+            }
+            data_quality::get_job(&db, &self.actor.tenant, id).await
+                .map_err(Self::quality_error)?
+                .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?
+        } else if !input.party_id.is_empty() {
+            let Some(value) = data_quality::latest_job_for_party(&db, &self.actor.tenant, &input.party_id)
+                .await.map_err(Self::quality_error)? else {
+                return RpcResponse::ok(wire::GetPartyEvaluationJobResponse::default());
+            };
+            value
+        } else {
+            return Err(ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"));
+        };
         if !input.party_id.is_empty() && input.party_id != value.party_id().as_str() {
             return Err(ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"));
         }

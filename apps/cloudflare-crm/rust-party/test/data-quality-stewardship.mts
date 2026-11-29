@@ -143,6 +143,9 @@ export async function verifyDataQualityStewardship({
   assert.ok(firstJobId);
   assert.equal(parallel[1].body.evaluationJob?.evaluationJobRef?.evaluationJobId,firstJobId);
   assert.ok(parallel.some(result=>result.body.receipt?.replayed));
+  const latestInitialJob=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{partyId:id});
+  assert.equal(latestInitialJob.body.evaluationJob?.evaluationJobRef?.evaluationJobId,firstJobId,
+    "Party-scoped read restores the latest saved evaluation after a browser reload");
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_rule_outcomes WHERE tenant='tenant-a' AND job_id=?",firstJobId))[0]?.n,2);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,1);
@@ -323,6 +326,9 @@ export async function verifyDataQualityStewardship({
   const evalB=await fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(2n,unique("dq-evaluate-v2")));
   const jobB=evalB.body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
   assert.ok(jobB&&jobB!==firstJobId);
+  assert.equal((await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{partyId:id}))
+    .body.evaluationJob?.evaluationJobRef?.evaluationJobId,jobB,
+    "latest Party-scoped evaluation advances when the Party version is reevaluated");
   const afterB=await fixtureRpc(dispatch,finding.getDataQualityFinding,secondAdmin,{findingRef});
   assert.equal(afterB.body.finding?.finding?.status,DataQualityFindingStatus.OPEN,
     "a new failed Party version reopens the same finding");

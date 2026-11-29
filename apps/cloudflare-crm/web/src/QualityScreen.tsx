@@ -43,7 +43,7 @@ export type DataQualityGovernanceClient={
   publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
   publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
   requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
-  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};confirmedMutation?:MutationCommitEvidence}>;
+  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string};evaluatedPartyResourceVersion?:bigint};confirmedMutation?:MutationCommitEvidence}>;
   getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{scoreBasisPoints:number;components:readonly {componentKey:string;awardedBasisPoints:number}[]}}>;
   getDataQualityFinding:(input:{findingRef:{findingId:string};receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{finding?:FindingView;confirmedMutation?:MutationCommitEvidence}>;
   listDataQualityFindingsByParty:(input:{partyId:string;page:{pageSize:number;pageToken:string};status?:number;severity?:number},options?:RpcOptions)=>Promise<ListResponse>;
@@ -109,14 +109,17 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const assigned=useQuery(useCallback((signal:AbortSignal)=>
     dataQuality.listAssignedDataQualityFindings({page:{pageSize:50,pageToken:assignedCursor}},{signal}),
   [dataQuality,assignedCursor]));
-  const completeness=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!jobId)return undefined;
-    return dataQuality.getPartyCompletenessResult({evaluationJobRef:{evaluationJobId:jobId}},{signal});
-  },[dataQuality,jobId]));
   const job=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!jobId)return undefined;
-    return dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId},partyId:initialPartyId},{signal});
+    if(!initialPartyId)return undefined;
+    return jobId?
+      dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId},partyId:initialPartyId},{signal}):
+      dataQuality.getPartyEvaluationJob({partyId:initialPartyId},{signal});
   },[dataQuality,jobId,initialPartyId]));
+  const activeJobId=jobId||job.data?.evaluationJob?.evaluationJobRef?.evaluationJobId||"";
+  const completeness=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!activeJobId)return undefined;
+    return dataQuality.getPartyCompletenessResult({evaluationJobRef:{evaluationJobId:activeJobId}},{signal});
+  },[dataQuality,activeJobId]));
   const refreshMutation=async(resourceId:string,key:string)=>{
     if(resourceId==="rule-set"){
       await latestRules.reload();
@@ -294,7 +297,10 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       {party.data&&<p><strong>{party.data.displayName}</strong> · версия {party.data.version.toString()} · <a href={partyHref(party.data.partyId)}>Открыть Party</a></p>}
       <Button disabled={!isAdmin||!party.data||!profileMatches||evaluationBusy||mutation.busy||mutation.pending}
         onClick={startEvaluation}>{evaluationBusy?"Оцениваем…":"Выполнить оценку текущей версии Party"}</Button>
-      {jobId&&<><QueryNotice query={job}/><QueryNotice query={completeness}/>
+      {activeJobId&&<><QueryNotice query={job}/><QueryNotice query={completeness}/>
+        {job.data?.evaluationJob?.evaluatedPartyResourceVersion!==undefined&&party.data&&
+          job.data.evaluationJob.evaluatedPartyResourceVersion!==party.data.version&&
+          <p role="status">Последняя оценка относится к версии Party {job.data.evaluationJob.evaluatedPartyResourceVersion.toString()}; текущая версия {party.data.version.toString()}. Выполните повторную оценку.</p>}
         {completeness.data?.completenessResult&&<div className={styles.qualityScore}>
           <strong>Полнота: {(completeness.data.completenessResult.scoreBasisPoints/100).toFixed(2)}%</strong>
           <ul>{completeness.data.completenessResult.components.map(component=><li key={component.componentKey}>

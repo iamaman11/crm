@@ -468,6 +468,23 @@ pub(super) async fn get_job(
         })
         .transpose()
 }
+pub(super) async fn latest_job_for_party(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<Option<PartyEvaluationJob>> {
+    let row = bind(
+        db,
+        "SELECT state,version,request_id FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=? ORDER BY party_version DESC,created_at_unix_nanos DESC,id DESC LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(party_id)],
+    )?
+    .first::<StoredVersioned>(None)
+    .await?;
+    row.map(|value| {
+        decode_party_evaluation_job_state(value.state.as_bytes()).map_err(|e| error(e.code))
+    })
+    .transpose()
+}
 pub(super) async fn get_completeness(
     db: &D1Database,
     tenant: &str,
