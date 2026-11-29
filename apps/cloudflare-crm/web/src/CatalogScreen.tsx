@@ -74,6 +74,9 @@ export function CatalogScreen() {
   const [channelId,setChannelId]=useState("");
   const [resolveQuantity,setResolveQuantity]=useState("1");
   const [resolveAt,setResolveAt]=useState(localDateTime);
+  const [resolveCustomerAccountId,setResolveCustomerAccountId]=useState("");
+  const [resolveSegmentId,setResolveSegmentId]=useState("");
+  const [resolveChannelId,setResolveChannelId]=useState("");
   const [resolved,setResolved]=useState<ResolvedPrice|null>(null);
 
   const refresh=useCallback(async()=>{
@@ -277,9 +280,9 @@ export function CatalogScreen() {
         priceBookId:selectedBook.priceBookId,priceBookVersionId:selectedBook.versionId,
         catalogItemVersionId:selectedItem.versionId,quantity:resolveQuantity.trim(),
         currencyCode:currency.trim().toUpperCase(),effectiveAt,
-        ...(customerAccountId.trim()?{customerAccountId:customerAccountId.trim()}:{}),
-        ...(segmentId.trim()?{segmentId:segmentId.trim()}:{}),
-        ...(channelId.trim()?{channelId:channelId.trim()}: {})
+        ...(resolveCustomerAccountId.trim()?{customerAccountId:resolveCustomerAccountId.trim()}:{}),
+        ...(resolveSegmentId.trim()?{segmentId:resolveSegmentId.trim()}:{}),
+        ...(resolveChannelId.trim()?{channelId:resolveChannelId.trim()}: {})
       });
       setResolved(result.price??null);
       if(!result.price)throw Error("Сервер не вернул рассчитанную цену.");
@@ -436,7 +439,10 @@ export function CatalogScreen() {
         <label>Количество<input required value={resolveQuantity} onChange={event=>setResolveQuantity(event.target.value)}/></label>
         <label>Валюта<input required maxLength={3} value={currency} onChange={event=>setCurrency(event.target.value.toUpperCase())}/></label>
         <label>Момент расчёта<input type="datetime-local" required value={resolveAt} onChange={event=>setResolveAt(event.target.value)}/></label>
-        <p className={styles.hint}>Расчёт использует точные версии Price Book и позиции, валюту, дату, количество и все заданные измерения клиентского контекста. Автоматического выбора прайс-листа или fallback нет.</p>
+        <label>Account ID (необязательно)<input value={resolveCustomerAccountId} onChange={event=>setResolveCustomerAccountId(event.target.value)} placeholder="ID существующего активного клиента"/></label>
+        <label>Segment ID (необязательно)<input value={resolveSegmentId} onChange={event=>setResolveSegmentId(event.target.value)}/></label>
+        <label>Channel ID (необязательно)<input value={resolveChannelId} onChange={event=>setResolveChannelId(event.target.value)}/></label>
+        <p className={styles.hint}>Пустые поля означают точное отсутствие измерения, а не wildcard. Расчёт использует только явно выбранные версии Price Book и позиции, валюту, дату, количество и заданный контекст. Автоматического выбора или fallback нет.</p>
         <Button type="submit" disabled={busy||!selectedItem||!selectedBook||!selectedBook.publishedAt||selectedItem.lifecycle!==CatalogLifecycle.ACTIVE||!selectedItem.publishedAt}>Рассчитать</Button>
       </form>
       {resolved?<div className={styles.result}>
