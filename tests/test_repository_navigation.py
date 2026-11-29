@@ -196,7 +196,7 @@ class RepositoryNavigationTests(unittest.TestCase):
                 "scripts.repository_navigation._git",
                 side_effect=[
                     "c75acd9fd36cd87f48fe727171be949e1295c998",
-                    "apps/cloudflare-crm/AGENTS.md\\napps/cloudflare-crm/web/src/app.tsx",
+                    "apps/cloudflare-crm/AGENTS.md\napps/cloudflare-crm/web/src/app.tsx",
                 ],
             ),
             patch("scripts.repository_navigation.build_report", return_value=affected) as build_report,

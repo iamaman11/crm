@@ -200,7 +200,7 @@ class AffectedScopeTests(unittest.TestCase):
     def test_packet_check_excludes_markdown_before_scope_and_workflow_coverage(self) -> None:
         root = Path(__file__).resolve().parents[1]
         empty = {"packages": [], "workspace_members": []}
-        docs = ["apps/cloudflare-crm/AGENTS.md"]
+        docs = ["apps/cloudflare-crm/AGENTS.md", "apps/cloudflare-crm/README.MD"]
 
         # This is the exact false-negative: scope selection sees an app Markdown
         # path, but the real push workflow ignores Markdown and cannot be selected.
