@@ -244,7 +244,7 @@ export async function verifyDataQualityStewardship({
   assert.equal((await invalidAssignee(viewerEmail)).status,403,"viewer is never a steward");
   assert.equal((await invalidAssignee(foreignEmail)).status,403,"foreign tenant staff cannot be a steward");
   assert.equal((await invalidAssignee(inactiveAdminEmail)).status,403,"inactive Admin cannot be a steward");
-  assert.equal((await invalidAssignee("service:ci-fixture.access")).status,400,"service identity cannot be a steward");
+  assert.equal((await invalidAssignee("service:ci-fixture.access")).status,403,"service identity cannot be a steward");
   assert.equal((await sql("SELECT version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
     findingRef.findingId))[0]?.version,1,"rejected assignment leaves the finding unchanged");
 
