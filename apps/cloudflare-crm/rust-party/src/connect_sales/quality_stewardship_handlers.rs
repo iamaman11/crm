@@ -207,7 +207,7 @@ impl DataQualityStewardshipV3Service {
         let rule_set_id = value
             .rule_set_version_ref
             .as_option()
-            .map(|r| r.rule_set_version_id)
+            .map(|r| r.rule_set_version_id.clone())
             .filter(|id| !id.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_RULE_SET_REQUIRED"))?;
         let db = self.d1()?;
@@ -676,13 +676,13 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
         let rules = input
             .rule_set_version_ref
             .as_option()
-            .map(|r| r.rule_set_version_id)
+            .map(|r| r.rule_set_version_id.clone())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_RULE_SET_REF_REQUIRED"))?;
         let profile = input
             .completeness_profile_version_ref
             .as_option()
-            .map(|r| r.completeness_profile_version_id)
+            .map(|r| r.completeness_profile_version_id.clone())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_PROFILE_REF_REQUIRED"))?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
@@ -745,7 +745,7 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
             });
         }
         let value = if let Some(reference) = input.evaluation_job_ref.as_option() {
-            let id = reference.evaluation_job_id;
+            let id = reference.evaluation_job_id.clone();
             if id.is_empty() {
                 return Err(ConnectError::invalid_argument(
                     "DATA_QUALITY_JOB_REF_REQUIRED",
