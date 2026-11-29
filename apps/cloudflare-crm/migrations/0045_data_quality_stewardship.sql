@@ -249,8 +249,8 @@ WHEN NEW.id IS NOT OLD.id OR NEW.tenant IS NOT OLD.tenant
  OR NEW.party_id IS NOT OLD.party_id OR NEW.rule_set_version_id IS NOT OLD.rule_set_version_id
  OR NEW.rule_key IS NOT OLD.rule_key OR NEW.version<>OLD.version+1
  OR NEW.last_action NOT IN ('observe','assign','acknowledge','waive','remediate')
- OR NEW.idem_key IS NULL OR length(NEW.idem_key) NOT BETWEEN 8 AND 120
- OR NEW.idem_digest IS NULL OR length(NEW.idem_digest)<>64
+ OR (NEW.last_action IN ('assign','acknowledge','waive') AND (NEW.idem_key IS NULL OR length(NEW.idem_key) NOT BETWEEN 8 AND 120
+  OR NEW.idem_digest IS NULL OR length(NEW.idem_digest)<>64))
  OR NEW.request_id IS NULL OR length(NEW.request_id)=0
  OR NEW.actor IS NULL OR length(NEW.actor)=0
 BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_FINDING_VERSION_CONFLICT'); END;
@@ -273,12 +273,18 @@ WHEN NEW.last_action IN ('acknowledge','waive')
     AND u.email=NEW.actor AND u.active=1 AND u.role='admin'
   ))
 BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_STEWARD_ACTOR_MISMATCH'); END;
-CREATE TRIGGER crm_data_quality_finding_update
+CREATE TRIGGER crm_data_quality_finding_update_receipt
 AFTER UPDATE ON crm_data_quality_findings
+WHEN NEW.last_action IN ('assign','acknowledge','waive')
 BEGIN
  INSERT INTO crm_data_quality_receipts(tenant,key,operation,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.last_action,NEW.idem_digest,
-  json_object('finding_id',NEW.id,'version',NEW.version),NEW.request_id);
+  json_object('finding_id',NEW.id,'version',NEW.version,'state',NEW.state),NEW.request_id);
+END;
+CREATE TRIGGER crm_data_quality_finding_update_audit
+AFTER UPDATE ON crm_data_quality_findings
+WHEN NEW.last_action IN ('remediate','assign','acknowledge','waive')
+BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'data_quality.finding.'||NEW.last_action,
   NEW.id,datetime('now'),NEW.request_id,NEW.actor);

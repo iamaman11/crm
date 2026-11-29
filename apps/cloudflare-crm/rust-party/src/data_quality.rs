@@ -2,11 +2,11 @@
 //! invariant; this module owns only tenant-bound D1 persistence and orchestration.
 use super::{access, access_members, bind, parties};
 use crm_data_quality::{
-    ActorId, ComponentKey, EvaluatedPartyKind, PartyCompletenessComponent,
+    EvaluatedPartyKind,
     PartyCompletenessProfileVersion, PartyCompletenessResult, PartyEvaluationJob,
-    PartyEvaluationInputSnapshot, PartyFinding, PartyFindingObservation, PartyFindingStatus,
-    PartyQualityInput, PartyQualityRule, PartyRuleOutcome, PartyRuleSetVersion, QualitySeverity,
-    RecordId, RuleKey, TenantId, builtin_party_name_review_rules_v1,
+    PartyEvaluationInputSnapshot, PartyFinding, PartyFindingObservation,
+    PartyQualityInput, PartyRuleOutcome, PartyRuleSetVersion, QualitySeverity,
+    builtin_party_name_review_rules_v1,
     decode_finding_observation_state, decode_finding_state, decode_party_completeness_profile_version_state,
     decode_party_completeness_result_state, decode_party_evaluation_job_state,
     decode_party_evaluation_input_state, decode_party_rule_set_version_state,
@@ -16,6 +16,7 @@ use crm_data_quality::{
     encode_party_rule_set_version_state, encode_rule_outcome_state,
     party_completeness_profile_rule_set_version_id_from_state,
 };
+use crm_module_sdk::{ActorId, RecordId, TenantId};
 use crm_parties::{Party, PartyKind};
 use serde::Deserialize;
 use serde_json::Value;
@@ -504,22 +505,6 @@ pub(super) async fn get_finding(
     let finding = decode_finding_state(row.state.as_bytes()).map_err(|e| error(e.code))?;
     let observation = observation_by_id(db, tenant, id, finding.current_observation_id()).await?;
     Ok(Some(FindingRecord { finding, observation, version: row.version }))
-}
-fn status_name(status: PartyFindingStatus) -> &'static str {
-    match status {
-        PartyFindingStatus::Open => "open",
-        PartyFindingStatus::Acknowledged => "acknowledged",
-        PartyFindingStatus::Waived => "waived",
-        PartyFindingStatus::Remediated => "remediated",
-    }
-}
-fn severity_name(severity: QualitySeverity) -> &'static str {
-    match severity {
-        QualitySeverity::Info => "info",
-        QualitySeverity::Warning => "warning",
-        QualitySeverity::Error => "error",
-        QualitySeverity::Critical => "critical",
-    }
 }
 async fn list_findings(
     db: &D1Database, tenant: &str, party_id: Option<&str>, assigned: Option<&str>,
