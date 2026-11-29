@@ -202,16 +202,13 @@ class AffectedScopeTests(unittest.TestCase):
         empty = {"packages": [], "workspace_members": []}
         docs = ["apps/cloudflare-crm/AGENTS.md", "apps/cloudflare-crm/README.MD"]
 
-        # This is the exact false-negative: scope selection sees an app Markdown
-        # path, but the real push workflow ignores Markdown and cannot be selected.
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "scope cloudflare_product_plane requires Cloudflare CRM Spike CI",
-        ):
-            build_report(
-                root, "origin/dev", paths=docs, metadata=empty,
-                head_sha="markdown-only-unfiltered",
-            )
+        # The default analyzer remains unchanged; packet-check opts into this
+        # projection so Markdown is removed before scope/workflow classification.
+        unfiltered = build_report(
+            root, "origin/dev", paths=docs, metadata=empty,
+            head_sha="markdown-only-unfiltered",
+        )
+        self.assertEqual(unfiltered["changed_paths"], docs)
 
         markdown_only = build_report(
             root, "origin/dev", paths=docs, metadata=empty,
