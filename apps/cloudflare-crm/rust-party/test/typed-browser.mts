@@ -43,6 +43,7 @@ type BrowserOptions = {
  runScheduled: WorkerHandle["scheduled"];
  adminIdentity: string; adminHeaders?: Record<string,string>; viewerHeaders?: Record<string,string>;
  tenantBHeaders?: Record<string,string>; tenantA?: string; features?: string[];
+ foreignAccount?: {id:string;name:string};
  beforeViewer?: () => Promise<() => Promise<void>>; directory?: string;
 };
 type Recovery = {kind: "replay" | "lookup"; original_request_id: string; subsequent_request_id: string};
@@ -52,7 +53,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  adminHeaders={"cf-access-jwt-assertion":admin},
  viewerHeaders={"cf-access-jwt-assertion":viewer},
  tenantBHeaders={"cf-access-jwt-assertion":tenantB},tenantA="tenant-a",
- features=["native-ci"],beforeViewer=async()=>async()=>{},
+ features=["native-ci"],foreignAccount,beforeViewer=async()=>async()=>{},
  directory=fileURLToPath(new URL("../../e2e-evidence-native/",import.meta.url))}: BrowserOptions) {
  const tenantSql=tenantA.replaceAll("'","''");
  assert.ok(adminIdentity,"Expected signed actor is required for browser audit assertions");
@@ -3473,8 +3474,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    watch(other);
    const otherPage=await other.newPage();
    await otherPage.goto(base+"/#accounts");
-   await otherPage.getByText("Клиентов пока нет.",{exact:true}).waitFor();
-   assert.equal(await otherPage.getByRole("heading",{name:"Browser Account "+runId,exact:true}).count(),0);
+   // Support's signed tenant B fixture owns an Account. Preserve the empty
+   // tenant assertion for callers without that fixture; otherwise prove the
+   // foreign tenant sees its own record, not tenant A's account.
+   if(foreignAccount){
+     await otherPage.getByRole("heading",{name:foreignAccount.name,exact:true}).waitFor();
+     await expect(otherPage.locator('a[href="#accounts/'+encodeURIComponent(foreignAccount.id)+'"]')).toHaveCount(1);
+   }else{
+     await otherPage.getByText("Клиентов пока нет.",{exact:true}).waitFor();
+   }
+   await expect(otherPage.getByRole("heading",{name:"Browser Account "+runId,exact:true})).toHaveCount(0);
+   await expect(otherPage.locator('a[href="#accounts/'+encodeURIComponent(accountId)+'"]')).toHaveCount(0);
    await flushHeaderReads();
    await other.close();
    phase="anonymous-denial";
