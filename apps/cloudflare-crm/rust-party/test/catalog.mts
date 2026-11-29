@@ -168,6 +168,12 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal(active.status,200);
  const itemV2="item-v2-"+randomUUID();
  assert.equal((await fixtureRpc(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:itemV2,kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"Widget v2",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("update"),expectedVersion:1n}})).status,200);
+ const unpublishedItemPrice=await fixtureRpcError(dispatch,rpc.addPriceEntry,admin,{
+  priceEntryId:"unpublished-item-entry-"+randomUUID(),priceBookId:emptyBook,priceBookVersionId:emptyV1,
+  catalogItemId:itemId,catalogItemVersionId:itemV2,unitAmount:{minorUnits:100n,currencyCode:"USD"},
+  quantityMin:"1",effectiveFrom:current,precondition:{idempotencyKey:key("unpublished-item"),expectedVersion:1n}
+ });
+ assert.equal(unpublishedItemPrice.status,409,"unpublished exact item versions cannot receive prices");
  const secondItemDraft=await fixtureRpcError(dispatch,rpc.updateCatalogItem,admin,{itemId,versionId:"item-v2-extra-"+randomUUID(),kind:CatalogItemKind.PRODUCT,sku:input.sku,name:"second draft",description:input.description,category:input.category,family:input.family,unit:input.unit,lifecycle:CatalogLifecycle.ACTIVE,precondition:{idempotencyKey:key("second-item-draft"),expectedVersion:2n}});
  assert.equal(secondItemDraft.status,409,"a second item draft cannot be created before the current draft is published");
 

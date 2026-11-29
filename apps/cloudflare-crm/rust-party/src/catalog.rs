@@ -672,7 +672,7 @@ pub(crate) async fn publish_book(
         "SELECT COUNT(*) AS count FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=? AND price_book_version_id=?",
         &[JsValue::from_str(&actor.tenant),JsValue::from_str(book_id),JsValue::from_str(version_id)],
     ).map_err(storage_failure)?.first::<CountRow>(None).await.map_err(storage_failure)?;
-    if entries.map(|row|row.count).unwrap_or(0)==0 {return Err(invalid("CATALOG_PRICE_BOOK_EMPTY"));}
+    if entries.map(|row|row.count).unwrap_or(0)==0 {return Err(conflict("CATALOG_PRICE_BOOK_EMPTY"));}
     book.published_at_unix_nanos=Some(now_nanos());
     let state=encode(&book).map_err(storage_failure)?;
     let write=bind(
@@ -745,7 +745,7 @@ pub(crate) async fn add_price_entry(
     let item=get_item_version(db,&actor.tenant,&entry.catalog_item_id,&entry.catalog_item_version_id)
         .await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
-    if item.published_at_unix_nanos.is_none() {return Err(invalid("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));}
+    if item.published_at_unix_nanos.is_none() {return Err(conflict("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));}
     if item.lifecycle!=CatalogLifecycle::Active {
         return Err(conflict("CATALOG_ITEM_NOT_AVAILABLE"));
     }
