@@ -46,7 +46,11 @@ export type DataQualityGovernanceClient={
   publishPartyRuleSetVersion:(input:{definition:RuleSetDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{ruleSetVersion?:RuleSet;receipt?:MutationReceipt}>;
   publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
   requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
-  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string};evaluatedPartyResourceVersion?:bigint};confirmedMutation?:MutationCommitEvidence}>;
+  getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{
+    evaluationJobRef?:{evaluationJobId?:string};evaluatedPartyResourceVersion?:bigint;
+    ruleSetVersionRef?:{ruleSetVersionId?:string};
+    completenessProfileVersionRef?:{completenessProfileVersionId?:string};
+  };confirmedMutation?:MutationCommitEvidence}>;
   getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{
     scoreBasisPoints:number;evaluatedPartyResourceVersion:bigint;
     completenessProfileVersionRef?:{completenessProfileVersionId?:string};
@@ -362,9 +366,15 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         onClick={startEvaluation}>{evaluationBusy?"Оцениваем…":"Выполнить оценку текущей версии Party"}</Button>
       {initialPartyId&&<QueryNotice query={job}/>}
       {activeJobId&&<><QueryNotice query={completeness}/>
+        {job.data?.evaluationJob&&<p>
+          Версии оценки: правила {job.data.evaluationJob.ruleSetVersionRef?.ruleSetVersionId??"—"} ·
+          профиль {job.data.evaluationJob.completenessProfileVersionRef?.completenessProfileVersionId??"—"}
+        </p>}
         {job.data?.evaluationJob?.evaluatedPartyResourceVersion!==undefined&&party.data&&
-          job.data.evaluationJob.evaluatedPartyResourceVersion!==party.data.version&&
-          <p role="status">Последняя оценка относится к версии Party {job.data.evaluationJob.evaluatedPartyResourceVersion.toString()}; текущая версия {party.data.version.toString()}. Выполните повторную оценку.</p>}
+          (job.data.evaluationJob.evaluatedPartyResourceVersion!==party.data.version||
+           (!!rules&&job.data.evaluationJob.ruleSetVersionRef?.ruleSetVersionId!==rules.ruleSetVersionRef?.ruleSetVersionId)||
+           (!!profile&&job.data.evaluationJob.completenessProfileVersionRef?.completenessProfileVersionId!==profile.completenessProfileVersionRef?.completenessProfileVersionId))&&
+          <p role="status">Последняя оценка относится к прежней версии Party, правил или профиля. Выполните повторную оценку.</p>}
         {completeness.data?.completenessResult&&<div className={styles.qualityScore}>
           <strong>Полнота: {(completeness.data.completenessResult.scoreBasisPoints/100).toFixed(2)}%</strong>
           <p>Версия Party: {completeness.data.completenessResult.evaluatedPartyResourceVersion.toString()} · профиль: {completeness.data.completenessResult.completenessProfileVersionRef?.completenessProfileVersionId}</p>
