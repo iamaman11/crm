@@ -18,14 +18,18 @@ type RuleDefinition={
     |{case:"displayNamePlaceholderExactAsciiCasefold";value:{placeholderTokens:readonly string[]}};
 };
 type RuleSetDefinition={evaluatorSemanticVersion:number;rules:readonly RuleDefinition[]};
+type RuleSetViewRule={
+  ruleKey:string;
+  evaluator?:{case?:string;value?:{minimumUtf8Bytes?:number}};
+};
 type ProfileComponent={componentKey:string;ruleKey:string;weightBasisPoints:number};
 type ProfileDefinition={
   completenessSemanticVersion:number;
   ruleSetVersionRef:{ruleSetVersionId:string};
   components:readonly ProfileComponent[];
 };
-type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly RuleDefinition[]}};
-type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components:readonly ProfileComponent[]}};
+type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly RuleSetViewRule[]}};
+type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components?:readonly ProfileComponent[]}};
 type FindingView={
   finding?:{
     findingRef?:{findingId:string};partyId:string;ruleKey:string;severity:number;status:number;
@@ -96,10 +100,10 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const rules:RuleSet|undefined=latestRules.data?.ruleSetVersion;
   const profile:Profile|undefined=latestProfile.data?.completenessProfileVersion;
   const minimumRule=rules?.definition?.rules.find(rule=>rule.ruleKey==="party.name.minimum.3bytes");
-  const minimumRuleBytes=minimumRule?.evaluator.case==="displayNameMinUtf8Bytes"?
-    minimumRule.evaluator.value.minimumUtf8Bytes:undefined;
-  const configuredMinimumWeight=profile?.definition?.components.find(component=>component.componentKey==="party.name.minimum")?.weightBasisPoints;
-  const configuredPlaceholderWeight=profile?.definition?.components.find(component=>component.componentKey==="party.name.not_placeholder")?.weightBasisPoints;
+  const minimumRuleBytes=minimumRule?.evaluator?.case==="displayNameMinUtf8Bytes"?
+    minimumRule.evaluator.value?.minimumUtf8Bytes:undefined;
+  const configuredMinimumWeight=profile?.definition?.components?.find(component=>component.componentKey==="party.name.minimum")?.weightBasisPoints;
+  const configuredPlaceholderWeight=profile?.definition?.components?.find(component=>component.componentKey==="party.name.not_placeholder")?.weightBasisPoints;
   useEffect(()=>{
     if(minimumRuleBytes!==undefined)setMinimumNameBytes(String(minimumRuleBytes));
   },[rules?.ruleSetVersionRef?.ruleSetVersionId]);
