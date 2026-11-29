@@ -54,6 +54,12 @@ pub(super) struct Saved<T> {
     pub(super) replayed: bool,
     pub(super) original_request_id: Option<String>,
 }
+pub(super) struct CommitEvidence {
+    pub(super) operation: String,
+    pub(super) resource_id: String,
+    pub(super) resource_version: i64,
+    pub(super) original_request_id: String,
+}
 
 pub(super) struct FindingRecord {
     pub(super) finding: PartyFinding,
@@ -98,14 +104,74 @@ fn check_receipt(receipt: &StoredReceipt, operation: &str, expected_digest: &str
         Err(error("DATA_QUALITY_IDEMPOTENCY_CONFLICT"))
     }
 }
+async fn receipt_alias(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    operation: &str,
+    digest: &str,
+    state: &str,
+    original_request_id: &str,
+) -> Result<()> {
+    bind(db,
+        "INSERT OR IGNORE INTO crm_data_quality_receipts(tenant,key,operation,digest,state,original_request_id) VALUES(?,?,?,?,?,?)",
+        &[JsValue::from_str(tenant), JsValue::from_str(key), JsValue::from_str(operation),
+          JsValue::from_str(digest), JsValue::from_str(state), JsValue::from_str(original_request_id)])?
+        .run().await?;
+    let stored = prior_receipt(db, tenant, key).await?
+        .ok_or_else(|| error("DATA_QUALITY_RECEIPT_WRITE_FAILED"))?;
+    check_receipt(&stored, operation, digest)?;
+    if stored.original_request_id != original_request_id {
+        return Err(error("DATA_QUALITY_IDEMPOTENCY_CONFLICT"));
+    }
+    Ok(())
+}
 fn receipt_id(state: &str, field: &str) -> Result<String> {
     let value: Value =
         serde_json::from_str(state).map_err(|_| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
     value
         .get(field)
         .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))
+}
+pub(super) async fn commit_evidence(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<CommitEvidence>> {
+    let Some(receipt) = prior_receipt(db, tenant, key).await? else {
+        return Ok(None);
+    };
+    if receipt.original_request_id.is_empty() {
+        return Ok(None);
+    }
+    let (field, default_version) = match receipt.operation.as_str() {
+        "publish_rule_set" => ("rule_set_version_id", 1),
+        "publish_completeness_profile" => ("completeness_profile_version_id", 1),
+        "request_evaluation" => ("evaluation_job_id", 1),
+        "assign" | "acknowledge" | "waive" => ("finding_id", 0),
+        _ => return Ok(None),
+    };
+    let resource_id = receipt_id(&receipt.state, field)?;
+    let resource_version = if default_version == 0 {
+        serde_json::from_str::<Value>(&receipt.state)
+            .ok()
+            .and_then(|value| value.get("version").and_then(Value::as_i64))
+            .unwrap_or_default()
+    } else {
+        default_version
+    };
+    if resource_version <= 0 {
+        return Err(error("DATA_QUALITY_RECEIPT_STATE_INVALID"));
+    }
+    Ok(Some(CommitEvidence {
+        operation: receipt.operation,
+        resource_id,
+        resource_version,
+        original_request_id: receipt.original_request_id,
+    }))
 }
 fn tenant_id(actor: &access::Actor) -> Result<TenantId> {
     TenantId::try_new(actor.tenant.clone()).map_err(|_| error("DATA_QUALITY_TENANT_INVALID"))
@@ -196,6 +262,8 @@ pub(super) async fn publish_rule_set(
     if let Some(old) = rule_set_row(db, &actor.tenant, id).await? {
         let saved =
             decode_party_rule_set_version_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+        receipt_alias(db, &actor.tenant, key, "publish_rule_set", &hash,
+            &serde_json::json!({"rule_set_version_id": id}).to_string(), &old.request_id).await?;
         return Ok(Saved {
             value: saved,
             version: 1,
@@ -213,6 +281,8 @@ pub(super) async fn publish_rule_set(
         if let Some(old) = rule_set_row(db, &actor.tenant, id).await? {
             let saved = decode_party_rule_set_version_state(old.state.as_bytes())
                 .map_err(|e| error(e.code))?;
+            receipt_alias(db, &actor.tenant, key, "publish_rule_set", &hash,
+                &serde_json::json!({"rule_set_version_id": id}).to_string(), &old.request_id).await?;
             return Ok(Saved {
                 value: saved,
                 version: 1,
@@ -307,6 +377,8 @@ pub(super) async fn publish_profile(
         let saved = get_profile(db, &actor.tenant, id)
             .await?
             .ok_or_else(|| error("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
+        receipt_alias(db, &actor.tenant, key, "publish_completeness_profile", &hash,
+            &serde_json::json!({"completeness_profile_version_id": id}).to_string(), &old.request_id).await?;
         return Ok(Saved {
             value: saved,
             version: 1,
@@ -326,6 +398,8 @@ pub(super) async fn publish_profile(
             let saved = get_profile(db, &actor.tenant, id)
                 .await?
                 .ok_or_else(|| error("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
+            receipt_alias(db, &actor.tenant, key, "publish_completeness_profile", &hash,
+                &serde_json::json!({"completeness_profile_version_id": id}).to_string(), &old.request_id).await?;
             return Ok(Saved {
                 value: saved,
                 version: 1,
@@ -501,6 +575,8 @@ pub(super) async fn request_evaluation(
     if let Some(old) = job_row(db, &actor.tenant, &job_id).await? {
         let saved =
             decode_party_evaluation_job_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+        receipt_alias(db, &actor.tenant, key, "request_evaluation", &hash,
+            &serde_json::json!({"evaluation_job_id": job_id}).to_string(), &old.request_id).await?;
         return Ok(Saved {
             value: saved,
             version: old.version,
@@ -687,6 +763,8 @@ pub(super) async fn request_evaluation(
         if let Some(old) = job_row(db, &actor.tenant, &job_id).await? {
             let saved = decode_party_evaluation_job_state(old.state.as_bytes())
                 .map_err(|e| error(e.code))?;
+            receipt_alias(db, &actor.tenant, key, "request_evaluation", &hash,
+                &serde_json::json!({"evaluation_job_id": job_id}).to_string(), &old.request_id).await?;
             return Ok(Saved {
                 value: saved,
                 version: old.version,
