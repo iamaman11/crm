@@ -1,4 +1,5 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
+import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
 import {CasePriority,CaseStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
@@ -50,6 +51,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const [cursor,setCursor]=useState("");
   const [eventCursor,setEventCursor]=useState("");
   const [focused,setFocused]=useState(focusedCaseId);
+  useEffect(()=>{setFocused(focusedCaseId);setEventCursor("");},[focusedCaseId,initialPartyId,initialAccountId]);
   const [queueFilter,setQueueFilter]=useState("");
   const [statusFilter,setStatusFilter]=useState("");
   const [priorityFilter,setPriorityFilter]=useState("");
@@ -68,7 +70,9 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     ...(priorityFilter?{priority:enumValue(priorityFilter,priorities,"Приоритет")}:{}),
     ...(teamFilter?{teamId:teamFilter}:{}),
     ...(assigneeFilter?{assigneeIdentity:assigneeFilter}:{}),
-  },{signal}),[cursor,queueFilter,statusFilter,priorityFilter,teamFilter,assigneeFilter]));
+    ...(initialPartyId?{partyId:initialPartyId}:{}),
+    ...(initialAccountId?{accountId:initialAccountId}:{}),
+  },{signal}),[cursor,queueFilter,statusFilter,priorityFilter,teamFilter,assigneeFilter,initialPartyId,initialAccountId]));
   const detail=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!focused)return undefined;
     const [record,history]=await Promise.all([
@@ -99,6 +103,11 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const open=(next:CaseEditor)=>{caseMutation.changed();setEditor(next);};
   const openQueue=(next:QueueEditor)=>{queueMutation.changed();setQueueEditor(next);};
   const focus=(id:string)=>{setFocused(id);setEventCursor("");};
+  const openRecord=(id:string)=>{navigateTo("#service?caseId="+encodeURIComponent(id));};
+  const closeRecord=()=>{
+    if(focusedCaseId){navigateTo("#service");return;}
+    focus("");
+  };
   const filter=(setter:(value:string)=>void,value:string)=>{setCursor("");setter(value);};
   const teamName=(id:string)=>catalog.teams.find(t=>t.teamId===id)?.name??id;
   const queueName=(id:string)=>catalog.queues.find(q=>q.queueId===id)?.name??id;
@@ -106,6 +115,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   return <>
     <PageHeader title="Обращения" description="Ручной приём и внутренняя работа с обращениями клиентов."
       actions={canWrite&&<Button disabled={locked||!eligibleQueue} onClick={()=>open({kind:"create",id:newId()})}>Новое обращение</Button>}/>
+    {(initialPartyId||initialAccountId)&&<p>Обращения выбранного клиента. <a href="#service">Все обращения</a></p>}
     <QueryNotice query={queues}/><QueryNotice query={teams}/><QueryNotice query={members}/>
     <Card title="Очереди поддержки">
       {canWrite&&<Button disabled={locked} onClick={()=>openQueue({kind:"create",id:newId()})}>Новая очередь</Button>}
@@ -144,7 +154,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     {query.data?.cases.map(c=><Card key={c.caseId} title={c.subject}>
       <p>{statusLabels[c.status]}{" · "}{priorityLabels[c.priority]}{" · "}{queueName(c.queueId)}</p>
       <p>{c.assigneeIdentity??teamName(c.teamId)}</p>
-      <Button variant="secondary" onClick={()=>focus(c.caseId)}>Открыть обращение</Button>
+      <Button variant="secondary" onClick={()=>openRecord(c.caseId)}>Открыть обращение</Button>
     </Card>)}
     {!query.busy&&!query.error&&query.data?.cases.length===0&&<p>Обращений нет.</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
@@ -153,6 +163,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       <QueryNotice query={detail}/>
       {record&&<>
         <h3>{record.subject}</h3>
+        {!focusedCaseId&&<a href={"#service?caseId="+encodeURIComponent(record.caseId)}>Постоянная ссылка на обращение</a>}
         <p>{record.description}</p>
         <p>Статус: {statusLabels[record.status]} · Приоритет: {priorityLabels[record.priority]}</p>
         <p>Очередь: {queueName(record.queueId)} · Команда: {teamName(record.teamId)} · Ответственный: {record.assigneeIdentity??"Не назначен"}</p>
@@ -180,7 +191,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <Paging next={detail.data?.history.pageInfo?.nextPageToken??""} busy={detail.busy}
           onFirst={()=>setEventCursor("")} onNext={()=>setEventCursor(detail.data?.history.pageInfo?.nextPageToken??"")}/>
       </>}
-      <Button variant="secondary" onClick={()=>focus("")}>Закрыть карточку</Button>
+      <Button variant="secondary" onClick={closeRecord}>Закрыть карточку</Button>
     </Card>}
     {editor&&canWrite&&<RecordPanel open title={editor.kind==="create"?"Новое обращение":eventLabels[editor.kind]??"Обращение"}
       onClose={()=>{if(!locked)setEditor(undefined);}}>

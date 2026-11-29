@@ -440,16 +440,18 @@ pub(super) struct Filters {
     pub priority: Option<Priority>,
     pub assignee: Option<String>,
     pub team: Option<String>,
+    pub party: Option<String>,
+    pub account: Option<String>,
 }
 
 pub(super) async fn list_cases(
     db: &D1Database, tenant: &str, cursor: &str, size: usize, f: Filters,
 ) -> Result<(Vec<Case>, Option<String>)> {
-    let query = format!("SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR queue_id=?3) AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) ORDER BY id LIMIT ?8");
+    let query = format!("SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR queue_id=?3) AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND (?8 IS NULL OR party_id=?8) AND (?9 IS NULL OR account_id=?9) ORDER BY id LIMIT ?10");
     let mut rows = bind(db, &query,
         &[text(tenant), text(cursor), optional(f.queue.as_deref()), optional(f.status.map(status)),
           optional(f.priority.map(priority)), optional(f.assignee.as_deref()), optional(f.team.as_deref()),
-          number((size + 1) as i64)])?.all().await?.results::<Case>()?;
+          optional(f.party.as_deref()), optional(f.account.as_deref()), number((size + 1) as i64)])?.all().await?.results::<Case>()?;
     let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.id.clone()) } else { None };
     Ok((rows, next))
 }

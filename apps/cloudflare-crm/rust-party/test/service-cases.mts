@@ -196,6 +196,14 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   const page2=(await fixtureRpc(dispatch,c.listCases,viewer,{queueId,page:{pageSize:1,pageToken:page1.pageInfo.nextPageToken}})).body;
   assert.notEqual(page1.cases[0]?.caseId,page2.cases[0]?.caseId);
   assert.deepEqual((await fixtureRpc(dispatch,c.listCases,tenantB,{queueId})).body.cases,[]);
+  const exactLinks=await fixtureRpc(dispatch,c.listCases,viewer,{partyId:party,accountId:account});
+  assert.deepEqual(exactLinks.body.cases.map(x=>x.caseId),[caseId]);
+  const byParty=await fixtureRpc(dispatch,c.listCases,viewer,{partyId:party});
+  assert.deepEqual(byParty.body.cases.map(x=>x.caseId).sort(),[caseId,partyCase].sort());
+  const byAccount=await fixtureRpc(dispatch,c.listCases,viewer,{accountId:account});
+  assert.deepEqual(byAccount.body.cases.map(x=>x.caseId).sort(),[caseId,accountCase].sort());
+  assert.deepEqual((await fixtureRpc(dispatch,c.listCases,tenantB,{partyId:party,accountId:account})).body.cases,[]);
+  assert.equal((await fixtureRpcError(dispatch,c.listCases,viewer,{partyId:"invalid/id"})).status,400);
 
   const tenant=(await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id;
   assert.equal(typeof tenant,"string");
@@ -208,6 +216,18 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   });
   const before=await counts();
   assert.equal(before.events.length,7);assert.equal(before.receipts.length,7);assert.equal(before.audit.length,7);
+  for(const event of events){
+    const receipt=before.receipts.find(r=>String(r.version)===String(event.version));
+    assert.equal(receipt?.original_request_id,event.requestId);
+    assert.ok(before.audit.some(row=>row.request_id===event.requestId&&row.actor===event.actor));
+  }
+  for(const [table,predicate] of [["crm_support_case_events","case_id"],["crm_support_receipts","resource_id"]] as const){
+    await assert.rejects(sql("UPDATE "+table+" SET version=version WHERE tenant=? AND "+predicate+"=?",tenantId,caseId));
+    await assert.rejects(sql("DELETE FROM "+table+" WHERE tenant=? AND "+predicate+"=?",tenantId,caseId));
+  }
+  assert.deepEqual(await counts(),before);
+  assert.equal((await fixtureRpcError(dispatch,c.addInternalNote,tenantB,{caseId,text:"foreign mutation",precondition:pre(7n)})).status,404);
+  assert.deepEqual(await counts(),before);
   assert.equal((await fixtureRpcError(dispatch,c.changeCasePriority,admin,{...prio,precondition:pre(1n)})).status,409);
   assert.deepEqual(await counts(),before);
   await sql("CREATE TRIGGER fixture_support_abort BEFORE INSERT ON crm_audit WHEN NEW.action='support.case.note' BEGIN SELECT RAISE(ABORT,'fixture atomic rollback'); END");
@@ -223,17 +243,23 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   const results=await Promise.all([fixtureRpcRace(dispatch,c.addInternalNote,admin,race),fixtureRpcRace(dispatch,c.addInternalNote,admin,race)]);
   assert.ok(results.every(r=>r.status===200));
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_receipts WHERE tenant=? AND key=?",tenantId,raceKey.idempotencyKey))[0]?.n,1);
+  assert.deepEqual(results.map(r=>r.body?.receipt?.replayed).sort(),[false,true]);
+  assert.equal(results[0]?.body?.receipt?.originalRequestId,results[1]?.body?.receipt?.originalRequestId);
+  const competing=await Promise.all(["CAS A","CAS B"].map(text=>fixtureRpcRace(dispatch,c.addInternalNote,admin,{caseId,text,precondition:pre(9n)})));
+  assert.deepEqual(competing.map(r=>r.status).sort(),[200,409]);
+  const afterRace=await counts();
+  assert.equal(afterRace.events.length,10);assert.equal(afterRace.receipts.length,10);assert.equal(afterRace.audit.length,10);
 
   assert.equal((await fixtureRpc(dispatch,c.updateQueue,admin,{
     queueId,name:queueUpdate.name,active:false,teamId:teamA,precondition:pre(2n),
   })).body.queue?.active,false);
-  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{caseId,queueId,precondition:pre(9n)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{caseId,queueId,precondition:pre(10n)})).status,400);
   assert.equal((await fixtureRpc(dispatch,c.updateQueue,admin,{
     queueId,name:queueUpdate.name,active:true,teamId:teamA,precondition:pre(3n),
   })).body.queue?.active,true);
-  assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{caseId,queueId:otherQueue,assigneeIdentity:other,precondition:pre(9n)})).body.case?.teamId,teamB);
+  assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{caseId,queueId:otherQueue,assigneeIdentity:other,precondition:pre(10n)})).body.case?.teamId,teamB);
   assert.equal((await fixtureRpc(dispatch,m.updateTeam,admin,{teamId:teamB,active:false,precondition:pre(1n)})).status,200);
-  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{caseId,queueId:otherQueue,precondition:pre(10n)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.assignCase,admin,{caseId,queueId:otherQueue,precondition:pre(11n)})).status,400);
   assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{queueId:otherQueue,name:"Inactive team",active:true,teamId:teamB,precondition:pre(1n)})).status,400);
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.teamId,teamB);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
@@ -302,7 +328,8 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await page.getByRole("button",{name:"Открыть повторно",exact:true}).click();
   await page.getByLabel("Причина",{exact:true}).fill("Browser reopen");
   await mutate(save(),c.reopenCase);
-  await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
+  await page.getByRole("link",{name:"Постоянная ссылка на обращение",exact:true}).click();
+  await expect(page).toHaveURL(new RegExp("#service\\?caseId="+caseId+"$"));
   await reloadDocument();
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
   await expect(page.getByText("Внутренняя заметка: Browser internal note "+runId,{exact:true})).toBeVisible();

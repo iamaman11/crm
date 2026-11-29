@@ -203,6 +203,9 @@ message ListCasesRequest {
   optional CasePriority priority = 4;
   optional string assignee_identity = 5;
   optional string team_id = 6;
+  // Restrict lists opened from a customer card to the exact linked records.
+  optional string party_id = 7;
+  optional string account_id = 8;
 }
 
 message ListCasesResponse {

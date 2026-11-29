@@ -42,6 +42,8 @@ CREATE TABLE crm_support_cases (
 CREATE INDEX crm_support_case_queue ON crm_support_cases(tenant,queue_id,id);
 CREATE INDEX crm_support_case_status ON crm_support_cases(tenant,status,priority,id);
 CREATE INDEX crm_support_case_assignment ON crm_support_cases(tenant,team_id,assignee,id);
+CREATE INDEX crm_support_case_party ON crm_support_cases(tenant,party_id,id);
+CREATE INDEX crm_support_case_account ON crm_support_cases(tenant,account_id,id);
 CREATE TABLE crm_support_receipts (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
  key TEXT NOT NULL, digest TEXT NOT NULL,

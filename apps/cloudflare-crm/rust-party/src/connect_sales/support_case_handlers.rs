@@ -416,7 +416,15 @@ impl wire::CaseService for SupportV2Service {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
         if !cursor.is_empty() { checked_id(cursor)?; }
-        for id in [input.queue_id.as_deref(), input.team_id.as_deref()].into_iter().flatten() {
+        for id in [
+            input.queue_id.as_deref(),
+            input.team_id.as_deref(),
+            input.party_id.as_deref(),
+            input.account_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             checked_id(id)?;
         }
         let filters = owner::Filters {
@@ -425,6 +433,8 @@ impl wire::CaseService for SupportV2Service {
             priority: input.priority.map(parse_priority).transpose()?,
             assignee: input.assignee_identity,
             team: input.team_id,
+            party: input.party_id,
+            account: input.account_id,
         };
         let (cases, next) = owner::list_cases(&self.0.d1()?, &self.0.tenant, cursor, size, filters)
             .await.map_err(|e| self.read_error(e))?;

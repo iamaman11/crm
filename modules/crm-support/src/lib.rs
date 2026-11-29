@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Original Support owner for the manual case lifecycle.
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
@@ -38,11 +40,21 @@ pub struct Transition {
 }
 
 fn conflict(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::Conflict, false, "Case state has changed.")
+    SdkError::new(
+        code,
+        ErrorCategory::Conflict,
+        false,
+        "Case state has changed.",
+    )
 }
 
 fn invalid(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::InvalidArgument, false, "Invalid case input.")
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid case input.",
+    )
 }
 
 pub fn next_version(current: i64, expected: i64) -> Result<i64, SdkError> {
@@ -119,6 +131,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn text_bounds_are_checked_before_persistence() {
+        assert_eq!(required_text(" a ", 1).unwrap(), "a");
+        assert!(required_text(" ", 1).is_err());
+        assert!(required_text("ab", 1).is_err());
+        assert!(next_version(0, 0).is_err());
     }
 
     #[test]
