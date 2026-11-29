@@ -20,12 +20,13 @@ async function verifyCatalogBrowser(input:{
    await page.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
    const itemCard=page.getByRole("button",{name:new RegExp(input.sku)});
    await itemCard.waitFor({timeout:30000});
-   await page.locator("main > section").first().locator("select").nth(0).selectOption("1");
-   await page.locator("main > section").first().locator("select").nth(1).selectOption("1");
+   const catalogSection=page.locator("main > section").filter({has:page.getByRole("heading",{name:"Товары и услуги",exact:true})});
+   await catalogSection.locator("select").nth(0).selectOption("1");
+   await catalogSection.locator("select").nth(1).selectOption("1");
    await itemCard.waitFor({timeout:30000});
    await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
    await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
-   const resolveSection=page.locator("main > section").nth(3);
+   const resolveSection=page.locator("main > section").filter({has:page.getByRole("heading",{name:"Рассчитать цену",exact:true})});
    const resolveItem=resolveSection.locator("select").nth(0);
    const resolveBookVersion=resolveSection.locator("select").nth(1);
    assert.equal(await resolveBookVersion.inputValue(),"",
