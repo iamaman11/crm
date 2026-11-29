@@ -113,8 +113,8 @@ mod tests {
 
     #[test]
     fn all_status_command_pairs() {
-        use CaseStatus::{Open, InProgress, Resolved};
-        use LifecycleCommand::{Start, Resolve, Reopen};
+        use CaseStatus::{InProgress, Open, Resolved};
+        use LifecycleCommand::{Reopen, Resolve, Start};
         for status in [Open, InProgress, Resolved] {
             for command in [Start, Resolve, Reopen] {
                 let expected = match (status, command) {
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn reasons_and_cas() {
         use CaseStatus::{Open, Resolved};
-        use LifecycleCommand::{Start, Resolve, Reopen};
+        use LifecycleCommand::{Reopen, Resolve, Start};
         assert!(transition(Open, 1, 2, Start, "").is_err());
         assert!(transition(Open, 1, 1, Resolve, " ").is_err());
         assert!(transition(Resolved, 1, 1, Reopen, " ").is_err());
