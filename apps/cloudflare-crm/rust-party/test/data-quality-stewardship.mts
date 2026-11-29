@@ -55,8 +55,8 @@ export async function verifyDataQualityStewardship({
   assert.ok(viewerEmail.includes("@"));
   assert.ok(foreignEmail.includes("@"));
 
-  const secondAdminEmail=unique("dq-steward");
-  const inactiveAdminEmail=unique("dq-inactive");
+  const secondAdminEmail=`${unique("dq-steward")}@example.test`;
+  const inactiveAdminEmail=`${unique("dq-inactive")}@example.test`;
   const secondAdminCreated=await fixtureRpc(dispatch,member.provisionMember,admin,{
     email:secondAdminEmail,role:MemberRole.ADMIN,
     precondition:{idempotencyKey:unique("dq-provision-steward")}
