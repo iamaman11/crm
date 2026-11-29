@@ -51,6 +51,24 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '  async expiredCleanupReceipt() {',
     '    return JSON.stringify({detaches:this.detachCount,cdpCleared:this.handoff.cdp===null,sessionCleared:!(await this.ctx.storage.get("browser_session_id")),handoffCleared:!(await this.ctx.storage.get("browser_handoff")),baselineCleared:!(await this.ctx.storage.get("visual_baseline")),consoleCleared:this.inspection.consoleLog.length===0});',
     '  }',
+    '  async seedConnectedPageFixture(mode) {',
+    '    const pages = [];',
+    '    const context = {pages:() => pages,newCDPSession:async page => ({send:async () => ({targetInfo:{type:"page",targetId:page.syntheticTargetId,browserContextId:""}}),detach:async () => {}})};',
+    '    const targetId = mode === "exact" ? "expected-target" : "different-target";',
+    '    const page = {syntheticTargetId:targetId,isClosed:() => false,url:() => "https://example.org/",on:() => {},context:() => context};',
+    '    pages.push(page);',
+    '    this.lifecycle.browser = {isConnected:() => true,contexts:() => [context]};',
+    '    this.lifecycle.context = context;',
+    '    this.lifecycle.page = page;',
+    '    this.lifecycle.browserSessionId = "synthetic-connected-session";',
+    '    this.lifecycle.recoveredPageMissing = false;',
+    '    this.lifecycle.tabIds.clear();',
+    '    await this.ctx.storage.put("browser_session_id", "synthetic-connected-session");',
+    '    await this.ctx.storage.put("browser_page_identity", {targetId:"expected-target",browserContextId:"default"});',
+    '  }',
+    '  async connectedPageReceipt() {',
+    '    return JSON.stringify({pageUrl:this.lifecycle.page?.url() ?? null,recoveredPageMissing:this.lifecycle.recoveredPageMissing});',
+    '  }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
   ].join("\n") + "\n");
@@ -176,6 +194,24 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     });
     assert.equal(await recreated.profileStorage(), savedProfile,
       "provider expiry must preserve the saved human profile");
+
+    // A provider can remain connected after the selected page target closes.
+    // The same-URL replacement must not be mistaken for the original target.
+    await recreated.seedConnectedPageFixture("exact");
+    await recreated.restore();
+    assert.deepEqual(JSON.parse(await recreated.connectedPageReceipt()), {
+      pageUrl:"https://example.org/", recoveredPageMissing:false,
+    }, "a connected provider must reattach the exact original target");
+
+    await recreated.seedConnectedPageFixture("different");
+    await assert.rejects(
+      () => recreated.restore(),
+      /BROWSER_SESSION_PAGE_NOT_RESTORED/,
+      "a different target with the same URL is not the original workspace page",
+    );
+    assert.deepEqual(JSON.parse(await recreated.connectedPageReceipt()), {
+      pageUrl:null, recoveredPageMissing:true,
+    }, "lost original target must require explicit Open recovery");
   } finally {
     if (mf) await mf.dispose();
     rmSync(storageDir, { recursive: true, force: true });
