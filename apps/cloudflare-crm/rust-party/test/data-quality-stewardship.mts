@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {expect} from "playwright/test";
+import type {BrowserSql} from "./browser-boundaries.mts";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {
@@ -444,4 +447,116 @@ export async function verifyDataQualityStewardship({
   assert.ok(Number(finalReceipts)>=11);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,4);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant='tenant-a' AND f.party_id=?",id))[0]?.n,3);
+
+  const browserPartyId=unique("dq-browser-party");
+  const browserParty=await fixtureRpc(dispatch,party.createParty,admin,{
+    partyId:browserPartyId,kind:PartyKind.PERSON,displayName:"A",
+    precondition:{idempotencyKey:unique("dq-browser-party-create")}
+  });
+  assert.equal(browserParty.body.party?.version,1n);
+  return {browserPartyId};
+}
+
+export async function verifyDataQualityBrowser({
+  base,admin,adminIdentity,partyId,sql
+}:{
+  base:string;admin:string;adminIdentity:string;partyId:string;sql:BrowserSql;
+}) {
+  const root=base.replace(/\/$/,"");
+  const query=new URLSearchParams({partyId}).toString();
+  const qualityUrl=root+"/#quality?"+query;
+  const partyUrl=root+"/#parties?"+query;
+  const browser=await chromium.launch({headless:true});
+  const context=await browser.newContext({
+    extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"
+  });
+  const page=await context.newPage();
+  page.setDefaultTimeout(30_000);
+  const pageErrors:string[]=[];
+  page.on("pageerror",error=>pageErrors.push(error.message));
+  const findings=page.locator('section[aria-label="Findings по выбранной Party"]');
+  try {
+    await page.goto(qualityUrl);
+    await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
+    await expect(page.getByText("Активная пара версий согласована.",{exact:true})).toBeVisible();
+    await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
+    await expect(page.getByText("Полнота: 60.00%",{exact:true})).toBeVisible({timeout:30_000});
+    await expect(findings.getByText("Название не короче трёх байт v2",{exact:true})).toBeVisible();
+
+    await findings.getByLabel("Назначить активному Admin",{exact:true}).selectOption(adminIdentity);
+    await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
+    await expect(findings.getByText("Ответственный: "+adminIdentity,{exact:true})).toBeVisible();
+    await findings.getByRole("button",{name:"Подтвердить работу",exact:true}).click();
+    await expect(findings.getByText("Принято в работу",{exact:true})).toBeVisible();
+
+    await page.goto(partyUrl);
+    await page.getByRole("button",{name:"Редактировать",exact:true}).click();
+    await page.getByLabel("Имя или название",{exact:true}).fill("unknown");
+    await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"unknown",exact:true})).toBeVisible();
+    await page.goto(qualityUrl);
+    await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
+    await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
+    await expect(page.getByText("Полнота: 40.00%",{exact:true})).toBeVisible({timeout:30_000});
+    await expect(findings.getByText("Название не является заглушкой v2",{exact:true})).toBeVisible();
+
+    await findings.getByLabel("Назначить активному Admin",{exact:true}).selectOption(adminIdentity);
+    await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
+    await expect(findings.getByText("Ответственный: "+adminIdentity,{exact:true})).toBeVisible();
+    await findings.getByLabel("Причина waiver",{exact:true}).fill("Подтверждённое исключение в UI acceptance");
+    await findings.getByRole("button",{name:"Снять с контроля",exact:true}).click();
+    await expect(findings.getByText("Снято с контроля",{exact:true})).toBeVisible();
+
+    await page.goto(partyUrl);
+    await page.getByRole("button",{name:"Редактировать",exact:true}).click();
+    await page.getByLabel("Имя или название",{exact:true}).fill("Мария");
+    await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Мария",exact:true})).toBeVisible();
+    await page.goto(qualityUrl);
+    await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
+    await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
+    await expect(page.getByText("Полнота: 100.00%",{exact:true})).toBeVisible({timeout:30_000});
+    await expect(findings.getByText("Исправлено",{exact:true})).toHaveCount(2);
+
+    await page.reload();
+    await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
+    await expect(page.getByText("Полнота: 100.00%",{exact:true})).toBeVisible({timeout:30_000});
+    await expect(findings.getByText("Исправлено",{exact:true})).toHaveCount(2);
+    await expect(page.getByText("Мария",{exact:true})).toBeVisible();
+    assert.deepEqual(pageErrors,[],"Data Quality UI has no uncaught browser errors");
+
+    const partyRows=await sql(
+      "SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",partyId
+    );
+    assert.equal(partyRows.length,1);
+    const partyState=JSON.parse(String(partyRows[0]?.state)) as {display_name?:string};
+    assert.equal(partyState.display_name,"Мария");
+    assert.equal(Number(partyRows[0]?.version),3);
+    assert.equal(Number((await sql(
+      "SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=?",
+      "tenant-a",partyId
+    ))[0]?.n),3);
+    assert.equal(Number((await sql(
+      "SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant=? AND party_id=?",
+      "tenant-a",partyId
+    ))[0]?.n),2);
+    assert.equal(Number((await sql(
+      "SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant=? AND f.party_id=?",
+      "tenant-a",partyId
+    ))[0]?.n),2);
+    const auditRows=await sql(
+      "SELECT action,COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND actor=? AND subject_id IN (SELECT id FROM crm_data_quality_findings WHERE tenant=? AND party_id=?) GROUP BY action",
+      "tenant-a",adminIdentity,"tenant-a",partyId
+    );
+    const auditCounts=new Map(auditRows.map(row=>[String(row.action),Number(row.n)]));
+    assert.equal(auditCounts.get("data_quality.finding.assign"),2);
+    assert.equal(auditCounts.get("data_quality.finding.acknowledge"),1);
+    assert.equal(auditCounts.get("data_quality.finding.waive"),1);
+    console.log(JSON.stringify({event:"crm.browser-data-quality",result:"PASS",browser:"Chromium",
+      scenario:"publish/evaluate/assign/acknowledge/waive/Party-edit/reevaluate/reload",
+      evaluations:3,findings:2,observations:2,receipts_and_audit:true}));
+  } finally {
+    await context.close().catch(()=>{});
+    await browser.close().catch(()=>{});
+  }
 }
