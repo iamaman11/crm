@@ -207,6 +207,21 @@ fn replay<T: DeserializeOwned + CatalogResource>(
     })
 }
 
+async fn reconcile_write_error<T: DeserializeOwned + CatalogResource>(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    digest: &str,
+    expected_id: &str,
+    write_error: worker::Error,
+) -> WriteResult<MutationOutcome<T>> {
+    match prior(db, tenant, key).await {
+        Ok(Some(receipt)) => replay(receipt, digest, expected_id),
+        Ok(None) => Err(sql_failure(write_error)),
+        Err(lookup_error) => Err(storage_failure(lookup_error)),
+    }
+}
+
 fn sql_failure(error: worker::Error) -> MutationFailure {
     let message = error.to_string();
     if message.contains("CATALOG_PRICE_ENTRY_OVERLAP") {
@@ -545,7 +560,7 @@ pub(crate) async fn create_item(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, &item.item_id, error).await,
     };
     match d1_write::confirm(
         write,
@@ -632,7 +647,7 @@ pub(crate) async fn update_item(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, item_id, error).await,
     };
     match d1_write::confirm(
         write,
@@ -703,7 +718,7 @@ pub(crate) async fn publish_item(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, item_id, error).await,
     };
     match d1_write::confirm(
         write,
@@ -838,7 +853,7 @@ pub(crate) async fn create_book(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, &book.price_book_id, error).await,
     };
     match d1_write::confirm(
         write,
@@ -919,7 +934,7 @@ pub(crate) async fn create_book_version(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, book_id, error).await,
     };
     match d1_write::confirm(
         write,
@@ -1007,7 +1022,7 @@ pub(crate) async fn publish_book(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, book_id, error).await,
     };
     match d1_write::confirm(
         write,
@@ -1190,7 +1205,7 @@ pub(crate) async fn add_price_entry(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return Err(sql_failure(error)),
+        Err(error) => return reconcile_write_error(db, &actor.tenant, key, &digest, &entry.price_entry_id, error).await,
     };
     match d1_write::confirm(
         write,
