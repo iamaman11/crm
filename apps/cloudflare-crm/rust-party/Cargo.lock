@@ -341,6 +341,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-catalog"
+version = "0.1.0"
+dependencies = [
+ "crm-core-contracts",
+ "crm-module-sdk",
+ "serde",
+]
+
+[[package]]
 name = "crm-connect-contracts"
 version = "0.1.0"
 dependencies = [
@@ -378,14 +387,6 @@ dependencies = [
  "url",
 ]
 
-[[package]]
-name = "crm-catalog"
-version = "0.1.0"
-dependencies = [
- "crm-core-contracts",
- "crm-module-sdk",
- "serde",
-]
 
 [[package]]
 name = "crm-core-contracts"
