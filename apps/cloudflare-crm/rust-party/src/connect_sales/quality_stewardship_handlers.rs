@@ -389,9 +389,10 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
             None => None,
         };
         let confirmed = Self::confirmed_mutation(proof, "publish_rule_set", None, &self.request_id);
-        let value = data_quality::latest_rule_set(&db, &self.actor.tenant).await
-            .map_err(Self::quality_error)?
-            .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_RULE_SET_NOT_FOUND"))?;
+        let Some(value) = data_quality::latest_rule_set(&db, &self.actor.tenant).await
+            .map_err(Self::quality_error)? else {
+            return RpcResponse::ok(wire::GetLatestPartyRuleSetVersionResponse::default());
+        };
         RpcResponse::ok(wire::GetLatestPartyRuleSetVersionResponse {
             rule_set_version: Some(Self::rule_set_wire(&value)).into(),
             confirmed_mutation: confirmed.into(),
@@ -447,9 +448,10 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
             None => None,
         };
         let confirmed = Self::confirmed_mutation(proof, "publish_completeness_profile", None, &self.request_id);
-        let value = data_quality::latest_profile(&db, &self.actor.tenant).await
-            .map_err(Self::quality_error)?
-            .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
+        let Some(value) = data_quality::latest_profile(&db, &self.actor.tenant).await
+            .map_err(Self::quality_error)? else {
+            return RpcResponse::ok(wire::GetLatestPartyCompletenessProfileVersionResponse::default());
+        };
         RpcResponse::ok(wire::GetLatestPartyCompletenessProfileVersionResponse {
             completeness_profile_version: Some(Self::profile_wire(&value)).into(),
             confirmed_mutation: confirmed.into(),

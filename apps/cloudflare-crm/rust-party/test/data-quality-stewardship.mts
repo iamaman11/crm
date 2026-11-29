@@ -40,6 +40,10 @@ export async function verifyDataQualityStewardship({
   const created=await fixtureRpc(dispatch,party.createParty,admin,creation);
   assert.equal(created.body.party?.version,1n);
   assert.equal(created.body.party?.displayName,"A");
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,viewer,{}))
+    .body.ruleSetVersion,undefined,"a tenant without rules returns an empty latest projection");
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyCompletenessProfileVersion,viewer,{}))
+    .body.completenessProfileVersion,undefined,"a tenant without a profile returns an empty latest projection");
   assert.equal((await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{partyId:id}))
     .body.evaluationJob,undefined,"a Party with no saved evaluation returns an empty read projection");
 
