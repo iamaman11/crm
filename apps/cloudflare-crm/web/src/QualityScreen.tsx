@@ -69,6 +69,10 @@ const statusLabel=(value:number)=>({
   [FindingStatus.REMEDIATED]:"Исправлено",
   [0]:"Неизвестно",
 }[value]??"Неизвестно");
+const reasonLabel=(code:string|undefined)=>({
+  DATA_QUALITY_PARTY_DISPLAY_NAME_TOO_SHORT:"Название короче установленного порога UTF-8.",
+  DATA_QUALITY_PARTY_DISPLAY_NAME_PLACEHOLDER:"Название совпадает со служебной заглушкой."
+} as Record<string,string>)[code??""]??(code||"Причина не сохранена");
 const severityLabel=(value:number)=>({
   [Severity.INFO]:"Информация",
   [Severity.WARNING]:"Предупреждение",
@@ -299,7 +303,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       finding.status!==FindingStatus.REMEDIATED&&finding.status!==FindingStatus.WAIVED;
     return <Card key={finding.findingRef?.findingId} title={item.ruleTitle||finding.ruleKey}>
       <p className={styles.qualityMeta}>{severityLabel(finding.severity)} · {statusLabel(finding.status)} · версия Party {finding.evaluatedPartyResourceVersion.toString()}</p>
-      <p>{item.currentObservation?.reasonCode??"Причина не сохранена"}</p>
+      <p>{reasonLabel(item.currentObservation?.reasonCode)}</p>
       <p>{item.remediationGuidance}</p>
       {finding.assignedActorId&&<p>Ответственный: <strong>{finding.assignedActorId}</strong></p>}
       {finding.waiverReason&&<p>Причина снятия: {finding.waiverReason}</p>}
