@@ -2,17 +2,16 @@
 //! invariant; this module owns only tenant-bound D1 persistence and orchestration.
 use super::{access, access_members, bind, parties};
 use crm_data_quality::{
-    EvaluatedPartyKind,
-    PartyCompletenessProfileVersion, PartyCompletenessResult, PartyEvaluationJob,
-    PartyEvaluationInputSnapshot, PartyFinding, PartyFindingObservation,
+    EvaluatedPartyKind, PartyCompletenessProfileVersion, PartyCompletenessResult,
+    PartyEvaluationInputSnapshot, PartyEvaluationJob, PartyFinding, PartyFindingObservation,
     PartyQualityInput, PartyRuleOutcome, PartyRuleSetVersion, QualitySeverity,
-    builtin_party_name_review_rules_v1,
-    decode_finding_observation_state, decode_finding_state, decode_party_completeness_profile_version_state,
-    decode_party_completeness_result_state, decode_party_evaluation_job_state,
-    decode_party_evaluation_input_state, decode_party_rule_set_version_state,
-    decode_rule_outcome_state, encode_finding_observation_state, encode_finding_state,
+    builtin_party_name_review_rules_v1, decode_finding_observation_state, decode_finding_state,
+    decode_party_completeness_profile_version_state, decode_party_completeness_result_state,
+    decode_party_evaluation_input_state, decode_party_evaluation_job_state,
+    decode_party_rule_set_version_state, decode_rule_outcome_state,
+    encode_finding_observation_state, encode_finding_state,
     encode_party_completeness_profile_version_state, encode_party_completeness_result_state,
-    encode_party_evaluation_job_state, encode_party_evaluation_input_state,
+    encode_party_evaluation_input_state, encode_party_evaluation_job_state,
     encode_party_rule_set_version_state, encode_rule_outcome_state,
     party_completeness_profile_rule_set_version_id_from_state,
 };
@@ -25,7 +24,9 @@ use wasm_bindgen::JsValue;
 use worker::{D1Database, D1PreparedStatement, Result};
 
 #[derive(Deserialize)]
-struct StoredState { state: String }
+struct StoredState {
+    state: String,
+}
 #[derive(Deserialize)]
 struct StoredVersioned {
     state: String,
@@ -78,7 +79,11 @@ fn digest(operation: &str, bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 fn valid_key(key: &str) -> Result<()> {
-    if (8..=120).contains(&key.len()) { Ok(()) } else { Err(error("IDEMPOTENCY_KEY_REQUIRED")) }
+    if (8..=120).contains(&key.len()) {
+        Ok(())
+    } else {
+        Err(error("IDEMPOTENCY_KEY_REQUIRED"))
+    }
 }
 async fn prior_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<StoredReceipt>> {
     bind(db,
@@ -94,9 +99,12 @@ fn check_receipt(receipt: &StoredReceipt, operation: &str, expected_digest: &str
     }
 }
 fn receipt_id(state: &str, field: &str) -> Result<String> {
-    let value: Value = serde_json::from_str(state)
-        .map_err(|_| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
-    value.get(field).and_then(Value::as_str).map(str::to_owned)
+    let value: Value =
+        serde_json::from_str(state).map_err(|_| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .ok_or_else(|| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))
 }
 fn tenant_id(actor: &access::Actor) -> Result<TenantId> {
@@ -136,22 +144,37 @@ async fn rule_set_row(db: &D1Database, tenant: &str, id: &str) -> Result<Option<
         &[JsValue::from_str(tenant), JsValue::from_str(id)])?
         .first::<StoredVersioned>(None).await
 }
-pub(super) async fn get_rule_set(db: &D1Database, tenant: &str, id: &str) -> Result<Option<PartyRuleSetVersion>> {
-    rule_set_row(db, tenant, id).await?.map(|row|
-        decode_party_rule_set_version_state(row.state.as_bytes())
-            .map_err(|e| error(e.code))).transpose()
+pub(super) async fn get_rule_set(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<PartyRuleSetVersion>> {
+    rule_set_row(db, tenant, id)
+        .await?
+        .map(|row| {
+            decode_party_rule_set_version_state(row.state.as_bytes()).map_err(|e| error(e.code))
+        })
+        .transpose()
 }
-pub(super) async fn latest_rule_set(db: &D1Database, tenant: &str) -> Result<Option<PartyRuleSetVersion>> {
+pub(super) async fn latest_rule_set(
+    db: &D1Database,
+    tenant: &str,
+) -> Result<Option<PartyRuleSetVersion>> {
     let row = bind(db,
         "SELECT state,1 AS version,request_id FROM crm_data_quality_rule_set_versions WHERE tenant=? ORDER BY created_at_unix_nanos DESC,id DESC LIMIT 1",
         &[JsValue::from_str(tenant)])?
         .first::<StoredVersioned>(None).await?;
-    row.map(|value| decode_party_rule_set_version_state(value.state.as_bytes())
-        .map_err(|e| error(e.code))).transpose()
+    row.map(|value| {
+        decode_party_rule_set_version_state(value.state.as_bytes()).map_err(|e| error(e.code))
+    })
+    .transpose()
 }
 pub(super) async fn publish_rule_set(
-    db: &D1Database, actor: &access::Actor, value: &PartyRuleSetVersion,
-    key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    value: &PartyRuleSetVersion,
+    key: &str,
+    request_id: &str,
 ) -> Result<Saved<PartyRuleSetVersion>> {
     valid_key(key)?;
     let state = encode_party_rule_set(value)?;
@@ -159,16 +182,26 @@ pub(super) async fn publish_rule_set(
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
         check_receipt(&old, "publish_rule_set", &hash)?;
         let id = receipt_id(&old.state, "rule_set_version_id")?;
-        let saved = get_rule_set(db, &actor.tenant, &id).await?
+        let saved = get_rule_set(db, &actor.tenant, &id)
+            .await?
             .ok_or_else(|| error("DATA_QUALITY_RULE_SET_NOT_FOUND"))?;
-        return Ok(Saved { value: saved, version: 1, replayed: true,
-            original_request_id: Some(old.original_request_id) });
+        return Ok(Saved {
+            value: saved,
+            version: 1,
+            replayed: true,
+            original_request_id: Some(old.original_request_id),
+        });
     }
     let id = value.version_id().as_str();
     if let Some(old) = rule_set_row(db, &actor.tenant, id).await? {
-        let saved = decode_party_rule_set_version_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
-        return Ok(Saved { value: saved, version: 1, replayed: true,
-            original_request_id: Some(old.request_id) });
+        let saved =
+            decode_party_rule_set_version_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+        return Ok(Saved {
+            value: saved,
+            version: 1,
+            replayed: true,
+            original_request_id: Some(old.request_id),
+        });
     }
     let result = bind(db,
         "INSERT INTO crm_data_quality_rule_set_versions(tenant,id,state,created_at_unix_nanos,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?)",
@@ -178,14 +211,23 @@ pub(super) async fn publish_rule_set(
         .run().await?;
     if !result.success() {
         if let Some(old) = rule_set_row(db, &actor.tenant, id).await? {
-            let saved = decode_party_rule_set_version_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
-            return Ok(Saved { value: saved, version: 1, replayed: true,
-                original_request_id: Some(old.request_id) });
+            let saved = decode_party_rule_set_version_state(old.state.as_bytes())
+                .map_err(|e| error(e.code))?;
+            return Ok(Saved {
+                value: saved,
+                version: 1,
+                replayed: true,
+                original_request_id: Some(old.request_id),
+            });
         }
         return Err(error("DATA_QUALITY_RULE_SET_WRITE_FAILED"));
     }
-    Ok(Saved { value: value.clone(), version: 1, replayed: false,
-        original_request_id: Some(request_id.to_owned()) })
+    Ok(Saved {
+        value: value.clone(),
+        version: 1,
+        replayed: false,
+        original_request_id: Some(request_id.to_owned()),
+    })
 }
 
 async fn profile_row(db: &D1Database, tenant: &str, id: &str) -> Result<Option<StoredVersioned>> {
@@ -195,19 +237,25 @@ async fn profile_row(db: &D1Database, tenant: &str, id: &str) -> Result<Option<S
         .first::<StoredVersioned>(None).await
 }
 pub(super) async fn get_profile(
-    db: &D1Database, tenant: &str, id: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
 ) -> Result<Option<PartyCompletenessProfileVersion>> {
-    let Some(row) = profile_row(db, tenant, id).await? else { return Ok(None); };
+    let Some(row) = profile_row(db, tenant, id).await? else {
+        return Ok(None);
+    };
     let rule_id = party_completeness_profile_rule_set_version_id_from_state(row.state.as_bytes())
         .map_err(|e| error(e.code))?;
     let Some(rule_set) = get_rule_set(db, tenant, &rule_id).await? else {
         return Err(error("DATA_QUALITY_RULE_SET_NOT_FOUND"));
     };
     decode_party_completeness_profile_version_state(row.state.as_bytes(), &rule_set)
-        .map(Some).map_err(|e| error(e.code))
+        .map(Some)
+        .map_err(|e| error(e.code))
 }
 pub(super) async fn latest_profile(
-    db: &D1Database, tenant: &str,
+    db: &D1Database,
+    tenant: &str,
 ) -> Result<Option<PartyCompletenessProfileVersion>> {
     let row = bind(db,
         "SELECT id,state,1 AS version,request_id FROM crm_data_quality_completeness_profile_versions WHERE tenant=? ORDER BY created_at_unix_nanos DESC,id DESC LIMIT 1",
@@ -216,17 +264,27 @@ pub(super) async fn latest_profile(
     match row {
         None => Ok(None),
         Some(value) => {
-            let id = serde_json::from_str::<Value>(&value.state).ok()
-                .and_then(|v| v.get("version_id").and_then(Value::as_str).map(str::to_owned))
+            let id = serde_json::from_str::<Value>(&value.state)
+                .ok()
+                .and_then(|v| {
+                    v.get("version_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
                 .unwrap_or_default();
-            if id.is_empty() { return Err(error("DATA_QUALITY_PROFILE_STATE_INVALID")); }
+            if id.is_empty() {
+                return Err(error("DATA_QUALITY_PROFILE_STATE_INVALID"));
+            }
             get_profile(db, tenant, &id).await
         }
     }
 }
 pub(super) async fn publish_profile(
-    db: &D1Database, actor: &access::Actor, value: &PartyCompletenessProfileVersion,
-    key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    value: &PartyCompletenessProfileVersion,
+    key: &str,
+    request_id: &str,
 ) -> Result<Saved<PartyCompletenessProfileVersion>> {
     valid_key(key)?;
     let state = encode_party_profile(value)?;
@@ -234,17 +292,27 @@ pub(super) async fn publish_profile(
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
         check_receipt(&old, "publish_completeness_profile", &hash)?;
         let id = receipt_id(&old.state, "completeness_profile_version_id")?;
-        let saved = get_profile(db, &actor.tenant, &id).await?
+        let saved = get_profile(db, &actor.tenant, &id)
+            .await?
             .ok_or_else(|| error("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
-        return Ok(Saved { value: saved, version: 1, replayed: true,
-            original_request_id: Some(old.original_request_id) });
+        return Ok(Saved {
+            value: saved,
+            version: 1,
+            replayed: true,
+            original_request_id: Some(old.original_request_id),
+        });
     }
     let id = value.version_id().as_str();
     if let Some(old) = profile_row(db, &actor.tenant, id).await? {
-        let saved = get_profile(db, &actor.tenant, id).await?
+        let saved = get_profile(db, &actor.tenant, id)
+            .await?
             .ok_or_else(|| error("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
-        return Ok(Saved { value: saved, version: 1, replayed: true,
-            original_request_id: Some(old.request_id) });
+        return Ok(Saved {
+            value: saved,
+            version: 1,
+            replayed: true,
+            original_request_id: Some(old.request_id),
+        });
     }
     let result = bind(db,
         "INSERT INTO crm_data_quality_completeness_profile_versions(tenant,id,rule_set_version_id,state,created_at_unix_nanos,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -255,15 +323,24 @@ pub(super) async fn publish_profile(
         .run().await?;
     if !result.success() {
         if let Some(old) = profile_row(db, &actor.tenant, id).await? {
-            let saved = get_profile(db, &actor.tenant, id).await?
+            let saved = get_profile(db, &actor.tenant, id)
+                .await?
                 .ok_or_else(|| error("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
-            return Ok(Saved { value: saved, version: 1, replayed: true,
-                original_request_id: Some(old.request_id) });
+            return Ok(Saved {
+                value: saved,
+                version: 1,
+                replayed: true,
+                original_request_id: Some(old.request_id),
+            });
         }
         return Err(error("DATA_QUALITY_PROFILE_WRITE_FAILED"));
     }
-    Ok(Saved { value: value.clone(), version: 1, replayed: false,
-        original_request_id: Some(request_id.to_owned()) })
+    Ok(Saved {
+        value: value.clone(),
+        version: 1,
+        replayed: false,
+        original_request_id: Some(request_id.to_owned()),
+    })
 }
 
 async fn job_row(db: &D1Database, tenant: &str, id: &str) -> Result<Option<StoredVersioned>> {
@@ -272,23 +349,42 @@ async fn job_row(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Store
         &[JsValue::from_str(tenant), JsValue::from_str(id)])?
         .first::<StoredVersioned>(None).await
 }
-pub(super) async fn get_job(db: &D1Database, tenant: &str, id: &str) -> Result<Option<PartyEvaluationJob>> {
-    job_row(db, tenant, id).await?.map(|row|
-        decode_party_evaluation_job_state(row.state.as_bytes()).map_err(|e| error(e.code))).transpose()
+pub(super) async fn get_job(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<PartyEvaluationJob>> {
+    job_row(db, tenant, id)
+        .await?
+        .map(|row| {
+            decode_party_evaluation_job_state(row.state.as_bytes()).map_err(|e| error(e.code))
+        })
+        .transpose()
 }
 pub(super) async fn get_completeness(
-    db: &D1Database, tenant: &str, job_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    job_id: &str,
 ) -> Result<Option<PartyCompletenessResult>> {
-    let row = bind(db,
+    let row = bind(
+        db,
         "SELECT state FROM crm_data_quality_completeness_results WHERE tenant=? AND job_id=?",
-        &[JsValue::from_str(tenant), JsValue::from_str(job_id)])?
-        .first::<StoredState>(None).await?;
-    row.map(|value| decode_party_completeness_result_state(value.state.as_bytes())
-        .map_err(|e| error(e.code))).transpose()
+        &[JsValue::from_str(tenant), JsValue::from_str(job_id)],
+    )?
+    .first::<StoredState>(None)
+    .await?;
+    row.map(|value| {
+        decode_party_completeness_result_state(value.state.as_bytes()).map_err(|e| error(e.code))
+    })
+    .transpose()
 }
 
 async fn find_by_rule(
-    db: &D1Database, tenant: &str, party_id: &str, rule_set_id: &str, rule_key: &str,
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    rule_set_id: &str,
+    rule_key: &str,
 ) -> Result<Option<StoredVersioned>> {
     bind(db,
         "SELECT state,version,request_id FROM crm_data_quality_findings WHERE tenant=? AND party_id=? AND rule_set_version_id=? AND rule_key=?",
@@ -297,15 +393,24 @@ async fn find_by_rule(
         .first::<StoredVersioned>(None).await
 }
 async fn finding_row(db: &D1Database, tenant: &str, id: &str) -> Result<Option<StoredVersioned>> {
-    bind(db,
+    bind(
+        db,
         "SELECT state,version,request_id FROM crm_data_quality_findings WHERE tenant=? AND id=?",
-        &[JsValue::from_str(tenant), JsValue::from_str(id)])?
-        .first::<StoredVersioned>(None).await
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<StoredVersioned>(None)
+    .await
 }
 async fn insert_finding_statements(
-    db: &D1Database, statements: &mut Vec<D1PreparedStatement>, actor: &access::Actor,
-    finding: &PartyFinding, version: i64, action: &str, request_id: &str,
-    idem_key: Option<&str>, idem_digest: Option<&str>,
+    db: &D1Database,
+    statements: &mut Vec<D1PreparedStatement>,
+    actor: &access::Actor,
+    finding: &PartyFinding,
+    version: i64,
+    action: &str,
+    request_id: &str,
+    idem_key: Option<&str>,
+    idem_digest: Option<&str>,
 ) -> Result<()> {
     let state = encode_finding(finding)?;
     statements.push(bind(db,
@@ -320,9 +425,15 @@ async fn insert_finding_statements(
     Ok(())
 }
 async fn update_finding_statements(
-    db: &D1Database, statements: &mut Vec<D1PreparedStatement>, actor: &access::Actor,
-    finding: &PartyFinding, old_version: i64, action: &str, request_id: &str,
-    idem_key: Option<&str>, idem_digest: Option<&str>,
+    db: &D1Database,
+    statements: &mut Vec<D1PreparedStatement>,
+    actor: &access::Actor,
+    finding: &PartyFinding,
+    old_version: i64,
+    action: &str,
+    request_id: &str,
+    idem_key: Option<&str>,
+    idem_digest: Option<&str>,
 ) -> Result<()> {
     let state = encode_finding(finding)?;
     statements.push(bind(db,
@@ -337,68 +448,103 @@ async fn update_finding_statements(
 }
 
 pub(super) async fn request_evaluation(
-    db: &D1Database, actor: &access::Actor, party_id: &str, expected_party_version: i64,
-    rule_set_id: &str, profile_id: &str, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    party_id: &str,
+    expected_party_version: i64,
+    rule_set_id: &str,
+    profile_id: &str,
+    key: &str,
+    request_id: &str,
 ) -> Result<Saved<PartyEvaluationJob>> {
     valid_key(key)?;
-    if expected_party_version <= 0 { return Err(error("DATA_QUALITY_PARTY_VERSION_INVALID")); }
+    if expected_party_version <= 0 {
+        return Err(error("DATA_QUALITY_PARTY_VERSION_INVALID"));
+    }
     let payload = serde_json::to_vec(&(party_id, expected_party_version, rule_set_id, profile_id))
         .map_err(|_| error("DATA_QUALITY_REQUEST_INVALID"))?;
     let hash = digest("request_evaluation", &payload);
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
         check_receipt(&old, "request_evaluation", &hash)?;
         let id = receipt_id(&old.state, "evaluation_job_id")?;
-        let saved = get_job(db, &actor.tenant, &id).await?
+        let saved = get_job(db, &actor.tenant, &id)
+            .await?
             .ok_or_else(|| error("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?;
-        return Ok(Saved { value: saved, version: 1, replayed: true,
-            original_request_id: Some(old.original_request_id) });
+        return Ok(Saved {
+            value: saved,
+            version: 1,
+            replayed: true,
+            original_request_id: Some(old.original_request_id),
+        });
     }
-    let (party, party_version) = parties::stored_versioned(db, &actor.tenant, party_id).await?
+    let (party, party_version) = parties::stored_versioned(db, &actor.tenant, party_id)
+        .await?
         .ok_or_else(|| error("PARTIES_NOT_FOUND"))?;
     if party_version != expected_party_version || party.version() != expected_party_version {
         return Err(error("DATA_QUALITY_PARTY_VERSION_CONFLICT"));
     }
-    let rule_set = get_rule_set(db, &actor.tenant, rule_set_id).await?
+    let rule_set = get_rule_set(db, &actor.tenant, rule_set_id)
+        .await?
         .ok_or_else(|| error("DATA_QUALITY_RULE_SET_NOT_FOUND"))?;
-    let profile = get_profile(db, &actor.tenant, profile_id).await?
+    let profile = get_profile(db, &actor.tenant, profile_id)
+        .await?
         .ok_or_else(|| error("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
     if profile.rule_set_version_id() != rule_set.version_id() {
         return Err(error("DATA_QUALITY_PROFILE_RULE_SET_MISMATCH"));
     }
-    let identity = format!("{}|{}|{}|{}|{}", actor.tenant, party_id, party_version, rule_set_id, profile_id);
+    let identity = format!(
+        "{}|{}|{}|{}|{}",
+        actor.tenant, party_id, party_version, rule_set_id, profile_id
+    );
     let identity_hash = digest("evaluation_identity", identity.as_bytes());
     let job_id = format!("dq-eval-{}", &identity_hash[..32]);
     if let Some(old) = job_row(db, &actor.tenant, &job_id).await? {
-        let saved = decode_party_evaluation_job_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
-        return Ok(Saved { value: saved, version: old.version, replayed: true,
-            original_request_id: Some(old.request_id) });
+        let saved =
+            decode_party_evaluation_job_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+        return Ok(Saved {
+            value: saved,
+            version: old.version,
+            replayed: true,
+            original_request_id: Some(old.request_id),
+        });
     }
     let now = super::now_nanos().max(1);
     let tenant = tenant_id(actor)?;
     let job_id_record = record_id(&job_id)?;
     let party_id_record = record_id(party_id)?;
-    let created = PartyEvaluationJob::create(job_id_record, party_id_record, &rule_set, &profile, now)
-        .map_err(|e| error(e.code))?;
+    let created =
+        PartyEvaluationJob::create(job_id_record, party_id_record, &rule_set, &profile, now)
+            .map_err(|e| error(e.code))?;
     let kind = match party.kind() {
         PartyKind::Person => EvaluatedPartyKind::Person,
         PartyKind::Organization => EvaluatedPartyKind::Organization,
     };
-    let (staged, input) = created.stage(kind, party.display_name().to_owned(), party_version, now + 1)
+    let (staged, input) = created
+        .stage(
+            kind,
+            party.display_name().to_owned(),
+            party_version,
+            now + 1,
+        )
         .map_err(|e| error(e.code))?;
     let quality_input = PartyQualityInput::try_new(kind, party.display_name().to_owned())
         .map_err(|e| error(e.code))?;
     let evaluations = rule_set.evaluate(&quality_input);
     let mut outcomes = Vec::with_capacity(evaluations.len());
     for evaluation in &evaluations {
-        outcomes.push(PartyRuleOutcome::evaluate(&staged, evaluation, now + 2)
-            .map_err(|e| error(e.code))?);
+        outcomes.push(
+            PartyRuleOutcome::evaluate(&staged, evaluation, now + 2).map_err(|e| error(e.code))?,
+        );
     }
     let failed = outcomes.iter().filter(|outcome| !outcome.passed()).count() as u32;
-    let materialized = staged.record_materialized_outcomes(outcomes.len() as u32, failed, now + 2)
+    let materialized = staged
+        .record_materialized_outcomes(outcomes.len() as u32, failed, now + 2)
         .map_err(|e| error(e.code))?;
-    let completeness = PartyCompletenessResult::compute(&materialized, &profile, &outcomes, now + 2)
-        .map_err(|e| error(e.code))?;
-    let completed = materialized.complete(outcomes.len() as u32, failed, now + 2)
+    let completeness =
+        PartyCompletenessResult::compute(&materialized, &profile, &outcomes, now + 2)
+            .map_err(|e| error(e.code))?;
+    let completed = materialized
+        .complete(outcomes.len() as u32, failed, now + 2)
         .map_err(|e| error(e.code))?;
     let job_state = encode_job(&completed)?;
     let input_state = encode_input(&input)?;
@@ -411,9 +557,15 @@ pub(super) async fn request_evaluation(
           JsValue::from_str(rule_set_id), JsValue::from_str(profile_id), JsValue::from_str(&job_state),
           JsValue::from_f64(1.0), JsValue::from_f64(now as f64), JsValue::from_str(key),
           JsValue::from_str(&hash), JsValue::from_str(request_id), JsValue::from_str(&actor.identity)])?);
-    statements.push(bind(db,
+    statements.push(bind(
+        db,
         "INSERT INTO crm_data_quality_evaluation_inputs(tenant,job_id,state) VALUES(?,?,?)",
-        &[JsValue::from_str(&actor.tenant), JsValue::from_str(&job_id), JsValue::from_str(&input_state)])?);
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&job_id),
+            JsValue::from_str(&input_state),
+        ],
+    )?);
     for outcome in &outcomes {
         let state = encode_outcome(outcome)?;
         statements.push(bind(db,
@@ -422,21 +574,47 @@ pub(super) async fn request_evaluation(
               JsValue::from_str(outcome.outcome_id()), JsValue::from_str(outcome.rule_key().as_str()),
               JsValue::from_str(&state)])?);
     }
-    statements.push(bind(db,
+    statements.push(bind(
+        db,
         "INSERT INTO crm_data_quality_completeness_results(tenant,job_id,id,state) VALUES(?,?,?,?)",
-        &[JsValue::from_str(&actor.tenant), JsValue::from_str(&job_id),
-          JsValue::from_str(completeness.result_id()), JsValue::from_str(&completeness_state)])?);
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&job_id),
+            JsValue::from_str(completeness.result_id()),
+            JsValue::from_str(&completeness_state),
+        ],
+    )?);
 
     for (rule, outcome) in rule_set.rules().iter().zip(outcomes.iter()) {
-        let existing = find_by_rule(db, &actor.tenant, party_id, rule_set_id, rule.rule_key().as_str()).await?;
+        let existing = find_by_rule(
+            db,
+            &actor.tenant,
+            party_id,
+            rule_set_id,
+            rule.rule_key().as_str(),
+        )
+        .await?;
         if !outcome.passed() {
-            let observation = PartyFindingObservation::observe_failure(tenant.clone(), rule, outcome)
-                .map_err(|e| error(e.code))?;
+            let observation =
+                PartyFindingObservation::observe_failure(tenant.clone(), rule, outcome)
+                    .map_err(|e| error(e.code))?;
             let observation_state = encode_observation(&observation)?;
             match existing {
                 None => {
-                    let finding = PartyFinding::open(rule, &observation).map_err(|e| error(e.code))?;
-                    insert_finding_statements(db, &mut statements, actor, &finding, 1, "open", request_id, None, None).await?;
+                    let finding =
+                        PartyFinding::open(rule, &observation).map_err(|e| error(e.code))?;
+                    insert_finding_statements(
+                        db,
+                        &mut statements,
+                        actor,
+                        &finding,
+                        1,
+                        "open",
+                        request_id,
+                        None,
+                        None,
+                    )
+                    .await?;
                     statements.push(bind(db,
                         "INSERT INTO crm_data_quality_finding_observations(tenant,finding_id,id,party_version,state,request_id,actor) VALUES(?,?,?,?,?,?,?)",
                         &[JsValue::from_str(&actor.tenant), JsValue::from_str(finding.finding_id()),
@@ -445,14 +623,27 @@ pub(super) async fn request_evaluation(
                           JsValue::from_str(request_id), JsValue::from_str(&actor.identity)])?);
                 }
                 Some(old) => {
-                    let finding = decode_finding_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+                    let finding =
+                        decode_finding_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
                     if party_version < finding.evaluated_party_resource_version() {
                         return Err(error("DATA_QUALITY_STALE_OBSERVATION"));
                     }
-                    let updated = finding.apply_failed_observation(&observation).map_err(|e| error(e.code))?;
+                    let updated = finding
+                        .apply_failed_observation(&observation)
+                        .map_err(|e| error(e.code))?;
                     if updated != finding {
-                        update_finding_statements(db, &mut statements, actor, &updated, old.version,
-                            "observe", request_id, None, None).await?;
+                        update_finding_statements(
+                            db,
+                            &mut statements,
+                            actor,
+                            &updated,
+                            old.version,
+                            "observe",
+                            request_id,
+                            None,
+                            None,
+                        )
+                        .await?;
                         statements.push(bind(db,
                             "INSERT INTO crm_data_quality_finding_observations(tenant,finding_id,id,party_version,state,request_id,actor) VALUES(?,?,?,?,?,?,?)",
                             &[JsValue::from_str(&actor.tenant), JsValue::from_str(updated.finding_id()),
@@ -468,28 +659,56 @@ pub(super) async fn request_evaluation(
                 return Err(error("DATA_QUALITY_STALE_OBSERVATION"));
             }
             if party_version > finding.evaluated_party_resource_version() {
-                let updated = finding.apply_passing_outcome(outcome).map_err(|e| error(e.code))?;
-                update_finding_statements(db, &mut statements, actor, &updated, old.version,
-                    "remediate", request_id, None, None).await?;
+                let updated = finding
+                    .apply_passing_outcome(outcome)
+                    .map_err(|e| error(e.code))?;
+                update_finding_statements(
+                    db,
+                    &mut statements,
+                    actor,
+                    &updated,
+                    old.version,
+                    "remediate",
+                    request_id,
+                    None,
+                    None,
+                )
+                .await?;
             }
         }
     }
 
     let batch = db.batch(statements).await;
-    if batch.is_err() || batch.as_ref().is_ok_and(|results| results.iter().any(|result| !result.success())) {
+    if batch.is_err()
+        || batch
+            .as_ref()
+            .is_ok_and(|results| results.iter().any(|result| !result.success()))
+    {
         if let Some(old) = job_row(db, &actor.tenant, &job_id).await? {
-            let saved = decode_party_evaluation_job_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
-            return Ok(Saved { value: saved, version: old.version, replayed: true,
-                original_request_id: Some(old.request_id) });
+            let saved = decode_party_evaluation_job_state(old.state.as_bytes())
+                .map_err(|e| error(e.code))?;
+            return Ok(Saved {
+                value: saved,
+                version: old.version,
+                replayed: true,
+                original_request_id: Some(old.request_id),
+            });
         }
         return Err(error("DATA_QUALITY_EVALUATION_WRITE_FAILED"));
     }
-    Ok(Saved { value: completed, version: 1, replayed: false,
-        original_request_id: Some(request_id.to_owned()) })
+    Ok(Saved {
+        value: completed,
+        version: 1,
+        replayed: false,
+        original_request_id: Some(request_id.to_owned()),
+    })
 }
 
 async fn observation_by_id(
-    db: &D1Database, tenant: &str, finding_id: &str, observation_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    finding_id: &str,
+    observation_id: &str,
 ) -> Result<PartyFindingObservation> {
     let row = bind(db,
         "SELECT state FROM crm_data_quality_finding_observations WHERE tenant=? AND finding_id=? AND id=?",
@@ -499,19 +718,33 @@ async fn observation_by_id(
     decode_finding_observation_state(row.state.as_bytes()).map_err(|e| error(e.code))
 }
 pub(super) async fn get_finding(
-    db: &D1Database, tenant: &str, id: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
 ) -> Result<Option<FindingRecord>> {
-    let Some(row) = finding_row(db, tenant, id).await? else { return Ok(None); };
+    let Some(row) = finding_row(db, tenant, id).await? else {
+        return Ok(None);
+    };
     let finding = decode_finding_state(row.state.as_bytes()).map_err(|e| error(e.code))?;
     let observation = observation_by_id(db, tenant, id, finding.current_observation_id()).await?;
-    Ok(Some(FindingRecord { finding, observation, version: row.version }))
+    Ok(Some(FindingRecord {
+        finding,
+        observation,
+        version: row.version,
+    }))
 }
 async fn list_findings(
-    db: &D1Database, tenant: &str, party_id: Option<&str>, assigned: Option<&str>,
-    status: Option<&str>, severity: Option<&str>, after: &str, size: usize,
+    db: &D1Database,
+    tenant: &str,
+    party_id: Option<&str>,
+    assigned: Option<&str>,
+    status: Option<&str>,
+    severity: Option<&str>,
+    after: &str,
+    size: usize,
 ) -> Result<FindingPage> {
     let mut sql = String::from(
-        "SELECT f.id,f.state,f.version,o.state AS observation_state FROM crm_data_quality_findings f JOIN crm_data_quality_finding_observations o ON o.tenant=f.tenant AND o.finding_id=f.id AND o.id=json_extract(f.state,'$.current_observation_id') WHERE f.tenant=?"
+        "SELECT f.id,f.state,f.version,o.state AS observation_state FROM crm_data_quality_findings f JOIN crm_data_quality_finding_observations o ON o.tenant=f.tenant AND o.finding_id=f.id AND o.id=json_extract(f.state,'$.current_observation_id') WHERE f.tenant=?",
     );
     let mut params = vec![JsValue::from_str(tenant)];
     if let Some(id) = party_id {
@@ -533,86 +766,177 @@ async fn list_findings(
     sql.push_str(" AND f.id>? ORDER BY f.id LIMIT ?");
     params.push(JsValue::from_str(after));
     params.push(JsValue::from_f64((size + 1) as f64));
-    let rows = bind(db, &sql, &params)?.all().await?.results::<StoredFindingView>()?;
+    let rows = bind(db, &sql, &params)?
+        .all()
+        .await?
+        .results::<StoredFindingView>()?;
     let has_more = rows.len() > size;
-    let next = if has_more { rows.get(size - 1).map(|row| row.id.clone()) } else { None };
+    let next = if has_more {
+        rows.get(size - 1).map(|row| row.id.clone())
+    } else {
+        None
+    };
     let mut items = Vec::with_capacity(size);
     for row in rows.into_iter().take(size) {
         let finding = decode_finding_state(row.state.as_bytes()).map_err(|e| error(e.code))?;
-        let observation = decode_finding_observation_state(row.observation_state.as_bytes()).map_err(|e| error(e.code))?;
-        items.push(FindingRecord { finding, observation, version: row.version });
+        let observation = decode_finding_observation_state(row.observation_state.as_bytes())
+            .map_err(|e| error(e.code))?;
+        items.push(FindingRecord {
+            finding,
+            observation,
+            version: row.version,
+        });
     }
     Ok(FindingPage { items, next })
 }
 pub(super) async fn list_findings_by_party(
-    db: &D1Database, tenant: &str, party_id: &str, status: Option<&str>,
-    severity: Option<&str>, after: &str, size: usize,
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    status: Option<&str>,
+    severity: Option<&str>,
+    after: &str,
+    size: usize,
 ) -> Result<FindingPage> {
-    list_findings(db, tenant, Some(party_id), None, status, severity, after, size).await
+    list_findings(
+        db,
+        tenant,
+        Some(party_id),
+        None,
+        status,
+        severity,
+        after,
+        size,
+    )
+    .await
 }
 pub(super) async fn list_assigned_findings(
-    db: &D1Database, tenant: &str, actor_id: &str, status: Option<&str>,
-    severity: Option<&str>, after: &str, size: usize,
+    db: &D1Database,
+    tenant: &str,
+    actor_id: &str,
+    status: Option<&str>,
+    severity: Option<&str>,
+    after: &str,
+    size: usize,
 ) -> Result<FindingPage> {
-    list_findings(db, tenant, None, Some(actor_id), status, severity, after, size).await
+    list_findings(
+        db,
+        tenant,
+        None,
+        Some(actor_id),
+        status,
+        severity,
+        after,
+        size,
+    )
+    .await
 }
 
 fn receipt_finding_state(receipt: &StoredReceipt) -> Result<(PartyFinding, i64)> {
     let value: Value = serde_json::from_str(&receipt.state)
         .map_err(|_| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
-    let version = value.get("version").and_then(Value::as_i64)
+    let version = value
+        .get("version")
+        .and_then(Value::as_i64)
         .ok_or_else(|| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
-    let state = value.get("state").and_then(Value::as_str)
+    let state = value
+        .get("state")
+        .and_then(Value::as_str)
         .ok_or_else(|| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
     let finding = decode_finding_state(state.as_bytes()).map_err(|e| error(e.code))?;
     Ok((finding, version))
 }
 pub(super) async fn mutate_finding(
-    db: &D1Database, actor: &access::Actor, finding_id: &str, expected_version: i64,
-    action: &str, assigned_actor: Option<&str>, expected_observation: Option<&str>,
-    waiver_reason: Option<&str>, key: &str, request_id: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    finding_id: &str,
+    expected_version: i64,
+    action: &str,
+    assigned_actor: Option<&str>,
+    expected_observation: Option<&str>,
+    waiver_reason: Option<&str>,
+    key: &str,
+    request_id: &str,
 ) -> Result<Saved<PartyFinding>> {
     valid_key(key)?;
-    if actor.role != "admin" { return Err(error("DATA_QUALITY_ADMIN_REQUIRED")); }
-    if expected_version <= 0 { return Err(error("DATA_QUALITY_FINDING_VERSION_INVALID")); }
-    let payload = serde_json::to_vec(&(finding_id, expected_version, action, assigned_actor, expected_observation, waiver_reason))
-        .map_err(|_| error("DATA_QUALITY_REQUEST_INVALID"))?;
+    if actor.role != "admin" {
+        return Err(error("DATA_QUALITY_ADMIN_REQUIRED"));
+    }
+    if expected_version <= 0 {
+        return Err(error("DATA_QUALITY_FINDING_VERSION_INVALID"));
+    }
+    let payload = serde_json::to_vec(&(
+        finding_id,
+        expected_version,
+        action,
+        assigned_actor,
+        expected_observation,
+        waiver_reason,
+    ))
+    .map_err(|_| error("DATA_QUALITY_REQUEST_INVALID"))?;
     let hash = digest(action, &payload);
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
         check_receipt(&old, action, &hash)?;
         let (finding, version) = receipt_finding_state(&old)?;
-        return Ok(Saved { value: finding, version, replayed: true,
-            original_request_id: Some(old.original_request_id) });
+        return Ok(Saved {
+            value: finding,
+            version,
+            replayed: true,
+            original_request_id: Some(old.original_request_id),
+        });
     }
-    let old = finding_row(db, &actor.tenant, finding_id).await?
+    let old = finding_row(db, &actor.tenant, finding_id)
+        .await?
         .ok_or_else(|| error("DATA_QUALITY_FINDING_NOT_FOUND"))?;
-    if old.version != expected_version { return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT")); }
+    if old.version != expected_version {
+        return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
+    }
     let current = decode_finding_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
     let now = super::now_nanos().max(current.updated_at());
     let updated = match action {
         "assign" => {
             let target = assigned_actor.ok_or_else(|| error("DATA_QUALITY_ASSIGNEE_REQUIRED"))?;
-            if target.starts_with("service:") { return Err(error("DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN")); }
-            let email = access_members::email(target).map_err(|_| error("DATA_QUALITY_ASSIGNEE_INVALID"))?;
-            let member = access_members::get(db, &actor.tenant, &email).await?
-                .ok_or_else(|| error("DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN"))?;
-            if member.active != 1 || member.role != "admin" || member.email.starts_with("service:") {
+            if target.starts_with("service:") {
                 return Err(error("DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN"));
             }
-            current.assign(Some(ActorId::try_new(email).map_err(|_| error("DATA_QUALITY_ASSIGNEE_INVALID"))?), now)
+            let email = access_members::email(target)
+                .map_err(|_| error("DATA_QUALITY_ASSIGNEE_INVALID"))?;
+            let member = access_members::get(db, &actor.tenant, &email)
+                .await?
+                .ok_or_else(|| error("DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN"))?;
+            if member.active != 1 || member.role != "admin" || member.email.starts_with("service:")
+            {
+                return Err(error("DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN"));
+            }
+            current
+                .assign(
+                    Some(
+                        ActorId::try_new(email)
+                            .map_err(|_| error("DATA_QUALITY_ASSIGNEE_INVALID"))?,
+                    ),
+                    now,
+                )
                 .map_err(|e| error(e.code))?
         }
         "acknowledge" | "waive" => {
             if actor.identity.starts_with("service:")
-                || current.assigned_actor_id().map(|value| value.as_str()) != Some(actor.identity.as_str()) {
+                || current.assigned_actor_id().map(|value| value.as_str())
+                    != Some(actor.identity.as_str())
+            {
                 return Err(error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH"));
             }
-            let observation = expected_observation.ok_or_else(|| error("DATA_QUALITY_FINDING_OBSERVATION_REQUIRED"))?;
+            let observation = expected_observation
+                .ok_or_else(|| error("DATA_QUALITY_FINDING_OBSERVATION_REQUIRED"))?;
             if action == "acknowledge" {
-                current.acknowledge(observation, now).map_err(|e| error(e.code))?
+                current
+                    .acknowledge(observation, now)
+                    .map_err(|e| error(e.code))?
             } else {
-                let reason = waiver_reason.ok_or_else(|| error("DATA_QUALITY_WAIVER_REASON_REQUIRED"))?;
-                current.waive(observation, reason, now).map_err(|e| error(e.code))?
+                let reason =
+                    waiver_reason.ok_or_else(|| error("DATA_QUALITY_WAIVER_REASON_REQUIRED"))?;
+                current
+                    .waive(observation, reason, now)
+                    .map_err(|e| error(e.code))?
             }
         }
         _ => return Err(error("DATA_QUALITY_FINDING_ACTION_INVALID")),
@@ -629,8 +953,12 @@ pub(super) async fn mutate_finding(
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     }
     let saved_version = expected_version + 1;
-    Ok(Saved { value: updated, version: saved_version, replayed: false,
-        original_request_id: Some(request_id.to_owned()) })
+    Ok(Saved {
+        value: updated,
+        version: saved_version,
+        replayed: false,
+        original_request_id: Some(request_id.to_owned()),
+    })
 }
 
 /// The v2 read-only contract is intentionally unchanged and never writes D1.
@@ -648,29 +976,46 @@ pub(super) struct Evaluation {
     pub(super) checks: Vec<RuleCheck>,
     pub(super) failed_count: u32,
 }
-pub(super) async fn evaluate_typed(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Evaluation>> {
-    let Some(party) = parties::stored(db, tenant, id).await? else { return Ok(None); };
+pub(super) async fn evaluate_typed(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<Evaluation>> {
+    let Some(party) = parties::stored(db, tenant, id).await? else {
+        return Ok(None);
+    };
     let kind = match party.kind() {
         PartyKind::Person => EvaluatedPartyKind::Person,
         PartyKind::Organization => EvaluatedPartyKind::Organization,
     };
     let input = PartyQualityInput::try_new(kind, party.display_name().to_owned())
         .map_err(|e| worker::Error::RustError(e.code))?;
-    let rules = builtin_party_name_review_rules_v1().map_err(|e| worker::Error::RustError(e.code))?;
+    let rules =
+        builtin_party_name_review_rules_v1().map_err(|e| worker::Error::RustError(e.code))?;
     let results = rules.evaluate(&input);
     let failed_count = results.iter().filter(|result| !result.passed()).count() as u32;
-    let checks = rules.rules().iter().zip(results.iter()).map(|(rule, result)| RuleCheck {
-        rule_key: result.rule_key().as_str().to_owned(),
-        title: rule.title().to_owned(),
-        remediation: rule.remediation_guidance().to_owned(),
-        severity_code: match rule.severity() {
-            QualitySeverity::Info => "info",
-            QualitySeverity::Warning => "warning",
-            QualitySeverity::Error => "error",
-            QualitySeverity::Critical => "critical",
-        },
-        passed: result.passed(),
-        reason_code: result.reason_code().to_owned(),
-    }).collect();
-    Ok(Some(Evaluation { party, rule_set_version: rules.version_id().as_str().to_owned(), checks, failed_count }))
+    let checks = rules
+        .rules()
+        .iter()
+        .zip(results.iter())
+        .map(|(rule, result)| RuleCheck {
+            rule_key: result.rule_key().as_str().to_owned(),
+            title: rule.title().to_owned(),
+            remediation: rule.remediation_guidance().to_owned(),
+            severity_code: match rule.severity() {
+                QualitySeverity::Info => "info",
+                QualitySeverity::Warning => "warning",
+                QualitySeverity::Error => "error",
+                QualitySeverity::Critical => "critical",
+            },
+            passed: result.passed(),
+            reason_code: result.reason_code().to_owned(),
+        })
+        .collect();
+    Ok(Some(Evaluation {
+        party,
+        rule_set_version: rules.version_id().as_str().to_owned(),
+        checks,
+        failed_count,
+    }))
 }
