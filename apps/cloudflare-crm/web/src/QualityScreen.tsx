@@ -47,7 +47,11 @@ export type DataQualityGovernanceClient={
   publishPartyCompletenessProfileVersion:(input:{definition:ProfileDefinition;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{completenessProfileVersion?:Profile;receipt?:MutationReceipt}>;
   requestPartyEvaluation:(input:{partyId:string;ruleSetVersionRef:{ruleSetVersionId:string};completenessProfileVersionRef:{completenessProfileVersionId:string};expectedPartyResourceVersion:bigint;precondition:MutationPrecondition},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string}};receipt?:MutationReceipt}>;
   getPartyEvaluationJob:(input:{evaluationJobRef?:{evaluationJobId:string};partyId:string;receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{evaluationJob?:{evaluationJobRef?:{evaluationJobId?:string};evaluatedPartyResourceVersion?:bigint};confirmedMutation?:MutationCommitEvidence}>;
-  getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{scoreBasisPoints:number;components:readonly {componentKey:string;awardedBasisPoints:number}[]}}>;
+  getPartyCompletenessResult:(input:{evaluationJobRef:{evaluationJobId:string}},options?:RpcOptions)=>Promise<{completenessResult?:{
+    scoreBasisPoints:number;evaluatedPartyResourceVersion:bigint;
+    completenessProfileVersionRef?:{completenessProfileVersionId?:string};
+    components:readonly {componentKey:string;ruleKey:string;ruleOutcomeId:string;awardedBasisPoints:number}[]
+  }}>;
   getDataQualityFinding:(input:{findingRef:{findingId:string};receiptIdempotencyKey?:string},options?:RpcOptions)=>Promise<{finding?:FindingView;confirmedMutation?:MutationCommitEvidence}>;
   listDataQualityFindingsByParty:(input:{partyId:string;page:{pageSize:number;pageToken:string};status?:number;severity?:number},options?:RpcOptions)=>Promise<ListResponse>;
   listAssignedDataQualityFindings:(input:{page:{pageSize:number;pageToken:string}},options?:RpcOptions)=>Promise<ListResponse>;
@@ -357,8 +361,9 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
           <p role="status">Последняя оценка относится к версии Party {job.data.evaluationJob.evaluatedPartyResourceVersion.toString()}; текущая версия {party.data.version.toString()}. Выполните повторную оценку.</p>}
         {completeness.data?.completenessResult&&<div className={styles.qualityScore}>
           <strong>Полнота: {(completeness.data.completenessResult.scoreBasisPoints/100).toFixed(2)}%</strong>
+          <p>Версия Party: {completeness.data.completenessResult.evaluatedPartyResourceVersion.toString()} · профиль: {completeness.data.completenessResult.completenessProfileVersionRef?.completenessProfileVersionId}</p>
           <ul>{completeness.data.completenessResult.components.map(component=><li key={component.componentKey}>
-            {component.componentKey}: начислено {component.awardedBasisPoints.toString()} bps
+            {component.componentKey}: начислено {component.awardedBasisPoints.toString()} bps · правило {component.ruleKey} · outcome {component.ruleOutcomeId}
           </li>)}</ul>
         </div>}
       </>}
