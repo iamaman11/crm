@@ -1119,8 +1119,7 @@ pub(super) async fn mutate_finding(
         }
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     };
-    let saved_finding =
-        decode_finding_state(saved.state.as_bytes()).map_err(|e| error(e.code))?;
+    let saved_finding = decode_finding_state(saved.state.as_bytes()).map_err(|e| error(e.code))?;
     Ok(Saved {
         value: saved_finding,
         version: saved.version,
