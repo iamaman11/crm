@@ -132,7 +132,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       const response=await dataQuality.getPartyEvaluationJob({partyId,receiptIdempotencyKey:key});
       const id=response.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
       if(!id)throw Error("Подтверждённая оценка не содержит идентификатор задания.");
-      setJobId(id);
+      if(initialPartyId===partyId)setJobId(id);
       await Promise.all([findings.reload(),assigned.reload()]);
       return;
     }
