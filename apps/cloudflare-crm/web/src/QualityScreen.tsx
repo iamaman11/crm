@@ -1,6 +1,6 @@
 import {useCallback,useMemo,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Party} from "@ultimate-crm/client/cloudflare";
+import type {MutationReceipt,Party} from "@ultimate-crm/client/cloudflare";
 import {MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import styles from "./QualityScreen.module.css";
@@ -26,7 +26,6 @@ type ProfileDefinition={
 };
 type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly unknown[]}};
 type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components:readonly unknown[]}};
-type MutationReceipt={resourceVersion:bigint;replayed:boolean;requestId?:string;originalRequestId?:string};
 type FindingView={
   finding?:{
     findingRef?:{findingId:string};partyId:string;ruleKey:string;severity:number;status:number;
@@ -147,14 +146,16 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     },newId()),async()=>{await latestProfile.reload();});
   };
   const startEvaluation=async()=>{
-    if(!party.data||!rules||!profileMatches)return;
+    const ruleSetId=rules?.ruleSetVersionRef?.ruleSetVersionId;
+    const completenessProfileId=profile?.completenessProfileVersionRef?.completenessProfileVersionId;
+    if(!party.data||!ruleSetId||!completenessProfileId||!profileMatches)return;
     if(evaluationBusy||mutation.busy||mutation.pending)return;
     setEvaluationBusy(true);
     try{
       const response=await dataQuality.requestPartyEvaluation({
         partyId:party.data.partyId,
-        ruleSetVersionRef:{ruleSetVersionId:rules.ruleSetVersionRef!.ruleSetVersionId},
-        completenessProfileVersionRef:{completenessProfileVersionId:profile!.completenessProfileVersionRef!.completenessProfileVersionId},
+        ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
+        completenessProfileVersionRef:{completenessProfileVersionId:completenessProfileId},
         expectedPartyResourceVersion:party.data.version,
         precondition:{idempotencyKey:newId()}
       });
@@ -176,19 +177,21 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   };
   const acknowledge=(item:FindingView)=>{
     const finding=item.finding;
-    if(!finding||!item.currentObservation)return;
+    const observationRef=item.currentObservation?.findingObservationRef;
+    if(!finding||!observationRef)return;
     void mutation.runIntent(()=>prepareMutation(dataQuality.acknowledgeDataQualityFinding,{
       findingRef:finding.findingRef!,
-      expectedCurrentObservationRef:item.currentObservation.findingObservationRef!,
+      expectedCurrentObservationRef:observationRef,
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
     },finding.findingRef!.findingId),async()=>{await findings.reload();await assigned.reload();});
   };
   const waive=(item:FindingView)=>{
     const finding=item.finding;
-    if(!finding||!item.currentObservation||!waiverReason.trim())return;
+    const observationRef=item.currentObservation?.findingObservationRef;
+    if(!finding||!observationRef||!waiverReason.trim())return;
     void mutation.runIntent(()=>prepareMutation(dataQuality.waiveDataQualityFinding,{
       findingRef:finding.findingRef!,
-      expectedCurrentObservationRef:item.currentObservation.findingObservationRef!,
+      expectedCurrentObservationRef:observationRef,
       reason:waiverReason.trim(),
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
     },finding.findingRef!.findingId),async()=>{setWaiverReason("");await findings.reload();await assigned.reload();});
@@ -215,7 +218,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         <Button variant="secondary" disabled={!assignee||mutation.busy||mutation.pending}
           onClick={()=>assignFinding(item)}>Назначить / переназначить</Button>
       </div>}
-      {canSteward&&<div className="qualityActions">
+      {canSteward&&<div className={styles.qualityActions}>
         <Button variant="secondary" disabled={mutation.busy||mutation.pending}
           onClick={()=>acknowledge(item)}>Подтвердить работу</Button>
         <TextField label="Причина waiver" value={waiverReason} onChange={event=>setWaiverReason(event.target.value)}/>
