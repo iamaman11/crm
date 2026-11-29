@@ -1,0 +1,448 @@
+//! Generated Connect surface for the original crm.catalog owner.
+//! This file is registered by the coordinator in the shared Connect router.
+use super::*;
+use crate::{catalog, diagnostics};
+use crate::catalog::CatalogV2Service;
+use crm_catalog::{
+    CatalogItemKind, CatalogItemVersion, CatalogLifecycle, PriceBookVersion, PriceEntry,
+    ResolvePriceRequest, format_quantity,
+};
+
+fn item_kind(value: catalog_wire::CatalogItemKind) -> std::result::Result<CatalogItemKind, ConnectError> {
+    if value == catalog_wire::CatalogItemKind::CATALOG_ITEM_KIND_PRODUCT {
+        Ok(CatalogItemKind::Product)
+    } else if value == catalog_wire::CatalogItemKind::CATALOG_ITEM_KIND_SERVICE {
+        Ok(CatalogItemKind::Service)
+    } else {
+        Err(ConnectError::invalid_argument("CATALOG_ITEM_KIND_INVALID"))
+    }
+}
+
+fn lifecycle(value: catalog_wire::CatalogLifecycle) -> std::result::Result<CatalogLifecycle, ConnectError> {
+    if value == catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_ACTIVE {
+        Ok(CatalogLifecycle::Active)
+    } else if value == catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_INACTIVE {
+        Ok(CatalogLifecycle::Inactive)
+    } else if value == catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_RETIRED {
+        Ok(CatalogLifecycle::Retired)
+    } else {
+        Err(ConnectError::invalid_argument("CATALOG_LIFECYCLE_INVALID"))
+    }
+}
+
+fn item_wire(value: &CatalogItemVersion) -> catalog_wire::CatalogItem {
+    let kind = match value.kind {
+        CatalogItemKind::Product => catalog_wire::CatalogItemKind::CATALOG_ITEM_KIND_PRODUCT,
+        CatalogItemKind::Service => catalog_wire::CatalogItemKind::CATALOG_ITEM_KIND_SERVICE,
+    };
+    let lifecycle = match value.lifecycle {
+        CatalogLifecycle::Active => catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_ACTIVE,
+        CatalogLifecycle::Inactive => catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_INACTIVE,
+        CatalogLifecycle::Retired => catalog_wire::CatalogLifecycle::CATALOG_LIFECYCLE_RETIRED,
+    };
+    catalog_wire::CatalogItem {
+        item_id: value.item_id.clone(),
+        version_id: value.version_id.clone(),
+        version_number: value.version_number,
+        kind: kind.into(),
+        sku: value.sku.clone(),
+        name: value.name.clone(),
+        description: value.description.clone(),
+        category: value.category.clone(),
+        family: value.family.clone(),
+        unit: value.unit.clone(),
+        lifecycle: lifecycle.into(),
+        created_at: Some(ContactPointV2Service::timestamp(value.created_at_unix_nanos)).into(),
+        published_at: value.published_at_unix_nanos.map(ContactPointV2Service::timestamp).into(),
+        ..Default::default()
+    }
+}
+
+fn book_wire(value: &PriceBookVersion) -> catalog_wire::PriceBook {
+    catalog_wire::PriceBook {
+        price_book_id: value.price_book_id.clone(),
+        version_id: value.version_id.clone(),
+        version_number: value.version_number,
+        name: value.name.clone(),
+        created_at: Some(ContactPointV2Service::timestamp(value.created_at_unix_nanos)).into(),
+        published_at: value.published_at_unix_nanos.map(ContactPointV2Service::timestamp).into(),
+        ..Default::default()
+    }
+}
+
+fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
+    catalog_wire::PriceEntry {
+        price_entry_id: value.price_entry_id.clone(),
+        price_book_id: value.price_book_id.clone(),
+        price_book_version_id: value.price_book_version_id.clone(),
+        catalog_item_id: value.catalog_item_id.clone(),
+        catalog_item_version_id: value.catalog_item_version_id.clone(),
+        unit_amount: Some(core_v2::ExactMoney {
+            minor_units: value.unit_amount_minor_units,
+            currency_code: value.currency_code.clone(),
+            ..Default::default()
+        }).into(),
+        quantity_min: format_quantity(value.quantity_min_micros),
+        quantity_max: value.quantity_max_micros.map(format_quantity).into(),
+        effective_from: Some(ContactPointV2Service::timestamp(value.effective_from_unix_nanos)).into(),
+        effective_to: value.effective_to_unix_nanos.map(ContactPointV2Service::timestamp).into(),
+        customer_account_id: value.customer_account_id.clone().into(),
+        segment_id: value.segment_id.clone().into(),
+        channel_id: value.channel_id.clone().into(),
+        ..Default::default()
+    }
+}
+
+fn mutation_receipt<T>(
+    request_id: &str,
+    version: i64,
+    outcome: &catalog::MutationOutcome<T>,
+) -> core_v2::MutationReceipt {
+    core_v2::MutationReceipt {
+        request_id: request_id.to_owned(),
+        resource_version: version,
+        replayed: outcome.replayed,
+        original_request_id: outcome.original_request_id.clone(),
+        ..Default::default()
+    }
+}
+
+impl OwnedService for CatalogV2Service {
+    const OWNER: &'static str = crm_catalog::MODULE_ID;
+}
+
+fn read_evidence(
+    request_id: &str,
+    evidence: Option<(i64, String)>,
+) -> Option<core_v2::MutationCommitEvidence> {
+    evidence.map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+        request_id: request_id.to_owned(),
+        original_request_id,
+        resource_version: version,
+        ..Default::default()
+    })
+}
+
+impl catalog_wire::CatalogService for catalog::CatalogV2Service {
+    #[worker::send]
+    async fn create_catalog_item(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::CreateCatalogItemRequest>,
+    ) -> ServiceResult<catalog_wire::CreateCatalogItemResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let item=CatalogItemVersion::new(
+            CatalogV2Service::valid_id(&input.item_id)?,
+            CatalogV2Service::valid_id(&input.version_id)?,
+            1,item_kind(input.kind)?,input.sku,input.name,input.description,input.category,
+            input.family,input.unit,lifecycle(input.lifecycle)?,now_nanos(),
+        ).map_err(|error|ConnectError::invalid_argument(error.code))?;
+        let saved=catalog::create_item(&self.d1()?,&self.actor,item,&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("CreateCatalogItem",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::CreateCatalogItemResponse{
+            item:Some(item_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn update_catalog_item(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::UpdateCatalogItemRequest>,
+    ) -> ServiceResult<catalog_wire::UpdateCatalogItemResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let draft=catalog::ItemDraft{
+            version_id:CatalogV2Service::valid_id(&input.version_id)?,
+            kind:item_kind(input.kind)?,sku:input.sku,name:input.name,description:input.description,
+            category:input.category,family:input.family,unit:input.unit,lifecycle:lifecycle(input.lifecycle)?,
+        };
+        let saved=catalog::update_item(&self.d1()?,&self.actor,
+            &CatalogV2Service::valid_id(&input.item_id)?,draft,expected.unwrap_or_default(),&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("UpdateCatalogItem",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::UpdateCatalogItemResponse{
+            item:Some(item_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn publish_catalog_item(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::PublishCatalogItemRequest>,
+    ) -> ServiceResult<catalog_wire::PublishCatalogItemResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=catalog::publish_item(&self.d1()?,&self.actor,
+            &CatalogV2Service::valid_id(&input.item_id)?,
+            &CatalogV2Service::valid_id(&input.version_id)?,
+            expected.unwrap_or_default(),&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("PublishCatalogItem",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::PublishCatalogItemResponse{
+            item:Some(item_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_catalog_item(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::GetCatalogItemRequest>,
+    ) -> ServiceResult<catalog_wire::GetCatalogItemResponse> {
+        let input=req.to_owned_message();
+        let id=CatalogV2Service::valid_id(&input.item_id)?;
+        let version=input.version_id.as_deref().map(CatalogV2Service::valid_id).transpose()?;
+        let item=catalog::get_item(&self.d1()?,&self.actor.tenant,&id,version.as_deref())
+            .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?
+            .ok_or_else(||ConnectError::not_found("CATALOG_ITEM_NOT_FOUND"))?;
+        let evidence_key=receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let evidence=match evidence_key{
+            Some(key)=>catalog::commit_evidence(&self.d1()?,&self.actor.tenant,key,"item",&id)
+                .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?,
+            None=>None,
+        };
+        RpcResponse::ok(catalog_wire::GetCatalogItemResponse{
+            item:Some(item_wire(&item)).into(),
+            confirmed_mutation:read_evidence(&self.request_id,evidence).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_catalog_items(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::ListCatalogItemsRequest>,
+    ) -> ServiceResult<catalog_wire::ListCatalogItemsResponse> {
+        let input=req.to_owned_message();
+        let size=if input.page.page_size==0{25}else{input.page.page_size as usize};
+        if size>100{return Err(ConnectError::invalid_argument("page_size exceeds 100"));}
+        let after=if input.page.page_token.is_empty(){String::new()}else{CatalogV2Service::valid_id(&input.page.page_token)?};
+        let kind=input.kind.map(item_kind).transpose()?;
+        let lifecycle=input.lifecycle.map(lifecycle).transpose()?;
+        let search=wire_search(&input.search)?;
+        let (items,next)=catalog::list_items(&self.d1()?,&self.actor.tenant,&after,size,kind,lifecycle,search)
+            .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?;
+        RpcResponse::ok(catalog_wire::ListCatalogItemsResponse{
+            items:items.iter().map(item_wire).collect(),
+            page_info:Some(core_v2::PageInfo{next_page_token:next.unwrap_or_default(),..Default::default()}).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn create_price_book(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::CreatePriceBookRequest>,
+    ) -> ServiceResult<catalog_wire::CreatePriceBookResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let book=PriceBookVersion::new(
+            CatalogV2Service::valid_id(&input.price_book_id)?,
+            CatalogV2Service::valid_id(&input.version_id)?,1,input.name,now_nanos(),
+        ).map_err(|error|ConnectError::invalid_argument(error.code))?;
+        let saved=catalog::create_book(&self.d1()?,&self.actor,book,&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("CreatePriceBook",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::CreatePriceBookResponse{
+            price_book:Some(book_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn create_price_book_version(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::CreatePriceBookVersionRequest>,
+    ) -> ServiceResult<catalog_wire::CreatePriceBookVersionResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=catalog::create_book_version(&self.d1()?,&self.actor,
+            &CatalogV2Service::valid_id(&input.price_book_id)?,
+            catalog::BookDraft{version_id:CatalogV2Service::valid_id(&input.version_id)?,name:input.name},
+            expected.unwrap_or_default(),&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("CreatePriceBookVersion",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::CreatePriceBookVersionResponse{
+            price_book:Some(book_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn publish_price_book(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::PublishPriceBookRequest>,
+    ) -> ServiceResult<catalog_wire::PublishPriceBookResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=catalog::publish_book(&self.d1()?,&self.actor,
+            &CatalogV2Service::valid_id(&input.price_book_id)?,
+            &CatalogV2Service::valid_id(&input.version_id)?,
+            expected.unwrap_or_default(),&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("PublishPriceBook",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::PublishPriceBookResponse{
+            price_book:Some(book_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,saved.value.version_number,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_price_book(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::GetPriceBookRequest>,
+    ) -> ServiceResult<catalog_wire::GetPriceBookResponse> {
+        let input=req.to_owned_message();
+        let id=CatalogV2Service::valid_id(&input.price_book_id)?;
+        let version=input.version_id.as_deref().map(CatalogV2Service::valid_id).transpose()?;
+        let book=catalog::get_book(&self.d1()?,&self.actor.tenant,&id,version.as_deref())
+            .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?
+            .ok_or_else(||ConnectError::not_found("CATALOG_PRICE_BOOK_NOT_FOUND"))?;
+        let evidence_key=receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let evidence=match evidence_key{
+            Some(key)=>catalog::commit_evidence(&self.d1()?,&self.actor.tenant,key,"price_book",&id)
+                .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?,
+            None=>None,
+        };
+        RpcResponse::ok(catalog_wire::GetPriceBookResponse{
+            price_book:Some(book_wire(&book)).into(),
+            confirmed_mutation:read_evidence(&self.request_id,evidence).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_price_books(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::ListPriceBooksRequest>,
+    ) -> ServiceResult<catalog_wire::ListPriceBooksResponse> {
+        let input=req.to_owned_message();
+        let size=if input.page.page_size==0{25}else{input.page.page_size as usize};
+        if size>100{return Err(ConnectError::invalid_argument("page_size exceeds 100"));}
+        let after=if input.page.page_token.is_empty(){String::new()}else{CatalogV2Service::valid_id(&input.page.page_token)?};
+        let (books,next)=catalog::list_books(&self.d1()?,&self.actor.tenant,&after,size,"")
+            .await.map_err(|error|diagnostics::read_error(&self.request_id,&error))?;
+        RpcResponse::ok(catalog_wire::ListPriceBooksResponse{
+            price_books:books.iter().map(book_wire).collect(),
+            page_info:Some(core_v2::PageInfo{next_page_token:next.unwrap_or_default(),..Default::default()}).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn add_price_entry(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::AddPriceEntryRequest>,
+    ) -> ServiceResult<catalog_wire::AddPriceEntryResponse> {
+        if self.actor.role != "admin" {
+            return Err(ConnectError::new(connectrpc::ErrorCode::PermissionDenied,"CATALOG_ADMIN_REQUIRED"));
+        }
+        let input=req.to_owned_message();
+        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let money=input.unit_amount.as_option().ok_or_else(||ConnectError::invalid_argument("unit_amount required"))?;
+        let from=input.effective_from.as_option().ok_or_else(||ConnectError::invalid_argument("effective_from required"))?;
+        let effective_from=ContactPointV2Service::nanos(from)?;
+        let effective_to=input.effective_to.as_option().map(ContactPointV2Service::nanos).transpose()?;
+        let entry=PriceEntry::new(
+            CatalogV2Service::valid_id(&input.price_entry_id)?,
+            CatalogV2Service::valid_id(&input.price_book_id)?,
+            CatalogV2Service::valid_id(&input.price_book_version_id)?,
+            CatalogV2Service::valid_id(&input.catalog_item_id)?,
+            CatalogV2Service::valid_id(&input.catalog_item_version_id)?,
+            money.currency_code.clone(),money.minor_units,&input.quantity_min,
+            input.quantity_max.as_deref(),effective_from,effective_to,
+            input.customer_account_id.clone(),input.segment_id.clone(),input.channel_id.clone(),
+        ).map_err(|error|ConnectError::invalid_argument(error.code))?;
+        let saved=catalog::add_price_entry(&self.d1()?,&self.actor,entry,&key,&self.request_id)
+            .await.map_err(|failure|diagnostics::mutation_error("AddPriceEntry",&self.request_id,failure))?;
+        RpcResponse::ok(catalog_wire::AddPriceEntryResponse{
+            price_entry:Some(entry_wire(&saved.value)).into(),
+            receipt:Some(mutation_receipt(&self.request_id,1,&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn resolve_price(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::ResolvePriceRequest>,
+    ) -> ServiceResult<catalog_wire::ResolvePriceResponse> {
+        let input=req.to_owned_message();
+        let effective_at=input.effective_at.as_option().ok_or_else(||ConnectError::invalid_argument("effective_at required"))?;
+        let request=ResolvePriceRequest{
+            price_book_id:CatalogV2Service::valid_id(&input.price_book_id)?,
+            price_book_version_id:CatalogV2Service::valid_id(&input.price_book_version_id)?,
+            catalog_item_version_id:CatalogV2Service::valid_id(&input.catalog_item_version_id)?,
+            quantity:input.quantity,currency_code:input.currency_code,
+            effective_at_unix_nanos:ContactPointV2Service::nanos(effective_at)?,
+            customer_account_id:input.customer_account_id,
+            segment_id:input.segment_id,channel_id:input.channel_id,
+        };
+        let price=catalog::resolve_price(&self.d1()?,&self.actor,&request).await
+            .map_err(|error|{
+                let code=error.to_string();
+                if code.contains("CATALOG_PRICE_NOT_FOUND")||code.contains("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND") {
+                    ConnectError::not_found("CATALOG_PRICE_NOT_FOUND")
+                } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_INACTIVE") {
+                    ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_CUSTOMER_ACCOUNT_INACTIVE")
+                } else if code.contains("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND") {
+                    ConnectError::not_found("CATALOG_CUSTOMER_ACCOUNT_NOT_FOUND")
+                } else if code.contains("CATALOG_ITEM_VERSION_UNAVAILABLE") {
+                    ConnectError::new(connectrpc::ErrorCode::FailedPrecondition,"CATALOG_ITEM_VERSION_UNAVAILABLE")
+                } else {
+                    diagnostics::read_error(&self.request_id,&error)
+                }
+            })?;
+        RpcResponse::ok(catalog_wire::ResolvePriceResponse{
+            price:Some(catalog_wire::ResolvedPrice{
+                price_book_id:price.price_book_id,
+                price_book_version_id:price.price_book_version_id,
+                catalog_item_id:price.catalog_item_id,
+                catalog_item_version_id:price.catalog_item_version_id,
+                price_entry_id:price.price_entry_id,
+                quantity:price.quantity,
+                unit_amount:Some(core_v2::ExactMoney{minor_units:price.unit_amount_minor_units,currency_code:price.currency_code.clone(),..Default::default()}).into(),
+                total_amount:Some(core_v2::ExactMoney{minor_units:price.total_amount_minor_units,currency_code:price.currency_code,..Default::default()}).into(),
+                effective_from:Some(ContactPointV2Service::timestamp(price.effective_from_unix_nanos)).into(),
+                effective_to:price.effective_to_unix_nanos.map(ContactPointV2Service::timestamp).into(),
+                match_explanation:price.match_explanation,
+                unit:price.unit,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+}

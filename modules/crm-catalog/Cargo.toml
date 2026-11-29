@@ -1,0 +1,12 @@
+[package]
+name = "crm-catalog"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+[dependencies]
+crm-core-contracts = { path = "../../crates/crm-core-contracts" }
+crm-module-sdk = { path = "../../crates/crm-module-sdk" }
+serde = { workspace = true }
+[lints]
+workspace = true

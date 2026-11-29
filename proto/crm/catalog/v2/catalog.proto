@@ -1,0 +1,82 @@
+syntax = "proto3";
+package crm.catalog.v2;
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+enum CatalogItemKind { CATALOG_ITEM_KIND_UNSPECIFIED = 0; CATALOG_ITEM_KIND_PRODUCT = 1; CATALOG_ITEM_KIND_SERVICE = 2; }
+enum CatalogLifecycle { CATALOG_LIFECYCLE_UNSPECIFIED = 0; CATALOG_LIFECYCLE_ACTIVE = 1; CATALOG_LIFECYCLE_INACTIVE = 2; CATALOG_LIFECYCLE_RETIRED = 3; }
+message CatalogItem {
+ string item_id = 1; string version_id = 2; int64 version_number = 3; CatalogItemKind kind = 4;
+ string sku = 5; string name = 6; string description = 7; string category = 8; string family = 9;
+ string unit = 10; CatalogLifecycle lifecycle = 11; google.protobuf.Timestamp created_at = 12; google.protobuf.Timestamp published_at = 13;
+}
+message CreateCatalogItemRequest {
+ string item_id = 1; string version_id = 2; CatalogItemKind kind = 3; string sku = 4; string name = 5;
+ string description = 6; string category = 7; string family = 8; string unit = 9; CatalogLifecycle lifecycle = 10;
+ crm.core.v2.MutationPrecondition precondition = 11;
+}
+message CreateCatalogItemResponse { CatalogItem item = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message UpdateCatalogItemRequest {
+ string item_id = 1; string version_id = 2; CatalogItemKind kind = 3; string sku = 4; string name = 5;
+ string description = 6; string category = 7; string family = 8; string unit = 9; CatalogLifecycle lifecycle = 10;
+ crm.core.v2.MutationPrecondition precondition = 11;
+}
+message UpdateCatalogItemResponse { CatalogItem item = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message PublishCatalogItemRequest { string item_id = 1; string version_id = 2; crm.core.v2.MutationPrecondition precondition = 3; }
+message PublishCatalogItemResponse { CatalogItem item = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message GetCatalogItemRequest { string item_id = 1; optional string version_id = 2; optional string receipt_idempotency_key = 3; }
+message GetCatalogItemResponse { CatalogItem item = 1; crm.core.v2.MutationCommitEvidence confirmed_mutation = 2; }
+message ListCatalogItemsRequest { crm.core.v2.PageRequest page = 1; optional CatalogItemKind kind = 2; optional CatalogLifecycle lifecycle = 3; string search = 4; }
+message ListCatalogItemsResponse { repeated CatalogItem items = 1; crm.core.v2.PageInfo page_info = 2; }
+message PriceBook {
+ string price_book_id = 1; string version_id = 2; int64 version_number = 3; string name = 4;
+ google.protobuf.Timestamp created_at = 5; google.protobuf.Timestamp published_at = 6;
+}
+message CreatePriceBookRequest { string price_book_id = 1; string version_id = 2; string name = 3; crm.core.v2.MutationPrecondition precondition = 4; }
+message CreatePriceBookResponse { PriceBook price_book = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message CreatePriceBookVersionRequest { string price_book_id = 1; string version_id = 2; string name = 3; crm.core.v2.MutationPrecondition precondition = 4; }
+message CreatePriceBookVersionResponse { PriceBook price_book = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message PublishPriceBookRequest { string price_book_id = 1; string version_id = 2; crm.core.v2.MutationPrecondition precondition = 3; }
+message PublishPriceBookResponse { PriceBook price_book = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message GetPriceBookRequest { string price_book_id = 1; optional string version_id = 2; optional string receipt_idempotency_key = 3; }
+message GetPriceBookResponse { PriceBook price_book = 1; crm.core.v2.MutationCommitEvidence confirmed_mutation = 2; }
+message ListPriceBooksRequest { crm.core.v2.PageRequest page = 1; }
+message ListPriceBooksResponse { repeated PriceBook price_books = 1; crm.core.v2.PageInfo page_info = 2; }
+message PriceEntry {
+ string price_entry_id = 1; string price_book_id = 2; string price_book_version_id = 3; string catalog_item_id = 4;
+ string catalog_item_version_id = 5; crm.core.v2.ExactMoney unit_amount = 6; string quantity_min = 7; optional string quantity_max = 8;
+ google.protobuf.Timestamp effective_from = 9; google.protobuf.Timestamp effective_to = 10;
+ optional string customer_account_id = 11; optional string segment_id = 12; optional string channel_id = 13;
+}
+message AddPriceEntryRequest {
+ string price_entry_id = 1; string price_book_id = 2; string price_book_version_id = 3; string catalog_item_id = 4;
+ string catalog_item_version_id = 5; crm.core.v2.ExactMoney unit_amount = 6; string quantity_min = 7; optional string quantity_max = 8;
+ google.protobuf.Timestamp effective_from = 9; google.protobuf.Timestamp effective_to = 10;
+ optional string customer_account_id = 11; optional string segment_id = 12; optional string channel_id = 13;
+ crm.core.v2.MutationPrecondition precondition = 14;
+}
+message AddPriceEntryResponse { PriceEntry price_entry = 1; crm.core.v2.MutationReceipt receipt = 2; }
+message ResolvePriceRequest {
+ string price_book_id = 1; string price_book_version_id = 2; string catalog_item_version_id = 3;
+ string quantity = 4; string currency_code = 5; google.protobuf.Timestamp effective_at = 6;
+ optional string customer_account_id = 7; optional string segment_id = 8; optional string channel_id = 9;
+}
+message ResolvedPrice {
+ string price_book_id = 1; string price_book_version_id = 2; string catalog_item_id = 3; string catalog_item_version_id = 4;
+ string price_entry_id = 5; string quantity = 6; crm.core.v2.ExactMoney unit_amount = 7; crm.core.v2.ExactMoney total_amount = 8;
+ google.protobuf.Timestamp effective_from = 9; google.protobuf.Timestamp effective_to = 10; string match_explanation = 11; string unit = 12;
+}
+message ResolvePriceResponse { ResolvedPrice price = 1; }
+service CatalogService {
+ rpc CreateCatalogItem(CreateCatalogItemRequest) returns (CreateCatalogItemResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc UpdateCatalogItem(UpdateCatalogItemRequest) returns (UpdateCatalogItemResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc PublishCatalogItem(PublishCatalogItemRequest) returns (PublishCatalogItemResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc GetCatalogItem(GetCatalogItemRequest) returns (GetCatalogItemResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
+ rpc ListCatalogItems(ListCatalogItemsRequest) returns (ListCatalogItemsResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
+ rpc CreatePriceBook(CreatePriceBookRequest) returns (CreatePriceBookResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc CreatePriceBookVersion(CreatePriceBookVersionRequest) returns (CreatePriceBookVersionResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc PublishPriceBook(PublishPriceBookRequest) returns (PublishPriceBookResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc GetPriceBook(GetPriceBookRequest) returns (GetPriceBookResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
+ rpc ListPriceBooks(ListPriceBooksRequest) returns (ListPriceBooksResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
+ rpc AddPriceEntry(AddPriceEntryRequest) returns (AddPriceEntryResponse) { option idempotency_level = IDEMPOTENT; }
+ rpc ResolvePrice(ResolvePriceRequest) returns (ResolvePriceResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
+}
