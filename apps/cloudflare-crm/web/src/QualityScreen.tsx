@@ -84,13 +84,6 @@ const severityLabel=(value:number)=>({
 export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:string;dataQuality:DataQualityGovernanceClient}) {
   const [jobId,setJobId]=useState("");
   const [evaluationBusy,setEvaluationBusy]=useState(false);
-  useEffect(()=>{
-    setJobId("");
-    setFindingCursor("");
-    setAssignedCursor("");
-    setStatusFilter("");
-    setSeverityFilter("");
-  },[initialPartyId]);
   const [statusFilter,setStatusFilter]=useState("");
   const [severityFilter,setSeverityFilter]=useState("");
   const [findingCursor,setFindingCursor]=useState("");
@@ -100,6 +93,13 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const [minimumNameBytes,setMinimumNameBytes]=useState("3");
   const [minimumWeight,setMinimumWeight]=useState("5000");
   const [placeholderWeight,setPlaceholderWeight]=useState("5000");
+  useEffect(()=>{
+    setJobId("");
+    setFindingCursor("");
+    setAssignedCursor("");
+    setStatusFilter("");
+    setSeverityFilter("");
+  },[initialPartyId]);
   const party=useQuery(useCallback(async(signal:AbortSignal):Promise<Party|undefined>=>{
     if(!initialPartyId)return undefined;
     return (await api.partyRecords.getParty({partyId:initialPartyId},{signal})).party;
