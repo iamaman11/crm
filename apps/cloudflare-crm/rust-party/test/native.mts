@@ -21,6 +21,7 @@ import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview} from "./account-overview.mts";
+import {verifyCatalogPricebook} from "./catalog.mts";
 import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -55,6 +56,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
 
  // Accounts v2: original Account aggregate and D1 trigger, not a pilot record.
  const {accountId,accountInput,accountCreated,accountNextId,accountRetryInput}=await verifyAccounts({dispatch:rpcFetch,sql,id,admin,viewer,tenantB,knownService,unknownService});
+ await verifyCatalogPricebook({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
 
  // ContactPoints v2 uses the original Party-owned contact aggregate, NEVER
  // the removed pilot crm_contacts table. No browser-written verified=true.

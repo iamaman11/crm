@@ -43,6 +43,7 @@ use worker::{D1Database, Env, HttpRequest, Request, Response, Result};
 pub use crm_connect_contracts::proto;
 use proto::crm::access::v2 as member_wire;
 use proto::crm::accounts::v2 as account_wire;
+use proto::crm::catalog::v2 as catalog_wire;
 use proto::crm::activities::v2 as auto_wire;
 use proto::crm::activities::v2 as task_wire;
 use proto::crm::activities::v2 as interaction_wire;
@@ -57,6 +58,7 @@ use proto::crm::sales::v2 as sale_wire;
 
 // Domain Connect traits live in native Rust submodules; one router below.
 mod account_handlers;
+mod catalog_handlers;
 mod automation_handlers;
 mod consent_handlers;
 mod contact_handlers;
@@ -1729,6 +1731,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(PrivacyV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(super::catalog::CatalogV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

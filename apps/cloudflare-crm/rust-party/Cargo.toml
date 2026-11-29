@@ -61,6 +61,7 @@ native-ci = ["native"]
 [dependencies]
 crm-connect-contracts = { path = "connect-contracts" }
 crm-customer-360-query-adapter = { path = "../../../crates/crm-customer-360-query-adapter" }
+crm-catalog = { path = "../../../modules/crm-catalog" }
 worker = { version = "=0.9.0", features = ["d1", "http"] }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "axum"] }
 axum = { version = "0.8", default-features = false }

@@ -61,6 +61,7 @@
       "owner": "runtime-platform",
       "path_patterns": [
         "apps/cloudflare-crm/rust-party/src/**",
+        "modules/crm-catalog/**",
         "apps/cloudflare-crm/rust-party/test/**",
         "apps/cloudflare-crm/test/**",
         "apps/cloudflare-crm/e2e/**",
@@ -82,6 +83,7 @@
         "packages/client/**",
         "packages/ui/**",
         "apps/cloudflare-crm/**",
+        "modules/crm-catalog/**",
         "scripts/crm-rpc-descriptors.mjs",
         "scripts/crm-module-coverage.py",
         "scripts/crm-active-rust-surface.py",

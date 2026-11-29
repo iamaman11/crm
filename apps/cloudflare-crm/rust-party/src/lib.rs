@@ -19,6 +19,8 @@ mod account_overview;
 #[cfg(feature = "native")]
 mod accounts;
 #[cfg(feature = "native")]
+mod catalog;
+#[cfg(feature = "native")]
 mod activity_automation;
 #[cfg(feature = "native")]
 mod activity_interactions;
@@ -1185,6 +1187,78 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.DealService/ListDeals",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/CreateCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/UpdateCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/PublishCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/GetCatalogItem",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ListCatalogItems",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/CreatePriceBook",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/CreatePriceBookVersion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/PublishPriceBook",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/GetPriceBook",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ListPriceBooks",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/AddPriceEntry",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ResolvePrice",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

@@ -11,6 +11,7 @@ export const sectionLabels={
   contacts:"Контакты",
   relationships:"Связи",
   sales:"Сделки",
+  catalog:"Каталог и цены",
   leads:"Лиды",
   tasks:"Задачи",
   automation:"Автоматизация",
