@@ -542,7 +542,7 @@ export async function verifyDataQualityBrowser({
     await findings.getByRole("button",{name:"Назначить / переназначить",exact:true}).click();
     await expect(findings.getByText("Ответственный: "+adminIdentity,{exact:true})).toBeVisible();
     await findings.getByRole("button",{name:"Подтвердить работу",exact:true}).click();
-    await expect(findings.getByText("Принято в работу",{exact:true})).toBeVisible();
+    await expect(findings.getByText(/^Предупреждение · Принято в работу · версия Party \d+$/)).toBeVisible();
 
     await findings.getByRole("link",{name:"Открыть исходную Party",exact:true}).first().click();
     await page.getByRole("button",{name:"Редактировать",exact:true}).click();
@@ -562,7 +562,7 @@ export async function verifyDataQualityBrowser({
     await expect(findings.getByText("Ответственный: "+adminIdentity,{exact:true})).toBeVisible();
     await findings.getByLabel("Причина waiver",{exact:true}).fill("Подтверждённое исключение в UI acceptance");
     await findings.getByRole("button",{name:"Снять с контроля",exact:true}).click();
-    await expect(findings.getByText("Снято с контроля",{exact:true})).toBeVisible();
+    await expect(findings.getByText(/^Предупреждение · Снято с контроля · версия Party \d+$/)).toBeVisible();
     await expect(findings.getByText("Причина снятия: Подтверждённое исключение в UI acceptance",{exact:true})).toBeVisible();
 
     await findings.getByRole("link",{name:"Открыть исходную Party",exact:true}).first().click();
@@ -574,13 +574,13 @@ export async function verifyDataQualityBrowser({
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
     await page.getByRole("button",{name:"Выполнить оценку текущей версии Party",exact:true}).click();
     await expect(page.getByText("Полнота: 100.00%",{exact:true})).toBeVisible({timeout:30_000});
-    await expect(findings.getByText("Исправлено",{exact:true})).toHaveCount(2);
+    await expect(findings.getByText(/^Предупреждение · Исправлено · версия Party \d+$/)).toHaveCount(2);
     await expect(findings.getByText(/Причина снятия:/)).toHaveCount(0);
 
     await page.reload();
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
     await expect(page.getByText("Полнота: 100.00%",{exact:true})).toBeVisible({timeout:30_000});
-    await expect(findings.getByText("Исправлено",{exact:true})).toHaveCount(2);
+    await expect(findings.getByText(/^Предупреждение · Исправлено · версия Party \d+$/)).toHaveCount(2);
     await expect(findings.getByText("Ответственный: "+adminIdentity,{exact:true})).toHaveCount(2);
     await expect(page.getByText("Мария",{exact:true})).toBeVisible();
     assert.deepEqual(pageErrors,[],"Data Quality UI has no uncaught browser errors");
