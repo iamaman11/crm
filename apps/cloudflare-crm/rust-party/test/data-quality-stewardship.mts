@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {
   DataQualityDefinitionService,DataQualityEvaluationService,DataQualityFindingService,
   DataQualityFindingStatus,PartyCompletenessSemanticVersion,
   PartyQualityEvaluatorSemanticVersion,QualitySeverity
 } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
-import {MemberRole,PartyKind} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
