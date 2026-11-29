@@ -100,7 +100,7 @@ fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
         })
         .into(),
         quantity_min: format_quantity(value.quantity_min_micros),
-        quantity_max: value.quantity_max_micros.map(format_quantity).into(),
+        quantity_max: value.quantity_max_micros.map(format_quantity),
         effective_from: Some(ContactPointV2Service::timestamp(
             value.effective_from_unix_nanos,
         ))
@@ -109,9 +109,9 @@ fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
             .effective_to_unix_nanos
             .map(ContactPointV2Service::timestamp)
             .into(),
-        customer_account_id: value.customer_account_id.clone().into(),
-        segment_id: value.segment_id.clone().into(),
-        channel_id: value.channel_id.clone().into(),
+        customer_account_id: value.customer_account_id.clone(),
+        segment_id: value.segment_id.clone(),
+        channel_id: value.channel_id.clone(),
         ..Default::default()
     }
 }

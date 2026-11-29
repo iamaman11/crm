@@ -159,20 +159,18 @@ fn encode<T: Serialize>(value: &T) -> Result<String, worker::Error> {
     serde_json::to_string(value).map_err(|error| worker::Error::RustError(error.to_string()))
 }
 
-fn prior<'a>(
-    db: &'a D1Database,
-    tenant: &'a str,
-    key: &'a str,
-) -> impl std::future::Future<Output = worker::Result<Option<Receipt>>> + 'a {
-    async move {
-        bind(
-            db,
-            "SELECT digest,state,original_request_id FROM crm_catalog_receipts WHERE tenant=? AND key=?",
-            &[JsValue::from_str(tenant), JsValue::from_str(key)],
-        )?
-        .first::<Receipt>(None)
-        .await
-    }
+async fn prior(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> worker::Result<Option<Receipt>> {
+    bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_catalog_receipts WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<Receipt>(None)
+    .await
 }
 
 trait CatalogResource {
