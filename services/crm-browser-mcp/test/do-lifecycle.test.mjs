@@ -66,8 +66,10 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     '    await this.ctx.storage.put("browser_session_id", "synthetic-connected-session");',
     '    await this.ctx.storage.put("browser_page_identity", {targetId:"expected-target",browserContextId:"default"});',
     '  }',
-    '  async connectedPageReceipt() {',
-    '    return JSON.stringify({pageUrl:this.lifecycle.page?.url() ?? null,recoveredPageMissing:this.lifecycle.recoveredPageMissing});',
+    '  async connectedPageRestoreReceipt() {',
+    '    let error = null;',
+    '    try { await this.restore(); } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }',
+    '    return JSON.stringify({error,pageUrl:this.lifecycle.page?.url() ?? null,recoveredPageMissing:this.lifecycle.recoveredPageMissing});',
     '  }',
     '}',
     'export default { fetch() { return new Response("fixture-only", {status: 404}); } };',
@@ -198,20 +200,14 @@ test("CrmBrowserSession preserves its provider identity across workerd restart",
     // A provider can remain connected after the selected page target closes.
     // The same-URL replacement must not be mistaken for the original target.
     await recreated.seedConnectedPageFixture("exact");
-    await recreated.restore();
-    assert.deepEqual(JSON.parse(await recreated.connectedPageReceipt()), {
-      pageUrl:"https://example.org/", recoveredPageMissing:false,
+    assert.deepEqual(JSON.parse(await recreated.connectedPageRestoreReceipt()), {
+      error:null, pageUrl:"https://example.org/", recoveredPageMissing:false,
     }, "a connected provider must reattach the exact original target");
 
     await recreated.seedConnectedPageFixture("different");
-    await assert.rejects(
-      () => recreated.restore(),
-      /BROWSER_SESSION_PAGE_NOT_RESTORED/,
-      "a different target with the same URL is not the original workspace page",
-    );
-    assert.deepEqual(JSON.parse(await recreated.connectedPageReceipt()), {
-      pageUrl:null, recoveredPageMissing:true,
-    }, "lost original target must require explicit Open recovery");
+    assert.deepEqual(JSON.parse(await recreated.connectedPageRestoreReceipt()), {
+      error:"BROWSER_SESSION_PAGE_NOT_RESTORED", pageUrl:null, recoveredPageMissing:true,
+    }, "a different target with the same URL is not the original workspace page");
   } finally {
     if (mf) await mf.dispose();
     rmSync(storageDir, { recursive: true, force: true });
