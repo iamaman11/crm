@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {
+  DataQualityDefinitionService,DataQualityEvaluationService,DataQualityFindingService,
+  DataQualityFindingStatus,PartyCompletenessSemanticVersion,
+  PartyQualityEvaluatorSemanticVersion,QualitySeverity
+} from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
+import {MemberRole,PartyKind} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture = {
+  dispatch:RpcDispatch;
+  sql:(query:string,...params:(string|number|null)[])=>Promise<Record<string,unknown>[]>;
+  batch:(statements:{bind(...values:(string|number|null)[]):unknown;all():Promise<unknown>}[])=>Promise<unknown[]>;
+  statement:(query:string,...params:(string|number|null)[])=>{bind(...values:(string|number|null)[]):unknown;all():Promise<unknown>};
+  admin:string;viewer:string;tenantB:string;knownService:string;
+  jwt:(email:string)=>string;
+};
+
+export async function verifyDataQualityStewardship({
+  dispatch,sql,admin,viewer,tenantB,knownService,jwt
+}:Fixture) {
+  const party=PartyService.method;
+  const member=MemberService.method;
+  const definition=DataQualityDefinitionService.method;
+  const evaluation=DataQualityEvaluationService.method;
+  const finding=DataQualityFindingService.method;
+  const unique=(prefix:string)=>prefix+"-"+randomUUID();
+  const id=unique("dq-stewardship-party");
+  const ruleKey="party.name.minimum.3bytes";
+  const placeholderRuleKey="party.name.placeholder";
+  const creation={partyId:id,kind:PartyKind.PERSON,displayName:"A",
+    precondition:{idempotencyKey:unique("dq-party-create")}};
+  const created=await fixtureRpc(dispatch,party.createParty,admin,creation);
+  assert.equal(created.body.party?.version,1n);
+  assert.equal(created.body.party?.displayName,"A");
+
+  const adminMember=await fixtureRpc(dispatch,member.getMyMembership,admin,{});
+  const viewerMember=await fixtureRpc(dispatch,member.getMyMembership,viewer,{});
+  const foreignMember=await fixtureRpc(dispatch,member.getMyMembership,tenantB,{});
+  const adminEmail=adminMember.body.member?.email??"";
+  const viewerEmail=viewerMember.body.member?.email??"";
+  const foreignEmail=foreignMember.body.member?.email??"";
+  assert.ok(adminEmail.includes("@"));
+  assert.ok(viewerEmail.includes("@"));
+  assert.ok(foreignEmail.includes("@"));
+
+  const secondAdminEmail=unique("dq-steward");
+  const inactiveAdminEmail=unique("dq-inactive");
+  const secondAdminCreated=await fixtureRpc(dispatch,member.provisionMember,admin,{
+    email:secondAdminEmail,role:MemberRole.ADMIN,
+    precondition:{idempotencyKey:unique("dq-provision-steward")}
+  });
+  assert.equal(secondAdminCreated.body.member?.active,true);
+  const secondAdmin=jwt(secondAdminEmail);
+  assert.equal((await fixtureRpc(dispatch,member.getMyMembership,secondAdmin,{})).body.member?.role,MemberRole.ADMIN);
+  const inactiveCreated=await fixtureRpc(dispatch,member.provisionMember,admin,{
+    email:inactiveAdminEmail,role:MemberRole.ADMIN,
+    precondition:{idempotencyKey:unique("dq-provision-inactive")}
+  });
+  const inactiveUpdated=await fixtureRpc(dispatch,member.updateMember,admin,{
+    email:inactiveAdminEmail,active:false,
+    precondition:{idempotencyKey:unique("dq-deactivate-inactive"),expectedVersion:inactiveCreated.body.member!.version}
+  });
+  assert.equal(inactiveUpdated.body.member?.active,false);
+
+  const ruleDefinition={
+    evaluatorSemanticVersion:PartyQualityEvaluatorSemanticVersion.V1,
+    rules:[
+      {ruleKey,severity:QualitySeverity.WARNING,
+        evaluator:{case:"displayNameMinUtf8Bytes" as const,value:{minimumUtf8Bytes:3}},
+        title:"Название не короче трёх байт",
+        remediationGuidance:"Уточните настоящее название участника."},
+      {ruleKey:placeholderRuleKey,severity:QualitySeverity.WARNING,
+        evaluator:{case:"displayNamePlaceholderExactAsciiCasefold" as const,
+          value:{placeholderTokens:["unknown","n/a","tbd"]}},
+        title:"Название не является заглушкой",
+        remediationGuidance:"Замените служебную заглушку на настоящее название."}
+    ]
+  };
+  const publishRulesInput={definition:ruleDefinition,
+    precondition:{idempotencyKey:unique("dq-publish-rules")}};
+  const publishedRules=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,publishRulesInput);
+  const rulesRef=publishedRules.body.ruleSetVersion?.ruleSetVersionRef;
+  assert.ok(rulesRef?.ruleSetVersionId);
+  assert.equal(publishedRules.body.receipt?.resourceVersion,1n);
+  const rulesId=rulesRef.ruleSetVersionId;
+  const ruleReplay=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,publishRulesInput);
+  assert.equal(ruleReplay.body.receipt?.replayed,true);
+  assert.equal(ruleReplay.body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesId);
+  const duplicateVersion=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,{
+    definition:ruleDefinition,precondition:{idempotencyKey:unique("dq-publish-same-rules")}}
+  );
+  assert.equal(duplicateVersion.body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesId);
+  assert.equal(duplicateVersion.body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,definition.publishPartyRuleSetVersion,admin,{
+    definition:{...ruleDefinition,rules:[]},
+    precondition:publishRulesInput.precondition
+  })).status,409);
+
+  const profileDefinition={
+    completenessSemanticVersion:PartyCompletenessSemanticVersion.V1,
+    ruleSetVersionRef:{ruleSetVersionId:rulesId},
+    components:[
+      {componentKey:"party.name.minimum",ruleKey,weightBasisPoints:5000},
+      {componentKey:"party.name.not_placeholder",ruleKey:placeholderRuleKey,weightBasisPoints:5000}
+    ]
+  };
+  const publishProfileInput={definition:profileDefinition,
+    precondition:{idempotencyKey:unique("dq-publish-profile")}};
+  const publishedProfile=await fixtureRpc(dispatch,definition.publishPartyCompletenessProfileVersion,admin,publishProfileInput);
+  const profileId=publishedProfile.body.completenessProfileVersion?.completenessProfileVersionRef?.completenessProfileVersionId??"";
+  assert.ok(profileId);
+  assert.equal(publishedProfile.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,admin,{}))
+    .body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesId);
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyCompletenessProfileVersion,admin,{}))
+    .body.completenessProfileVersion?.completenessProfileVersionRef?.completenessProfileVersionId,profileId);
+  assert.equal((await fixtureRpcError(dispatch,definition.getPartyRuleSetVersion,tenantB,{
+    ruleSetVersionRef:rulesRef
+  })).status,404);
+
+  const evalInput=(version:bigint,key:string)=>({
+    partyId:id,ruleSetVersionRef:rulesRef!,
+    completenessProfileVersionRef:{completenessProfileVersionId:profileId},
+    expectedPartyResourceVersion:version,
+    precondition:{idempotencyKey:key}
+  });
+  const firstKey=unique("dq-evaluate-first");
+  const parallel=await Promise.all([
+    fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(1n,firstKey)),
+    fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(1n,unique("dq-evaluate-race")))
+  ]);
+  const firstJobId=parallel[0].body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
+  assert.ok(firstJobId);
+  assert.equal(parallel[1].body.evaluationJob?.evaluationJobRef?.evaluationJobId,firstJobId);
+  assert.ok(parallel.some(result=>result.body.receipt?.replayed));
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,1);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_rule_outcomes WHERE tenant='tenant-a' AND job_id=?",firstJobId))[0]?.n,2);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,1);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations WHERE tenant='tenant-a' AND finding_id IN (SELECT id FROM crm_data_quality_findings WHERE tenant='tenant-a' AND party_id=?)",id))[0]?.n,1);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a' AND operation='request_evaluation'"))[0]?.n,1,
+    "parallel evaluation of the same Party version creates one job and one receipt");
+
+  const completeness=await fixtureRpc(dispatch,evaluation.getPartyCompletenessResult,viewer,{
+    evaluationJobRef:{evaluationJobId:firstJobId}
+  });
+  assert.equal(completeness.body.completenessResult?.scoreBasisPoints,5000);
+  assert.equal(completeness.body.completenessResult?.evaluatedPartyResourceVersion,1n);
+  const job=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,admin,{
+    evaluationJobRef:{evaluationJobId:firstJobId}
+  });
+  assert.equal(job.body.evaluationJob?.status,3);
+  assert.equal(job.body.evaluationJob?.failedRules,1);
+  const beforeReadAudits=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n;
+  const byPartyAdmin=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,admin,{
+    partyId:id,page:{pageSize:10,pageToken:""}
+  });
+  const byPartyViewer=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,viewer,{
+    partyId:id,page:{pageSize:10,pageToken:""}
+  });
+  assert.deepEqual(byPartyViewer.body.findings,byPartyAdmin.body.findings,
+    "viewer and admin have identical Data Quality read projections");
+  assert.equal(byPartyAdmin.body.findings.length,1);
+  const initialFinding=byPartyAdmin.body.findings[0]!;
+  assert.equal(initialFinding.finding?.status,DataQualityFindingStatus.OPEN);
+  const initialObservationId=initialFinding.currentObservation?.findingObservationRef?.findingObservationId??"";
+  assert.ok(initialObservationId);
+  assert.equal((await fixtureRpc(dispatch,finding.getDataQualityFinding,viewer,{
+    findingRef:initialFinding.finding!.findingRef!
+  })).body.finding?.currentObservation?.findingObservationRef?.findingObservationId,initialObservationId);
+  await fixtureRpc(dispatch,definition.getPartyRuleSetVersion,viewer,{ruleSetVersionRef:rulesRef});
+  await fixtureRpc(dispatch,definition.getPartyCompletenessProfileVersion,viewer,{
+    completenessProfileVersionRef:publishedProfile.body.completenessProfileVersion!.completenessProfileVersionRef!
+  });
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n,
+    beforeReadAudits,"all Data Quality reads are audit-free");
+
+  const findingRef=initialFinding.finding!.findingRef!;
+  const version=initialFinding.finding!.resourceVersion;
+  const invalidAssignee=(email:string)=>fixtureRpcError(dispatch,finding.assignDataQualityFinding,admin,{
+    findingRef,assignedActorId:email,
+    precondition:{idempotencyKey:unique("dq-invalid-assignee"),expectedVersion:version}
+  });
+  assert.equal((await invalidAssignee(viewerEmail)).status,403,"viewer is never a steward");
+  assert.equal((await invalidAssignee(foreignEmail)).status,403,"foreign tenant staff cannot be a steward");
+  assert.equal((await invalidAssignee(inactiveAdminEmail)).status,403,"inactive Admin cannot be a steward");
+  assert.equal((await invalidAssignee("service:ci-fixture.access")).status,400,"service identity cannot be a steward");
+  assert.equal((await sql("SELECT version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
+    findingRef.findingId))[0]?.version,1,"rejected assignment leaves the finding unchanged");
+
+  const assignInput={findingRef,assignedActorId:adminEmail,
+    precondition:{idempotencyKey:unique("dq-assign-first"),expectedVersion:version}};
+  const assignedFirst=await fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,assignInput);
+  assert.equal(assignedFirst.body.finding?.assignedActorId,adminEmail);
+  assert.equal(assignedFirst.body.finding?.resourceVersion,2n);
+  const reassigned=await fixtureRpc(dispatch,finding.assignDataQualityFinding,admin,{
+    findingRef,assignedActorId:secondAdminEmail,
+    precondition:{idempotencyKey:unique("dq-reassign"),expectedVersion:2n}
+  });
+  assert.equal(reassigned.body.finding?.assignedActorId,secondAdminEmail);
+  assert.equal(reassigned.body.finding?.resourceVersion,3n);
+  const currentObservationRef=initialFinding.currentObservation!.findingObservationRef!;
+  const wrongSteward=await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,admin,{
+    findingRef,expectedCurrentObservationRef:currentObservationRef,
+    precondition:{idempotencyKey:unique("dq-wrong-steward"),expectedVersion:3n}
+  });
+  assert.equal(wrongSteward.status,403,"an Admin cannot acknowledge for another assigned Admin");
+  const viewerSteward=await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,viewer,{
+    findingRef,expectedCurrentObservationRef:currentObservationRef,
+    precondition:{idempotencyKey:unique("dq-viewer-steward"),expectedVersion:3n}
+  });
+  assert.equal(viewerSteward.status,403);
+  const serviceSteward=await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,knownService,{
+    findingRef,expectedCurrentObservationRef:currentObservationRef,
+    precondition:{idempotencyKey:unique("dq-service-steward"),expectedVersion:3n}
+  });
+  assert.equal(serviceSteward.status,403,"service principal cannot acknowledge a finding");
+  const acknowledged=await fixtureRpc(dispatch,finding.acknowledgeDataQualityFinding,secondAdmin,{
+    findingRef,expectedCurrentObservationRef:currentObservationRef,
+    precondition:{idempotencyKey:unique("dq-acknowledge"),expectedVersion:3n}
+  });
+  assert.equal(acknowledged.body.finding?.status,DataQualityFindingStatus.ACKNOWLEDGED);
+  assert.equal(acknowledged.body.finding?.resourceVersion,4n);
+
+  const beforeFailureState=await sql("SELECT state,version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
+    findingRef.findingId);
+  const beforeFailureReceipts=(await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a'"))[0]?.n;
+  const beforeFailureAudits=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n;
+  const failTrigger="fixture_fail_dq_waive_"+randomUUID().replaceAll("-","");
+  await sql("CREATE TRIGGER "+failTrigger+" BEFORE INSERT ON crm_data_quality_receipts WHEN NEW.operation='waive' BEGIN SELECT RAISE(ABORT,'FIXTURE_FORCED_DATA_QUALITY_WRITE_FAILURE'); END");
+  const waiveInput={
+    findingRef,expectedCurrentObservationRef:currentObservationRef,reason:"Подтверждённое исключение",
+    precondition:{idempotencyKey:unique("dq-waive-atomic"),expectedVersion:4n}
+  };
+  try {
+    const failed=await fixtureRpcError(dispatch,finding.waiveDataQualityFinding,secondAdmin,waiveInput);
+    assert.ok(failed.status>=400,"forced D1 receipt failure must reject waiver");
+    assert.deepEqual(await sql("SELECT state,version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
+      findingRef.findingId),beforeFailureState,"failed receipt trigger rolls back finding state");
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a'"))[0]?.n,beforeFailureReceipts);
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n,beforeFailureAudits);
+  } finally {
+    await sql("DROP TRIGGER "+failTrigger);
+  }
+  const waived=await fixtureRpc(dispatch,finding.waiveDataQualityFinding,secondAdmin,waiveInput);
+  assert.equal(waived.body.finding?.status,DataQualityFindingStatus.WAIVED);
+  assert.equal(waived.body.finding?.waiverReason,"Подтверждённое исключение");
+  assert.equal(waived.body.finding?.resourceVersion,5n);
+  const waiverReplay=await fixtureRpc(dispatch,finding.waiveDataQualityFinding,secondAdmin,waiveInput);
+  assert.equal(waiverReplay.body.receipt?.replayed,true);
+  assert.equal(waiverReplay.body.receipt?.resourceVersion,5n);
+
+  const updateB=await fixtureRpc(dispatch,party.updateParty,admin,{
+    partyId:id,displayName:"B",
+    precondition:{idempotencyKey:unique("dq-party-version-2"),expectedVersion:1n}
+  });
+  assert.equal(updateB.body.party?.version,2n);
+  const evalB=await fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(2n,unique("dq-evaluate-v2")));
+  const jobB=evalB.body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
+  assert.ok(jobB&&jobB!==firstJobId);
+  const afterB=await fixtureRpc(dispatch,finding.getDataQualityFinding,secondAdmin,{findingRef});
+  assert.equal(afterB.body.finding?.status,DataQualityFindingStatus.OPEN,
+    "a new failed Party version reopens the same finding");
+  assert.equal(afterB.body.finding?.assignedActorId,secondAdminEmail,
+    "new observation preserves existing steward assignment");
+  assert.equal(afterB.body.finding?.waiverReason,undefined,
+    "new failed observation clears prior waiver");
+  const observationB=afterB.body.finding?.currentObservation?.findingObservationRef?.findingObservationId??"";
+  assert.ok(observationB&&observationB!==initialObservationId);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,1,
+    "same rule and Party retains one stable finding identity");
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations WHERE tenant='tenant-a' AND finding_id=?",
+    findingRef.findingId))[0]?.n,2,"new Party version appends a new observation to the same finding");
+  const staleObservation=await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,secondAdmin,{
+    findingRef,expectedCurrentObservationRef:currentObservationRef,
+    precondition:{idempotencyKey:unique("dq-stale-observation"),expectedVersion:6n}
+  });
+  assert.equal(staleObservation.status,409,"stale observation reference is rejected by CAS");
+  assert.equal((await sql("SELECT version FROM crm_data_quality_findings WHERE tenant='tenant-a' AND id=?",
+    findingRef.findingId))[0]?.version,6);
+
+  const updateUnknown=await fixtureRpc(dispatch,party.updateParty,admin,{
+    partyId:id,displayName:"unknown",
+    precondition:{idempotencyKey:unique("dq-party-version-3"),expectedVersion:2n}
+  });
+  assert.equal(updateUnknown.body.party?.version,3n);
+  const evalUnknown=await fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(3n,unique("dq-evaluate-v3")));
+  const placeholderFinding=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,viewer,{
+    partyId:id,page:{pageSize:1,pageToken:""}
+  });
+  assert.equal(placeholderFinding.body.findings.length,1);
+  assert.ok(placeholderFinding.body.pageInfo?.nextPageToken,
+    "stable cursor paginates multiple findings without loading all rows");
+  const secondPage=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,viewer,{
+    partyId:id,page:{pageSize:1,pageToken:placeholderFinding.body.pageInfo!.nextPageToken}
+  });
+  assert.equal(secondPage.body.findings.length,1);
+  assert.notEqual(placeholderFinding.body.findings[0]?.finding?.findingRef?.findingId,
+    secondPage.body.findings[0]?.finding?.findingRef?.findingId);
+  const minFinding=await fixtureRpc(dispatch,finding.getDataQualityFinding,viewer,{findingRef});
+  assert.equal(minFinding.body.finding?.finding?.status,DataQualityFindingStatus.REMEDIATED,
+    "a passing outcome for a newer Party version marks the old finding remediated");
+  assert.ok(minFinding.body.finding?.finding?.remediatedByRuleOutcomeId);
+  const assignedQueue=await fixtureRpc(dispatch,finding.listAssignedDataQualityFindings,secondAdmin,{
+    page:{pageSize:10,pageToken:""}
+  });
+  assert.ok(assignedQueue.body.findings.some(item=>
+    item.finding?.findingRef?.findingId===findingRef.findingId));
+  assert.equal((await fixtureRpc(dispatch,finding.listAssignedDataQualityFindings,admin,{
+    page:{pageSize:10,pageToken:""}
+  })).body.findings.some(item=>item.finding?.findingRef?.findingId===findingRef.findingId),false);
+
+  const updateClean=await fixtureRpc(dispatch,party.updateParty,admin,{
+    partyId:id,displayName:"Мария",
+    precondition:{idempotencyKey:unique("dq-party-version-4"),expectedVersion:3n}
+  });
+  assert.equal(updateClean.body.party?.version,4n);
+  const evalClean=await fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(4n,unique("dq-evaluate-v4")));
+  const jobClean=evalClean.body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
+  const cleanCompleteness=await fixtureRpc(dispatch,evaluation.getPartyCompletenessResult,viewer,{
+    evaluationJobRef:{evaluationJobId:jobClean}
+  });
+  assert.equal(cleanCompleteness.body.completenessResult?.scoreBasisPoints,10000);
+  const allFinal=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,admin,{
+    partyId:id,page:{pageSize:10,pageToken:""}
+  });
+  assert.equal(allFinal.body.findings.length,2);
+  assert.ok(allFinal.body.findings.every(item=>
+    item.finding?.status===DataQualityFindingStatus.REMEDIATED));
+  assert.equal((await fixtureRpcError(dispatch,finding.getDataQualityFinding,tenantB,{findingRef})).status,404);
+
+  const finalReceipts=(await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a'"))[0]?.n;
+  assert.ok(Number(finalReceipts)>=9);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,4);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant='tenant-a' AND f.party_id=?",id))[0]?.n,3);
+}
