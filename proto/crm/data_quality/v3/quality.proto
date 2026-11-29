@@ -38,14 +38,28 @@ enum DataQualityFindingStatus {
   DATA_QUALITY_FINDING_STATUS_REMEDIATED = 4;
 }
 
-message PartyRuleSetVersionRef { string rule_set_version_id = 1; }
-message PartyCompletenessProfileVersionRef { string completeness_profile_version_id = 1; }
-message PartyEvaluationJobRef { string evaluation_job_id = 1; }
-message PartyCompletenessResultRef { string completeness_result_id = 1; }
-message DataQualityFindingRef { string finding_id = 1; }
-message DataQualityFindingObservationRef { string finding_observation_id = 1; }
+message PartyRuleSetVersionRef {
+  string rule_set_version_id = 1;
+}
+message PartyCompletenessProfileVersionRef {
+  string completeness_profile_version_id = 1;
+}
+message PartyEvaluationJobRef {
+  string evaluation_job_id = 1;
+}
+message PartyCompletenessResultRef {
+  string completeness_result_id = 1;
+}
+message DataQualityFindingRef {
+  string finding_id = 1;
+}
+message DataQualityFindingObservationRef {
+  string finding_observation_id = 1;
+}
 
-message PartyDisplayNameMinUtf8BytesEvaluator { uint32 minimum_utf8_bytes = 1; }
+message PartyDisplayNameMinUtf8BytesEvaluator {
+  uint32 minimum_utf8_bytes = 1;
+}
 message PartyDisplayNamePlaceholderExactAsciiCasefoldEvaluator {
   repeated string placeholder_tokens = 1;
 }
@@ -79,10 +93,16 @@ message PublishPartyRuleSetVersionResponse {
   PartyRuleSetVersion rule_set_version = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
-message GetPartyRuleSetVersionRequest { PartyRuleSetVersionRef rule_set_version_ref = 1; }
-message GetPartyRuleSetVersionResponse { PartyRuleSetVersion rule_set_version = 1; }
+message GetPartyRuleSetVersionRequest {
+  PartyRuleSetVersionRef rule_set_version_ref = 1;
+}
+message GetPartyRuleSetVersionResponse {
+  PartyRuleSetVersion rule_set_version = 1;
+}
 message GetLatestPartyRuleSetVersionRequest {}
-message GetLatestPartyRuleSetVersionResponse { PartyRuleSetVersion rule_set_version = 1; }
+message GetLatestPartyRuleSetVersionResponse {
+  PartyRuleSetVersion rule_set_version = 1;
+}
 
 message PartyCompletenessComponent {
   string component_key = 1;
@@ -141,8 +161,12 @@ message RequestPartyEvaluationResponse {
   PartyEvaluationJob evaluation_job = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
-message GetPartyEvaluationJobRequest { PartyEvaluationJobRef evaluation_job_ref = 1; }
-message GetPartyEvaluationJobResponse { PartyEvaluationJob evaluation_job = 1; }
+message GetPartyEvaluationJobRequest {
+  PartyEvaluationJobRef evaluation_job_ref = 1;
+}
+message GetPartyEvaluationJobResponse {
+  PartyEvaluationJob evaluation_job = 1;
+}
 
 message PartyCompletenessComponentResult {
   string component_key = 1;
@@ -160,8 +184,12 @@ message PartyCompletenessResult {
   repeated PartyCompletenessComponentResult components = 7;
   google.protobuf.Timestamp computed_at = 8;
 }
-message GetPartyCompletenessResultRequest { PartyEvaluationJobRef evaluation_job_ref = 1; }
-message GetPartyCompletenessResultResponse { PartyCompletenessResult completeness_result = 1; }
+message GetPartyCompletenessResultRequest {
+  PartyEvaluationJobRef evaluation_job_ref = 1;
+}
+message GetPartyCompletenessResultResponse {
+  PartyCompletenessResult completeness_result = 1;
+}
 
 message DataQualityFindingObservation {
   DataQualityFindingObservationRef finding_observation_ref = 1;
@@ -195,8 +223,12 @@ message DataQualityFindingView {
   string rule_title = 3;
   string remediation_guidance = 4;
 }
-message GetDataQualityFindingRequest { DataQualityFindingRef finding_ref = 1; }
-message GetDataQualityFindingResponse { DataQualityFindingView finding = 1; }
+message GetDataQualityFindingRequest {
+  DataQualityFindingRef finding_ref = 1;
+}
+message GetDataQualityFindingResponse {
+  DataQualityFindingView finding = 1;
+}
 message ListDataQualityFindingsByPartyRequest {
   string party_id = 1;
   optional DataQualityFindingStatus status = 2;
