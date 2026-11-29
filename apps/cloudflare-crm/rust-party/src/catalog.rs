@@ -746,6 +746,9 @@ pub(crate) async fn add_price_entry(
         .await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
     if item.published_at_unix_nanos.is_none() {return Err(invalid("CATALOG_ITEM_VERSION_NOT_PUBLISHED"));}
+    if item.lifecycle!=CatalogLifecycle::Active {
+        return Err(conflict("CATALOG_ITEM_NOT_AVAILABLE"));
+    }
     let item_identity=item_identity(db,&actor.tenant,&entry.catalog_item_id).await.map_err(storage_failure)?
         .ok_or_else(||rejected("CATALOG_ITEM_NOT_FOUND",ErrorCategory::NotFound))?;
     let current_lifecycle=match item_identity.published_version_id {

@@ -269,6 +269,16 @@ WHEN NEW.published_version_id IS NOT NULL
      AND published_at_unix_nanos IS NULL;
 END;
 
+CREATE TRIGGER crm_catalog_price_entry_version_active
+BEFORE INSERT ON crm_catalog_price_entries BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_catalog_item_versions
+    WHERE tenant=NEW.tenant AND item_id=NEW.catalog_item_id
+      AND version_id=NEW.catalog_item_version_id
+      AND published_at_unix_nanos IS NOT NULL AND lifecycle='active'
+  ) THEN RAISE(ABORT,'CATALOG_ITEM_NOT_AVAILABLE') END;
+END;
+
 CREATE TRIGGER crm_catalog_price_entry_current_item_active
 BEFORE INSERT ON crm_catalog_price_entries BEGIN
   SELECT CASE WHEN NOT EXISTS (
