@@ -43,13 +43,13 @@ use worker::{D1Database, Env, HttpRequest, Request, Response, Result};
 pub use crm_connect_contracts::proto;
 use proto::crm::access::v2 as member_wire;
 use proto::crm::accounts::v2 as account_wire;
-use proto::crm::catalog::v2 as catalog_wire;
 use proto::crm::activities::v2 as auto_wire;
 use proto::crm::activities::v2 as task_wire;
 use proto::crm::activities::v2 as interaction_wire;
 use proto::crm::consents::v2 as consent_wire;
 use proto::crm::contact_points::v2 as contact_wire;
 use proto::crm::core::v2 as core_v2;
+use proto::crm::catalog::v2 as catalog_wire;
 use proto::crm::data_quality::v2 as quality_wire;
 use proto::crm::identity_resolution::v2 as identity_wire;
 use proto::crm::parties::v3 as party_v3;
@@ -58,8 +58,8 @@ use proto::crm::sales::v2 as sale_wire;
 
 // Domain Connect traits live in native Rust submodules; one router below.
 mod account_handlers;
-mod catalog_handlers;
 mod automation_handlers;
+mod catalog_handlers;
 mod consent_handlers;
 mod contact_handlers;
 mod identity_handlers;

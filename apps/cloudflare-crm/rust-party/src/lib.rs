@@ -19,14 +19,14 @@ mod account_overview;
 #[cfg(feature = "native")]
 mod accounts;
 #[cfg(feature = "native")]
-mod catalog;
-#[cfg(feature = "native")]
 mod activity_automation;
 #[cfg(feature = "native")]
 mod activity_interactions;
 mod activity_scheduled;
 #[cfg(feature = "native")]
 mod activity_tasks;
+#[cfg(feature = "native")]
+mod catalog;
 #[cfg(feature = "native")]
 mod connect_sales;
 #[cfg(feature = "native")]
