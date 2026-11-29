@@ -17,6 +17,8 @@ dependencies:
   required:
     - module_id: crm.parties
       version_range: '>=0.3.0, <1.0.0'
+    - module_id: crm.access
+      version_range: '>=0.1.0, <1.0.0'
   optional: []
   conflicts: []
 provides:
@@ -25,72 +27,82 @@ provides:
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityDefinitionService.PublishPartyRuleSetVersion
+        rpc: crm.data_quality.v3.DataQualityDefinitionService.PublishPartyRuleSetVersion
     - id: data_quality.party.rule_set.get
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityDefinitionService.GetPartyRuleSetVersion
+        rpc: crm.data_quality.v3.DataQualityDefinitionService.GetPartyRuleSetVersion
+    - id: data_quality.party.rule_set.latest
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.data_quality.v3.DataQualityDefinitionService.GetLatestPartyRuleSetVersion
     - id: data_quality.party.completeness_profile.publish
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityDefinitionService.PublishPartyCompletenessProfileVersion
+        rpc: crm.data_quality.v3.DataQualityDefinitionService.PublishPartyCompletenessProfileVersion
     - id: data_quality.party.completeness_profile.get
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityDefinitionService.GetPartyCompletenessProfileVersion
+        rpc: crm.data_quality.v3.DataQualityDefinitionService.GetPartyCompletenessProfileVersion
+    - id: data_quality.party.completeness_profile.latest
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.data_quality.v3.DataQualityDefinitionService.GetLatestPartyCompletenessProfileVersion
     - id: data_quality.party.evaluation.request
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityEvaluationService.RequestPartyEvaluation
+        rpc: crm.data_quality.v3.DataQualityEvaluationService.RequestPartyEvaluation
     - id: data_quality.party.evaluation.get
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityEvaluationService.GetPartyEvaluationJob
+        rpc: crm.data_quality.v3.DataQualityEvaluationService.GetPartyEvaluationJob
     - id: data_quality.party.completeness.get
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityEvaluationService.GetPartyCompletenessResult
+        rpc: crm.data_quality.v3.DataQualityEvaluationService.GetPartyCompletenessResult
     - id: data_quality.finding.get
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityFindingService.GetDataQualityFinding
+        rpc: crm.data_quality.v3.DataQualityFindingService.GetDataQualityFinding
     - id: data_quality.finding.list_by_party
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityFindingService.ListDataQualityFindingsByParty
+        rpc: crm.data_quality.v3.DataQualityFindingService.ListDataQualityFindingsByParty
     - id: data_quality.finding.list_assigned
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityFindingService.ListAssignedDataQualityFindings
+        rpc: crm.data_quality.v3.DataQualityFindingService.ListAssignedDataQualityFindings
     - id: data_quality.finding.assign
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityFindingService.AssignDataQualityFinding
+        rpc: crm.data_quality.v3.DataQualityFindingService.AssignDataQualityFinding
     - id: data_quality.finding.acknowledge
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityFindingService.AcknowledgeDataQualityFinding
+        rpc: crm.data_quality.v3.DataQualityFindingService.AcknowledgeDataQualityFinding
     - id: data_quality.finding.waive
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityFindingService.WaiveDataQualityFinding
+        rpc: crm.data_quality.v3.DataQualityFindingService.WaiveDataQualityFinding
     - id: data_quality.party.display_name.remediate
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.data_quality.v1.DataQualityRemediationService.RemediatePartyDisplayName
+        rpc: crm.data_quality.v3.DataQualityRemediationService.RemediatePartyDisplayName
     - id: data_quality.privacy.scope.contribute
       version: 1.0.0
       binding:
@@ -106,42 +118,42 @@ provides:
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.PartyRuleSetVersionPublishedEvent
+        message: crm.data_quality.v3.PartyRuleSetVersionPublishedEvent
     - id: data_quality.party.completeness_profile.published
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.PartyCompletenessProfileVersionPublishedEvent
+        message: crm.data_quality.v3.PartyCompletenessProfileVersionPublishedEvent
     - id: data_quality.party.evaluation.requested
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.PartyEvaluationRequestedEvent
+        message: crm.data_quality.v3.PartyEvaluationRequestedEvent
     - id: data_quality.party.evaluation.staged
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.PartyEvaluationStagedEvent
+        message: crm.data_quality.v3.PartyEvaluationStagedEvent
     - id: data_quality.party.evaluation.materialized
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.PartyEvaluationMaterializedEvent
+        message: crm.data_quality.v3.PartyEvaluationMaterializedEvent
     - id: data_quality.finding.status_changed
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.DataQualityFindingStatusChangedEvent
+        message: crm.data_quality.v3.DataQualityFindingStatusChangedEvent
     - id: data_quality.finding.assignment_changed
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.DataQualityFindingAssignmentChangedEvent
+        message: crm.data_quality.v3.DataQualityFindingAssignmentChangedEvent
     - id: data_quality.party.remediation.completed
       version: 1.0.0
       binding:
         kind: protobuf_message
-        message: crm.data_quality.v1.PartyDisplayNameRemediationCompletedEvent
+        message: crm.data_quality.v3.PartyDisplayNameRemediationCompletedEvent
   objects:
     - data_quality.party_rule_set_version
     - data_quality.party_completeness_profile_version
@@ -152,6 +164,7 @@ provides:
     - data_quality.finding_observation
     - data_quality.party_completeness_result
     - data_quality.remediation_attempt
+    - data_quality.mutation_receipt
   ui_extensions: []
 consumes:
   capabilities: []
@@ -167,6 +180,7 @@ storage:
     - data_quality.finding_observation
     - data_quality.party_completeness_result
     - data_quality.remediation_attempt
+    - data_quality.mutation_receipt
   private_state_namespaces:
     - crm.data-quality.party_rule_set_version
     - crm.data-quality.party_completeness_profile_version
@@ -177,6 +191,7 @@ storage:
     - crm.data-quality.finding_observation
     - crm.data-quality.party_completeness_result
     - crm.data-quality.remediation_attempt
+    - crm.data-quality.mutation_receipt
 security:
   data_classes:
     - internal
