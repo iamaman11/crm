@@ -287,7 +287,7 @@ WHEN NEW.last_action IN ('assign','acknowledge','waive')
 BEGIN
  INSERT INTO crm_data_quality_receipts(tenant,key,operation,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.last_action,NEW.idem_digest,
-  json_object('finding_id',NEW.id,'version',NEW.version,'state',NEW.state),NEW.request_id);
+  json_object('finding_id',NEW.id,'version',NEW.version,'state',NEW.state,'actor',NEW.actor),NEW.request_id);
 END;
 CREATE TRIGGER crm_data_quality_finding_update_audit
 AFTER UPDATE ON crm_data_quality_findings

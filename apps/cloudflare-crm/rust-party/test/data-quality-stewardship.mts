@@ -285,12 +285,15 @@ export async function verifyDataQualityStewardship({
     precondition:{idempotencyKey:unique("dq-service-steward"),expectedVersion:3n}
   });
   assert.equal(serviceSteward.status,403,"service principal cannot acknowledge a finding");
-  const acknowledged=await fixtureRpc(dispatch,finding.acknowledgeDataQualityFinding,secondAdmin,{
+  const acknowledgeInput={
     findingRef,expectedCurrentObservationRef:currentObservationRef,
     precondition:{idempotencyKey:unique("dq-acknowledge"),expectedVersion:3n}
-  });
+  };
+  const acknowledged=await fixtureRpc(dispatch,finding.acknowledgeDataQualityFinding,secondAdmin,acknowledgeInput);
   assert.equal(acknowledged.body.finding?.status,DataQualityFindingStatus.ACKNOWLEDGED);
   assert.equal(acknowledged.body.finding?.resourceVersion,4n);
+  assert.equal((await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,admin,acknowledgeInput)).status,403,
+    "another Admin cannot replay an acknowledgement committed by the assigned steward");
 
   const invalidWaiver=await fixtureRpcError(dispatch,finding.waiveDataQualityFinding,secondAdmin,{
     findingRef,expectedCurrentObservationRef:currentObservationRef,reason:"   ",
@@ -326,6 +329,8 @@ export async function verifyDataQualityStewardship({
   const waiverReplay=await fixtureRpc(dispatch,finding.waiveDataQualityFinding,secondAdmin,waiveInput);
   assert.equal(waiverReplay.body.receipt?.replayed,true);
   assert.equal(waiverReplay.body.receipt?.resourceVersion,5n);
+  assert.equal((await fixtureRpcError(dispatch,finding.waiveDataQualityFinding,admin,waiveInput)).status,403,
+    "another Admin cannot replay a waiver committed by the assigned steward");
   const beforeWaiverProofAudits=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n;
   const waiverCommitProof=await fixtureRpc(dispatch,finding.getDataQualityFinding,viewer,{
     findingRef,receiptIdempotencyKey:waiveInput.precondition.idempotencyKey

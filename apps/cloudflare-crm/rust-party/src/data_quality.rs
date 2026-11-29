@@ -986,7 +986,7 @@ pub(super) async fn list_assigned_findings(
     .await
 }
 
-fn receipt_finding_state(receipt: &StoredReceipt) -> Result<(PartyFinding, i64)> {
+fn receipt_finding_state(receipt: &StoredReceipt) -> Result<(PartyFinding, i64, String)> {
     let value: Value = serde_json::from_str(&receipt.state)
         .map_err(|_| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
     let version = value
@@ -997,8 +997,14 @@ fn receipt_finding_state(receipt: &StoredReceipt) -> Result<(PartyFinding, i64)>
         .get("state")
         .and_then(Value::as_str)
         .ok_or_else(|| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?;
+    let actor = value
+        .get("actor")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| error("DATA_QUALITY_RECEIPT_STATE_INVALID"))?
+        .to_owned();
     let finding = decode_finding_state(state.as_bytes()).map_err(|e| error(e.code))?;
-    Ok((finding, version))
+    Ok((finding, version, actor))
 }
 pub(super) async fn mutate_finding(
     db: &D1Database,
@@ -1029,9 +1035,28 @@ pub(super) async fn mutate_finding(
     ))
     .map_err(|_| error("DATA_QUALITY_REQUEST_INVALID"))?;
     let hash = digest(action, &payload);
+    if action == "acknowledge" || action == "waive" {
+        let current = finding_row(db, &actor.tenant, finding_id)
+            .await?
+            .ok_or_else(|| error("DATA_QUALITY_FINDING_NOT_FOUND"))?;
+        let current = decode_finding_state(current.state.as_bytes()).map_err(|e| error(e.code))?;
+        if actor.identity.starts_with("service:")
+            || current.assigned_actor_id().map(|value| value.as_str())
+                != Some(actor.identity.as_str())
+        {
+            return Err(error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH"));
+        }
+    }
     if let Some(old) = prior_receipt(db, &actor.tenant, key).await? {
         check_receipt(&old, action, &hash)?;
-        let (finding, version) = receipt_finding_state(&old)?;
+        let (finding, version, original_actor) = receipt_finding_state(&old)?;
+        if original_actor != actor.identity {
+            return Err(if action == "acknowledge" || action == "waive" {
+                error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH")
+            } else {
+                error("DATA_QUALITY_IDEMPOTENCY_ACTOR_MISMATCH")
+            });
+        }
         return Ok(Saved {
             value: finding,
             version,
@@ -1109,7 +1134,14 @@ pub(super) async fn mutate_finding(
         // a CAS conflict; a zero-row UPDATE is never a successful mutation.
         if let Some(receipt) = prior_receipt(db, &actor.tenant, key).await? {
             check_receipt(&receipt, action, &hash)?;
-            let (finding, version) = receipt_finding_state(&receipt)?;
+            let (finding, version, original_actor) = receipt_finding_state(&receipt)?;
+            if original_actor != actor.identity {
+                return Err(if action == "acknowledge" || action == "waive" {
+                    error("DATA_QUALITY_STEWARD_ACTOR_MISMATCH")
+                } else {
+                    error("DATA_QUALITY_IDEMPOTENCY_ACTOR_MISMATCH")
+                });
+            }
             return Ok(Saved {
                 value: finding,
                 version,
