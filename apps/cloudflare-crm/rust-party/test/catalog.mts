@@ -42,6 +42,13 @@ async function verifyCatalogBrowser(input:{
    assert.equal(await resolveBookVersion.inputValue(),"",
     "the UI must not silently choose a default Price Book version");
    assert.equal(await page.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
+   await itemCard.click();
+   const bookCard=page.getByRole("button",{name:new RegExp(input.bookVersionId)});
+   await bookCard.click();
+   await page.getByRole("button",{name:"Создать и опубликовать версию",exact:true}).waitFor({state:"visible",timeout:30000});
+   await page.getByRole("button",{name:"Создать новую версию",exact:true}).waitFor({state:"visible",timeout:30000});
+   await page.getByRole("button",{name:"Опубликовать выбранную версию",exact:true}).waitFor({state:"visible",timeout:30000});
+   assert.equal(await page.getByRole("button",{name:"Добавить цену",exact:true}).count(),1);
    const now=new Date(),pad=(value:number)=>String(value).padStart(2,"0");
    const effectiveAtLocal=now.getFullYear()+"-"+pad(now.getMonth()+1)+"-"+pad(now.getDate())+"T"+pad(now.getHours())+":"+pad(now.getMinutes());
    const runResolve=async()=>{
@@ -80,9 +87,13 @@ async function verifyCatalogBrowser(input:{
    await viewerPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor({timeout:30000});
    await Promise.all([viewerItemList,viewerBookList]);
    await viewerPage.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
-   await viewerPage.getByRole("button",{name:new RegExp(input.sku)}).waitFor({timeout:30000});
+   const viewerItemCard=viewerPage.getByRole("button",{name:new RegExp(input.sku)});
+   await viewerItemCard.waitFor({timeout:30000});
+   await viewerItemCard.click();
    await viewerPage.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
-   await viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
+   const viewerBookCard=viewerPage.getByRole("button",{name:new RegExp(input.bookVersionId)});
+   await viewerBookCard.waitFor({timeout:30000});
+   await viewerBookCard.click();
    for(const label of [
     "Создать и опубликовать","Создать и опубликовать версию","Опубликовать черновую версию",
     "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену"
