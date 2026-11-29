@@ -80,7 +80,10 @@ pub(super) struct CreateInput {
 
 #[derive(Serialize)]
 pub(super) enum Change {
-    Assign { queue_id: String, assignee: Option<String> },
+    Assign {
+        queue_id: String,
+        assignee: Option<String>,
+    },
     Priority(Priority),
     Lifecycle(LifecycleCommand, String),
     Note(String),
@@ -132,7 +135,10 @@ fn domain(e: SdkError) -> MutationFailure {
 }
 
 fn uncertain(reason: ReceiptUncertainty) -> MutationFailure {
-    MutationFailure::CommitUnconfirmed { code: UNCONFIRMED, reason }
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason,
+    }
 }
 
 fn id(raw: &str) -> bool {
@@ -170,7 +176,9 @@ async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
 }
 
 fn saved<T: serde::de::DeserializeOwned>(
-    row: Receipt, digest: &str, ctx: &Context<'_>,
+    row: Receipt,
+    digest: &str,
+    ctx: &Context<'_>,
 ) -> WriteResult<Saved<T>> {
     if row.digest != digest {
         return Err(conflict("SUPPORT_IDEMPOTENCY_CONFLICT"));
@@ -185,7 +193,8 @@ fn saved<T: serde::de::DeserializeOwned>(
 }
 
 async fn existing<T: serde::de::DeserializeOwned>(
-    ctx: &Context<'_>, digest: &str,
+    ctx: &Context<'_>,
+    digest: &str,
 ) -> WriteResult<Option<Saved<T>>> {
     match prior(ctx).await {
         Ok(Some(row)) => saved(row, digest, ctx).map(Some),
@@ -195,48 +204,72 @@ async fn existing<T: serde::de::DeserializeOwned>(
 }
 
 async fn reject_or_replay<T: serde::de::DeserializeOwned>(
-    ctx: &Context<'_>, digest: &str, error: MutationFailure,
+    ctx: &Context<'_>,
+    digest: &str,
+    error: MutationFailure,
 ) -> WriteResult<Saved<T>> {
     existing(ctx, digest).await?.ok_or(error)
 }
 
 async fn finish<T: serde::de::DeserializeOwned>(
-    ctx: &Context<'_>, digest: &str, write: Result<worker::D1Result>,
+    ctx: &Context<'_>,
+    digest: &str,
+    write: Result<worker::D1Result>,
 ) -> WriteResult<Saved<T>> {
     match d1_write::confirm(write, prior(ctx), "SUPPORT_WRITE_CONFLICT", UNCONFIRMED).await? {
-        Confirmation::Applied => existing(ctx, digest).await?
+        Confirmation::Applied => existing(ctx, digest)
+            .await?
             .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound)),
         Confirmation::Replayed(row) => saved(row, digest, ctx),
     }
 }
 
 pub(super) async fn evidence(
-    db: &D1Database, tenant: &str, key: &str, kind: &str, resource_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    kind: &str,
+    resource_id: &str,
 ) -> Result<Option<(i64, String)>> {
     let row = bind(db,
         "SELECT digest,resource_kind,resource_id,version,state,original_request_id FROM crm_support_receipts WHERE tenant=? AND key=?",
         &[text(tenant), text(key)],
     )?.first::<Receipt>(None).await?;
-    Ok(row.filter(|r| r.resource_kind == kind && r.resource_id == resource_id)
+    Ok(row
+        .filter(|r| r.resource_kind == kind && r.resource_id == resource_id)
         .map(|r| (r.version, r.original_request_id)))
 }
 
 pub(super) async fn get_queue(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Queue>> {
-    bind(db, &format!("SELECT {QUEUE_FIELDS} FROM crm_support_queues WHERE tenant=? AND id=?"),
-        &[text(tenant), text(id)])?.first(None).await
+    bind(
+        db,
+        &format!("SELECT {QUEUE_FIELDS} FROM crm_support_queues WHERE tenant=? AND id=?"),
+        &[text(tenant), text(id)],
+    )?
+    .first(None)
+    .await
 }
 
 pub(super) async fn get_case(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Case>> {
-    bind(db, &format!("SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=? AND id=?"),
-        &[text(tenant), text(id)])?.first(None).await
+    bind(
+        db,
+        &format!("SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=? AND id=?"),
+        &[text(tenant), text(id)],
+    )?
+    .first(None)
+    .await
 }
 
 async fn valid_team(ctx: &Context<'_>, team_id: &str) -> Result<bool> {
-    Ok(access_teams::get(ctx.db, ctx.tenant, team_id).await?.is_some_and(|t| t.active))
+    Ok(access_teams::get(ctx.db, ctx.tenant, team_id)
+        .await?
+        .is_some_and(|t| t.active))
 }
 
 async fn assignment(
-    ctx: &Context<'_>, queue_id: &str, assignee: Option<&str>,
+    ctx: &Context<'_>,
+    queue_id: &str,
+    assignee: Option<&str>,
 ) -> Result<WriteResult<String>> {
     let Some(queue) = get_queue(ctx.db, ctx.tenant, queue_id).await? else {
         return Ok(Err(invalid("SUPPORT_QUEUE_NOT_FOUND")));
@@ -249,11 +282,14 @@ async fn assignment(
     }
     if let Some(email) = assignee {
         if access_members::email(email).ok().as_deref() != Some(email)
-            || !team.member_emails.iter().any(|e| e == email) {
+            || !team.member_emails.iter().any(|e| e == email)
+        {
             return Ok(Err(invalid("SUPPORT_ASSIGNEE_INELIGIBLE")));
         }
-        if !access_members::get(ctx.db, ctx.tenant, email).await?
-            .is_some_and(|m| m.active == 1 && m.role == "admin") {
+        if !access_members::get(ctx.db, ctx.tenant, email)
+            .await?
+            .is_some_and(|m| m.active == 1 && m.role == "admin")
+        {
             return Ok(Err(invalid("SUPPORT_ASSIGNEE_INELIGIBLE")));
         }
     }
@@ -261,8 +297,12 @@ async fn assignment(
 }
 
 pub(super) async fn save_queue(
-    ctx: &Context<'_>, queue_id: &str, name: &str, team_id: &str,
-    active: bool, expected: Option<i64>,
+    ctx: &Context<'_>,
+    queue_id: &str,
+    name: &str,
+    team_id: &str,
+    active: bool,
+    expected: Option<i64>,
 ) -> Result<WriteResult<Saved<Queue>>> {
     let fingerprint = digest(ctx, ("queue", queue_id, name, team_id, active, expected))?;
     match existing(ctx, &fingerprint).await {
@@ -278,8 +318,17 @@ pub(super) async fn save_queue(
         Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, domain(e)).await),
     };
     let active = if active { 1 } else { 0 };
-    let values = [text(ctx.tenant), text(queue_id), text(&name), number(active),
-        text(team_id), text(ctx.key), text(&fingerprint), text(ctx.request_id), text(ctx.actor)];
+    let values = [
+        text(ctx.tenant),
+        text(queue_id),
+        text(&name),
+        number(active),
+        text(team_id),
+        text(ctx.key),
+        text(&fingerprint),
+        text(ctx.request_id),
+        text(ctx.actor),
+    ];
     let write = if let Some(version) = expected {
         let mut args = values.to_vec();
         args.push(number(version));
@@ -295,15 +344,20 @@ pub(super) async fn save_queue(
 }
 
 async fn validate_create(ctx: &Context<'_>, input: &CreateInput) -> Result<WriteResult<String>> {
-    if !id(&input.id) || !id(&input.queue_id)
+    if !id(&input.id)
+        || !id(&input.queue_id)
         || (input.party_id.is_none() && input.account_id.is_none())
         || input.party_id.as_deref().is_some_and(|p| !id(p))
         || input.account_id.as_deref().is_some_and(|a| !id(a))
-        || input.description.len() > 16000 {
+        || input.description.len() > 16000
+    {
         return Ok(Err(invalid("SUPPORT_CASE_INVALID")));
     }
     if let Some(party_id) = input.party_id.as_deref() {
-        if parties::stored(ctx.db, ctx.tenant, party_id).await?.is_none() {
+        if parties::stored(ctx.db, ctx.tenant, party_id)
+            .await?
+            .is_none()
+        {
             return Ok(Err(invalid("SUPPORT_PARTY_NOT_FOUND")));
         }
     }
@@ -311,8 +365,14 @@ async fn validate_create(ctx: &Context<'_>, input: &CreateInput) -> Result<Write
         let Some(account) = accounts::load(ctx.db, ctx.tenant, account_id).await? else {
             return Ok(Err(invalid("SUPPORT_ACCOUNT_NOT_FOUND")));
         };
-        if account.status() != AccountStatus::Active || input.party_id.as_deref().is_some_and(|party|
-            !account.party_associations().iter().any(|a| a.party().as_str() == party)) {
+        if account.status() != AccountStatus::Active
+            || input.party_id.as_deref().is_some_and(|party| {
+                !account
+                    .party_associations()
+                    .iter()
+                    .any(|a| a.party().as_str() == party)
+            })
+        {
             return Ok(Err(invalid("SUPPORT_ACCOUNT_INVALID")));
         }
     }
@@ -320,7 +380,8 @@ async fn validate_create(ctx: &Context<'_>, input: &CreateInput) -> Result<Write
 }
 
 pub(super) async fn create_case(
-    ctx: &Context<'_>, input: CreateInput,
+    ctx: &Context<'_>,
+    input: CreateInput,
 ) -> Result<WriteResult<Saved<Case>>> {
     let fingerprint = digest(ctx, ("create_case", &input))?;
     match existing(ctx, &fingerprint).await {
@@ -348,7 +409,10 @@ pub(super) async fn create_case(
 }
 
 async fn change_record(
-    ctx: &Context<'_>, current: &mut Case, expected: i64, change: Change,
+    ctx: &Context<'_>,
+    current: &mut Case,
+    expected: i64,
+    change: Change,
 ) -> Result<WriteResult<(&'static str, String, String)>> {
     let version = match crm_support::next_version(current.version, expected) {
         Ok(v) => v,
@@ -373,7 +437,13 @@ async fn change_record(
             ("priority", String::new(), String::new())
         }
         Change::Lifecycle(command, reason) => {
-            let decision = match crm_support::transition(current.status, current.version, expected, command, &reason) {
+            let decision = match crm_support::transition(
+                current.status,
+                current.version,
+                expected,
+                command,
+                &reason,
+            ) {
                 Ok(t) => t,
                 Err(e) => return Ok(Err(domain(e))),
             };
@@ -399,7 +469,10 @@ async fn change_record(
 }
 
 pub(super) async fn change_case(
-    ctx: &Context<'_>, case_id: &str, expected: i64, change: Change,
+    ctx: &Context<'_>,
+    case_id: &str,
+    expected: i64,
+    change: Change,
 ) -> Result<WriteResult<Saved<Case>>> {
     let fingerprint = digest(ctx, ("change_case", case_id, expected, &change))?;
     match existing(ctx, &fingerprint).await {
@@ -425,11 +498,19 @@ pub(super) async fn change_case(
 }
 
 pub(super) async fn list_queues(
-    db: &D1Database, tenant: &str, cursor: &str, size: usize,
+    db: &D1Database,
+    tenant: &str,
+    cursor: &str,
+    size: usize,
 ) -> Result<(Vec<Queue>, Option<String>)> {
     let mut rows = bind(db, &format!("SELECT {QUEUE_FIELDS} FROM crm_support_queues WHERE tenant=? AND id>? ORDER BY id LIMIT ?"),
         &[text(tenant), text(cursor), number((size + 1) as i64)])?.all().await?.results::<Queue>()?;
-    let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.id.clone()) } else { None };
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.id.clone())
+    } else {
+        None
+    };
     Ok((rows, next))
 }
 
@@ -445,23 +526,58 @@ pub(super) struct Filters {
 }
 
 pub(super) async fn list_cases(
-    db: &D1Database, tenant: &str, cursor: &str, size: usize, f: Filters,
+    db: &D1Database,
+    tenant: &str,
+    cursor: &str,
+    size: usize,
+    f: Filters,
 ) -> Result<(Vec<Case>, Option<String>)> {
-    let query = format!("SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR queue_id=?3) AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND (?8 IS NULL OR party_id=?8) AND (?9 IS NULL OR account_id=?9) ORDER BY id LIMIT ?10");
-    let mut rows = bind(db, &query,
-        &[text(tenant), text(cursor), optional(f.queue.as_deref()), optional(f.status.map(status)),
-          optional(f.priority.map(priority)), optional(f.assignee.as_deref()), optional(f.team.as_deref()),
-          optional(f.party.as_deref()), optional(f.account.as_deref()), number((size + 1) as i64)])?.all().await?.results::<Case>()?;
-    let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.id.clone()) } else { None };
+    let query = format!(
+        "SELECT {CASE_FIELDS} FROM crm_support_cases WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR queue_id=?3) AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR priority=?5) AND (?6 IS NULL OR assignee=?6) AND (?7 IS NULL OR team_id=?7) AND (?8 IS NULL OR party_id=?8) AND (?9 IS NULL OR account_id=?9) ORDER BY id LIMIT ?10"
+    );
+    let mut rows = bind(
+        db,
+        &query,
+        &[
+            text(tenant),
+            text(cursor),
+            optional(f.queue.as_deref()),
+            optional(f.status.map(status)),
+            optional(f.priority.map(priority)),
+            optional(f.assignee.as_deref()),
+            optional(f.team.as_deref()),
+            optional(f.party.as_deref()),
+            optional(f.account.as_deref()),
+            number((size + 1) as i64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<Case>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.id.clone())
+    } else {
+        None
+    };
     Ok((rows, next))
 }
 
 pub(super) async fn list_events(
-    db: &D1Database, tenant: &str, case_id: &str, cursor: i64, size: usize,
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    cursor: i64,
+    size: usize,
 ) -> Result<(Vec<Event>, Option<String>)> {
     let mut rows = bind(db,
         "SELECT e.version,e.kind,e.from_status,e.to_status,e.reason,e.note_text,e.visibility,e.actor,e.occurred_at,e.request_id,r.state AS snapshot FROM crm_support_case_events e JOIN crm_support_receipts r ON r.tenant=e.tenant AND r.resource_kind='case' AND r.resource_id=e.case_id AND r.version=e.version WHERE e.tenant=? AND e.case_id=? AND e.version>CAST(? AS INTEGER) ORDER BY e.version LIMIT ?",
         &[text(tenant), text(case_id), number(cursor), number((size + 1) as i64)])?.all().await?.results::<Event>()?;
-    let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.version.to_string()) } else { None };
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.version.to_string())
+    } else {
+        None
+    };
     Ok((rows, next))
 }

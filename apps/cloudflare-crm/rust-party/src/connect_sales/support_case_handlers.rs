@@ -25,7 +25,9 @@ fn wire_status(status: CaseStatus) -> wire::CaseStatus {
     }
 }
 
-fn parse_status(status: buffa::EnumValue<wire::CaseStatus>) -> std::result::Result<CaseStatus, ConnectError> {
+fn parse_status(
+    status: buffa::EnumValue<wire::CaseStatus>,
+) -> std::result::Result<CaseStatus, ConnectError> {
     match status {
         s if s == wire::CaseStatus::CASE_STATUS_OPEN => Ok(CaseStatus::Open),
         s if s == wire::CaseStatus::CASE_STATUS_IN_PROGRESS => Ok(CaseStatus::InProgress),
@@ -34,7 +36,9 @@ fn parse_status(status: buffa::EnumValue<wire::CaseStatus>) -> std::result::Resu
     }
 }
 
-fn parse_priority(priority: buffa::EnumValue<wire::CasePriority>) -> std::result::Result<Priority, ConnectError> {
+fn parse_priority(
+    priority: buffa::EnumValue<wire::CasePriority>,
+) -> std::result::Result<Priority, ConnectError> {
     match priority {
         p if p == wire::CasePriority::CASE_PRIORITY_LOW => Ok(Priority::Low),
         p if p == wire::CasePriority::CASE_PRIORITY_NORMAL => Ok(Priority::Normal),
@@ -56,7 +60,10 @@ fn queue_wire(q: owner::Queue) -> wire::SupportQueue {
 }
 
 fn time(seconds: i64) -> Timestamp {
-    Timestamp { seconds, ..Default::default() }
+    Timestamp {
+        seconds,
+        ..Default::default()
+    }
 }
 
 fn case_wire(c: owner::Case) -> wire::Case {
@@ -90,7 +97,11 @@ fn event_wire(e: owner::Event) -> std::result::Result<wire::CaseEvent, ConnectEr
     Ok(wire::CaseEvent {
         version: e.version,
         kind: e.kind,
-        from_status: e.from_status.map(wire_status).unwrap_or(wire::CaseStatus::CASE_STATUS_UNSPECIFIED).into(),
+        from_status: e
+            .from_status
+            .map(wire_status)
+            .unwrap_or(wire::CaseStatus::CASE_STATUS_UNSPECIFIED)
+            .into(),
         to_status: wire_status(e.to_status).into(),
         reason: e.reason,
         actor: e.actor,
@@ -108,7 +119,10 @@ fn page(page: Option<&core_v2::PageRequest>) -> std::result::Result<(&str, usize
     if size > 100 {
         return Err(ConnectError::invalid_argument("page_size exceeds 100"));
     }
-    Ok((page.map(|p| p.page_token.as_str()).unwrap_or_default(), size as usize))
+    Ok((
+        page.map(|p| p.page_token.as_str()).unwrap_or_default(),
+        size as usize,
+    ))
 }
 
 fn page_info(cursor: Option<String>) -> core_v2::PageInfo {
@@ -141,41 +155,65 @@ impl SupportV2Service {
     ) -> std::result::Result<(T, core_v2::MutationReceipt), ConnectError> {
         let saved = result
             .map_err(|_| diagnostics::mutation_preparation_failure(operation, &self.0.request_id))?
-            .map_err(|failure| diagnostics::mutation_error(operation, &self.0.request_id, failure))?;
+            .map_err(|failure| {
+                diagnostics::mutation_error(operation, &self.0.request_id, failure)
+            })?;
         let receipt = diagnostics::receipt(
-            operation, &self.0.request_id, Some(&saved.original_request_id),
-            version(&saved.record), saved.replayed, None,
+            operation,
+            &self.0.request_id,
+            Some(&saved.original_request_id),
+            version(&saved.record),
+            saved.replayed,
+            None,
         );
         Ok((saved.record, receipt))
     }
 
     async fn change(
-        &self, id: &str, pre: Option<&core_v2::MutationPrecondition>,
-        change: owner::Change, operation: &'static str,
+        &self,
+        id: &str,
+        pre: Option<&core_v2::MutationPrecondition>,
+        change: owner::Change,
+        operation: &'static str,
     ) -> std::result::Result<(wire::Case, core_v2::MutationReceipt), ConnectError> {
         checked_id(id)?;
         let (key, version) = wire_precondition(pre, false)?;
         let db = self.0.d1()?;
         let (record, receipt) = self.write_result(
             operation,
-            owner::change_case(&self.context(&db, &key), id, version.unwrap_or_default(), change).await,
+            owner::change_case(
+                &self.context(&db, &key),
+                id,
+                version.unwrap_or_default(),
+                change,
+            )
+            .await,
             |record| record.version,
         )?;
         Ok((case_wire(record), receipt))
     }
 
     async fn evidence(
-        &self, db: &D1Database, raw: Option<&str>, kind: &str, id: &str,
+        &self,
+        db: &D1Database,
+        raw: Option<&str>,
+        kind: &str,
+        id: &str,
     ) -> std::result::Result<Option<core_v2::MutationCommitEvidence>, ConnectError> {
-        let Some(key) = receipt_key(raw)? else { return Ok(None); };
+        let Some(key) = receipt_key(raw)? else {
+            return Ok(None);
+        };
         Ok(owner::evidence(db, &self.0.tenant, key, kind, id)
-            .await.map_err(|e| self.read_error(e))?
-            .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                request_id: self.0.request_id.clone(),
-                resource_version: version,
-                original_request_id,
-                ..Default::default()
-            }))
+            .await
+            .map_err(|e| self.read_error(e))?
+            .map(
+                |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.0.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                },
+            ))
     }
 }
 
@@ -191,7 +229,15 @@ impl wire::CaseService for SupportV2Service {
         let db = self.0.d1()?;
         let (record, receipt) = self.write_result(
             "CreateQueue",
-            owner::save_queue(&self.context(&db, &key), &input.queue_id, &input.name, &input.team_id, true, version).await,
+            owner::save_queue(
+                &self.context(&db, &key),
+                &input.queue_id,
+                &input.name,
+                &input.team_id,
+                true,
+                version,
+            )
+            .await,
             |record| record.version,
         )?;
         RpcResponse::ok(wire::CreateQueueResponse {
@@ -212,7 +258,15 @@ impl wire::CaseService for SupportV2Service {
         let db = self.0.d1()?;
         let (record, receipt) = self.write_result(
             "UpdateQueue",
-            owner::save_queue(&self.context(&db, &key), &input.queue_id, &input.name, &input.team_id, input.active, version).await,
+            owner::save_queue(
+                &self.context(&db, &key),
+                &input.queue_id,
+                &input.name,
+                &input.team_id,
+                input.active,
+                version,
+            )
+            .await,
             |record| record.version,
         )?;
         RpcResponse::ok(wire::UpdateQueueResponse {
@@ -242,7 +296,8 @@ impl wire::CaseService for SupportV2Service {
             assignee: input.assignee_identity,
         };
         let (record, receipt) = self.write_result(
-            "CreateCase", owner::create_case(&self.context(&db, &key), request).await,
+            "CreateCase",
+            owner::create_case(&self.context(&db, &key), request).await,
             |record| record.version,
         )?;
         RpcResponse::ok(wire::CreateCaseResponse {
@@ -259,8 +314,18 @@ impl wire::CaseService for SupportV2Service {
         req: ServiceRequest<'_, wire::AssignCaseRequest>,
     ) -> ServiceResult<wire::AssignCaseResponse> {
         let input = req.to_owned_message();
-        let change = owner::Change::Assign { queue_id: input.queue_id, assignee: input.assignee_identity };
-        let (case, receipt) = self.change(&input.case_id, input.precondition.as_option(), change, "AssignCase").await?;
+        let change = owner::Change::Assign {
+            queue_id: input.queue_id,
+            assignee: input.assignee_identity,
+        };
+        let (case, receipt) = self
+            .change(
+                &input.case_id,
+                input.precondition.as_option(),
+                change,
+                "AssignCase",
+            )
+            .await?;
         RpcResponse::ok(wire::AssignCaseResponse {
             case: case.into(),
             receipt: receipt.into(),
@@ -276,7 +341,14 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::ChangeCasePriorityResponse> {
         let input = req.to_owned_message();
         let change = owner::Change::Priority(parse_priority(input.priority)?);
-        let (case, receipt) = self.change(&input.case_id, input.precondition.as_option(), change, "ChangeCasePriority").await?;
+        let (case, receipt) = self
+            .change(
+                &input.case_id,
+                input.precondition.as_option(),
+                change,
+                "ChangeCasePriority",
+            )
+            .await?;
         RpcResponse::ok(wire::ChangeCasePriorityResponse {
             case: case.into(),
             receipt: receipt.into(),
@@ -292,7 +364,14 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::StartCaseResponse> {
         let input = req.to_owned_message();
         let change = owner::Change::Lifecycle(LifecycleCommand::Start, String::new());
-        let (case, receipt) = self.change(&input.case_id, input.precondition.as_option(), change, "StartCase").await?;
+        let (case, receipt) = self
+            .change(
+                &input.case_id,
+                input.precondition.as_option(),
+                change,
+                "StartCase",
+            )
+            .await?;
         RpcResponse::ok(wire::StartCaseResponse {
             case: case.into(),
             receipt: receipt.into(),
@@ -308,7 +387,14 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::ResolveCaseResponse> {
         let input = req.to_owned_message();
         let change = owner::Change::Lifecycle(LifecycleCommand::Resolve, input.resolution_reason);
-        let (case, receipt) = self.change(&input.case_id, input.precondition.as_option(), change, "ResolveCase").await?;
+        let (case, receipt) = self
+            .change(
+                &input.case_id,
+                input.precondition.as_option(),
+                change,
+                "ResolveCase",
+            )
+            .await?;
         RpcResponse::ok(wire::ResolveCaseResponse {
             case: case.into(),
             receipt: receipt.into(),
@@ -324,7 +410,14 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::ReopenCaseResponse> {
         let input = req.to_owned_message();
         let change = owner::Change::Lifecycle(LifecycleCommand::Reopen, input.reopen_reason);
-        let (case, receipt) = self.change(&input.case_id, input.precondition.as_option(), change, "ReopenCase").await?;
+        let (case, receipt) = self
+            .change(
+                &input.case_id,
+                input.precondition.as_option(),
+                change,
+                "ReopenCase",
+            )
+            .await?;
         RpcResponse::ok(wire::ReopenCaseResponse {
             case: case.into(),
             receipt: receipt.into(),
@@ -340,7 +433,14 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::AddInternalNoteResponse> {
         let input = req.to_owned_message();
         let change = owner::Change::Note(input.text);
-        let (case, receipt) = self.change(&input.case_id, input.precondition.as_option(), change, "AddInternalNote").await?;
+        let (case, receipt) = self
+            .change(
+                &input.case_id,
+                input.precondition.as_option(),
+                change,
+                "AddInternalNote",
+            )
+            .await?;
         RpcResponse::ok(wire::AddInternalNoteResponse {
             case: case.into(),
             receipt: receipt.into(),
@@ -358,9 +458,17 @@ impl wire::CaseService for SupportV2Service {
         checked_id(&input.queue_id)?;
         let db = self.0.d1()?;
         let record = owner::get_queue(&db, &self.0.tenant, &input.queue_id)
-            .await.map_err(|e| self.read_error(e))?
+            .await
+            .map_err(|e| self.read_error(e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_QUEUE_NOT_FOUND"))?;
-        let confirmed = self.evidence(&db, input.receipt_idempotency_key.as_deref(), "queue", &input.queue_id).await?;
+        let confirmed = self
+            .evidence(
+                &db,
+                input.receipt_idempotency_key.as_deref(),
+                "queue",
+                &input.queue_id,
+            )
+            .await?;
         RpcResponse::ok(wire::GetQueueResponse {
             queue: queue_wire(record).into(),
             confirmed_mutation: confirmed.into(),
@@ -378,9 +486,17 @@ impl wire::CaseService for SupportV2Service {
         checked_id(&input.case_id)?;
         let db = self.0.d1()?;
         let record = owner::get_case(&db, &self.0.tenant, &input.case_id)
-            .await.map_err(|e| self.read_error(e))?
+            .await
+            .map_err(|e| self.read_error(e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"))?;
-        let confirmed = self.evidence(&db, input.receipt_idempotency_key.as_deref(), "case", &input.case_id).await?;
+        let confirmed = self
+            .evidence(
+                &db,
+                input.receipt_idempotency_key.as_deref(),
+                "case",
+                &input.case_id,
+            )
+            .await?;
         RpcResponse::ok(wire::GetCaseResponse {
             case: case_wire(record).into(),
             confirmed_mutation: confirmed.into(),
@@ -396,9 +512,12 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::ListQueuesResponse> {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
-        if !cursor.is_empty() { checked_id(cursor)?; }
+        if !cursor.is_empty() {
+            checked_id(cursor)?;
+        }
         let (queues, next) = owner::list_queues(&self.0.d1()?, &self.0.tenant, cursor, size)
-            .await.map_err(|e| self.read_error(e))?;
+            .await
+            .map_err(|e| self.read_error(e))?;
         RpcResponse::ok(wire::ListQueuesResponse {
             queues: queues.into_iter().map(queue_wire).collect(),
             page_info: page_info(next).into(),
@@ -415,7 +534,9 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::ListCasesResponse> {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
-        if !cursor.is_empty() { checked_id(cursor)?; }
+        if !cursor.is_empty() {
+            checked_id(cursor)?;
+        }
         for id in [
             input.queue_id.as_deref(),
             input.team_id.as_deref(),
@@ -437,7 +558,8 @@ impl wire::CaseService for SupportV2Service {
             account: input.account_id,
         };
         let (cases, next) = owner::list_cases(&self.0.d1()?, &self.0.tenant, cursor, size, filters)
-            .await.map_err(|e| self.read_error(e))?;
+            .await
+            .map_err(|e| self.read_error(e))?;
         RpcResponse::ok(wire::ListCasesResponse {
             cases: cases.into_iter().map(case_wire).collect(),
             page_info: page_info(next).into(),
@@ -455,19 +577,31 @@ impl wire::CaseService for SupportV2Service {
         let input = req.to_owned_message();
         checked_id(&input.case_id)?;
         let (cursor, size) = page(input.page.as_option())?;
-        let cursor = if cursor.is_empty() { 0 } else {
-            cursor.parse::<i64>().ok().filter(|v| *v > 0)
+        let cursor = if cursor.is_empty() {
+            0
+        } else {
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v > 0)
                 .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_EVENT_CURSOR_INVALID"))?
         };
         let db = self.0.d1()?;
-        if owner::get_case(&db, &self.0.tenant, &input.case_id).await
-            .map_err(|e| self.read_error(e))?.is_none() {
+        if owner::get_case(&db, &self.0.tenant, &input.case_id)
+            .await
+            .map_err(|e| self.read_error(e))?
+            .is_none()
+        {
             return Err(ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"));
         }
         let (events, next) = owner::list_events(&db, &self.0.tenant, &input.case_id, cursor, size)
-            .await.map_err(|e| self.read_error(e))?;
+            .await
+            .map_err(|e| self.read_error(e))?;
         RpcResponse::ok(wire::ListCaseEventsResponse {
-            events: events.into_iter().map(event_wire).collect::<std::result::Result<Vec<_>, _>>()?,
+            events: events
+                .into_iter()
+                .map(event_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
             page_info: page_info(next).into(),
             ..Default::default()
         })
