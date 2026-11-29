@@ -821,6 +821,16 @@ pub(super) async fn request_evaluation(
                 original_request_id: Some(old.request_id),
             });
         }
+        let Some((current_party, current_version)) =
+            parties::stored_versioned(db, &actor.tenant, party_id).await?
+        else {
+            return Err(error("PARTIES_NOT_FOUND"));
+        };
+        if current_version != expected_party_version
+            || current_party.version() != expected_party_version
+        {
+            return Err(error("DATA_QUALITY_PARTY_VERSION_CONFLICT"));
+        }
         return Err(error("DATA_QUALITY_EVALUATION_WRITE_FAILED"));
     }
     Ok(Saved {
