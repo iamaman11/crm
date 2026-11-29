@@ -1,4 +1,5 @@
 import {useCallback,useMemo,useState} from "react";
+import type {Client} from "@connectrpc/connect";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Party} from "@ultimate-crm/client/cloudflare";
 import {
@@ -7,13 +8,16 @@ import {
 } from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import styles from "./QualityScreen.module.css";
+import {DataQualityDefinitionService,DataQualityEvaluationService,DataQualityFindingService} from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import {allMembers,humanMember} from "./memberCatalog";
 import {partyHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-type RuleSet = Awaited<ReturnType<typeof api.dataQualityGovernance.getLatestPartyRuleSetVersion>>["ruleSetVersion"];
-type Profile = Awaited<ReturnType<typeof api.dataQualityGovernance.getLatestPartyCompletenessProfileVersion>>["completenessProfileVersion"];
-type FindingView = Awaited<ReturnType<typeof api.dataQualityGovernance.listDataQualityFindingsByParty>>["findings"][number];
+type DataQualityGovernanceClient = Client<typeof DataQualityDefinitionService> &
+  Client<typeof DataQualityEvaluationService> & Client<typeof DataQualityFindingService>;
+type RuleSet = Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyRuleSetVersion"]>>["ruleSetVersion"];
+type Profile = Awaited<ReturnType<DataQualityGovernanceClient["getLatestPartyCompletenessProfileVersion"]>>["completenessProfileVersion"];
+type FindingView = Awaited<ReturnType<DataQualityGovernanceClient["listDataQualityFindingsByParty"]>>["findings"][number];
 
 const statusLabel=(value:DataQualityFindingStatus)=>({
   [DataQualityFindingStatus.OPEN]:"Открыто",
@@ -30,7 +34,7 @@ const severityLabel=(value:QualitySeverity)=>({
   [QualitySeverity.UNSPECIFIED]:"Неизвестно",
 }[value]??"Неизвестно");
 
-export function QualityScreen({initialPartyId=""}:{initialPartyId?:string}) {
+export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:string;dataQuality:DataQualityGovernanceClient}) {
   const [jobId,setJobId]=useState("");
   const [evaluationBusy,setEvaluationBusy]=useState(false);
   const [statusFilter,setStatusFilter]=useState("");
@@ -43,7 +47,7 @@ export function QualityScreen({initialPartyId=""}:{initialPartyId?:string}) {
     return (await api.partyRecords.getParty({partyId:initialPartyId},{signal})).party;
   },[initialPartyId]));
   const latestRules=useQuery(useCallback((signal:AbortSignal)=>
-    api.dataQualityGovernance.getLatestPartyRuleSetVersion({}, {signal}),[]));
+    dataQuality.getLatestPartyRuleSetVersion({}, {signal}),[]));
   const latestProfile=useQuery(useCallback((signal:AbortSignal)=>
     api.dataQualityGovernance.getLatestPartyCompletenessProfileVersion({}, {signal}),[]));
   const membership=useQuery(useCallback((signal:AbortSignal)=>
@@ -158,7 +162,7 @@ export function QualityScreen({initialPartyId=""}:{initialPartyId?:string}) {
     const finding=item.finding;
     if(!finding)return null;
     const isAssignedToMe=finding.assignedActorId===actor;
-    const canSteward=isAdmin&&membership.data?.member?.active===1&&humanMember(actor)&&isAssignedToMe&&finding.status!==DataQualityFindingStatus.REMEDIATED;
+    const canSteward=isAdmin&&membership.data?.member?.active===true&&humanMember(actor)&&isAssignedToMe&&finding.status!==DataQualityFindingStatus.REMEDIATED;
     return <Card key={finding.findingRef?.findingId} title={item.ruleTitle||finding.ruleKey}>
       <p className={styles.qualityMeta}>{severityLabel(finding.severity)} · {statusLabel(finding.status)} · версия Party {finding.evaluatedPartyResourceVersion.toString()}</p>
       <p>{item.currentObservation?.reasonCode??"Причина не сохранена"}</p>
@@ -177,10 +181,10 @@ export function QualityScreen({initialPartyId=""}:{initialPartyId?:string}) {
           onClick={()=>assignFinding(item)}>Назначить / переназначить</Button>
       </div>}
       {canSteward&&<div className="qualityActions">
-        <Button size="sm" variant="secondary" disabled={mutation.busy||mutation.pending}
+        <Button variant="secondary" disabled={mutation.busy||mutation.pending}
           onClick={()=>acknowledge(item)}>Подтвердить работу</Button>
         <TextField label="Причина waiver" value={waiverReason} onChange={event=>setWaiverReason(event.target.value)}/>
-        <Button size="sm" variant="secondary" disabled={!waiverReason.trim()||mutation.busy||mutation.pending}
+        <Button variant="secondary" disabled={!waiverReason.trim()||mutation.busy||mutation.pending}
           onClick={()=>waive(item)}>Снять с контроля</Button>
       </div>}
     </Card>;
