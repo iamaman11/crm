@@ -479,6 +479,8 @@ export async function verifyDataQualityBrowser({
     await page.goto(qualityUrl);
     await page.getByRole("heading",{name:"Качество данных",exact:true}).waitFor();
     await expect(page.getByText("Активная пара версий согласована.",{exact:true})).toBeVisible();
+    await expect(page.getByLabel("Вес правила длины (bps)",{exact:true})).toHaveValue("4000");
+    await expect(page.getByLabel("Вес правила заглушки (bps)",{exact:true})).toHaveValue("6000");
     await page.getByLabel("Минимум UTF-8 байт в названии",{exact:true}).fill("4");
     await page.getByRole("button",{name:"Опубликовать новую версию правил",exact:true}).click();
     await expect(page.getByRole("button",{name:"Опубликовать профиль полноты для текущих правил",exact:true})).toBeVisible();
