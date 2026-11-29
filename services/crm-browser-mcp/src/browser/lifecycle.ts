@@ -106,13 +106,19 @@ export async function restoreBrowser(deps: BrowserLifecycleDependencies) {
     // Delete only a conclusively closed provider session; a lookup outage
     // or reconnect failure leaves persisted identity available for retry.
     // Only an explicit browser_open may acquire a new Browser Run.
+    // The provider is already terminal, but the same DO may still own
+    // detached CDP handles, dialogs, screenshots and other ephemeral state.
+    // Reuse the ordinary Close cleanup without closing the provider again.
+    await deps.beforeClose();
     await storage.delete("browser_session_id");
     await storage.delete("browser_recording");
     await storage.delete("browser_page_identity");
     await storage.delete("browser_handoff");
     await storage.delete("browser_device");
+    await storage.delete("visual_baseline");
     state.browserSessionId = null;
     state.recordingEnabled = false;
+    deps.afterClose();
     return;
   }
   const { browser } = recovered;
