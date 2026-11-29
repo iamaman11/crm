@@ -20,8 +20,8 @@ async function verifyCatalogBrowser(input:{
    await page.getByLabel("Поиск по каталогу",{exact:true}).fill(input.sku);
    const itemCard=page.getByRole("button",{name:new RegExp(input.sku)});
    await itemCard.waitFor({timeout:30000});
-   await page.getByLabel("Тип",{exact:true}).first().selectOption("1");
-   await page.getByLabel("Состояние",{exact:true}).first().selectOption("1");
+   await page.locator("main > section").first().locator("select").nth(0).selectOption("1");
+   await page.locator("main > section").first().locator("select").nth(1).selectOption("1");
    await itemCard.waitFor({timeout:30000});
    await page.getByLabel("Поиск прайс-листов",{exact:true}).fill(input.bookName);
    await page.getByRole("button",{name:new RegExp(input.bookVersionId)}).waitFor({timeout:30000});
