@@ -158,7 +158,7 @@ export async function verifyDataQualityStewardship({
   assert.equal(completeness.body.completenessResult?.scoreBasisPoints,5000);
   assert.equal(completeness.body.completenessResult?.evaluatedPartyResourceVersion,1n);
   const job=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,admin,{
-    evaluationJobRef:{evaluationJobId:firstJobId}
+    evaluationJobRef:{evaluationJobId:firstJobId},partyId:id
   });
   assert.equal(job.body.evaluationJob?.status,3);
   assert.equal(job.body.evaluationJob?.failedRules,1);
