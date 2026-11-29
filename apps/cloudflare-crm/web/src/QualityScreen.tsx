@@ -76,7 +76,13 @@ const severityLabel=(value:number)=>({
 export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:string;dataQuality:DataQualityGovernanceClient}) {
   const [jobId,setJobId]=useState("");
   const [evaluationBusy,setEvaluationBusy]=useState(false);
-  useEffect(()=>setJobId(""),[initialPartyId]);
+  useEffect(()=>{
+    setJobId("");
+    setFindingCursor("");
+    setAssignedCursor("");
+    setStatusFilter("");
+    setSeverityFilter("");
+  },[initialPartyId]);
   const [statusFilter,setStatusFilter]=useState("");
   const [severityFilter,setSeverityFilter]=useState("");
   const [findingCursor,setFindingCursor]=useState("");
