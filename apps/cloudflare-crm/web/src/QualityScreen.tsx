@@ -49,7 +49,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const latestRules=useQuery(useCallback((signal:AbortSignal)=>
     dataQuality.getLatestPartyRuleSetVersion({}, {signal}),[dataQuality]));
   const latestProfile=useQuery(useCallback((signal:AbortSignal)=>
-    api.dataQualityGovernance.getLatestPartyCompletenessProfileVersion({}, {signal}),[]));
+    dataQuality.getLatestPartyCompletenessProfileVersion({}, {signal}),[dataQuality]));
   const membership=useQuery(useCallback((signal:AbortSignal)=>
     api.members.getMyMembership({}, {signal}),[]));
   const roster=useQuery(useCallback((signal:AbortSignal)=>allMembers(signal),[]));
@@ -62,24 +62,24 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const admins=useMemo(()=> (roster.data??[]).filter(m=>m.active&&m.role===MemberRole.ADMIN&&humanMember(m.email)),[roster.data]);
   const findings=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!initialPartyId)return undefined;
-    return api.dataQualityGovernance.listDataQualityFindingsByParty({
+    return dataQuality.listDataQualityFindingsByParty({
       partyId:initialPartyId,page:{pageSize:50,pageToken:""},
       ...(statusFilter?{status:Number(statusFilter) as DataQualityFindingStatus}:{}),
       ...(severityFilter?{severity:Number(severityFilter) as QualitySeverity}:{})
     },{signal});
   },[dataQuality,initialPartyId,statusFilter,severityFilter]));
   const assigned=useQuery(useCallback((signal:AbortSignal)=>
-    api.dataQualityGovernance.listAssignedDataQualityFindings({page:{pageSize:50,pageToken:""}},{signal}),[]));
+    dataQuality.listAssignedDataQualityFindings({page:{pageSize:50,pageToken:""}},{signal}),[dataQuality]));
   const completeness=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
-    return api.dataQualityGovernance.getPartyCompletenessResult({evaluationJobRef:{evaluationJobId:jobId}},{signal});
+    return dataQuality.getPartyCompletenessResult({evaluationJobRef:{evaluationJobId:jobId}},{signal});
   },[dataQuality,jobId]));
   const job=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
-    return api.dataQualityGovernance.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId}},{signal});
-  },[jobId]));
+    return dataQuality.getPartyEvaluationJob({evaluationJobRef:{evaluationJobId:jobId}},{signal});
+  },[dataQuality,jobId]));
   const publishRules=()=>{
-    void mutation.runIntent(()=>prepareMutation(api.dataQualityGovernance.publishPartyRuleSetVersion,{
+    void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyRuleSetVersion,{
       definition:{
         evaluatorSemanticVersion:PartyQualityEvaluatorSemanticVersion.V1,
         rules:[
@@ -99,7 +99,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const publishProfile=()=>{
     const ruleSetId=rules?.ruleSetVersionRef?.ruleSetVersionId??"";
     if(!ruleSetId)return;
-    void mutation.runIntent(()=>prepareMutation(api.dataQualityGovernance.publishPartyCompletenessProfileVersion,{
+    void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyCompletenessProfileVersion,{
       definition:{
         completenessSemanticVersion:PartyCompletenessSemanticVersion.V1,
         ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
@@ -116,7 +116,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     if(evaluationBusy||mutation.busy||mutation.pending)return;
     setEvaluationBusy(true);
     try{
-      const response=await api.dataQualityGovernance.requestPartyEvaluation({
+      const response=await dataQuality.requestPartyEvaluation({
         partyId:party.data.partyId,
         ruleSetVersionRef:{ruleSetVersionId:rules.ruleSetVersionRef!.ruleSetVersionId},
         completenessProfileVersionRef:{completenessProfileVersionId:profile!.completenessProfileVersionRef!.completenessProfileVersionId},
@@ -134,7 +134,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const assignFinding=(item:FindingView)=>{
     const finding=item.finding;
     if(!finding||!assignee)return;
-    void mutation.runIntent(()=>prepareMutation(api.dataQualityGovernance.assignDataQualityFinding,{
+    void mutation.runIntent(()=>prepareMutation(dataQuality.assignDataQualityFinding,{
       findingRef:finding.findingRef!,assignedActorId:assignee,
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
     },finding.findingRef!.findingId),async()=>{await findings.reload();await assigned.reload();});
@@ -142,7 +142,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const acknowledge=(item:FindingView)=>{
     const finding=item.finding;
     if(!finding||!item.currentObservation)return;
-    void mutation.runIntent(()=>prepareMutation(api.dataQualityGovernance.acknowledgeDataQualityFinding,{
+    void mutation.runIntent(()=>prepareMutation(dataQuality.acknowledgeDataQualityFinding,{
       findingRef:finding.findingRef!,
       expectedCurrentObservationRef:item.currentObservation.findingObservationRef!,
       precondition:{idempotencyKey:mutation.key,expectedVersion:finding.resourceVersion}
@@ -151,7 +151,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const waive=(item:FindingView)=>{
     const finding=item.finding;
     if(!finding||!item.currentObservation||!waiverReason.trim())return;
-    void mutation.runIntent(()=>prepareMutation(api.dataQualityGovernance.waiveDataQualityFinding,{
+    void mutation.runIntent(()=>prepareMutation(dataQuality.waiveDataQualityFinding,{
       findingRef:finding.findingRef!,
       expectedCurrentObservationRef:item.currentObservation.findingObservationRef!,
       reason:waiverReason.trim(),
