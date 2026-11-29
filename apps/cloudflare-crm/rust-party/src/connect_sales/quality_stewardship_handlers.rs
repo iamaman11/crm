@@ -618,7 +618,7 @@ impl wire::DataQualityDefinitionService for DataQualityStewardshipV3Service {
             .map(|r| r.completeness_profile_version_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_PROFILE_REF_REQUIRED"))?;
-        let value = data_quality::get_profile(&self.d1()?, &self.actor.tenant, id)
+        let value = data_quality::get_profile(&self.d1()?, &self.actor.tenant, &id)
             .await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_PROFILE_NOT_FOUND"))?;
@@ -691,8 +691,8 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
             &self.actor,
             &input.party_id,
             input.expected_party_resource_version,
-            rules,
-            profile,
+            &rules,
+            &profile,
             &key,
             &self.request_id,
         )
@@ -751,7 +751,7 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
                     "DATA_QUALITY_JOB_REF_REQUIRED",
                 ));
             }
-            data_quality::get_job(&db, &self.actor.tenant, id)
+            data_quality::get_job(&db, &self.actor.tenant, &id)
                 .await
                 .map_err(Self::quality_error)?
                 .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_EVALUATION_JOB_NOT_FOUND"))?
@@ -791,7 +791,7 @@ impl wire::DataQualityEvaluationService for DataQualityStewardshipV3Service {
             .map(|r| r.evaluation_job_id)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| ConnectError::invalid_argument("DATA_QUALITY_JOB_REF_REQUIRED"))?;
-        let value = data_quality::get_completeness(&self.d1()?, &self.actor.tenant, id)
+        let value = data_quality::get_completeness(&self.d1()?, &self.actor.tenant, &id)
             .await
             .map_err(Self::quality_error)?
             .ok_or_else(|| ConnectError::not_found("DATA_QUALITY_COMPLETENESS_RESULT_NOT_FOUND"))?;
