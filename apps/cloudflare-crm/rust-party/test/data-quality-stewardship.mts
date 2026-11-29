@@ -91,11 +91,15 @@ export async function verifyDataQualityStewardship({
   const ruleReplay=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,publishRulesInput);
   assert.equal(ruleReplay.body.receipt?.replayed,true);
   assert.equal(ruleReplay.body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesId);
+  const duplicateRuleKey=unique("dq-publish-same-rules");
   const duplicateVersion=await fixtureRpc(dispatch,definition.publishPartyRuleSetVersion,admin,{
-    definition:ruleDefinition,precondition:{idempotencyKey:unique("dq-publish-same-rules")}}
+    definition:ruleDefinition,precondition:{idempotencyKey:duplicateRuleKey}}
   );
   assert.equal(duplicateVersion.body.ruleSetVersion?.ruleSetVersionRef?.ruleSetVersionId,rulesId);
   assert.equal(duplicateVersion.body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,viewer,{
+    receiptIdempotencyKey:duplicateRuleKey
+  })).body.confirmedMutation?.originalRequestId,publishedRules.body.receipt?.originalRequestId);
   assert.equal((await fixtureRpcError(dispatch,definition.publishPartyRuleSetVersion,admin,{
     definition:{...ruleDefinition,rules:[]},
     precondition:publishRulesInput.precondition
@@ -130,9 +134,10 @@ export async function verifyDataQualityStewardship({
     precondition:{idempotencyKey:key}
   });
   const firstKey=unique("dq-evaluate-first");
+  const raceKey=unique("dq-evaluate-race");
   const parallel=await Promise.all([
     fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(1n,firstKey)),
-    fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(1n,unique("dq-evaluate-race")))
+    fixtureRpc(dispatch,evaluation.requestPartyEvaluation,admin,evalInput(1n,raceKey))
   ]);
   const firstJobId=parallel[0].body.evaluationJob?.evaluationJobRef?.evaluationJobId??"";
   assert.ok(firstJobId);
@@ -142,8 +147,10 @@ export async function verifyDataQualityStewardship({
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_rule_outcomes WHERE tenant='tenant-a' AND job_id=?",firstJobId))[0]?.n,2);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant='tenant-a' AND party_id=?",id))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations WHERE tenant='tenant-a' AND finding_id IN (SELECT id FROM crm_data_quality_findings WHERE tenant='tenant-a' AND party_id=?)",id))[0]?.n,1);
-  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a' AND operation='request_evaluation'"))[0]?.n,1,
-    "parallel evaluation of the same Party version creates one job and one receipt");
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant='tenant-a' AND operation='request_evaluation'"))[0]?.n,2,
+    "parallel evaluation creates a durable receipt alias for each idempotency key");
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='data_quality.evaluation.complete'"))[0]?.n,1,
+    "parallel evaluation of the same Party version creates one audit event");
 
   const completeness=await fixtureRpc(dispatch,evaluation.getPartyCompletenessResult,viewer,{
     evaluationJobRef:{evaluationJobId:firstJobId}
@@ -156,6 +163,20 @@ export async function verifyDataQualityStewardship({
   assert.equal(job.body.evaluationJob?.status,3);
   assert.equal(job.body.evaluationJob?.failedRules,1);
   const beforeReadAudits=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n;
+  const ruleCommitProof=await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,viewer,{
+    receiptIdempotencyKey:duplicateRuleKey
+  });
+  assert.equal(ruleCommitProof.body.confirmedMutation?.resourceVersion,1n);
+  const profileCommitProof=await fixtureRpc(dispatch,definition.getLatestPartyCompletenessProfileVersion,viewer,{
+    receiptIdempotencyKey:publishProfileInput.precondition.idempotencyKey
+  });
+  assert.equal(profileCommitProof.body.confirmedMutation?.resourceVersion,1n);
+  const evaluationCommitProof=await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{
+    partyId:id,receiptIdempotencyKey:raceKey
+  });
+  assert.equal(evaluationCommitProof.body.evaluationJob?.evaluationJobRef?.evaluationJobId,firstJobId);
+  assert.equal(evaluationCommitProof.body.confirmedMutation?.resourceVersion,1n);
+  assert.ok(evaluationCommitProof.body.confirmedMutation?.originalRequestId);
   const byPartyAdmin=await fixtureRpc(dispatch,finding.listDataQualityFindingsByParty,admin,{
     partyId:id,page:{pageSize:10,pageToken:""}
   });
@@ -253,6 +274,14 @@ export async function verifyDataQualityStewardship({
   const waiverReplay=await fixtureRpc(dispatch,finding.waiveDataQualityFinding,secondAdmin,waiveInput);
   assert.equal(waiverReplay.body.receipt?.replayed,true);
   assert.equal(waiverReplay.body.receipt?.resourceVersion,5n);
+  const beforeWaiverProofAudits=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n;
+  const waiverCommitProof=await fixtureRpc(dispatch,finding.getDataQualityFinding,viewer,{
+    findingRef,receiptIdempotencyKey:waiveInput.precondition.idempotencyKey
+  });
+  assert.equal(waiverCommitProof.body.confirmedMutation?.resourceVersion,5n);
+  assert.equal(waiverCommitProof.body.confirmedMutation?.originalRequestId,waived.body.receipt?.originalRequestId);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'data_quality.%'"))[0]?.n,
+    beforeWaiverProofAudits,"receipt reconciliation reads never write audit");
 
   const updateB=await fixtureRpc(dispatch,party.updateParty,admin,{
     partyId:id,displayName:"B",
