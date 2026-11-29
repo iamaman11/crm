@@ -362,6 +362,20 @@ export async function verifyDataQualityStewardship({
     "same rule and Party retains one stable finding identity");
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations WHERE tenant='tenant-a' AND finding_id=?",
     findingRef.findingId))[0]?.n,2,"new Party version appends a new observation to the same finding");
+  const staleObservationId=unique("dq-stale-observation-write");
+  let staleObservationWriteRejected=false;
+  try {
+    await sql(
+      "INSERT INTO crm_data_quality_finding_observations(tenant,finding_id,id,party_version,state,request_id,actor) VALUES(?,?,?,?,?,?,?)",
+      "tenant-a",findingRef.findingId,staleObservationId,99,"{}",unique("dq-stale-observation-request"),adminEmail
+    );
+  } catch {
+    staleObservationWriteRejected=true;
+  }
+  assert.ok(staleObservationWriteRejected,
+    "D1 rejects a stale observation that no longer matches the finding's current observation");
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_finding_observations WHERE tenant='tenant-a' AND finding_id=?",
+    findingRef.findingId))[0]?.n,2,"rejected stale observation leaves the append-only history unchanged");
   const staleObservation=await fixtureRpcError(dispatch,finding.acknowledgeDataQualityFinding,secondAdmin,{
     findingRef,expectedCurrentObservationRef:currentObservationRef,
     precondition:{idempotencyKey:unique("dq-stale-observation"),expectedVersion:6n}
