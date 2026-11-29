@@ -171,7 +171,8 @@ message RequestPartyEvaluationResponse {
 }
 message GetPartyEvaluationJobRequest {
   PartyEvaluationJobRef evaluation_job_ref = 1;
-  // Receipt lookup uses the original Party identity instead of a client-owned job ID.
+  // Without a job ref, return the latest saved evaluation for this Party.
+  // With a receipt key, this Party identity scopes read-only commit reconciliation.
   string party_id = 2;
   optional string receipt_idempotency_key = 3;
 }

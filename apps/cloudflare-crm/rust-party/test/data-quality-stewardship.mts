@@ -37,6 +37,8 @@ export async function verifyDataQualityStewardship({
   const created=await fixtureRpc(dispatch,party.createParty,admin,creation);
   assert.equal(created.body.party?.version,1n);
   assert.equal(created.body.party?.displayName,"A");
+  assert.equal((await fixtureRpc(dispatch,evaluation.getPartyEvaluationJob,viewer,{partyId:id}))
+    .body.evaluationJob,undefined,"a Party with no saved evaluation returns an empty read projection");
 
   const adminMember=await fixtureRpc(dispatch,member.getMyMembership,admin,{});
   const viewerMember=await fixtureRpc(dispatch,member.getMyMembership,viewer,{});
