@@ -6,7 +6,7 @@ import {api} from "./api";
 import styles from "./QualityScreen.module.css";
 import {allMembers,humanMember} from "./memberCatalog";
 import {partyHref} from "./routes";
-import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
+import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 type RpcOptions={signal?:AbortSignal};
 type MutationPrecondition={idempotencyKey:string;expectedVersion?:bigint};
@@ -76,6 +76,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   useEffect(()=>setJobId(""),[initialPartyId]);
   const [statusFilter,setStatusFilter]=useState("");
   const [severityFilter,setSeverityFilter]=useState("");
+  const [findingCursor,setFindingCursor]=useState("");
+  const [assignedCursor,setAssignedCursor]=useState("");
   const [assignee,setAssignee]=useState("");
   const [waiverReason,setWaiverReason]=useState("");
   const party=useQuery(useCallback(async(signal:AbortSignal):Promise<Party|undefined>=>{
@@ -99,13 +101,14 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const findings=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!initialPartyId)return undefined;
     return dataQuality.listDataQualityFindingsByParty({
-      partyId:initialPartyId,page:{pageSize:50,pageToken:""},
+      partyId:initialPartyId,page:{pageSize:50,pageToken:findingCursor},
       ...(statusFilter?{status:Number(statusFilter) as number}:{}),
       ...(severityFilter?{severity:Number(severityFilter) as number}:{})
     },{signal});
-  },[dataQuality,initialPartyId,statusFilter,severityFilter]));
+  },[dataQuality,initialPartyId,statusFilter,severityFilter,findingCursor]));
   const assigned=useQuery(useCallback((signal:AbortSignal)=>
-    dataQuality.listAssignedDataQualityFindings({page:{pageSize:50,pageToken:""}},{signal}),[dataQuality]));
+    dataQuality.listAssignedDataQualityFindings({page:{pageSize:50,pageToken:assignedCursor}},{signal}),
+  [dataQuality,assignedCursor]));
   const completeness=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!jobId)return undefined;
     return dataQuality.getPartyCompletenessResult({evaluationJobRef:{evaluationJobId:jobId}},{signal});
@@ -304,14 +307,14 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       <h2>Findings</h2>
       {initialPartyId&&<>
         <div className={styles.qualityFilters}>
-          <SelectField label="Статус" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}>
+          <SelectField label="Статус" value={statusFilter} onChange={event=>{setStatusFilter(event.target.value);setFindingCursor("");}}>
             <option value="">Все статусы</option>
             <option value={FindingStatus.OPEN}>Открыто</option>
             <option value={FindingStatus.ACKNOWLEDGED}>Принято в работу</option>
             <option value={FindingStatus.WAIVED}>Снято с контроля</option>
             <option value={FindingStatus.REMEDIATED}>Исправлено</option>
           </SelectField>
-          <SelectField label="Критичность" value={severityFilter} onChange={event=>setSeverityFilter(event.target.value)}>
+          <SelectField label="Критичность" value={severityFilter} onChange={event=>{setSeverityFilter(event.target.value);setFindingCursor("");}}>
             <option value="">Любая</option>
             <option value={Severity.INFO}>Информация</option>
             <option value={Severity.WARNING}>Предупреждение</option>
@@ -321,6 +324,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
         </div>
         <QueryNotice query={findings}/>
         {(findings.data?.findings??[]).map(findingCard)}
+        <Paging next={findings.data?.pageInfo?.nextPageToken??""} busy={findings.busy}
+          onFirst={()=>setFindingCursor("")} onNext={()=>setFindingCursor(findings.data?.pageInfo?.nextPageToken??"")}/>
         {!findings.busy&&!findings.error&&(findings.data?.findings.length??0)===0&&<p>Для выбранной Party нет findings по этому фильтру.</p>}
       </>}
       {!initialPartyId&&<p>Откройте раздел качества из карточки Party, чтобы увидеть её полноту и findings.</p>}
@@ -329,6 +334,8 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       <h2>Назначенные мне findings</h2>
       <QueryNotice query={assigned}/>
       {(assigned.data?.findings??[]).map(findingCard)}
+      <Paging next={assigned.data?.pageInfo?.nextPageToken??""} busy={assigned.busy}
+        onFirst={()=>setAssignedCursor("")} onNext={()=>setAssignedCursor(assigned.data?.pageInfo?.nextPageToken??"")}/>
       {!assigned.busy&&!assigned.error&&(assigned.data?.findings.length??0)===0&&<p>На вас не назначены findings.</p>}
     </section>
     <MutationNotice state={mutation}/>
