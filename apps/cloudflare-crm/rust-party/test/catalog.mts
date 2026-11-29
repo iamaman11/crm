@@ -8,7 +8,7 @@ type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>
 const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();
 export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,accountId}:Fixture){
  const rpc=CatalogService.method,accounts=AccountService.method,itemId="item-"+randomUUID(),itemV1="item-v1-"+randomUUID();
- const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1=bookV1;
+ const bookId="book-"+randomUUID(),bookV1="book-v1-"+randomUUID(),otherBook="other-book-"+randomUUID(),otherV1="other-v1-"+randomUUID();
  const emptyBook="empty-book-"+randomUUID(),emptyV1="empty-v1-"+randomUUID(),start=ts(1767225600n),year=ts(1798761600n);
  const accountCount=Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0);
  const foreignRows=await sql("SELECT id FROM crm_account_records WHERE tenant=? LIMIT 1","tenant-b");

@@ -47,8 +47,6 @@ CREATE TABLE crm_catalog_item_versions (
   UNIQUE(tenant,item_id,version_id),
   FOREIGN KEY(tenant,item_id) REFERENCES crm_catalog_item_records(tenant,id)
 );
-CREATE UNIQUE INDEX idx_crm_catalog_item_versions_version ON crm_catalog_item_versions(tenant,version_id);
-
 CREATE TRIGGER crm_catalog_item_version_immutable BEFORE UPDATE ON crm_catalog_item_versions WHEN OLD.published_at_unix_nanos IS NOT NULL BEGIN SELECT RAISE(ABORT,'CATALOG_PUBLISHED_ITEM_VERSION_IMMUTABLE'); END;
 CREATE TRIGGER crm_catalog_item_version_retain BEFORE DELETE ON crm_catalog_item_versions BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_VERSION_RETAINED'); END;
 CREATE TRIGGER crm_catalog_item_record_retain BEFORE DELETE ON crm_catalog_item_records BEGIN SELECT RAISE(ABORT,'CATALOG_ITEM_RETAINED'); END;
