@@ -124,7 +124,13 @@ export class CrmBrowserSession extends DurableObject<Env> {
   private async execute(command: Command, runDeadline?: number): Promise<BrowserCommandResult> {
     // The lightweight probe must NOT initialize a profile or touch browser storage.
     if (command.op === "runtime") return this.executeCommand(command, runDeadline);
-    const activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
+    // A conclusively expired Browser Run cannot still host a human handoff.
+    // Restore only on an explicit Open, never cancel a live human handoff.
+    let activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
+    if (command.op === "open" && (activeHandoff?.status === "waiting_human" || activeHandoff?.status === "unconfirmed")) {
+      await this.restore();
+      activeHandoff = await this.ctx.storage.get<HumanHandoffRecord>("browser_handoff");
+    }
     const handoffPending = activeHandoff?.status === "waiting_human" || activeHandoff?.status === "unconfirmed";
     if (handoffPending && !["handoff", "status", "close", "live_view"].includes(command.op))
       throw new Error("BROWSER_HANDOFF_WAITING_FOR_HUMAN");
@@ -148,8 +154,11 @@ export class CrmBrowserSession extends DurableObject<Env> {
       // explicit close. A completed human handoff is the authorization to
       // persist; a later close merely captures legitimate same-origin cookie
       // rotation/refreshes from that already-authorized context.
-      if (command.op === "close") {
-        saved = await persistSavedWebsiteProfile(this.ctx.storage, saved, this.lifecycle.context, true);
+      if (command.op === "close" && !handoffPending) {
+        try {
+          if (!this.lifecycle.context) await this.restore();
+          saved = await persistSavedWebsiteProfile(this.ctx.storage, saved, this.lifecycle.context, true);
+        } catch { /* Close must release the browser even if profile capture fails. */ }
       }
       const result = await this.executeCommand(command, runDeadline);
       if (command.op === "handoff" && command.handoffAction === "status" &&

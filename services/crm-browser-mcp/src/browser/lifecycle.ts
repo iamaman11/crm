@@ -10,7 +10,7 @@ import { getBrowserProfileStorageState } from "./profile-state";
 import { getSavedWebsiteRecord } from "./saved-profile-state";
 import {
   classifyBrowserAcquireFailure, recoverExistingBrowserSession, selectRestoredPublicPage,
-  parsePageTargetInfo, restoreForExplicitOpen, type BrowserPageIdentity,
+  parsePageTargetInfo, restoreForExplicitOpen, isBrowserSessionNotFound, type BrowserPageIdentity,
 } from "../browser-recovery.ts";
 
 export interface BrowserLifecycleState {
@@ -109,6 +109,8 @@ export async function restoreBrowser(deps: BrowserLifecycleDependencies) {
     await storage.delete("browser_session_id");
     await storage.delete("browser_recording");
     await storage.delete("browser_page_identity");
+    await storage.delete("browser_handoff");
+    await storage.delete("browser_device");
     state.browserSessionId = null;
     state.recordingEnabled = false;
     return;
@@ -255,7 +257,11 @@ export async function closeBrowser(deps: BrowserLifecycleDependencies) {
   }
   try {
     if (sessionId) {
-      await binding.closeSession(sessionId);
+      try {
+        await binding.closeSession(sessionId);
+      } catch (error) {
+        if (!isBrowserSessionNotFound(error)) throw error;
+      }
       if (state.recordingEnabled) {
         // The provider recording becomes inspectable only after closure.
         await storage.put("last_recording_session_id", sessionId);

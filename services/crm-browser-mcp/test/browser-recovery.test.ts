@@ -352,3 +352,15 @@ test("real DO exposes recoverable Status and one-step explicit Open", async () =
     "only read-only status and handoff status may inspect a lost original page");
   assert.match(lifecycle, /\(restarted \? \{ restarted: true \} : \{\}\)/);
 });
+
+test("actual provider Session not found 404 is terminal; unrelated 404s stay failures", async () => {
+  for (const message of ["BrowserBindingError: Session not found (status=404)", "Session not found (status=404)"]) {
+    assert.deepEqual(await recoverExistingBrowserSession(id,
+      async()=>{throw new Error(message)}, async()=>{throw new Error("must not connect")}),{kind:"expired"});
+    assert.deepEqual(await recoverExistingBrowserSession(id,
+      async()=>({status:"active"}), async()=>{throw new Error(message)}),{kind:"expired"});
+  }
+  for(const message of ["HTTP 404", "Not found (status=404)", "Session not found (status=403)"]) {
+    await assert.rejects(recoverExistingBrowserSession(id,async()=>{throw new Error(message)},async()=>null));
+  }
+});
