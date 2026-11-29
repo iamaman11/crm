@@ -319,7 +319,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       <h2>Правила качества и профиль полноты</h2>
       <QueryNotice query={latestRules}/><QueryNotice query={latestProfile}/>
       {rules&&<p>Набор правил: <strong>{rules.ruleSetVersionRef?.ruleSetVersionId}</strong> · {rules.definition?.rules.length??0} правил.</p>}
-      {profile&&<p>Профиль полноты: <strong>{profile.completenessProfileVersionRef?.completenessProfileVersionId}</strong> · {profile.definition?.components.length??0} компонентов.</p>}
+      {profile&&<p>Профиль полноты: <strong>{profile.completenessProfileVersionRef?.completenessProfileVersionId}</strong> · {profile.definition?.components?.length??0} компонентов.</p>}
       {isAdmin&&<div className={styles.qualityActions}>
         <TextField label="Минимум UTF-8 байт в названии" type="number" min={1} max={128} step={1}
           value={minimumNameBytes} onChange={event=>setMinimumNameBytes(event.target.value)}/>
