@@ -11,22 +11,21 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} 
 type RpcOptions={signal?:AbortSignal};
 type MutationPrecondition={idempotencyKey:string;expectedVersion?:bigint};
 type MutationCommitEvidence={requestId:string;originalRequestId:string;resourceVersion:bigint};
-type RuleSetDefinition={
-  evaluatorSemanticVersion:number;
-  rules:readonly {
-    ruleKey:string;severity:number;title:string;remediationGuidance:string;
-    evaluator:
-      |{case:"displayNameMinUtf8Bytes";value:{minimumUtf8Bytes:number}}
-      |{case:"displayNamePlaceholderExactAsciiCasefold";value:{placeholderTokens:readonly string[]}};
-  }[];
+type RuleDefinition={
+  ruleKey:string;severity:number;title:string;remediationGuidance:string;
+  evaluator:
+    |{case:"displayNameMinUtf8Bytes";value:{minimumUtf8Bytes:number}}
+    |{case:"displayNamePlaceholderExactAsciiCasefold";value:{placeholderTokens:readonly string[]}};
 };
+type RuleSetDefinition={evaluatorSemanticVersion:number;rules:readonly RuleDefinition[]};
+type ProfileComponent={componentKey:string;ruleKey:string;weightBasisPoints:number};
 type ProfileDefinition={
   completenessSemanticVersion:number;
   ruleSetVersionRef:{ruleSetVersionId:string};
-  components:readonly {componentKey:string;ruleKey:string;weightBasisPoints:number}[];
+  components:readonly ProfileComponent[];
 };
-type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly unknown[]}};
-type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components:readonly unknown[]}};
+type RuleSet={ruleSetVersionRef?:{ruleSetVersionId?:string};definition?:{rules:readonly RuleDefinition[]}};
+type Profile={completenessProfileVersionRef?:{completenessProfileVersionId?:string};definition?:{ruleSetVersionRef?:{ruleSetVersionId?:string};components:readonly ProfileComponent[]}};
 type FindingView={
   finding?:{
     findingRef?:{findingId:string};partyId:string;ruleKey:string;severity:number;status:number;
@@ -80,6 +79,9 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const [assignedCursor,setAssignedCursor]=useState("");
   const [assignee,setAssignee]=useState("");
   const [waiverReason,setWaiverReason]=useState("");
+  const [minimumNameBytes,setMinimumNameBytes]=useState("3");
+  const [minimumWeight,setMinimumWeight]=useState("5000");
+  const [placeholderWeight,setPlaceholderWeight]=useState("5000");
   const party=useQuery(useCallback(async(signal:AbortSignal):Promise<Party|undefined>=>{
     if(!initialPartyId)return undefined;
     return (await api.partyRecords.getParty({partyId:initialPartyId},{signal})).party;
@@ -93,6 +95,25 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   const roster=useQuery(useCallback((signal:AbortSignal)=>allMembers(signal),[]));
   const rules:RuleSet|undefined=latestRules.data?.ruleSetVersion;
   const profile:Profile|undefined=latestProfile.data?.completenessProfileVersion;
+  const minimumRule=rules?.definition?.rules.find(rule=>rule.ruleKey==="party.name.minimum.3bytes");
+  const minimumRuleBytes=minimumRule?.evaluator.case==="displayNameMinUtf8Bytes"?
+    minimumRule.evaluator.value.minimumUtf8Bytes:undefined;
+  const configuredMinimumWeight=profile?.definition?.components.find(component=>component.componentKey==="party.name.minimum")?.weightBasisPoints;
+  const configuredPlaceholderWeight=profile?.definition?.components.find(component=>component.componentKey==="party.name.not_placeholder")?.weightBasisPoints;
+  useEffect(()=>{
+    if(minimumRuleBytes!==undefined)setMinimumNameBytes(String(minimumRuleBytes));
+  },[rules?.ruleSetVersionRef?.ruleSetVersionId]);
+  useEffect(()=>{
+    if(configuredMinimumWeight!==undefined)setMinimumWeight(String(configuredMinimumWeight));
+    if(configuredPlaceholderWeight!==undefined)setPlaceholderWeight(String(configuredPlaceholderWeight));
+  },[profile?.completenessProfileVersionRef?.completenessProfileVersionId]);
+  const minimumNameBytesValue=Number(minimumNameBytes);
+  const minimumNameBytesValid=Number.isInteger(minimumNameBytesValue)&&minimumNameBytesValue>=1&&minimumNameBytesValue<=128;
+  const minimumWeightValue=Number(minimumWeight);
+  const placeholderWeightValue=Number(placeholderWeight);
+  const profileWeightsValid=Number.isInteger(minimumWeightValue)&&Number.isInteger(placeholderWeightValue)&&
+    minimumWeightValue>0&&placeholderWeightValue>0&&minimumWeightValue<=10000&&placeholderWeightValue<=10000&&
+    minimumWeightValue+placeholderWeightValue===10000;
   const profileMatches=!!rules&&!!profile&&
     profile.definition?.ruleSetVersionRef?.ruleSetVersionId===rules.ruleSetVersionRef?.ruleSetVersionId;
   const isAdmin=membership.data?.member?.role===MemberRole.ADMIN;
@@ -168,36 +189,44 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     refresh:marker=>refreshMutation(marker.resourceId,marker.key)
   });
   const publishRules=()=>{
+    if(!minimumNameBytesValid){
+      mutation.reportError(Error("Минимальная длина должна быть целым числом от 1 до 128 байт."));
+      return;
+    }
+    const definition:RuleSetDefinition={
+      evaluatorSemanticVersion:SemanticVersionV1,
+      rules:[
+        {ruleKey:"party.name.minimum.3bytes",severity:Severity.WARNING,
+          evaluator:{case:"displayNameMinUtf8Bytes",value:{minimumUtf8Bytes:minimumNameBytesValue}},
+          title:"Название не короче "+minimumNameBytesValue+" байт",
+          remediationGuidance:"Уточните настоящее название. Проверяется длина UTF-8, а не количество букв."},
+        {ruleKey:"party.name.placeholder",severity:Severity.WARNING,
+          evaluator:{case:"displayNamePlaceholderExactAsciiCasefold",value:{placeholderTokens:["unknown","n/a","tbd"]}},
+          title:"Название не является заглушкой",
+          remediationGuidance:"Замените точную заглушку unknown, n/a или tbd на настоящее название."}
+      ]
+    };
     void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyRuleSetVersion,{
-      definition:{
-        evaluatorSemanticVersion:SemanticVersionV1,
-        rules:[
-          {ruleKey:"party.name.minimum.3bytes",severity:Severity.WARNING,
-            evaluator:{case:"displayNameMinUtf8Bytes",value:{minimumUtf8Bytes:3}},
-            title:"Название содержит не менее 3 байт UTF-8",
-            remediationGuidance:"Уточните короткое название. Проверяется длина UTF-8, а не количество букв."},
-          {ruleKey:"party.name.placeholder",severity:Severity.WARNING,
-            evaluator:{case:"displayNamePlaceholderExactAsciiCasefold",value:{placeholderTokens:["unknown","n/a","tbd"]}},
-            title:"Название не является служебной заглушкой",
-            remediationGuidance:"Замените точную заглушку unknown, n/a или tbd на настоящее название."}
-        ]
-      },
-      precondition:{idempotencyKey:mutation.key}
+      definition,precondition:{idempotencyKey:mutation.key}
     },"rule-set"),()=>refreshMutation("rule-set",mutation.key));
   };
   const publishProfile=()=>{
     const ruleSetId=rules?.ruleSetVersionRef?.ruleSetVersionId??"";
     if(!ruleSetId)return;
+    if(!profileWeightsValid){
+      mutation.reportError(Error("Сумма весов компонентов должна быть ровно 10000 bps."));
+      return;
+    }
+    const definition:ProfileDefinition={
+      completenessSemanticVersion:SemanticVersionV1,
+      ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
+      components:[
+        {componentKey:"party.name.minimum",ruleKey:"party.name.minimum.3bytes",weightBasisPoints:minimumWeightValue},
+        {componentKey:"party.name.not_placeholder",ruleKey:"party.name.placeholder",weightBasisPoints:placeholderWeightValue}
+      ]
+    };
     void mutation.runIntent(()=>prepareMutation(dataQuality.publishPartyCompletenessProfileVersion,{
-      definition:{
-        completenessSemanticVersion:SemanticVersionV1,
-        ruleSetVersionRef:{ruleSetVersionId:ruleSetId},
-        components:[
-          {componentKey:"party.name.minimum",ruleKey:"party.name.minimum.3bytes",weightBasisPoints:5000},
-          {componentKey:"party.name.not_placeholder",ruleKey:"party.name.placeholder",weightBasisPoints:5000}
-        ]
-      },
-      precondition:{idempotencyKey:mutation.key}
+      definition,precondition:{idempotencyKey:mutation.key}
     },"profile"),()=>refreshMutation("profile",mutation.key));
   };
   const startEvaluation=()=>{
@@ -287,8 +316,23 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
       <QueryNotice query={latestRules}/><QueryNotice query={latestProfile}/>
       {rules&&<p>Набор правил: <strong>{rules.ruleSetVersionRef?.ruleSetVersionId}</strong> · {rules.definition?.rules.length??0} правил.</p>}
       {profile&&<p>Профиль полноты: <strong>{profile.completenessProfileVersionRef?.completenessProfileVersionId}</strong> · {profile.definition?.components.length??0} компонентов.</p>}
-      {isAdmin&&!rules&&<Button disabled={mutation.busy||mutation.pending} onClick={publishRules}>Опубликовать базовый набор правил</Button>}
-      {isAdmin&&rules&&!profileMatches&&<Button disabled={mutation.busy||mutation.pending} onClick={publishProfile}>Опубликовать профиль полноты для текущих правил</Button>}
+      {isAdmin&&<div className={styles.qualityActions}>
+        <TextField label="Минимум UTF-8 байт в названии" type="number" min={1} max={128} step={1}
+          value={minimumNameBytes} onChange={event=>setMinimumNameBytes(event.target.value)}/>
+        <Button disabled={!minimumNameBytesValid||mutation.busy||mutation.pending} onClick={publishRules}>
+          {rules?"Опубликовать новую версию правил":"Опубликовать базовый набор правил"}
+        </Button>
+      </div>}
+      {isAdmin&&rules&&<div className={styles.qualityActions}>
+        <TextField label="Вес правила длины (bps)" type="number" min={1} max={9999} step={1}
+          value={minimumWeight} onChange={event=>setMinimumWeight(event.target.value)}/>
+        <TextField label="Вес правила заглушки (bps)" type="number" min={1} max={9999} step={1}
+          value={placeholderWeight} onChange={event=>setPlaceholderWeight(event.target.value)}/>
+        <Button disabled={!profileWeightsValid||mutation.busy||mutation.pending} onClick={publishProfile}>
+          {profileMatches?"Опубликовать новую версию профиля":"Опубликовать профиль полноты для текущих правил"}
+        </Button>
+        <p>Сумма весов компонентов должна составлять 10000 bps.</p>
+      </div>}
       {rules&&profileMatches&&<p>Активная пара версий согласована. Публикация новых версий не меняет уже сохранённые оценки.</p>}
     </section>
     {initialPartyId&&<section aria-label="Оценка выбранной Party">
