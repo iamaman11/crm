@@ -1,0 +1,125 @@
+schema_version: crm.module/v1
+module_id: crm.support
+version: 0.1.0
+display_name: CRM Service Cases
+description: Manual intake and internal case management.
+owner:
+  team: crm-service
+  contact: crm-owner@example.com
+  codeowners:
+    - '@iamaman11'
+runtime:
+  kind: in_process
+  entrypoint: modules/crm-support
+platform:
+  minimum_version: 0.1.0
+dependencies:
+  required:
+    - module_id: crm.parties
+      version_range: '>=0.4.0, <1.0.0'
+    - module_id: crm.customer-accounts
+      version_range: '>=0.3.0, <1.0.0'
+    - module_id: crm.access
+      version_range: '>=0.1.0, <1.0.0'
+  optional: []
+  conflicts: []
+provides:
+  capabilities:
+    - id: support.create.queue
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.CreateQueue
+    - id: support.update.queue
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.UpdateQueue
+    - id: support.create.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.CreateCase
+    - id: support.assign.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.AssignCase
+    - id: support.change.case.priority
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ChangeCasePriority
+    - id: support.start.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.StartCase
+    - id: support.resolve.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ResolveCase
+    - id: support.reopen.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ReopenCase
+    - id: support.add.internal.note
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.AddInternalNote
+    - id: support.get.queue
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.GetQueue
+    - id: support.list.queues
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListQueues
+    - id: support.get.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.GetCase
+    - id: support.list.cases
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCases
+    - id: support.list.case.events
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseEvents
+  events: []
+  objects:
+    - support.case
+    - support.queue
+  ui_extensions: []
+consumes:
+  capabilities: []
+  events: []
+storage:
+  record_types:
+    - support.case
+    - support.queue
+  private_state_namespaces:
+    - crm.support
+security:
+  data_classes:
+    - internal
+    - confidential
+    - personal
+  network_egress: []
+  secret_handles: []
+lifecycle:
+  upgrade_policy: manual
+  rollback_policy: supported
+  uninstall_policy: retain_business_records
+  retained_record_types:
+    - support.case
+    - support.queue
