@@ -178,12 +178,15 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
     setRenewalNextAction(selectedPlan.renewalNextAction??"");
   },[selectedPlan?.planId,selectedPlan?.version]);
 
+  // Child projections are keyed to the resolved parent, not the selector's
+  // transient ID. This prevents a document reload from racing plan resolution
+  // and cancelling the milestone read before React can commit its result.
   const milestonesQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selectedPlanId)return undefined;
+    if(!selectedPlan)return undefined;
     return api.customerSuccess.listOnboardingMilestones({
-      planId:selectedPlanId,page:{pageSize:100,pageToken:""}
+      planId:selectedPlan.planId,page:{pageSize:100,pageToken:""}
     },{signal});
-  },[selectedPlanId]));
+  },[selectedPlan?.planId]));
   const milestones=milestonesQuery.data?.milestones??[];
   const onboarding=milestonesQuery.data?.onboarding;
 
@@ -205,25 +208,25 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
   const latestHealth:HealthSnapshot|undefined=healthSnapshots[0];
 
   const readinessQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selectedPlanId)return undefined;
-    return api.customerSuccess.getRenewalReadiness({planId:selectedPlanId},{signal});
-  },[selectedPlanId]));
+    if(!selectedPlan)return undefined;
+    return api.customerSuccess.getRenewalReadiness({planId:selectedPlan.planId},{signal});
+  },[selectedPlan?.planId]));
   const readiness=readinessQuery.data?.readiness;
 
   const historyQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selectedPlanId)return undefined;
+    if(!selectedPlan)return undefined;
     return api.customerSuccess.listSuccessPlanHistory({
-      planId:selectedPlanId,page:{pageSize:50,pageToken:""}
+      planId:selectedPlan.planId,page:{pageSize:50,pageToken:""}
     },{signal});
-  },[selectedPlanId]));
+  },[selectedPlan?.planId]));
   const history=historyQuery.data?.events??[];
 
   const tasksQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selectedPlanId)return undefined;
+    if(!selectedPlan)return undefined;
     return api.customerSuccess.listAccountTasks({
-      planId:selectedPlanId,page:{pageSize:50,pageToken:""}
+      planId:selectedPlan.planId,page:{pageSize:50,pageToken:""}
     },{signal});
-  },[selectedPlanId]));
+  },[selectedPlan?.planId]));
   const tasks=tasksQuery.data?.tasks??[];
   const completedTasks=tasks.filter(task=>task.status===TaskStatus.COMPLETED);
   const selectedMilestone=milestones.find(item=>item.milestoneId===selectedMilestoneId);
