@@ -841,13 +841,6 @@ async fn read_import_job(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
         .map(|record| decode_import_job_state(record.state.as_bytes()).map_err(sdk_error))
         .transpose()
 }
-pub(super) async fn get_import_job(
-    db: &D1Database,
-    tenant: &str,
-    id: &str,
-) -> Result<Option<ImportJob>> {
-    read_import_job(db, tenant, id).await
-}
 async fn import_rows(
     db: &D1Database,
     tenant: &str,
@@ -1684,23 +1677,6 @@ pub(super) async fn cancel_import_job(
         ));
     }
     Ok(Ok((job, false, request_id.to_owned())))
-}
-pub(super) async fn list_import_jobs(
-    db: &D1Database,
-    tenant: &str,
-    status: Option<&str>,
-    cursor: &str,
-    page_size: u32,
-) -> Result<Vec<ImportJob>> {
-    let limit = page_size.clamp(1, 100);
-    let rows=bind(db,
-      "SELECT state FROM crm_customer_data_import_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
-      &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
-        JsValue::from_str(cursor),JsValue::from_f64(limit as f64)])?
-      .all().await?.results::<StateOnly>()?;
-    rows.into_iter()
-        .map(|r| decode_import_job_state(r.state.as_bytes()).map_err(sdk_error))
-        .collect()
 }
 #[derive(Deserialize)]
 struct StateOnly {
