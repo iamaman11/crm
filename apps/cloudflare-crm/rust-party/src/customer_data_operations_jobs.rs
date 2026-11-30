@@ -2031,6 +2031,7 @@ pub(super) async fn start_export_execution(
             )));
         }
         let mut selection = Vec::new();
+        let mut projected_export_bytes = export_header(&job)?.len();
         let mut occurred = now_nanos().max(job.updated_at_unix_nanos() + 1);
         for row in rows {
             let party = crm_parties::decode_party_state(row.state.as_bytes()).map_err(sdk_error)?;
@@ -2044,6 +2045,18 @@ pub(super) async fn start_export_execution(
             if !matches {
                 continue;
             }
+            let projected_row =
+                canonical_party_export_csv_record(&export_row_cells(&job, &party, row.version))
+                    .map_err(sdk_error)?;
+            if projected_row.len() > MAX_SOURCE_CHUNK_BYTES {
+                return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_ROW_TOO_LARGE")));
+            }
+            projected_export_bytes = projected_export_bytes.saturating_add(projected_row.len());
+            if projected_export_bytes > MAX_EXPORT_ARTIFACT_BYTES {
+                return Ok(Err(precondition(
+                    "CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_LIMIT",
+                )));
+            }
             let position = u32::try_from(selection.len() + 1).map_err(|_| {
                 worker::Error::RustError("CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into())
             })?;
@@ -2055,15 +2068,19 @@ pub(super) async fn start_export_execution(
                 occurred,
             )
             .map_err(sdk_error)?;
-            let state =
-                String::from_utf8(encode_export_selection_item_state(&item).map_err(sdk_error)?)
-                    .map_err(|e| worker::Error::RustError(e.to_string()))?;
-            statements.push(bind(db,
-                "INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) VALUES(?,?,?,?,?,?)",
-                &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(position as f64),
-                  JsValue::from_str(item.party_id().as_str()),JsValue::from_f64(row.version as f64),JsValue::from_str(&state)])?);
             selection.push(item);
             occurred = occurred.saturating_add(1);
+        }
+        // Preflight every row and the header before adding selection or chunk writes.
+        for item in &selection {
+            let state = String::from_utf8(
+                encode_export_selection_item_state(item).map_err(sdk_error)?,
+            )
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+            statements.push(bind(db,
+                "INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) VALUES(?,?,?,?,?,?)",
+                &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(item.manifest_position() as f64),
+                  JsValue::from_str(item.party_id().as_str()),JsValue::from_f64(item.party_resource_version() as f64),JsValue::from_str(&state)])?);
         }
         let manifest =
             party_export_selection_manifest_sha256(job.job_id(), &selection).map_err(sdk_error)?;
