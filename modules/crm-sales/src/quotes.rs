@@ -9,11 +9,21 @@ pub const QUOTE_DISCOUNT_SCALE: i128 = 10_000;
 pub const QUOTE_ROUNDING: &str = "HALF_UP_LINE_DISCOUNT_V1";
 
 fn invalid(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::InvalidArgument, false, "Invalid Quote input.")
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid Quote input.",
+    )
 }
 
 fn conflict(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::Conflict, false, "Quote state conflict.")
+    SdkError::new(
+        code,
+        ErrorCategory::Conflict,
+        false,
+        "Quote state conflict.",
+    )
 }
 
 /// Bounded, explicit ISO currency precision table. Unknown currencies fail
@@ -22,9 +32,9 @@ pub fn quote_currency_precision(currency: &str) -> Result<u32, SdkError> {
     match currency {
         "JPY" | "KRW" | "VND" | "CLP" | "XAF" | "XOF" => Ok(0),
         "BHD" | "KWD" | "JOD" | "OMR" | "TND" => Ok(3),
-        "USD" | "EUR" | "GBP" | "PLN" | "CHF" | "CAD" | "AUD" | "NZD" | "CNY"
-        | "HKD" | "SGD" | "INR" | "BRL" | "MXN" | "CZK" | "SEK" | "NOK" | "DKK"
-        | "UAH" | "AED" | "SAR" | "ILS" | "ZAR" | "RON" | "TRY" => Ok(2),
+        "USD" | "EUR" | "GBP" | "PLN" | "CHF" | "CAD" | "AUD" | "NZD" | "CNY" | "HKD" | "SGD"
+        | "INR" | "BRL" | "MXN" | "CZK" | "SEK" | "NOK" | "DKK" | "UAH" | "AED" | "SAR" | "ILS"
+        | "ZAR" | "RON" | "TRY" => Ok(2),
         _ => Err(invalid("SALES_QUOTE_CURRENCY_UNSUPPORTED")),
     }
 }
@@ -394,9 +404,7 @@ mod tests {
         let mut fractional = price("USD", 1);
         fractional.quantity_micros = 500_000;
         assert!(fractional.exact_total().is_err());
-        assert!(
-            QuoteCalculation::calculate(policy(), vec![(price("USD", 1), 5_001)]).is_err()
-        );
+        assert!(QuoteCalculation::calculate(policy(), vec![(price("USD", 1), 5_001)]).is_err());
         assert!(
             QuoteCalculation::calculate(
                 policy(),
