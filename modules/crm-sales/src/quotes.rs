@@ -81,8 +81,9 @@ pub struct QuotePriceSnapshot {
 
 impl QuotePriceSnapshot {
     pub fn exact_total(&self) -> Result<i64, SdkError> {
-        quote_currency_precision(&self.currency_code)?;
-        if ![
+        if self.currency_code.len() != 3
+            || !self.currency_code.bytes().all(|c| c.is_ascii_uppercase())
+            || ![
             &self.catalog_item_id,
             &self.catalog_item_version_id,
             &self.item_name,
@@ -183,9 +184,20 @@ impl QuoteCalculation {
         {
             return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
         }
+        let currency_precision = quote_currency_precision(&inputs[0].0.currency_code)?;
+        Self::calculate_pinned(policy, inputs, currency_precision)
+    }
+
+    fn calculate_pinned(
+        policy: QuoteApprovalPolicy,
+        inputs: Vec<(QuotePriceSnapshot, u32)>,
+        currency_precision: u32,
+    ) -> Result<Self, SdkError> {
+        if inputs.is_empty() || currency_precision > 4 {
+            return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
+        }
         let first = &inputs[0].0;
         let currency_code = first.currency_code.clone();
-        let currency_precision = quote_currency_precision(&currency_code)?;
         let book_id = first.price_book_id.clone();
         let book_version = first.price_book_version_id.clone();
         let book_number = first.price_book_version_number;
@@ -239,7 +251,7 @@ impl QuoteCalculation {
             .iter()
             .map(|line| (line.price.clone(), line.discount_bps))
             .collect();
-        if Self::calculate(self.policy.clone(), inputs)? != *self {
+        if Self::calculate_pinned(self.policy.clone(), inputs, self.currency_precision)? != *self {
             return Err(conflict("SALES_QUOTE_CALCULATION_MISMATCH"));
         }
         Ok(())
@@ -306,7 +318,7 @@ impl QuoteRevision {
         {
             return Err(SdkError::new(
                 "SALES_QUOTE_REVIEWER_DENIED",
-                ErrorCategory::PermissionDenied,
+                ErrorCategory::Authorization,
                 false,
                 "Independent human Admin required.",
             ));

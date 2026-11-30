@@ -1,8 +1,8 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory} from "@ultimate-crm/client/cloudflare";
-import {api,field,newId} from "./api";
+import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
+import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 import {AccountPicker,AccountPageName} from "./Pickers";
@@ -376,6 +376,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         onAdvance={()=>void open(focusedDealId,"advance")}
         onClose={()=>void open(focusedDealId,"close")}
         onReopen={()=>void open(focusedDealId,"reopen")}/>
+      <QuotePanel key={focusedDealId} dealId={focusedDealId}/>
     </section>:<>
     <PageHeader title="Сделки" description="Сначала все сделки из всех воронок. Выберите воронку для Kanban: количество по этапам вычисляется на сервере, колонки имеют независимую пагинацию." actions={<>
       <Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
@@ -1032,4 +1033,245 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     </RecordPanel>
     {editorMode===null&&<MutationNotice state={mutation}/>}
   </>;
+}
+
+type QuoteLineDraft={rowId:string;itemVersion:string;quantity:string;discount:string};
+const emptyQuoteLine=():QuoteLineDraft=>({rowId:newId(),itemVersion:"",quantity:"1",discount:"0"});
+
+function quoteStatusLabel(status:QuoteStatus) {
+  switch(status){
+    case QuoteStatus.DRAFT:return "Черновик";
+    case QuoteStatus.SUBMITTED:return "На согласовании";
+    case QuoteStatus.APPROVED:return "Внутренне согласовано";
+    case QuoteStatus.REJECTED:return "Отклонено";
+    case QuoteStatus.ACCEPTED:return "Принято клиентом";
+    case QuoteStatus.EXPIRED:return "Истекло";
+    default:return "Не определено";
+  }
+}
+function QuoteSnapshot({quote}:{quote:Quote}) {
+  const c=quote.calculation;
+  if(!c)return <p>Расчёт не получен.</p>;
+  // Formatting only. Exact totals, rounding and discount amounts are supplied by Rust.
+  const currencies=new Map([[c.currencyCode,c.currencyPrecision]]);
+  return <div>
+    <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}</p>
+    <p>Автор: {quote.author} · Действует до: {dateText(quote.expiresAt)}</p>
+    <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
+    <p>Точность: {c.currencyPrecision}. Округление: {c.rounding}. Политика {c.approvalPolicyVersion.toString()}; порог {c.reviewAboveBps} bps, предел {c.maximumDiscountBps} bps.</p>
+    <p>{c.reviewRequired?"Превышен порог скидки.":"Скидки в пределах стандартного порога."} {c.taxesIncluded?"Налоги включены.":"Налоги и сборы не включены."}</p>
+    {c.lines.map((line,index)=><details key={line.catalogItemVersionId+":"+index}>
+      <summary>{line.itemName} · {line.quantity} {line.unit} · {moneyText(line.netAmount,currencies)}</summary>
+      <p>Цена: {moneyText(line.unitAmount,currencies)}; до скидки: {moneyText(line.grossAmount,currencies)}; скидка: {line.discountBps} bps ({moneyText(line.discountAmount,currencies)})</p>
+      <p>Catalog: {line.catalogItemId} / {line.catalogItemVersionId}; Price Book: {line.priceBookId} / {line.priceBookVersionId}; Price Entry: {line.priceEntryId}</p>
+      <p>{line.matchExplanation}</p>
+    </details>)}
+    {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}
+    {quote.acceptance&&<p>Доказательство принятия: {quote.acceptance.source} · {quote.acceptance.evidenceRef} · {dateText(quote.acceptance.occurredAt)} · Записал: {quote.acceptance.recordedBy}</p>}
+    {quote.sourceQuoteId&&<p>Источник копии: {quote.sourceQuoteId}, редакция {quote.sourceRevision?.toString()}</p>}
+  </div>;
+}
+
+function QuotePanel({dealId}:{dealId:string}) {
+  const [cursor,setCursor]=useState("");
+  const [historyCursor,setHistoryCursor]=useState("");
+  const [selectedId,setSelectedId]=useState("");
+  const [mode,setMode]=useState<"create"|"revise"|null>(null);
+  const [bookVersion,setBookVersion]=useState("");
+  const [currency,setCurrency]=useState("USD");
+  const [expiry,setExpiry]=useState("");
+  const [lines,setLines]=useState<QuoteLineDraft[]>([emptyQuoteLine()]);
+  const [segment,setSegment]=useState("");
+  const [channel,setChannel]=useState("");
+  const [reason,setReason]=useState("");
+  const [source,setSource]=useState("");
+  const [evidence,setEvidence]=useState("");
+  const [acceptedAt,setAcceptedAt]=useState("");
+  const [cloneExpiry,setCloneExpiry]=useState("");
+  const [cloneRevision,setCloneRevision]=useState("");
+  const [before,setBefore]=useState("");
+  const [after,setAfter]=useState("");
+  const quotes=useQuery(useCallback(signal=>api.quotes.listQuotes({dealId,page:{pageSize:25,pageToken:cursor}},{signal}),[dealId,cursor]));
+  const detail=useQuery(useCallback(async signal=>selectedId?api.quotes.getQuote({quoteId:selectedId},{signal}):undefined,[selectedId]));
+  const history=useQuery(useCallback(async signal=>selectedId?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[selectedId,historyCursor]));
+  const catalog=useQuery(useCallback(async signal=>{
+    const items=await api.catalog.listCatalogItems({page:{pageSize:100,pageToken:""},search:""},{signal});
+    const books=await api.catalog.listPriceBooks({page:{pageSize:100,pageToken:""},search:""},{signal});
+    return {items:items.items,books:books.priceBooks};
+  },[]));
+  const comparison=useReadAction<Awaited<ReturnType<typeof api.quotes.compareQuoteRevisions>>>();
+  const q=detail.data?.quote;
+  const refresh=async()=>{
+    await quotes.reload();
+    if(selectedId){await detail.reload();await history.reload();}
+  };
+  const mutation=useMutation({
+    storageKey:"crm.quote.pending."+dealId,
+    lookup:async(marker,signal)=>(await api.quotes.getQuote({quoteId:marker.resourceId,receiptIdempotencyKey:marker.key},{signal})).confirmedMutation,
+    refresh:async marker=>{setSelectedId(marker.resourceId);await refresh();}
+  });
+  const blocked=mutation.busy||mutation.pending;
+  const canWrite=!!quotes.data?.canMutate&&!quotes.stale;
+  const availableItems=(catalog.data?.items??[]).filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE);
+  const availableBooks=(catalog.data?.books??[]).filter(book=>book.publishedAt);
+  function selectQuote(id:string){
+    setSelectedId(id);setHistoryCursor("");setBefore("");setAfter("");setCloneRevision("");setMode(null);
+    mutation.changed();
+  }
+  function edit(next:"create"|"revise"){
+    if(next==="revise"&&q?.calculation){
+      const c=q.calculation;
+      setBookVersion(c.lines[0]?.priceBookVersionId??"");setCurrency(c.currencyCode);
+      setLines(c.lines.map(l=>({rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps)})));
+      setSegment(c.lines[0]?.segmentId??"");setChannel(c.lines[0]?.channelId??"");
+    }else{
+      setBookVersion("");setCurrency("USD");setLines([emptyQuoteLine()]);setSegment("");setChannel("");
+    }
+    setExpiry("");setMode(next);mutation.changed();
+  }
+  function patchLine(index:number,patch:Partial<QuoteLineDraft>){
+    setLines(old=>old.map((line,i)=>i===index?{...line,...patch}:line));mutation.changed();
+  }
+  async function saveDraft(){
+    if(!mode||!canWrite||blocked)return;
+    const book=availableBooks.find(b=>b.versionId===bookVersion);
+    if(!book){mutation.reportError(Error("Выберите опубликованную версию прайс-листа."));return;}
+    try{
+      const expiresAt=timestamp(expiry);
+      if(!expiresAt)throw Error("Укажите срок действия.");
+      const draft={priceBookId:book.priceBookId,priceBookVersionId:book.versionId,currencyCode:currency,
+        expiresAt,segmentId:segment||undefined,channelId:channel||undefined,
+        lines:lines.map(l=>{
+          const item=availableItems.find(i=>i.versionId===l.itemVersion);
+          if(!item)throw Error("Выберите опубликованную версию товара или услуги.");
+          if(!/^\d{1,5}$/.test(l.discount))throw Error("Скидка должна быть целым числом bps.");
+          return {catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,discountBps:Number(l.discount)};
+        })};
+      if(mode==="create"){
+        const quoteId=newId();
+        await mutation.runIntent(()=>prepareMutation(api.quotes.createQuote,{quoteId,dealId,draft,precondition:{idempotencyKey:mutation.key}},quoteId),async()=>{setSelectedId(quoteId);setMode(null);await quotes.reload();});
+      }else if(q){
+        const quoteId=q.quoteId;
+        await mutation.runIntent(()=>prepareMutation(api.quotes.reviseQuote,{quoteId,draft,precondition:{idempotencyKey:mutation.key,expectedVersion:q.version}},quoteId),async()=>{setMode(null);await refresh();});
+      }
+    }catch(error){mutation.reportError(error);}
+  }
+  async function cloneQuote(){
+    if(!q)return;
+    const expiresAt=timestamp(cloneExpiry);
+    if(!expiresAt){mutation.reportError(Error("Укажите срок действия копии."));return;}
+    try{
+      const quoteId=newId();
+      await mutation.runIntent(()=>prepareMutation(api.quotes.cloneQuote,{
+        quoteId,sourceQuoteId:q.quoteId,sourceRevision:cloneRevision?BigInt(cloneRevision):q.revision,expiresAt,
+        precondition:{idempotencyKey:mutation.key}
+      },quoteId),async()=>{setSelectedId(quoteId);setCloneRevision("");await quotes.reload();});
+    }catch(error){mutation.reportError(error);}
+  }
+  async function transition(action:"submit"|"approve"|"reject"|"accept"|"expire"){
+    if(!q||blocked)return;
+    const quoteId=q.quoteId,precondition={idempotencyKey:mutation.key,expectedVersion:q.version};
+    try{
+      switch(action){
+        case "submit":await mutation.runIntent(()=>prepareMutation(api.quotes.submitQuote,{quoteId,precondition},quoteId),refresh);break;
+        case "approve":await mutation.runIntent(()=>prepareMutation(api.quotes.approveQuote,{quoteId,precondition},quoteId),refresh);break;
+        case "reject":await mutation.runIntent(()=>prepareMutation(api.quotes.rejectQuote,{quoteId,reason,precondition},quoteId),refresh);break;
+        case "accept":{
+          const occurredAt=timestamp(acceptedAt);
+          if(!occurredAt)throw Error("Укажите время принятия клиентом.");
+          await mutation.runIntent(()=>prepareMutation(api.quotes.recordCustomerAcceptance,{quoteId,source,evidenceRef:evidence,occurredAt,precondition},quoteId),refresh);break;
+        }
+        case "expire":await mutation.runIntent(()=>prepareMutation(api.quotes.expireQuote,{quoteId,precondition},quoteId),refresh);break;
+      }
+    }catch(error){mutation.reportError(error);}
+  }
+  const actions=detail.stale?undefined:q?.actions;
+  return <section aria-label="Коммерческие предложения">
+    <h2>Коммерческие предложения</h2>
+    <QueryNotice query={quotes}/>
+    <Button variant="secondary" disabled={blocked} onClick={()=>void quotes.reload().catch(()=>{})}>Обновить предложения</Button>{" "}
+    {canWrite&&<Button disabled={blocked} onClick={()=>edit("create")}>Создать предложение</Button>}
+    {quotes.data?.quotes.map(quote=><p key={quote.quoteId}>
+      <Button variant="secondary" disabled={blocked} onClick={()=>selectQuote(quote.quoteId)}>
+        {quote.quoteId} · {quoteStatusLabel(quote.status)} · редакция {quote.revision.toString()}
+      </Button></p>)}
+    {quotes.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor(quotes.data?.pageInfo?.nextPageToken??"")}>Следующие предложения</Button>}
+    {cursor&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor("")}>Первая страница</Button>}
+    {mode&&canWrite&&<form onSubmit={event=>{event.preventDefault();void saveDraft();}}>
+      <h3>{mode==="create"?"Новое предложение":"Новая редакция предложения"}</h3>
+      <QueryNotice query={catalog}/>
+      <fieldset disabled={blocked||catalog.busy||!!catalog.error}><FormGrid>
+        <SelectField label="Версия прайс-листа" value={bookVersion} onChange={e=>{setBookVersion(e.target.value);mutation.changed();}} required>
+          <option value="">Выберите версию</option>
+          {availableBooks.map(b=><option key={b.versionId} value={b.versionId}>{b.name} · {b.versionNumber.toString()} · {b.versionId}</option>)}
+        </SelectField>
+        <TextField label="Валюта предложения" value={currency} onChange={e=>{setCurrency(e.target.value);mutation.changed();}} required/>
+        <TextField label="Срок действия предложения" type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);mutation.changed();}} required/>
+        <TextField label="Сегмент (необязательно)" value={segment} onChange={e=>{setSegment(e.target.value);mutation.changed();}}/>
+        <TextField label="Канал (необязательно)" value={channel} onChange={e=>{setChannel(e.target.value);mutation.changed();}}/>
+        {lines.map((line,index)=><div key={line.rowId}>
+          <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} required>
+            <option value="">Выберите товар или услугу</option>
+            {availableItems.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.versionNumber.toString()} · {item.versionId}</option>)}
+          </SelectField>
+          <TextField label={"Количество "+(index+1)} value={line.quantity} onChange={e=>patchLine(index,{quantity:e.target.value})} required/>
+          <TextField label={"Скидка bps "+(index+1)} value={line.discount} onChange={e=>patchLine(index,{discount:e.target.value})} required/>
+          {lines.length>1&&<Button type="button" variant="secondary" onClick={()=>{setLines(old=>old.filter((_,i)=>i!==index));mutation.changed();}}>Удалить строку</Button>}
+        </div>)}
+      </FormGrid>
+      <Button type="button" variant="secondary" onClick={()=>{setLines(old=>[...old,emptyQuoteLine()]);mutation.changed();}}>Добавить строку</Button>{" "}
+      <Button type="submit">Сохранить предложение</Button>{" "}
+      <Button type="button" variant="secondary" onClick={()=>setMode(null)}>Отмена</Button>
+      </fieldset>
+    </form>}
+    {selectedId&&<QueryNotice query={detail}/>}
+    {q&&<div>
+      <h3>Предложение {q.quoteId}</h3>
+      <QuoteSnapshot quote={q}/>
+      {actions?.revise&&<Button disabled={blocked} onClick={()=>edit("revise")}>Создать редакцию</Button>}{" "}
+      {actions?.submit&&<Button disabled={blocked} onClick={()=>void transition("submit")}>Отправить на согласование</Button>}{" "}
+      {actions?.approve&&<Button disabled={blocked} onClick={()=>void transition("approve")}>Согласовать</Button>}{" "}
+      {actions?.reject&&<form onSubmit={e=>{e.preventDefault();void transition("reject");}}>
+        <TextField label="Причина отклонения" value={reason} onChange={e=>{setReason(e.target.value);mutation.changed();}} required/>
+        <Button type="submit" disabled={blocked}>Отклонить предложение</Button>
+      </form>}
+      {actions?.accept&&<form onSubmit={e=>{e.preventDefault();void transition("accept");}}>
+        <h4>Принятие предложения клиентом</h4>
+        <TextField label="Источник доказательства" value={source} onChange={e=>{setSource(e.target.value);mutation.changed();}} required/>
+        <TextField label="Неизменяемая ссылка на доказательство" value={evidence} onChange={e=>{setEvidence(e.target.value);mutation.changed();}} required/>
+        <TextField label="Время принятия клиентом" type="datetime-local" value={acceptedAt} onChange={e=>{setAcceptedAt(e.target.value);mutation.changed();}} required/>
+        <Button type="submit" disabled={blocked}>Зафиксировать принятие клиентом</Button>
+      </form>}
+      {actions?.expire&&<Button disabled={blocked} onClick={()=>void transition("expire")}>Зафиксировать истечение</Button>}
+      {actions?.clone&&<form onSubmit={e=>{e.preventDefault();void cloneQuote();}}>
+        <TextField label="Редакция для копии (пусто — текущая)" value={cloneRevision} onChange={e=>{setCloneRevision(e.target.value);mutation.changed();}}/>
+        <TextField label="Срок действия копии" type="datetime-local" value={cloneExpiry} onChange={e=>{setCloneExpiry(e.target.value);mutation.changed();}} required/>
+        <Button type="submit" disabled={blocked}>Копировать предложение</Button>
+      </form>}
+      <h4>История предложения</h4>
+      <QueryNotice query={history}/>
+      {history.data?.events.map(event=><details key={event.requestId+":"+event.quote?.version.toString()}>
+        <summary>{event.action} · {event.actor} · {dateText(event.occurredAt)}</summary>
+        {event.quote&&<QuoteSnapshot quote={event.quote}/>}
+      </details>)}
+      {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}>Следующая страница истории</Button>}
+      {historyCursor&&<Button variant="secondary" onClick={()=>setHistoryCursor("")}>Начало истории</Button>}
+      <form onSubmit={e=>{
+        e.preventDefault();
+        void comparison.run(signal=>api.quotes.compareQuoteRevisions({quoteId:q.quoteId,beforeRevision:BigInt(before),afterRevision:BigInt(after)},{signal}));
+      }}>
+        <h4>Сравнение редакций</h4>
+        <TextField label="Редакция до" type="number" min="1" value={before} onChange={e=>setBefore(e.target.value)} required/>
+        <TextField label="Редакция после" type="number" min="1" value={after} onChange={e=>setAfter(e.target.value)} required/>
+        <Button type="submit" disabled={comparison.busy}>Сравнить редакции</Button>
+      </form>
+      {comparison.error&&<p role="alert">{comparison.error}</p>}
+      {comparison.data?.before?.quoteId===q.quoteId&&comparison.data.after&&<div>
+        <p>{comparison.data.currencyChanged?"Валюта изменилась; денежная разница несопоставима.":"Разница итогов: "+(comparison.data.netDelta?.minorUnits.toString()??"—")+" "+(comparison.data.netDelta?.currencyCode??"")+" (minor units)"}</p>
+        <h5>До</h5><QuoteSnapshot quote={comparison.data.before}/>
+        <h5>После</h5><QuoteSnapshot quote={comparison.data.after}/>
+      </div>}
+    </div>}
+    <MutationNotice state={mutation}/>
+  </section>;
 }

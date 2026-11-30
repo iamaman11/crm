@@ -650,7 +650,7 @@ pub(super) async fn mutate(
     command: Command,
 ) -> WriteResult<Saved> {
     if !can_mutate(ctx.actor) {
-        return Err(rejected("SALES_QUOTE_MUTATION_DENIED", ErrorCategory::PermissionDenied));
+        return Err(rejected("SALES_QUOTE_MUTATION_DENIED", ErrorCategory::Authorization));
     }
     if !id(quote_id) || !(8..=120).contains(&ctx.key.len()) {
         return Err(invalid("SALES_QUOTE_REQUEST_INVALID"));
