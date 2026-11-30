@@ -21,17 +21,18 @@ function setup(){
 }
 const columns=["tenant","order_id","version","action","actor","request_id","occurred_at_unix_nanos",
   "quote_id","quote_revision","account_id","quote_snapshot","snapshot","idempotency_key","idempotency_digest"];
-function snapshot(version,status="confirmed"){
-  return JSON.stringify({order_id:"order-1",version,status,created_at_unix_nanos:100,
+function snapshot(version,status="confirmed",accountId="account-1",orderId="order-1"){
+  return JSON.stringify({order_id:orderId,account_id:accountId,version,status,created_at_unix_nanos:100,
     updated_at_unix_nanos:version===1?100:200,
     quote:{status:"accepted",quote:{quote_id:"quote-1",revision:1}}});
 }
 function insert(db,{version=1,orderId="order-1",action=version===1?"create":"change",
-  key="orders-key-0001",quoteId="quote-1",accountId="account-1",state=snapshot(version),
+  key="orders-key-0001",quoteId="quote-1",accountId="account-1",state,
   occurred=version===1?100:200}={}){
+  const rowState=state??snapshot(version,"confirmed",accountId,orderId);
   const values=["a",orderId,version,action,"admin@example.test","request-"+version,occurred,
     quoteId,1,accountId,JSON.stringify({status:"accepted",quote:{quote_id:quoteId,revision:1}}),
-    state,key,String(version).padStart(64,"0")];
+    rowState,key,String(version).padStart(64,"0")];
   return db.prepare("INSERT INTO crm_order_events("+columns.join(",")+") VALUES ("+
     columns.map(()=>"?").join(",")+")").run(...values);
 }
@@ -56,7 +57,7 @@ test("CAS, quote uniqueness, tenant account FK and append-only retention are enf
   try{
     insert(db);
     assert.throws(()=>insert(db,{version:3,key:"orders-key-0003",state:snapshot(3)}),/ORDERS_VERSION_CONFLICT|ORDERS_EVENT_SEQUENCE_CONFLICT/);
-    assert.throws(()=>insert(db,{version:2,key:"orders-key-0002",accountId:"account-from-b"}),/FOREIGN KEY/);
+    assert.throws(()=>insert(db,{version:1,orderId:"order-bad-account",key:"orders-key-bad-account",accountId:"account-from-b"}),/FOREIGN KEY/);
     assert.throws(()=>insert(db,{version:1,orderId:"order-duplicate",key:"orders-key-0004"}),/UNIQUE/);
     assert.throws(()=>db.exec("UPDATE crm_order_events SET action='cancel' WHERE order_id='order-1'"),/ORDERS_EVENT_IMMUTABLE/);
     assert.throws(()=>db.exec("DELETE FROM crm_order_events WHERE order_id='order-1'"),/ORDERS_EVENT_IMMUTABLE/);
