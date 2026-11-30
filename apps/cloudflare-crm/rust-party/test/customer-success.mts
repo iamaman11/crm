@@ -184,7 +184,9 @@ export async function verifyCustomerSuccess({
       precondition: pre("milestone-open-task-evidence", 2n),
     },
   );
-  assert.equal(openEvidence.status, 412);
+  assert.equal(openEvidence.status, 400);
+  assert.equal(openEvidence.body.code, "failed_precondition",
+    "an open Activities Task must be rejected as a failed precondition");
   const evidenceTaskCompleted = await fixtureRpc(
     dispatch,
     TaskService.method.completeTask,
