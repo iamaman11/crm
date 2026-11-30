@@ -74,6 +74,14 @@ fn decode_failed() -> MutationFailure {
         reason: ReceiptUncertainty::DecodeFailed,
     }
 }
+fn write_preparation_failed(_: worker::Error) -> MutationFailure {
+    MutationFailure::Rejected(Box::new(crm_module_sdk::SdkError::new(
+        "ORDERS_WRITE_PREPARATION_FAILED",
+        ErrorCategory::Unavailable,
+        true,
+        "The current write was not submitted.",
+    )))
+}
 fn encode<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| worker::Error::RustError(e.to_string()))
 }
@@ -220,7 +228,8 @@ async fn append(
         &[text(&ctx.actor.tenant),text(&order.order_id),number(order.version),text(action),text(&ctx.actor.identity),
           text(ctx.request_id),number(order.updated_at_unix_nanos),text(&order.quote.quote.quote_id),
           number(order.quote.quote.revision),order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL),text(&quote_snapshot),text(&snapshot),text(ctx.key),text(digest),
-          text(&ctx.actor.tenant),text(&order.order_id),number(expected),text(&ctx.actor.tenant),text(ctx.key)])?
+          text(&ctx.actor.tenant),text(&order.order_id),number(expected),text(&ctx.actor.tenant),text(ctx.key)])
+        .map_err(write_preparation_failed)?
         .run().await;
     match d1_write::confirm(write, prior(ctx), "ORDERS_VERSION_CONFLICT", UNCONFIRMED).await? {
         Confirmation::Replayed(receipt) => replay(receipt, digest),
@@ -326,7 +335,7 @@ pub(super) async fn mutate<T: Serialize, F>(
     apply: F,
 ) -> WriteResult<Saved>
 where
-    F: FnOnce(&mut Order) -> Result<(), crm_module_sdk::SdkError>,
+    F: FnOnce(&mut Order, i64) -> Result<(), crm_module_sdk::SdkError>,
 {
     if !can_mutate(ctx.actor) {
         return Err(rejected(
@@ -348,6 +357,6 @@ where
     if order.version != expected {
         return Err(conflict("ORDERS_VERSION_CONFLICT"));
     }
-    apply(&mut order).map_err(domain)?;
+    apply(&mut order, expected).map_err(domain)?;
     append(ctx, &order, expected, action, &digest).await
 }
