@@ -619,31 +619,46 @@ pub(super) async fn validate_source_batch(
     artifact_id: &str,
     start_row: u32,
     max_rows: u32,
-) -> Result<SourceBatchInfo> {
+) -> Result<std::result::Result<SourceBatchInfo, parties::MutationFailure>> {
     if max_rows == 0 || max_rows > MAX_IMPORT_VALIDATION_BATCH {
-        return Err(worker::Error::RustError(
-            "CUSTOMER_DATA_SOURCE_BATCH_SIZE_INVALID".into(),
-        ));
+        return Ok(Err(invalid("CUSTOMER_DATA_SOURCE_BATCH_SIZE_INVALID")));
     }
-    let artifact = source_artifact(db, tenant, artifact_id)
-        .await?
-        .ok_or_else(|| {
-            worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into())
-        })?;
+    let Some(artifact) = source_artifact(db, tenant, artifact_id).await? else {
+        return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
+    };
+    if !artifact.finalized {
+        return Ok(Err(precondition(
+            "CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FINALIZED",
+        )));
+    }
     let bytes = source_bytes(db, tenant, artifact_id, true).await?;
     let profile = ImportParserProfile::csv_v1(b',', b'"').map_err(sdk_error)?;
-    let parsed = parse_import_source(&bytes, &profile).map_err(sdk_error)?;
-    let rows = parsed
-        .rows_inclusive_from(start_row, max_rows as usize)
-        .map_err(sdk_error)?;
+    let parsed = match parse_import_source(&bytes, &profile) {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(Err(parties::MutationFailure::domain(
+                error.code,
+                ErrorCode::InvalidArgument,
+            )));
+        }
+    };
+    let rows = match parsed.rows_inclusive_from(start_row, max_rows as usize) {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(Err(parties::MutationFailure::domain(
+                error.code,
+                ErrorCode::InvalidArgument,
+            )));
+        }
+    };
     let count = u32::try_from(rows.len())
         .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_SOURCE_BATCH_COUNT_INVALID".into()))?;
-    Ok(SourceBatchInfo {
+    Ok(Ok(SourceBatchInfo {
         parsed_rows: count,
         next_row_position: start_row.saturating_add(count),
         source_exhausted: start_row.saturating_add(count) > parsed.row_count(),
         source_sha256_hex: artifact.expected_sha256_hex,
-    })
+    }))
 }
 
 pub(super) async fn create_import_job(
