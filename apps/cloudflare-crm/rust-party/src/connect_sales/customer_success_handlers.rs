@@ -8,7 +8,7 @@ use super::*;
 use crate::customer_success as owner;
 use buffa::Message;
 use buffa::view::HasMessageView;
-use bytes::Bytes;
+use prost::bytes::Bytes;
 use crm_customer_success::{
     AccountHealthFact, CreateOnboardingMilestone, CreateSuccessPlan, HealthInputs, HealthSnapshot,
     MilestoneCommand, OnboardingMilestone, RenewalRisk, RenewalStage, SalesDealHealthFact,
