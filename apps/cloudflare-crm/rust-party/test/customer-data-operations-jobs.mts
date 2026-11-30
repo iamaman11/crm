@@ -338,8 +338,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   })).body.importJob?.status,ImportJobStatus.CANCELLED);
 
   // Cancellation after a committed batch preserves its checkpoint and prevents further Party writes.
-  const cancelSourceText="party_id,kind,display_name,resource_version\\r\\n"+
-    Array.from({length:25},(_,index)=>"cancel-ext-"+String(index+1).padStart(3,"0")+",person,Cancel Party "+index+",1\\r\\n").join("");
+  const cancelSourceText="party_id,kind,display_name,resource_version\r\n"+
+    Array.from({length:25},(_,index)=>"cancel-ext-"+String(index+1).padStart(3,"0")+",person,Cancel Party "+index+",1\r\n").join("");
   const cancelArtifact=await uploadArtifact(dispatch,admin,new TextEncoder().encode(cancelSourceText),"durable-jobs-cancel-source");
   let cancelJob=await createImportJob(dispatch,admin,cancelArtifact,sourceId,"Durable CSV Job Source",
     "durable-import-job-partial-cancel","durable-import-job-partial-cancel-create");
