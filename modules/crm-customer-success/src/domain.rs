@@ -310,6 +310,30 @@ fn plan_transition_allowed(from: PlanStatus, to: PlanStatus) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum OnboardingStatus {
+    NotStarted,
+    InProgress,
+    Blocked,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnboardingSummary {
+    pub status: OnboardingStatus,
+    pub total_milestones: u32,
+    pub not_started_milestones: u32,
+    pub in_progress_milestones: u32,
+    pub blocked_milestones: u32,
+    pub completed_milestones: u32,
+    pub cancelled_milestones: u32,
+    pub completion_percent: u8,
+    pub next_due_at_unix_nanos: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MilestoneStatus {
     NotStarted,
     InProgress,
@@ -490,6 +514,42 @@ impl OnboardingMilestone {
             .checked_add(1)
             .ok_or_else(|| conflict("CUSTOMER_SUCCESS_MILESTONE_VERSION_EXHAUSTED"))?;
         Ok(())
+    }
+}
+
+pub fn summarize_onboarding(milestones: &[OnboardingMilestone]) -> OnboardingSummary {
+    let total = milestones.len() as u32;
+    let not_started = milestones.iter().filter(|item| item.status == MilestoneStatus::NotStarted).count() as u32;
+    let in_progress = milestones.iter().filter(|item| item.status == MilestoneStatus::InProgress).count() as u32;
+    let blocked = milestones.iter().filter(|item| item.status == MilestoneStatus::Blocked).count() as u32;
+    let completed = milestones.iter().filter(|item| item.status == MilestoneStatus::Completed).count() as u32;
+    let cancelled = milestones.iter().filter(|item| item.status == MilestoneStatus::Cancelled).count() as u32;
+    let status = if total == 0 || not_started == total {
+        OnboardingStatus::NotStarted
+    } else if completed == total {
+        OnboardingStatus::Completed
+    } else if cancelled == total {
+        OnboardingStatus::Cancelled
+    } else if blocked > 0 {
+        OnboardingStatus::Blocked
+    } else {
+        OnboardingStatus::InProgress
+    };
+    let next_due_at_unix_nanos = milestones
+        .iter()
+        .filter(|item| !matches!(item.status, MilestoneStatus::Completed | MilestoneStatus::Cancelled))
+        .filter_map(|item| item.due_at_unix_nanos)
+        .min();
+    OnboardingSummary {
+        status,
+        total_milestones: total,
+        not_started_milestones: not_started,
+        in_progress_milestones: in_progress,
+        blocked_milestones: blocked,
+        completed_milestones: completed,
+        cancelled_milestones: cancelled,
+        completion_percent: if total == 0 { 0 } else { ((completed * 100) / total) as u8 },
+        next_due_at_unix_nanos,
     }
 }
 
@@ -1316,6 +1376,35 @@ mod tests {
             renewal_next_action: Some("Confirm outcomes".into()),
             occurred_at_unix_nanos: 102,
         }).is_err());
+    }
+
+    #[test]
+    fn onboarding_summary_is_deterministic_and_uses_all_milestones() {
+        let mut milestones = vec![
+            OnboardingMilestone::create(CreateOnboardingMilestone {
+                milestone_id: "milestone-a".into(),
+                plan_id: "plan-a".into(),
+                title: "Kickoff".into(),
+                owner_identity: "owner@example.test".into(),
+                due_at_unix_nanos: Some(900),
+                occurred_at_unix_nanos: 100,
+            }).unwrap(),
+            OnboardingMilestone::create(CreateOnboardingMilestone {
+                milestone_id: "milestone-b".into(),
+                plan_id: "plan-a".into(),
+                title: "Training".into(),
+                owner_identity: "owner@example.test".into(),
+                due_at_unix_nanos: Some(800),
+                occurred_at_unix_nanos: 100,
+            }).unwrap(),
+        ];
+        let first = summarize_onboarding(&milestones);
+        milestones.reverse();
+        let second = summarize_onboarding(&milestones);
+        assert_eq!(first, second);
+        assert_eq!(first.status, OnboardingStatus::NotStarted);
+        assert_eq!(first.total_milestones, 2);
+        assert_eq!(first.next_due_at_unix_nanos, Some(800));
     }
 
     #[test]

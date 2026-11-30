@@ -32,6 +32,15 @@ enum RenewalRisk {
   RENEWAL_RISK_CRITICAL = 5;
 }
 
+enum OnboardingStatus {
+  ONBOARDING_STATUS_UNSPECIFIED = 0;
+  ONBOARDING_STATUS_NOT_STARTED = 1;
+  ONBOARDING_STATUS_IN_PROGRESS = 2;
+  ONBOARDING_STATUS_BLOCKED = 3;
+  ONBOARDING_STATUS_COMPLETED = 4;
+  ONBOARDING_STATUS_CANCELLED = 5;
+}
+
 enum OnboardingMilestoneStatus {
   ONBOARDING_MILESTONE_STATUS_UNSPECIFIED = 0;
   ONBOARDING_MILESTONE_STATUS_NOT_STARTED = 1;
@@ -309,6 +318,17 @@ message UpdateOnboardingMilestoneResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message OnboardingSummary {
+  OnboardingStatus status = 1;
+  uint32 total_milestones = 2;
+  uint32 not_started_milestones = 3;
+  uint32 in_progress_milestones = 4;
+  uint32 blocked_milestones = 5;
+  uint32 completed_milestones = 6;
+  uint32 cancelled_milestones = 7;
+  uint32 completion_percent = 8;
+  optional google.protobuf.Timestamp next_due_at = 9;
+}
 message ListOnboardingMilestonesRequest {
   string plan_id = 1;
   crm.core.v2.PageRequest page = 2;
@@ -317,6 +337,7 @@ message ListOnboardingMilestonesResponse {
   repeated OnboardingMilestone milestones = 1;
   crm.core.v2.PageInfo page_info = 2;
   bool can_write = 3;
+  OnboardingSummary onboarding = 4;
 }
 
 message CustomerSuccessHistoryEntry {
