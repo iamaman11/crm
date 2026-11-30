@@ -991,6 +991,41 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
     }
 
     #[worker::send]
+    async fn get_onboarding_milestone(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetOnboardingMilestoneRequest>,
+    ) -> ServiceResult<wire::GetOnboardingMilestoneResponse> {
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let milestone = owner::get_milestone(&db, &self.actor.tenant, &input.milestone_id)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_MILESTONE_NOT_FOUND"))?;
+        let evidence = if let Some(key) = input.receipt_idempotency_key.as_deref() {
+            if !(8..=120).contains(&key.len()) {
+                return Err(ConnectError::invalid_argument("IDEMPOTENCY_KEY_REQUIRED"));
+            }
+            owner::receipt_evidence(&db, &self.actor.tenant, key, "milestone", &milestone.milestone_id)
+                .await
+                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RECEIPT_READ_FAILED"))?
+                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                })
+        } else {
+            None
+        };
+        RpcResponse::ok(wire::GetOnboardingMilestoneResponse {
+            milestone: Some(Self::milestone_to_wire(&milestone)).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn list_success_plans(
         &self,
         _ctx: RequestContext,
@@ -1293,6 +1328,41 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
     }
 
     #[worker::send]
+    async fn get_health_snapshot(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetHealthSnapshotRequest>,
+    ) -> ServiceResult<wire::GetHealthSnapshotResponse> {
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let snapshot = owner::get_health_snapshot(&db, &self.actor.tenant, &input.snapshot_id)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HEALTH_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_HEALTH_NOT_FOUND"))?;
+        let evidence = if let Some(key) = input.receipt_idempotency_key.as_deref() {
+            if !(8..=120).contains(&key.len()) {
+                return Err(ConnectError::invalid_argument("IDEMPOTENCY_KEY_REQUIRED"));
+            }
+            owner::receipt_evidence(&db, &self.actor.tenant, key, "health_snapshot", &snapshot.snapshot_id)
+                .await
+                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RECEIPT_READ_FAILED"))?
+                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                })
+        } else {
+            None
+        };
+        RpcResponse::ok(wire::GetHealthSnapshotResponse {
+            snapshot: Some(Self::health_to_wire(&snapshot)).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn list_health_snapshots(
         &self,
         _ctx: RequestContext,
@@ -1443,11 +1513,12 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
         let (offset, size) = Self::page(input.page.as_option())?;
+        let page_token = input.page.as_option().map_or_else(String::new, |page| page.page_token.clone());
         let service = self.task_service();
         let message = task_wire::ListTasksRequest {
             page: Some(core_v2::PageRequest {
                 page_size: size as u32,
-                page_token: offset.to_string(),
+                page_token,
                 ..Default::default()
             }).into(),
             account_id: Some(plan.account_id),
@@ -1465,6 +1536,48 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         RpcResponse::ok(wire::ListAccountTasksResponse {
             tasks: response.body.tasks,
             page_info: response.body.page_info,
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_account_task(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetAccountTaskRequest>,
+    ) -> ServiceResult<wire::GetAccountTaskResponse> {
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let plan = owner::get_plan(&db, &self.actor.tenant, &input.plan_id)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        let service = self.task_service();
+        let message = task_wire::GetTaskRequest {
+            task_id: input.task_id,
+            receipt_idempotency_key: input.receipt_idempotency_key,
+            ..Default::default()
+        };
+        let response = typed_call!(
+            message,
+            task_wire::GetTaskRequest,
+            |request| task_wire::TaskService::get_task(
+                &service,
+                RequestContext::new(Default::default()),
+                request
+            )
+        )?;
+        let task = response.body.task.as_option().cloned()
+            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_TASK_NOT_FOUND"))?;
+        if task.account_id != plan.account_id {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::PermissionDenied,
+                "CUSTOMER_SUCCESS_TASK_ACCOUNT_MISMATCH",
+            ));
+        }
+        RpcResponse::ok(wire::GetAccountTaskResponse {
+            task: Some(task).into(),
+            confirmed_mutation: response.body.confirmed_mutation,
             ..Default::default()
         })
     }
