@@ -656,7 +656,7 @@ pub(super) async fn validate_import_rows(
     let mut statements=Vec::with_capacity(selected.len()+2);
     let mut valid_count=0_u32;
     let mut invalid_count=0_u32;
-    let mut occurred=now_nanos().max(job.updated_at_unix_nanos().saturating_add(1));
+    let mut occurred=now_nanos().max(job.snapshot().updated_at_unix_nanos.saturating_add(1));
     for source_row in selected{
         let columns=&source_row.columns;
         let raw_kind=columns.get(job.mapping().party_kind_column());
@@ -805,7 +805,7 @@ pub(super) async fn finalize_import_validation(
     let Some(record)=import_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
     let mut job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")))}
-    job.finalize_validation(FinalizeImportValidation{expected_version,occurred_at_unix_nanos:now_nanos().max(job.updated_at_unix_nanos()+1)}).map_err(sdk_error)?;
+    job.finalize_validation(FinalizeImportValidation{expected_version,occurred_at_unix_nanos:now_nanos().max(job.snapshot().updated_at_unix_nanos+1)}).map_err(sdk_error)?;
     let state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
     let result=serde_json::to_string(&json!({"job_id":job_id})).map_err(|e|worker::Error::RustError(e.to_string()))?;
     let statements=vec![
@@ -877,7 +877,7 @@ pub(super) async fn start_import_execution(
         let old_version = job.version();
         job.start_execution(StartImportExecution {
             expected_version: old_version,
-            occurred_at_unix_nanos: now_nanos().max(job.updated_at_unix_nanos() + 1),
+            occurred_at_unix_nanos: now_nanos().max(job.snapshot().updated_at_unix_nanos + 1),
         })
         .map_err(sdk_error)?;
         statements.push(import_job_update_statement(
@@ -969,7 +969,7 @@ pub(super) async fn start_import_execution(
         }
     }
 
-    let mut occurred = now_nanos().max(job.updated_at_unix_nanos().saturating_add(1));
+    let mut occurred = now_nanos().max(job.snapshot().updated_at_unix_nanos.saturating_add(1));
     for (index, (record_row, mut row)) in records.into_iter().zip(decoded).enumerate() {
         let position = start.saturating_add(index as u32);
         if row.status() == ImportRowStatus::Valid {
@@ -1033,7 +1033,7 @@ pub(super) async fn start_import_execution(
         let old_job_version = job.version();
         job.complete(FinishImportJob {
             expected_version: old_job_version,
-            occurred_at_unix_nanos: occurred.max(job.updated_at_unix_nanos() + 1),
+            occurred_at_unix_nanos: occurred.max(job.snapshot().updated_at_unix_nanos + 1),
         })
         .map_err(sdk_error)?;
         statements.push(import_job_update_statement(
@@ -1093,7 +1093,7 @@ pub(super) async fn cancel_import_job(
     let Some(record)=import_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
     let mut job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")))}
-    job.cancel(CancelImportJob{expected_version,occurred_at_unix_nanos:now_nanos().max(job.updated_at_unix_nanos()+1)}).map_err(sdk_error)?;
+    job.cancel(CancelImportJob{expected_version,occurred_at_unix_nanos:now_nanos().max(job.snapshot().updated_at_unix_nanos+1)}).map_err(sdk_error)?;
     let state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
     let result=serde_json::to_string(&json!({"job_id":job_id})).map_err(|e|worker::Error::RustError(e.to_string()))?;
     let statements=vec![
