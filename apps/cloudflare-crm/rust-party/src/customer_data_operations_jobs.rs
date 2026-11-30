@@ -495,17 +495,32 @@ pub(super) async fn create_import_job(
         return Ok(Err(missing("IMPORT_SOURCE_NOT_FOUND")));
     }
     let bytes=source_bytes(db,&actor.tenant,artifact_id,true).await?;
-    let parsed=parse_import_source(&bytes,&parser_profile).map_err(sdk_error)?;
-    let source_system=SourceSystemId::try_new(source_system_id.to_owned()).map_err(sdk_error)?;
-    let source=SourceDescriptor::try_new(
+    let parsed=match parse_import_source(&bytes,&parser_profile) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
+    let source_system=match SourceSystemId::try_new(source_system_id.to_owned()) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
+    let source=match SourceDescriptor::try_new(
         source_name.to_owned(),artifact.expected_sha256_hex.clone(),parsed.row_count(),
         source_system,parser_profile,
-    ).map_err(sdk_error)?;
-    let job_id=ImportJobId::try_new(import_job_id.to_owned()).map_err(sdk_error)?;
-    let job=ImportJob::create(CreateImportJob{
+    ) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
+    let job_id=match ImportJobId::try_new(import_job_id.to_owned()) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
+    let job=match ImportJob::create(CreateImportJob{
         job_id,source,mapping,partial_execution_policy:partial_policy,
         occurred_at_unix_nanos:now_nanos(),
-    }).map_err(sdk_error)?;
+    }) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
     let state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?)
         .map_err(|error|worker::Error::RustError(error.to_string()))?;
     let result_state=serde_json::to_string(&json!({"job_id":import_job_id}))
@@ -557,6 +572,14 @@ async fn row_exists_for_source_digest(
     Ok(bind(db,
       "SELECT 1 AS present FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND source_external_id_sha256=? LIMIT 1",
       &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(digest_value)])?
+      .first::<ExistingRow>(None).await?.map(|row| row.present).is_some())
+}
+async fn row_exists_for_id(
+    db:&D1Database,tenant:&str,job_id:&str,row_id:&str,
+)->Result<bool>{
+    Ok(bind(db,
+      "SELECT 1 AS present FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND row_id=? LIMIT 1",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(row_id)])?
       .first::<ExistingRow>(None).await?.map(|row| row.present).is_some())
 }
 fn import_job_status_text(status:ImportJobStatus)->&'static str{
@@ -617,11 +640,18 @@ pub(super) async fn validate_import_rows(
     let artifact=source_artifact(db,&actor.tenant,&record.artifact_id).await?
         .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
     let bytes=source_bytes(db,&actor.tenant,&record.artifact_id,true).await?;
-    let parsed=parse_import_source(&bytes,job.source().parser_profile()).map_err(sdk_error)?;
-    let selected=parsed.rows_inclusive_from(start_row,max_rows as usize).map_err(sdk_error)?;
+    let parsed=match parse_import_source(&bytes,job.source().parser_profile()) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
+    let selected=match parsed.rows_inclusive_from(start_row,max_rows as usize) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
     if selected.is_empty(){return Ok(Err(precondition("CUSTOMER_DATA_IMPORT_VALIDATION_BATCH_EMPTY")))}
     let mut seen_source_ids=BTreeSet::new();
     let mut seen_row_keys=BTreeSet::new();
+    let mut seen_target_ids=BTreeSet::new();
     let mut rows_out=Vec::with_capacity(selected.len());
     let mut statements=Vec::with_capacity(selected.len()+2);
     let mut valid_count=0_u32;
@@ -659,11 +689,19 @@ pub(super) async fn validate_import_rows(
                 if row_key.as_deref()==raw_external.as_deref(){row_key=None;}
             }
         }
-        let base_row=ImportRow::create(CreateImportRow{
+        let mut base_row=ImportRow::create(CreateImportRow{
             job_id:job.job_id().clone(),row_position:source_row.row_position,
             external_row_key:row_key.clone(),source_external_id:raw_external.clone(),
             occurred_at_unix_nanos:occurred,
         }).map_err(sdk_error)?;
+        if row_exists_for_id(db,&actor.tenant,job_id,base_row.row_id().as_str()).await? {
+            row_key=None;
+            base_row=ImportRow::create(CreateImportRow{
+                job_id:job.job_id().clone(),row_position:source_row.row_position,
+                external_row_key:None,source_external_id:raw_external.clone(),
+                occurred_at_unix_nanos:occurred,
+            }).map_err(sdk_error)?;
+        }
         if diagnostics.is_empty(){
             let mapped=parties::source_identity(db,&actor.tenant,&record.source_id,
                 source_digest_value.as_deref().unwrap_or_default()).await?;
@@ -686,6 +724,9 @@ pub(super) async fn validate_import_rows(
                 }
                 derived
             };
+            if !candidate.is_empty() && !seen_target_ids.insert(candidate.clone()) {
+                diagnostics.push(diagnostic("IMPORT_TARGET_PARTY_CONFLICT",job.mapping().target_party_id_column().unwrap_or("party_id")));
+            }
             if diagnostics.is_empty(){
                 match TargetPartyId::try_new(candidate){
                     Ok(target)=>{
