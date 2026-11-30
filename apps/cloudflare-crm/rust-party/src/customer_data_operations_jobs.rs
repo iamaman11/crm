@@ -1,0 +1,940 @@
+//! Durable import/export job persistence for the original customer-data owner.
+//! CSV bytes are stored only in bounded job-scoped D1 chunk tables. Party mutations
+//! always re-enter the existing Parties owner and its source-identity/idempotency path.
+use super::{access, bind, now_nanos, parties};
+use crm_customer_data_operations::*;
+use crm_parties::PartyKind as DomainPartyKind;
+use connectrpc::ErrorCode;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use wasm_bindgen::JsValue;
+use worker::{D1Database, Result};
+
+const MAX_SOURCE_BYTES: usize = 262_144;
+const MAX_SOURCE_CHUNK_BYTES: usize = 16_384;
+const MAX_SOURCE_CHUNKS: u32 = 16;
+const MAX_IMPORT_VALIDATION_BATCH: u32 = 20;
+const MAX_IMPORT_EXECUTION_BATCH: usize = 20;
+
+#[derive(Debug, Clone)]
+pub(super) struct SourceArtifactSnapshot {
+    pub id: String,
+    pub expected_size_bytes: u64,
+    pub expected_sha256_hex: String,
+    pub received_size_bytes: u64,
+    pub next_chunk_index: u32,
+    pub finalized: bool,
+}
+#[derive(Deserialize)]
+struct SourceArtifactRow {
+    id: String,
+    expected_size_bytes: i64,
+    expected_sha256: String,
+    received_size_bytes: i64,
+    next_chunk_index: i64,
+    finalized: i64,
+}
+#[derive(Deserialize)]
+struct SourceChunkRow {
+    chunk_index: i64,
+    chunk_sha256: String,
+    chunk_hex: String,
+    size_bytes: i64,
+}
+#[derive(Deserialize)]
+struct OperationReceiptRow {
+    operation: String,
+    digest: String,
+    result_state: String,
+    original_request_id: String,
+}
+#[derive(Deserialize)]
+struct ImportJobRecord {
+    artifact_id: String,
+    source_id: String,
+    state: String,
+    status: String,
+    version: i64,
+    request_id: String,
+}
+#[derive(Deserialize)]
+struct ImportRowRecord {
+    row_position: u32,
+    row_id: String,
+    state: String,
+    status: String,
+    expected_party_version: Option<i64>,
+    version: i64,
+    source_external_id_sha256: Option<String>,
+}
+#[derive(Deserialize)]
+struct ExistingRow {
+    present: i64,
+}
+#[derive(Deserialize)]
+struct StoredPartyRow {
+    id: String,
+    state: String,
+    version: i64,
+}
+#[derive(Deserialize)]
+struct ReceiptResult {
+    artifact_id: Option<String>,
+    job_id: Option<String>,
+}
+
+fn invalid(code: &'static str) -> parties::MutationFailure {
+    parties::MutationFailure::domain(code, ErrorCode::InvalidArgument)
+}
+fn conflict(code: &'static str) -> parties::MutationFailure {
+    parties::MutationFailure::domain(code, ErrorCode::Aborted)
+}
+fn missing(code: &'static str) -> parties::MutationFailure {
+    parties::MutationFailure::domain(code, ErrorCode::NotFound)
+}
+fn precondition(code: &'static str) -> parties::MutationFailure {
+    parties::MutationFailure::domain(code, ErrorCode::FailedPrecondition)
+}
+fn sdk_error(error: crm_module_sdk::SdkError) -> worker::Error {
+    worker::Error::RustError(error.code)
+}
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    let bytes = bytes.as_ref();
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut output, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    output
+}
+fn unhex(value: &str) -> Result<Vec<u8>> {
+    if value.len() % 2 != 0 || !value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err(worker::Error::RustError("CUSTOMER_DATA_CHUNK_HEX_INVALID".into()));
+    }
+    let mut output = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let digit = |b: u8| -> u8 {
+            match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                _ => 0,
+            }
+        };
+        output.push((digit(pair[0]) << 4) | digit(pair[1]));
+    }
+    Ok(output)
+}
+fn digest(value: &str) -> String {
+    hex(Sha256::digest(value.as_bytes()))
+}
+fn artifact_snapshot(row: SourceArtifactRow) -> Result<SourceArtifactSnapshot> {
+    Ok(SourceArtifactSnapshot {
+        id: row.id,
+        expected_size_bytes: u64::try_from(row.expected_size_bytes)
+            .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_ARTIFACT_SIZE_INVALID".into()))?,
+        expected_sha256_hex: row.expected_sha256,
+        received_size_bytes: u64::try_from(row.received_size_bytes)
+            .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_ARTIFACT_RECEIVED_SIZE_INVALID".into()))?,
+        next_chunk_index: u32::try_from(row.next_chunk_index)
+            .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_ARTIFACT_CHUNK_INDEX_INVALID".into()))?,
+        finalized: row.finalized == 1,
+    })
+}
+async fn source_artifact(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<SourceArtifactSnapshot>> {
+    bind(db,
+        "SELECT id,expected_size_bytes,expected_sha256,received_size_bytes,next_chunk_index,finalized FROM crm_customer_data_source_artifacts WHERE tenant=? AND id=?",
+        &[JsValue::from_str(tenant),JsValue::from_str(id)])?
+        .first::<SourceArtifactRow>(None).await?
+        .map(artifact_snapshot).transpose()
+}
+async fn source_chunk(
+    db: &D1Database,
+    tenant: &str,
+    artifact_id: &str,
+    index: u32,
+) -> Result<Option<SourceChunkRow>> {
+    bind(db,
+        "SELECT chunk_index,chunk_sha256,chunk_hex,size_bytes FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? AND chunk_index=?",
+        &[JsValue::from_str(tenant),JsValue::from_str(artifact_id),JsValue::from_f64(index as f64)])?
+        .first::<SourceChunkRow>(None).await
+}
+async fn source_bytes(
+    db: &D1Database,
+    tenant: &str,
+    artifact_id: &str,
+    require_finalized: bool,
+) -> Result<Vec<u8>> {
+    let artifact = source_artifact(db, tenant, artifact_id).await?
+        .ok_or_else(|| worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+    if require_finalized && !artifact.finalized {
+        return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FINALIZED".into()));
+    }
+    let chunks = bind(db,
+        "SELECT chunk_index,chunk_sha256,chunk_hex,size_bytes FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",
+        &[JsValue::from_str(tenant),JsValue::from_str(artifact_id)])?
+        .all().await?.results::<SourceChunkRow>()?;
+    let mut bytes = Vec::with_capacity(artifact.expected_size_bytes as usize);
+    for (offset, chunk) in chunks.iter().enumerate() {
+        let expected = u32::try_from(offset + 1)
+            .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_SOURCE_CHUNK_INDEX_INVALID".into()))?;
+        if chunk.chunk_index != i64::from(expected) {
+            return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_CHUNK_ORDER_INVALID".into()));
+        }
+        let decoded = unhex(&chunk.chunk_hex)?;
+        if decoded.len() != usize::try_from(chunk.size_bytes).unwrap_or(usize::MAX)
+            || hex(Sha256::digest(&decoded)) != chunk.chunk_sha256
+        {
+            return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_CHUNK_DIGEST_INVALID".into()));
+        }
+        bytes.extend_from_slice(&decoded);
+    }
+    if bytes.len() != artifact.received_size_bytes as usize
+        || bytes.len() > MAX_SOURCE_BYTES
+        || (artifact.finalized && (bytes.len() as u64 != artifact.expected_size_bytes
+            || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex))
+    {
+        return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_INTEGRITY_FAILED".into()));
+    }
+    Ok(bytes)
+}
+async fn operation_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<OperationReceiptRow>> {
+    bind(db,
+        "SELECT operation,digest,result_state,original_request_id FROM crm_customer_data_operation_receipts WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant),JsValue::from_str(key)])?
+        .first::<OperationReceiptRow>(None).await
+}
+fn receipt_statement(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    operation: &str,
+    digest_value: &str,
+    result_state: &str,
+    request_id: &str,
+) -> Result<worker::d1::D1PreparedStatement> {
+    bind(db,
+        "INSERT INTO crm_customer_data_operation_receipts(tenant,key,operation,digest,result_state,original_request_id) VALUES(?,?,?,?,?,?)",
+        &[JsValue::from_str(tenant),JsValue::from_str(key),JsValue::from_str(operation),
+          JsValue::from_str(digest_value),JsValue::from_str(result_state),JsValue::from_str(request_id)])
+}
+fn batch_ack(results: Result<Vec<worker::D1Result>>, expected: usize) -> bool {
+    results.is_ok_and(|items| items.len() == expected && items.iter().all(|item| item.success()))
+}
+fn receipt_replay(
+    old: &OperationReceiptRow,
+    operation: &str,
+    digest_value: &str,
+) -> std::result::Result<ReceiptResult, parties::MutationFailure> {
+    if old.operation != operation || old.digest != digest_value {
+        return Err(conflict("IDEMPOTENCY_CONFLICT"));
+    }
+    serde_json::from_str(&old.result_state)
+        .map_err(|_| conflict("CUSTOMER_DATA_OPERATION_RECEIPT_INVALID"))
+}
+fn source_key(value: &str) -> bool {
+    (8..=120).contains(&value.len())
+}
+pub(super) async fn create_source_artifact(
+    db: &D1Database,
+    actor: &access::Actor,
+    expected_size: u64,
+    expected_sha256: &str,
+    key: &str,
+    request_id: &str,
+) -> Result<std::result::Result<(SourceArtifactSnapshot, bool, String), parties::MutationFailure>> {
+    if !source_key(key) || expected_size == 0 || expected_size > MAX_SOURCE_BYTES as u64
+        || expected_sha256.len() != 64
+        || !expected_sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Ok(Err(invalid("CUSTOMER_DATA_SOURCE_ARTIFACT_DECLARATION_INVALID")));
+    }
+    let operation = "source.artifact.create";
+    let operation_digest = digest(&format!("{expected_size}:{expected_sha256}"));
+    if let Some(old) = operation_receipt(db, &actor.tenant, key).await? {
+        let result = match receipt_replay(&old, operation, &operation_digest) {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(error)),
+        };
+        let Some(id) = result.artifact_id else {
+            return Ok(Err(conflict("CUSTOMER_DATA_OPERATION_RECEIPT_INVALID")));
+        };
+        let Some(artifact) = source_artifact(db, &actor.tenant, &id).await? else {
+            return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_RECEIPT_TARGET_MISSING".into()));
+        };
+        return Ok(Ok((artifact, true, old.original_request_id)));
+    }
+    let id = format!("cdo-source-{}", digest(&format!("crm.customer-data.source-artifact/v1:{}:{key}",actor.tenant)));
+    let result_state = serde_json::to_string(&json!({"artifact_id":id}))
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    let statements = vec![
+        bind(db,
+            "INSERT INTO crm_customer_data_source_artifacts(tenant,id,expected_size_bytes,expected_sha256,created_by,request_id) VALUES(?,?,?,?,?,?)",
+            &[JsValue::from_str(&actor.tenant),JsValue::from_str(&id),JsValue::from_f64(expected_size as f64),
+              JsValue::from_str(expected_sha256),JsValue::from_str(&actor.identity),JsValue::from_str(request_id)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2) {
+        if let Some(old) = operation_receipt(db,&actor.tenant,key).await? {
+            let result = match receipt_replay(&old,operation,&operation_digest) {
+                Ok(value)=>value,Err(error)=>return Ok(Err(error))
+            };
+            let id = result.artifact_id.ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_OPERATION_RECEIPT_INVALID".into()))?;
+            let artifact = source_artifact(db,&actor.tenant,&id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_RECEIPT_TARGET_MISSING".into()))?;
+            return Ok(Ok((artifact,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_CREATE_UNCONFIRMED".into()));
+    }
+    let artifact = source_artifact(db,&actor.tenant,&id).await?
+        .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_CREATE_READBACK_FAILED".into()))?;
+    Ok(Ok((artifact,false,request_id.to_owned())))
+}
+pub(super) async fn append_source_chunk(
+    db: &D1Database,
+    actor: &access::Actor,
+    artifact_id: &str,
+    chunk_index: u32,
+    chunk_sha256: &str,
+    chunk_bytes: &[u8],
+    key: &str,
+    request_id: &str,
+) -> Result<std::result::Result<(SourceArtifactSnapshot,bool,String), parties::MutationFailure>> {
+    if !source_key(key) || chunk_index == 0 || chunk_index > MAX_SOURCE_CHUNKS
+        || chunk_bytes.is_empty() || chunk_bytes.len() > MAX_SOURCE_CHUNK_BYTES
+        || chunk_sha256 != hex(Sha256::digest(chunk_bytes))
+    {
+        return Ok(Err(invalid("CUSTOMER_DATA_SOURCE_CHUNK_INVALID")));
+    }
+    let operation = "source.chunk.append";
+    let chunk_hex = hex(chunk_bytes);
+    let operation_digest = digest(&format!("{artifact_id}:{chunk_index}:{chunk_sha256}:{chunk_hex}"));
+    if let Some(old) = operation_receipt(db,&actor.tenant,key).await? {
+        let result = match receipt_replay(&old,operation,&operation_digest) {
+            Ok(value)=>value,Err(error)=>return Ok(Err(error))
+        };
+        let id = result.artifact_id.unwrap_or_else(||artifact_id.to_owned());
+        let artifact = source_artifact(db,&actor.tenant,&id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+        return Ok(Ok((artifact,true,old.original_request_id)));
+    }
+    let Some(artifact) = source_artifact(db,&actor.tenant,artifact_id).await? else {
+        return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
+    };
+    if artifact.finalized {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_ARTIFACT_FINALIZED")));
+    }
+    if chunk_index < artifact.next_chunk_index {
+        let Some(old_chunk) = source_chunk(db,&actor.tenant,artifact_id,chunk_index).await? else {
+            return Ok(Err(conflict("CUSTOMER_DATA_SOURCE_CHUNK_REPLAY_MISSING")));
+        };
+        if old_chunk.chunk_sha256 != chunk_sha256 || old_chunk.chunk_hex != chunk_hex {
+            return Ok(Err(conflict("CUSTOMER_DATA_SOURCE_CHUNK_REPLAY_CONFLICT")));
+        }
+        let result_state = serde_json::to_string(&json!({"artifact_id":artifact_id}))
+            .map_err(|error|worker::Error::RustError(error.to_string()))?;
+        let statement = receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?;
+        if !batch_ack(db.batch(vec![statement]).await,1) {
+            return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_CHUNK_RECEIPT_UNCONFIRMED".into()));
+        }
+        let refreshed = source_artifact(db,&actor.tenant,artifact_id).await?.unwrap();
+        return Ok(Ok((refreshed,true,request_id.to_owned())));
+    }
+    if chunk_index != artifact.next_chunk_index
+        || artifact.received_size_bytes.saturating_add(chunk_bytes.len() as u64)>artifact.expected_size_bytes
+    {
+        return Ok(Err(conflict("CUSTOMER_DATA_SOURCE_CHUNK_ORDER_CONFLICT")));
+    }
+    let result_state = serde_json::to_string(&json!({"artifact_id":artifact_id}))
+        .map_err(|error|worker::Error::RustError(error.to_string()))?;
+    let statements = vec![
+        bind(db,
+            "INSERT INTO crm_customer_data_source_chunks(tenant,artifact_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+            &[JsValue::from_str(&actor.tenant),JsValue::from_str(artifact_id),JsValue::from_f64(chunk_index as f64),
+              JsValue::from_str(chunk_sha256),JsValue::from_str(&chunk_hex),JsValue::from_f64(chunk_bytes.len() as f64)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2) {
+        if let Some(old) = operation_receipt(db,&actor.tenant,key).await? {
+            let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let id=result.artifact_id.unwrap_or_else(||artifact_id.to_owned());
+            let artifact=source_artifact(db,&actor.tenant,&id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+            return Ok(Ok((artifact,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_CHUNK_APPEND_UNCONFIRMED".into()));
+    }
+    let refreshed=source_artifact(db,&actor.tenant,artifact_id).await?
+        .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_READBACK_FAILED".into()))?;
+    Ok(Ok((refreshed,false,request_id.to_owned())))
+}
+pub(super) async fn finalize_source_artifact(
+    db: &D1Database,
+    actor: &access::Actor,
+    artifact_id: &str,
+    key: &str,
+    request_id: &str,
+) -> Result<std::result::Result<(SourceArtifactSnapshot,bool,String), parties::MutationFailure>> {
+    if !source_key(key) {
+        return Ok(Err(invalid("IDEMPOTENCY_KEY_REQUIRED")));
+    }
+    let operation="source.artifact.finalize";
+    let operation_digest=digest(artifact_id);
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await? {
+        let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let id=result.artifact_id.unwrap_or_else(||artifact_id.to_owned());
+        let artifact=source_artifact(db,&actor.tenant,&id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+        return Ok(Ok((artifact,true,old.original_request_id)));
+    }
+    let Some(artifact)=source_artifact(db,&actor.tenant,artifact_id).await? else {
+        return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
+    };
+    if artifact.finalized {
+        let bytes=source_bytes(db,&actor.tenant,artifact_id,false).await?;
+        if bytes.len() as u64 != artifact.expected_size_bytes || hex(Sha256::digest(&bytes))!=artifact.expected_sha256_hex {
+            return Ok(Err(conflict("CUSTOMER_DATA_SOURCE_ARTIFACT_DIGEST_MISMATCH")));
+        }
+    } else {
+        let bytes=source_bytes(db,&actor.tenant,artifact_id,false).await?;
+        if bytes.len() as u64 != artifact.expected_size_bytes || hex(Sha256::digest(&bytes))!=artifact.expected_sha256_hex {
+            return Ok(Err(conflict("CUSTOMER_DATA_SOURCE_ARTIFACT_DIGEST_MISMATCH")));
+        }
+    }
+    let result_state=serde_json::to_string(&json!({"artifact_id":artifact_id}))
+        .map_err(|error|worker::Error::RustError(error.to_string()))?;
+    let statements=vec![
+        bind(db,"UPDATE crm_customer_data_source_artifacts SET finalized=1 WHERE tenant=? AND id=? AND finalized=0",
+          &[JsValue::from_str(&actor.tenant),JsValue::from_str(artifact_id)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2) {
+        if let Some(old)=operation_receipt(db,&actor.tenant,key).await? {
+            let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let id=result.artifact_id.unwrap_or_else(||artifact_id.to_owned());
+            let artifact=source_artifact(db,&actor.tenant,&id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+            return Ok(Ok((artifact,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_FINALIZE_UNCONFIRMED".into()));
+    }
+    let refreshed=source_artifact(db,&actor.tenant,artifact_id).await?
+        .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_READBACK_FAILED".into()))?;
+    Ok(Ok((refreshed,false,request_id.to_owned())))
+}
+pub(super) struct SourceBatchInfo {
+    pub parsed_rows: u32,
+    pub next_row_position: u32,
+    pub source_exhausted: bool,
+    pub source_sha256_hex: String,
+}
+pub(super) async fn validate_source_batch(
+    db: &D1Database,
+    tenant: &str,
+    artifact_id: &str,
+    start_row: u32,
+    max_rows: u32,
+) -> Result<SourceBatchInfo> {
+    if max_rows == 0 || max_rows > MAX_IMPORT_VALIDATION_BATCH {
+        return Err(worker::Error::RustError("CUSTOMER_DATA_SOURCE_BATCH_SIZE_INVALID".into()));
+    }
+    let artifact=source_artifact(db,tenant,artifact_id).await?
+        .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+    let bytes=source_bytes(db,tenant,artifact_id,true).await?;
+    let profile=ImportParserProfile::csv_v1(b',',b'"').map_err(sdk_error)?;
+    let parsed=parse_import_source(&bytes,&profile).map_err(sdk_error)?;
+    let rows=parsed.rows_inclusive_from(start_row,max_rows as usize).map_err(sdk_error)?;
+    let count=u32::try_from(rows.len()).map_err(|_|worker::Error::RustError("CUSTOMER_DATA_SOURCE_BATCH_COUNT_INVALID".into()))?;
+    Ok(SourceBatchInfo {
+        parsed_rows:count,
+        next_row_position:start_row.saturating_add(count),
+        source_exhausted:start_row.saturating_add(count)>parsed.row_count(),
+        source_sha256_hex:artifact.expected_sha256_hex,
+    })
+}
+
+pub(super) async fn create_import_job(
+    db: &D1Database,
+    actor: &access::Actor,
+    import_job_id: &str,
+    artifact_id: &str,
+    source_id: &str,
+    source_name: &str,
+    source_system_id: &str,
+    parser_profile: ImportParserProfile,
+    mapping: PartyImportMapping,
+    partial_policy: PartialExecutionPolicy,
+    key: &str,
+    request_id: &str,
+) -> Result<std::result::Result<(ImportJob,bool,String),parties::MutationFailure>> {
+    if !source_key(key) || import_job_id.is_empty() || source_id.is_empty()
+        || source_system_id != source_id || mapping.source_external_id_column().is_none()
+    {
+        return Ok(Err(invalid("CUSTOMER_DATA_IMPORT_JOB_DECLARATION_INVALID")));
+    }
+    let operation="import.job.create";
+    let operation_digest=digest(&format!("{import_job_id}:{artifact_id}:{source_id}:{source_name}:{source_system_id}:{}:{}",
+        mapping.version_id().map_err(sdk_error)?.as_str(),format!("{partial_policy:?}")));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await? {
+        let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let id=result.job_id.unwrap_or_else(||import_job_id.to_owned());
+        let job=read_import_job(db,&actor.tenant,&id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_RECEIPT_TARGET_MISSING".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let Some(artifact)=source_artifact(db,&actor.tenant,artifact_id).await? else {
+        return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
+    };
+    if !artifact.finalized {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FINALIZED")));
+    }
+    if !parties::import_source_exists(db,&actor.tenant,source_id).await? {
+        return Ok(Err(missing("IMPORT_SOURCE_NOT_FOUND")));
+    }
+    let bytes=source_bytes(db,&actor.tenant,artifact_id,true).await?;
+    let parsed=parse_import_source(&bytes,&parser_profile).map_err(sdk_error)?;
+    let source_system=SourceSystemId::try_new(source_system_id.to_owned()).map_err(sdk_error)?;
+    let source=SourceDescriptor::try_new(
+        source_name.to_owned(),artifact.expected_sha256_hex.clone(),parsed.row_count(),
+        source_system,parser_profile,
+    ).map_err(sdk_error)?;
+    let job_id=ImportJobId::try_new(import_job_id.to_owned()).map_err(sdk_error)?;
+    let job=ImportJob::create(CreateImportJob{
+        job_id,source,mapping,partial_execution_policy:partial_policy,
+        occurred_at_unix_nanos:now_nanos(),
+    }).map_err(sdk_error)?;
+    let state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?)
+        .map_err(|error|worker::Error::RustError(error.to_string()))?;
+    let result_state=serde_json::to_string(&json!({"job_id":import_job_id}))
+        .map_err(|error|worker::Error::RustError(error.to_string()))?;
+    let statements=vec![
+        bind(db,
+            "INSERT INTO crm_customer_data_import_jobs(tenant,id,artifact_id,source_id,state,status,version,actor,idem_key,idem_digest,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            &[JsValue::from_str(&actor.tenant),JsValue::from_str(import_job_id),JsValue::from_str(artifact_id),
+              JsValue::from_str(source_id),JsValue::from_str(&state),JsValue::from_str("created"),
+              JsValue::from_f64(job.version() as f64),JsValue::from_str(&actor.identity),
+              JsValue::from_str(key),JsValue::from_str(&operation_digest),JsValue::from_str(request_id)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2) {
+        if let Some(old)=operation_receipt(db,&actor.tenant,key).await? {
+            let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let id=result.job_id.unwrap_or_else(||import_job_id.to_owned());
+            let job=read_import_job(db,&actor.tenant,&id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_RECEIPT_TARGET_MISSING".into()))?;
+            return Ok(Ok((job,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_CREATE_UNCONFIRMED".into()));
+    }
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+async fn import_job_record(db:&D1Database,tenant:&str,id:&str)->Result<Option<ImportJobRecord>>{
+    bind(db,"SELECT artifact_id,source_id,state,status,version,request_id FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",
+      &[JsValue::from_str(tenant),JsValue::from_str(id)])?.first::<ImportJobRecord>(None).await
+}
+async fn read_import_job(db:&D1Database,tenant:&str,id:&str)->Result<Option<ImportJob>>{
+    import_job_record(db,tenant,id).await?.map(|record|
+        decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)
+    ).transpose()
+}
+pub(super) async fn get_import_job(db:&D1Database,tenant:&str,id:&str)->Result<Option<ImportJob>>{
+    read_import_job(db,tenant,id).await
+}
+async fn import_rows(
+    db:&D1Database,tenant:&str,job_id:&str,start:u32,limit:u32,
+)->Result<Vec<ImportRowRecord>>{
+    bind(db,
+      "SELECT row_position,row_id,state,status,expected_party_version,version,source_external_id_sha256 FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND row_position>=? ORDER BY row_position LIMIT ?",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(start as f64),JsValue::from_f64(limit as f64)])?
+      .all().await?.results::<ImportRowRecord>()
+}
+async fn row_exists_for_source_digest(
+    db:&D1Database,tenant:&str,job_id:&str,digest_value:&str,
+)->Result<bool>{
+    Ok(bind(db,
+      "SELECT 1 AS present FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND source_external_id_sha256=? LIMIT 1",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(digest_value)])?
+      .first::<ExistingRow>(None).await?.is_some())
+}
+fn import_job_status_text(status:ImportJobStatus)->&'static str{
+    match status{
+        ImportJobStatus::Created=>"created",ImportJobStatus::Validated=>"validated",
+        ImportJobStatus::Executing=>"executing",ImportJobStatus::Completed=>"completed",
+        ImportJobStatus::Cancelled=>"cancelled",
+    }
+}
+fn import_row_status_text(status:ImportRowStatus)->&'static str{
+    match status{
+        ImportRowStatus::Valid=>"valid",ImportRowStatus::Invalid=>"invalid",
+        ImportRowStatus::FailedRetryable=>"failed_retryable",ImportRowStatus::Succeeded=>"succeeded",
+        ImportRowStatus::Pending=>"invalid",
+    }
+}
+fn diagnostic(code:&str,field:&str)->RowDiagnostic{
+    RowDiagnostic::try_new(code.to_owned(),field.to_owned()).expect("static import diagnostic")
+}
+fn kind_from_source(value:Option<&String>)->Option<PartyImportKind>{
+    match value?.trim().to_ascii_lowercase().as_str(){
+        "person"=>Some(PartyImportKind::Person),
+        "organization"=>Some(PartyImportKind::Organization),
+        _=>None,
+    }
+}
+fn party_kind(kind:PartyImportKind)->DomainPartyKind{
+    match kind{PartyImportKind::Person=>DomainPartyKind::Person,PartyImportKind::Organization=>DomainPartyKind::Organization}
+}
+pub(super) async fn validate_import_rows(
+    db:&D1Database,
+    actor:&access::Actor,
+    job_id:&str,
+    start_row:u32,
+    max_rows:u32,
+    expected_version:i64,
+    key:&str,
+    request_id:&str,
+)->Result<std::result::Result<(ImportJob,Vec<ImportRow>,bool,String),parties::MutationFailure>>{
+    if !source_key(key)||start_row==0||max_rows==0||max_rows>MAX_IMPORT_VALIDATION_BATCH{
+        return Ok(Err(invalid("CUSTOMER_DATA_IMPORT_VALIDATION_BATCH_INVALID")));
+    }
+    let operation="import.rows.validate";
+    let operation_digest=digest(&format!("{job_id}:{start_row}:{max_rows}:{expected_version}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let Some(job)=read_import_job(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
+        let records=import_rows(db,&actor.tenant,job_id,start_row,max_rows).await?;
+        let rows=records.into_iter().map(|r|decode_import_row_state(r.state.as_bytes()).map_err(sdk_error)).collect::<Result<Vec<_>>>()?;
+        return Ok(Ok((job,rows,true,old.original_request_id)));
+    }
+    let Some(record)=import_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
+    let mut job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")))}
+    if job.status()!=ImportJobStatus::Created{return Ok(Err(precondition("CUSTOMER_DATA_IMPORT_JOB_NOT_CREATED")))}
+    let expected_start=job.valid_rows().saturating_add(job.invalid_rows()).saturating_add(1);
+    if start_row!=expected_start{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_VALIDATION_SEQUENCE_CONFLICT")))}
+    let artifact=source_artifact(db,&actor.tenant,&record.artifact_id).await?
+        .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into()))?;
+    let bytes=source_bytes(db,&actor.tenant,&record.artifact_id,true).await?;
+    let parsed=parse_import_source(&bytes,job.source().parser_profile()).map_err(sdk_error)?;
+    let selected=parsed.rows_inclusive_from(start_row,max_rows as usize).map_err(sdk_error)?;
+    if selected.is_empty(){return Ok(Err(precondition("CUSTOMER_DATA_IMPORT_VALIDATION_BATCH_EMPTY")))}
+    let mut seen_source_ids=BTreeSet::new();
+    let mut seen_row_keys=BTreeSet::new();
+    let mut rows_out=Vec::with_capacity(selected.len());
+    let mut statements=Vec::with_capacity(selected.len()+2);
+    let mut valid_count=0_u32;
+    let mut invalid_count=0_u32;
+    let mut occurred=now_nanos().max(job.updated_at_unix_nanos().saturating_add(1));
+    for source_row in selected{
+        let columns=&source_row.columns;
+        let raw_kind=columns.get(job.mapping().party_kind_column());
+        let raw_name=columns.get(job.mapping().display_name_column());
+        let raw_external=job.mapping().source_external_id_column().and_then(|column|columns.get(column)).cloned();
+        let raw_row_key=job.mapping().external_row_key_column().and_then(|column|columns.get(column)).cloned();
+        let external_digest=raw_external.as_ref().and_then(|value|ExternalPartyIdentifierDigest::for_identifier(value.clone()).ok());
+        let mut row_key=raw_row_key.filter(|value|!value.trim().is_empty());
+        if let Some(value)=row_key.as_ref(){
+            if !seen_row_keys.insert(value.clone()){row_key=None;}
+        }
+        let mut diagnostics=Vec::new();
+        let kind=kind_from_source(raw_kind);
+        if kind.is_none(){diagnostics.push(diagnostic("IMPORT_KIND_INVALID",job.mapping().party_kind_column()));}
+        let name=raw_name.map(|value|value.trim().to_owned()).unwrap_or_default();
+        if name.is_empty(){diagnostics.push(diagnostic("IMPORT_PARTY_INVALID",job.mapping().display_name_column()));}
+        if raw_name.is_some_and(|value|value!=value.trim()){diagnostics.push(diagnostic("IMPORT_NAME_NONCANONICAL",job.mapping().display_name_column()));}
+        if raw_external.as_ref().is_none_or(|value|value.trim().is_empty()){
+            diagnostics.push(diagnostic("IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID",job.mapping().source_external_id_column().unwrap_or("source_external_id")));
+        }
+        let mut expected_party_version=None;
+        let mut target_party_id=None;
+        let mut source_digest_value=None;
+        if let Some(external_digest)=external_digest.as_ref(){
+            source_digest_value=Some(external_digest.as_str().to_owned());
+            if !seen_source_ids.insert(external_digest.as_str().to_owned())
+                || row_exists_for_source_digest(db,&actor.tenant,job_id,external_digest.as_str()).await?
+            {
+                diagnostics.push(diagnostic("IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID",job.mapping().source_external_id_column().unwrap_or("source_external_id")));
+                if row_key.as_deref()==raw_external.as_deref(){row_key=None;}
+            }
+        }
+        let base_row=ImportRow::create(CreateImportRow{
+            job_id:job.job_id().clone(),row_position:source_row.row_position,
+            external_row_key:row_key.clone(),source_external_id:raw_external.clone(),
+            occurred_at_unix_nanos:occurred,
+        }).map_err(sdk_error)?;
+        if diagnostics.is_empty(){
+            let mapped=parties::source_identity(db,&actor.tenant,&record.source_id,
+                source_digest_value.as_deref().unwrap_or_default()).await?;
+            let candidate=if let Some(mapped_id)=mapped{
+                match parties::stored_versioned(db,&actor.tenant,&mapped_id).await?{
+                    Some((party,version)) if Some(party.kind())==kind.map(party_kind)&&party.display_name()==name=>{
+                        expected_party_version=Some(version);
+                        mapped_id
+                    }
+                    Some(_) => {diagnostics.push(diagnostic("IMPORT_SOURCE_IDENTITY_CONFLICT",job.mapping().source_external_id_column().unwrap_or("source_external_id")));String::new()}
+                    None => {diagnostics.push(diagnostic("IMPORT_SOURCE_IDENTITY_TARGET_MISSING",job.mapping().source_external_id_column().unwrap_or("source_external_id")));String::new()}
+                }
+            }else{
+                let target_column=job.mapping().target_party_id_column().and_then(|column|columns.get(column)).map(|v|v.trim().to_owned());
+                let derived=if let Some(value)=target_column.filter(|v|!v.is_empty()){value}else{
+                    base_row.derived_target_party_id().map_err(sdk_error)?.as_str().to_owned()
+                };
+                if parties::stored_versioned(db,&actor.tenant,&derived).await?.is_some(){
+                    diagnostics.push(diagnostic("IMPORT_TARGET_PARTY_CONFLICT",job.mapping().target_party_id_column().unwrap_or("party_id")));
+                }
+                derived
+            };
+            if diagnostics.is_empty(){
+                match TargetPartyId::try_new(candidate){
+                    Ok(target)=>{
+                        match PreparedPartyRow::try_new(target,kind.expect("validated kind"),name.clone()){
+                            Ok(prepared)=>target_party_id=Some(prepared),
+                            Err(error)=>diagnostics.push(diagnostic(&error.code,job.mapping().display_name_column())),
+                        }
+                    }
+                    Err(error)=>diagnostics.push(diagnostic("IMPORT_TARGET_ID_INVALID",job.mapping().target_party_id_column().unwrap_or("party_id"))),
+                }
+            }
+        }
+        let outcome=if diagnostics.is_empty(){
+            InitialImportRowValidation::Valid(target_party_id.take().expect("valid row prepared party"))
+        }else{
+            InitialImportRowValidation::Invalid(diagnostics)
+        };
+        let row=create_validated_import_row(CreateValidatedImportRow{
+            job_id:job.job_id().clone(),row_position:source_row.row_position,
+            external_row_key:row_key,source_external_id:raw_external,outcome,
+            occurred_at_unix_nanos:occurred,
+        }).map_err(sdk_error)?;
+        occurred=occurred.saturating_add(1);
+        match row.status(){ImportRowStatus::Valid=>valid_count+=1,ImportRowStatus::Invalid=>invalid_count+=1,_=>{}}
+        let state=String::from_utf8(encode_import_row_state(&row).map_err(sdk_error)?)
+            .map_err(|error|worker::Error::RustError(error.to_string()))?;
+        statements.push(bind(db,
+            "INSERT INTO crm_customer_data_import_rows(tenant,job_id,row_position,row_id,state,status,source_external_id_sha256,expected_party_version,version,request_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(row.row_position() as f64),
+              JsValue::from_str(row.row_id().as_str()),JsValue::from_str(&state),JsValue::from_str(import_row_status_text(row.status())),
+              source_digest_value.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
+              expected_party_version.map(|v|JsValue::from_f64(v as f64)).unwrap_or(JsValue::NULL),
+              JsValue::from_f64(row.version() as f64),JsValue::from_str(request_id)])?);
+        rows_out.push(row);
+    }
+    job.record_validation_batch(RecordImportValidationBatch{
+        expected_version,valid_rows:valid_count,invalid_rows:invalid_count,
+        occurred_at_unix_nanos:occurred,
+    }).map_err(sdk_error)?;
+    let job_state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?)
+        .map_err(|error|worker::Error::RustError(error.to_string()))?;
+    statements.push(bind(db,
+        "UPDATE crm_customer_data_import_jobs SET state=?,status=?,version=?,updated_at=datetime('now'),request_id=? WHERE tenant=? AND id=? AND version=?",
+        &[JsValue::from_str(&job_state),JsValue::from_str(import_job_status_text(job.status())),
+          JsValue::from_f64(job.version() as f64),JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),
+          JsValue::from_str(job_id),JsValue::from_f64(expected_version as f64)])?);
+    let result_state=serde_json::to_string(&json!({"job_id":job_id,"next_row_position":start_row.saturating_add(rows_out.len() as u32)}))
+        .map_err(|error|worker::Error::RustError(error.to_string()))?;
+    statements.push(receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?);
+    let count=statements.len();
+    if !batch_ack(db.batch(statements).await,count){
+        if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+            let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let current=read_import_job(db,&actor.tenant,job_id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_READBACK_FAILED".into()))?;
+            let records=import_rows(db,&actor.tenant,job_id,start_row,max_rows).await?;
+            let rows=records.into_iter().map(|r|decode_import_row_state(r.state.as_bytes()).map_err(sdk_error)).collect::<Result<Vec<_>>>()?;
+            return Ok(Ok((current,rows,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_IMPORT_VALIDATION_UNCONFIRMED".into()));
+    }
+    Ok(Ok((job,rows_out,false,request_id.to_owned())))
+}
+pub(super) async fn finalize_import_validation(
+    db:&D1Database,actor:&access::Actor,job_id:&str,expected_version:i64,key:&str,request_id:&str,
+)->Result<std::result::Result<(ImportJob,bool,String),parties::MutationFailure>>{
+    if !source_key(key){return Ok(Err(invalid("IDEMPOTENCY_KEY_REQUIRED")))}
+    let operation="import.validation.finalize";
+    let operation_digest=digest(&format!("{job_id}:{expected_version}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let job=read_import_job(db,&actor.tenant,job_id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let Some(record)=import_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
+    let mut job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")))}
+    job.finalize_validation(FinalizeImportValidation{expected_version,occurred_at_unix_nanos:now_nanos().max(job.updated_at_unix_nanos()+1)}).map_err(sdk_error)?;
+    let state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let result=serde_json::to_string(&json!({"job_id":job_id})).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let statements=vec![
+        bind(db,"UPDATE crm_customer_data_import_jobs SET state=?,status=?,version=?,updated_at=datetime('now'),request_id=? WHERE tenant=? AND id=? AND version=?",
+          &[JsValue::from_str(&state),JsValue::from_str(import_job_status_text(job.status())),JsValue::from_f64(job.version() as f64),
+            JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(expected_version as f64)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2){return Err(worker::Error::RustError("CUSTOMER_DATA_IMPORT_VALIDATION_FINALIZE_UNCONFIRMED".into()))}
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+pub(super) async fn start_import_execution(
+    db:&D1Database,actor:&access::Actor,job_id:&str,expected_version:i64,key:&str,request_id:&str,
+)->Result<std::result::Result<(ImportJob,bool,String),parties::MutationFailure>>{
+    if !source_key(key){return Ok(Err(invalid("IDEMPOTENCY_KEY_REQUIRED")))}
+    let operation="import.execution.start";
+    let operation_digest=digest(&format!("{job_id}:{expected_version}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let job=read_import_job(db,&actor.tenant,job_id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let Some(record)=import_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
+    let mut job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")))}
+    if job.status()==ImportJobStatus::Validated{
+        job.start_execution(StartImportExecution{expected_version,occurred_at_unix_nanos:now_nanos().max(job.updated_at_unix_nanos()+1)}).map_err(sdk_error)?;
+    }else if job.status()!=ImportJobStatus::Executing{
+        return Ok(Err(precondition("CUSTOMER_DATA_IMPORT_JOB_NOT_STARTABLE")));
+    }
+    let start=job.checkpoint_row_position().saturating_add(1);
+    let records=import_rows(db,&actor.tenant,job_id,start,MAX_IMPORT_EXECUTION_BATCH as u32).await?;
+    if records.is_empty(){return Ok(Err(precondition("CUSTOMER_DATA_IMPORT_EXECUTION_ROWS_MISSING")))}
+    let mut decoded=Vec::with_capacity(records.len());
+    let mut source_rows=Vec::new();
+    for record_row in &records{
+        let row=decode_import_row_state(record_row.state.as_bytes()).map_err(sdk_error)?;
+        if row.row_position()!=start.saturating_add(decoded.len() as u32){
+            return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_EXECUTION_ROW_SEQUENCE_INVALID")));
+        }
+        if row.status()==ImportRowStatus::Valid{
+            let prepared=row.prepared_party().ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_PREPARED_PARTY_MISSING".into()))?;
+            let external_id=row.source_external_id_sha256().ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_SOURCE_ID_MISSING".into()))?;
+            source_rows.push(parties::SourceImportRow{
+                party_id:prepared.party_id().as_str().to_owned(),
+                kind:party_kind(prepared.kind()),
+                display_name:prepared.display_name().to_owned(),
+                row_key:row.target_idempotency_key(),
+                external_id_sha256:external_id.as_str().to_owned(),
+                expected_version:record_row.expected_party_version,
+            });
+        }
+        decoded.push(row);
+    }
+    if !source_rows.is_empty(){
+        let batch_identity=format!("{}:{}:{}",job_id,start,records.last().unwrap().row_position);
+        let batch_key=format!("cdo-import-batch-{}",digest(&batch_identity));
+        let fingerprint=digest(&format!("{}:{}:{}",job.source().content_sha256(),batch_identity,
+            source_rows.iter().map(|row|format!("{}:{}:{}",row.party_id,row.external_id_sha256,row.expected_version.unwrap_or(0))).collect::<Vec<_>>().join("|")));
+        let proof=parties::SourceImportProof{source_hash:job.source().content_sha256(),preview_fingerprint:&fingerprint};
+        let applied=parties::import_source_batch(db,actor,job.source().source_system_id().as_str(),
+            source_rows,&batch_key,proof,request_id).await?;
+        if let Err(failure)=applied{return Ok(Err(failure))}
+    }
+    let mut row_updates=Vec::new();
+    let mut occurred=now_nanos().max(job.updated_at_unix_nanos().saturating_add(1));
+    for (index,(record_row,mut row)) in records.into_iter().zip(decoded.into_iter()).enumerate(){
+        let position=start.saturating_add(index as u32);
+        if row.status()==ImportRowStatus::Valid{
+            let target=TargetPartyId::try_new(row.prepared_party().unwrap().party_id().as_str().to_owned()).map_err(sdk_error)?;
+            row.mark_succeeded(MarkImportRowSucceeded{
+                expected_version:row.version(),target_party_id:target,occurred_at_unix_nanos:occurred,
+            }).map_err(sdk_error)?;
+            job.advance_checkpoint(AdvanceImportCheckpoint{
+                expected_version:job.version(),row_position:position,outcome:CheckpointOutcome::Succeeded,
+                occurred_at_unix_nanos:occurred.saturating_add(1),
+            }).map_err(sdk_error)?;
+            let state=String::from_utf8(encode_import_row_state(&row).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
+            row_updates.push(bind(db,
+                "UPDATE crm_customer_data_import_rows SET state=?,status='succeeded',version=?,updated_at=datetime('now'),request_id=? WHERE tenant=? AND job_id=? AND row_position=? AND version=?",
+                &[JsValue::from_str(&state),JsValue::from_f64(row.version() as f64),JsValue::from_str(request_id),
+                  JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(position as f64),
+                  JsValue::from_f64(record_row.version as f64)])?);
+        }else if row.status()==ImportRowStatus::Invalid{
+            job.advance_checkpoint(AdvanceImportCheckpoint{
+                expected_version:job.version(),row_position:position,outcome:CheckpointOutcome::SkippedInvalid,
+                occurred_at_unix_nanos:occurred.saturating_add(1),
+            }).map_err(sdk_error)?;
+        }else{
+            return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_ROW_NOT_EXECUTABLE")));
+        }
+        occurred=occurred.saturating_add(3);
+    }
+    if job.checkpoint_row_position()==job.total_rows(){
+        job.complete(FinishImportJob{expected_version:job.version(),occurred_at_unix_nanos:occurred.max(job.updated_at_unix_nanos()+1)}).map_err(sdk_error)?;
+    }
+    let job_state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let result_state=serde_json::to_string(&json!({"job_id":job_id,"checkpoint":job.checkpoint_row_position()})).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let mut statements=row_updates;
+    statements.push(bind(db,
+        "UPDATE crm_customer_data_import_jobs SET state=?,status=?,version=?,updated_at=datetime('now'),request_id=? WHERE tenant=? AND id=? AND version=?",
+        &[JsValue::from_str(&job_state),JsValue::from_str(import_job_status_text(job.status())),JsValue::from_f64(job.version() as f64),
+          JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(expected_version as f64)])?);
+    statements.push(receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?);
+    let count=statements.len();
+    if !batch_ack(db.batch(statements).await,count){
+        if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+            let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let current=read_import_job(db,&actor.tenant,job_id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_READBACK_FAILED".into()))?;
+            return Ok(Ok((current,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_IMPORT_EXECUTION_UNCONFIRMED".into()));
+    }
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+pub(super) async fn cancel_import_job(
+    db:&D1Database,actor:&access::Actor,job_id:&str,expected_version:i64,key:&str,request_id:&str,
+)->Result<std::result::Result<(ImportJob,bool,String),parties::MutationFailure>>{
+    if !source_key(key){return Ok(Err(invalid("IDEMPOTENCY_KEY_REQUIRED")))}
+    let operation="import.job.cancel";
+    let operation_digest=digest(&format!("{job_id}:{expected_version}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let job=read_import_job(db,&actor.tenant,job_id).await?.ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let Some(record)=import_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")))};
+    let mut job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")))}
+    job.cancel(CancelImportJob{expected_version,occurred_at_unix_nanos:now_nanos().max(job.updated_at_unix_nanos()+1)}).map_err(sdk_error)?;
+    let state=String::from_utf8(encode_import_job_state(&job).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let result=serde_json::to_string(&json!({"job_id":job_id})).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let statements=vec![
+        bind(db,"UPDATE crm_customer_data_import_jobs SET state=?,status=?,version=?,updated_at=datetime('now'),request_id=? WHERE tenant=? AND id=? AND version=?",
+          &[JsValue::from_str(&state),JsValue::from_str(import_job_status_text(job.status())),JsValue::from_f64(job.version() as f64),
+            JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(expected_version as f64)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2){return Err(worker::Error::RustError("CUSTOMER_DATA_IMPORT_CANCEL_UNCONFIRMED".into()))}
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+pub(super) async fn list_import_jobs(
+    db:&D1Database,tenant:&str,status:Option<&str>,cursor:&str,page_size:u32,
+)->Result<Vec<ImportJob>>{
+    let limit=page_size.clamp(1,100);
+    let rows=bind(db,
+      "SELECT state FROM crm_customer_data_import_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
+      &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
+        JsValue::from_str(cursor),JsValue::from_f64(limit as f64)])?
+      .all().await?.results::<StateOnly>()?;
+    rows.into_iter().map(|r|decode_import_job_state(r.state.as_bytes()).map_err(sdk_error)).collect()
+}
+#[derive(Deserialize)]
+struct StateOnly{state:String}
+pub(super) async fn list_import_rows(
+    db:&D1Database,tenant:&str,job_id:&str,status:Option<&str>,cursor:u32,page_size:u32,
+)->Result<Vec<ImportRow>>{
+    let limit=page_size.clamp(1,100);
+    let rows=bind(db,
+      "SELECT row_position,row_id,state,status,expected_party_version,version,source_external_id_sha256 FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND (?='' OR status=?) AND row_position>? ORDER BY row_position LIMIT ?",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(status.unwrap_or("")),
+        JsValue::from_str(status.unwrap_or("")),JsValue::from_f64(cursor as f64),JsValue::from_f64(limit as f64)])?
+      .all().await?.results::<ImportRowRecord>()?;
+    rows.into_iter().map(|r|decode_import_row_state(r.state.as_bytes()).map_err(sdk_error)).collect()
+}
