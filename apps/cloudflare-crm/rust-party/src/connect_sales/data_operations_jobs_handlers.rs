@@ -280,8 +280,12 @@ impl CustomerDataOperationsJobsV2Service {
         value: buffa::EnumValue<csv_wire::PartyExportKind>,
     ) -> std::result::Result<Option<PartyExportKindFilter>, ConnectError> {
         match value {
-            buffa::EnumValue::Known(csv_wire::PartyExportKind::PARTY_EXPORT_KIND_UNSPECIFIED)
-            | buffa::EnumValue::Known(csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ALL) => Ok(None),
+            buffa::EnumValue::Known(csv_wire::PartyExportKind::PARTY_EXPORT_KIND_UNSPECIFIED) => {
+                Err(ConnectError::invalid_argument(
+                    "CUSTOMER_DATA_EXPORT_KIND_INVALID",
+                ))
+            }
+            buffa::EnumValue::Known(csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ALL) => Ok(None),
             buffa::EnumValue::Known(csv_wire::PartyExportKind::PARTY_EXPORT_KIND_PERSON) => {
                 Ok(Some(PartyExportKindFilter::Person))
             }

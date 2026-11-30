@@ -273,7 +273,19 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(hex(sha256(exportedBytes)),exportReloaded.contentSha256Hex);
   assert.match(new TextDecoder().decode(exportedBytes),/^party_id,kind,display_name,resource_version\n/);
 
-  // Viewer is denied job state and completed artifact bytes by the registered AdminRead policy.
+  const viewerChunk=await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportArtifactChunk,viewer,{
+    exportJobId:exportReloaded.exportJobId,chunkIndex:0,
+  });
+  assert.equal(hex(sha256(viewerChunk.body.chunkBytes)),hex(viewerChunk.body.chunkSha256),
+    "Viewer may read the same immutable export chunks as Admin");
+  const unspecifiedExportKind=await fixtureRpcError(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    exportJobId:"durable-export-job-unspecified-kind",kindFilter:0,maximumResources:100,
+    precondition:{idempotencyKey:"durable-export-job-unspecified-kind"},
+  });
+  assert.equal(unspecifiedExportKind.body.code,"invalid_argument",
+    "UNSPECIFIED must not silently mean ALL for an export scope");
+
+  // Viewer can read job state and immutable output but cannot mutate jobs.
   const viewerRead=await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,viewer,{
     exportJobId:exportJob.exportJobId,
   });
