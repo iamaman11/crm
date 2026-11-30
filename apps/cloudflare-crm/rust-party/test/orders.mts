@@ -188,7 +188,7 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("button",{name:"Запросить исполнение",exact:true}).click();
       const handoff=await handoffPending;
       assert.equal(handoff.status(),200);
-      await page.getByText("Ожидает подтверждения исполнения",{exact:false}).waitFor();
+      await page.getByText("Ожидает подтверждения исполнения · версия 2",{exact:true}).waitFor();
       const sourceReference="browser-warehouse-"+randomUUID();
       await page.getByLabel("Ссылка на подтверждение склада / исполнителя",{exact:true}).fill(sourceReference);
       const outcomePending=page.waitForResponse(r=>
