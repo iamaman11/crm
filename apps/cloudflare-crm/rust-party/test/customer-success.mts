@@ -549,7 +549,8 @@ export async function verifyCustomerSuccess({
   const createdTask=await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:riskTaskId});
   assert.equal(createdTask.body.task?.accountId,customerSuccessAccountId);
   assert.equal(createdTask.body.task?.subject,"Recover customer health");
-  for(const input of [evaluationInput,{...evaluationInput,precondition:pre("risk-repeat")}]) {
+  const repeatEvaluationInput={...evaluationInput,precondition:pre("risk-repeat")};
+  for(const input of [evaluationInput,repeatEvaluationInput]) {
     const replay=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,input);
     assert.equal(replay.body.evaluation?.taskId,riskTaskId);
     assert.equal(replay.body.receipt?.replayed,true);
@@ -564,6 +565,11 @@ export async function verifyCustomerSuccess({
     receiptIdempotencyKey:evaluationInput.precondition.idempotencyKey,
   });
   assert.equal(riskProof.body.confirmedMutation?.resourceVersion,1n);
+  const repeatProof=await fixtureRpc(dispatch,cs.getReviewMutation,viewer,{
+    accountId:customerSuccessAccountId,resourceId:snapshotId,
+    receiptIdempotencyKey:repeatEvaluationInput.precondition.idempotencyKey,
+  });
+  assert.equal(repeatProof.body.confirmedMutation?.originalRequestId,evaluation.body.receipt?.requestId);
   const nextSnapshotId=snapshotId+"-repeat";
   await fixtureRpc(dispatch,cs.refreshHealth,admin,{
     ...refreshInput,snapshotId:nextSnapshotId,precondition:pre("health-repeat"),

@@ -32,7 +32,7 @@ test("Customer Success 0050 clean install and populated upgrade preserve existin
     const freshTables = fresh.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_customer_success_%' ORDER BY name",
     ).all().map(row => String(row.name));
-    assert.deepEqual(freshTables, [...expectedTables, "crm_customer_success_review_versions", "crm_customer_success_risk_evaluations"], "fresh install must create the complete Customer Success schema");
+    assert.deepEqual(freshTables, [...expectedTables, "crm_customer_success_review_versions", "crm_customer_success_risk_evaluations", "crm_customer_success_risk_requests"], "fresh install must create the complete Customer Success schema");
     assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
 
     upgrade.exec("PRAGMA foreign_keys=ON");
@@ -139,6 +139,11 @@ test("Customer Success 0057 populated upgrade preserves snapshots and enforces r
       return insertEvaluation.run(scope,snapshot,prior,decision,task,state,`evaluation-${snapshot}`,"c".repeat(64),`request-${snapshot}`,actor);
     };
     evaluate("health-low","health-good",30,"threshold_crossed","task-crossing-1");
+    const bindReplay=db.prepare("INSERT INTO crm_customer_success_risk_requests(tenant,idem_key,idem_digest,playbook_id,playbook_version,snapshot_id,request_id,actor) VALUES(?,?,?,'playbook-1',1,?,?,?)");
+    bindReplay.run(tenant,"repeat-key","d".repeat(64),"health-low","repeat-request",actor);
+    assert.throws(()=>bindReplay.run(tenant,"evaluation-health-low","d".repeat(64),"health-low","repeat-request",actor),/IDEMPOTENCY_CONFLICT/);
+    assert.throws(()=>bindReplay.run("other-tenant","repeat-key","d".repeat(64),"health-low","repeat-request",actor),/FOREIGN KEY/);
+    assert.throws(()=>db.exec("DELETE FROM crm_customer_success_risk_requests"),/IMMUTABLE/);
     assert.throws(()=>evaluate("health-low","health-good",30,"threshold_crossed","task-crossing-1"),/UNIQUE/);
     assert.throws(()=>evaluate("health-still-low","health-good",25,"threshold_crossed","task-incorrect"),/PREDECESSOR_CONFLICT/);
     assert.throws(()=>evaluate("health-still-low","health-low",25,"threshold_crossed","task-incorrect"),/DECISION_INVALID/);

@@ -850,7 +850,7 @@ impl RiskRow {
 pub(crate) async fn risk_by_key(ctx: &Context<'_>) -> Result<Option<RiskRow>> {
     bind(
         ctx.db,
-        "SELECT state,task_version,request_id,actor,idem_key,idem_digest FROM crm_customer_success_risk_evaluations WHERE tenant=? AND idem_key=?",
+        "SELECT state,task_version,request_id,actor,idem_key,idem_digest FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND idem_key=?2 UNION ALL SELECT e.state,e.task_version,e.request_id,e.actor,r.idem_key,r.idem_digest FROM crm_customer_success_risk_requests r JOIN crm_customer_success_risk_evaluations e ON e.tenant=r.tenant AND e.playbook_id=r.playbook_id AND e.playbook_version=r.playbook_version AND e.snapshot_id=r.snapshot_id WHERE r.tenant=?1 AND r.idem_key=?2",
         &[text(ctx.tenant), text(ctx.key)],
     )?
     .first(None)
@@ -1021,9 +1021,42 @@ pub(crate) async fn review_mutation_evidence(
 ) -> Result<Option<ReviewReceiptEvidence>> {
     bind(
         db,
-        "SELECT version,request_id AS original_request_id FROM crm_customer_success_review_versions WHERE tenant=?1 AND account_id=?2 AND id=?3 AND idem_key=?4 UNION ALL SELECT 1 AS version,request_id AS original_request_id FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND account_id=?2 AND snapshot_id=?3 AND idem_key=?4 AND (task_id IS NULL OR task_version IS NOT NULL)",
+        "SELECT version,request_id AS original_request_id FROM crm_customer_success_review_versions WHERE tenant=?1 AND account_id=?2 AND id=?3 AND idem_key=?4 UNION ALL SELECT 1 AS version,request_id AS original_request_id FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND account_id=?2 AND snapshot_id=?3 AND idem_key=?4 AND (task_id IS NULL OR task_version IS NOT NULL) UNION ALL SELECT 1 AS version,e.request_id AS original_request_id FROM crm_customer_success_risk_requests r JOIN crm_customer_success_risk_evaluations e ON e.tenant=r.tenant AND e.playbook_id=r.playbook_id AND e.playbook_version=r.playbook_version AND e.snapshot_id=r.snapshot_id WHERE r.tenant=?1 AND e.account_id=?2 AND r.snapshot_id=?3 AND r.idem_key=?4 AND (e.task_id IS NULL OR e.task_version IS NOT NULL)",
         &[text(tenant), text(account_id), text(resource_id), text(key)],
     )?
     .first(None)
     .await
+}
+
+pub(crate) async fn bind_risk_request(
+    ctx: &Context<'_>,
+    evaluation: &crm_customer_success::RiskEvaluation,
+    fingerprint: &str,
+) -> Result<WriteResult<()>> {
+    let write = bind(
+        ctx.db,
+        "INSERT INTO crm_customer_success_risk_requests(tenant,idem_key,idem_digest,playbook_id,playbook_version,snapshot_id,request_id,actor) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(tenant,idem_key) DO NOTHING",
+        &[
+            text(ctx.tenant),
+            text(ctx.key),
+            text(fingerprint),
+            text(&evaluation.playbook_id),
+            number(evaluation.playbook_version),
+            text(&evaluation.snapshot_id),
+            text(ctx.request_id),
+            text(ctx.actor),
+        ],
+    )?
+    .run()
+    .await;
+    let result = match risk_by_key(ctx).await {
+        Ok(Some(row)) if row.idem_digest == fingerprint => Ok(()),
+        Ok(Some(_)) => Err(conflict("CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT")),
+        Ok(None) => match write {
+            Ok(_) => Err(conflict("CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT")),
+            Err(_) => Err(uncertain(ReceiptUncertainty::NotFound)),
+        },
+        Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+    };
+    Ok(result)
 }

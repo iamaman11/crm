@@ -654,45 +654,6 @@ impl CustomerSuccessV2Service {
         })
     }
 
-    async fn risk_task_receipt(
-        &self,
-        task_id: &str,
-        account_id: &str,
-    ) -> std::result::Result<i64, ConnectError> {
-        let service = self.task_service();
-        let message = task_wire::GetTaskRequest {
-            task_id: task_id.to_owned(),
-            receipt_idempotency_key: Some(task_id.to_owned()),
-            ..Default::default()
-        };
-        let response = typed_call!(message, task_wire::GetTaskRequest, |request| {
-            task_wire::TaskService::get_task(
-                &service,
-                RequestContext::new(Default::default()),
-                request,
-            )
-        })?;
-        let task = response
-            .body
-            .task
-            .as_option()
-            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_TASK_NOT_FOUND"))?;
-        if task.account_id != account_id {
-            return Err(ConnectError::permission_denied(
-                "CUSTOMER_SUCCESS_TASK_ACCOUNT_MISMATCH",
-            ));
-        }
-        let receipt = response
-            .body
-            .confirmed_mutation
-            .as_option()
-            .filter(|receipt| receipt.resource_version == 1)
-            .ok_or_else(|| {
-                ConnectError::failed_precondition("CUSTOMER_SUCCESS_RISK_TASK_RECEIPT_REQUIRED")
-            })?;
-        Ok(receipt.resource_version)
-    }
-
     async fn create_risk_task(
         &self,
         row: &owner::RiskRow,
@@ -700,12 +661,6 @@ impl CustomerSuccessV2Service {
         playbook: &review_domain::RiskPlaybook,
         task_id: &str,
     ) -> std::result::Result<i64, ConnectError> {
-        if let Ok(version) = self
-            .risk_task_receipt(task_id, &evaluation.account_id)
-            .await
-        {
-            return Ok(version);
-        }
         let service = self.task_service();
         let message = task_wire::CreateTaskRequest {
             task_id: task_id.to_owned(),
@@ -748,10 +703,7 @@ impl CustomerSuccessV2Service {
                 }
                 Ok(receipt.resource_version)
             }
-            Err(error) => self
-                .risk_task_receipt(task_id, &evaluation.account_id)
-                .await
-                .map_err(|_| error),
+            Err(error) => Err(error),
         }
     }
 
@@ -855,6 +807,20 @@ impl CustomerSuccessV2Service {
         {
             return Err(ConnectError::permission_denied(
                 "CUSTOMER_SUCCESS_RISK_CONTEXT_CONFLICT",
+            ));
+        }
+        if row.idem_key != key {
+            owner::bind_risk_request(&ctx, &evaluation, &fingerprint)
+                .await
+                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_REQUEST_UNCONFIRMED"))?
+                .map_err(|failure| {
+                    crate::d1_write::OwnerFailure::Write(failure)
+                        .connect("EvaluateRiskPlaybook", &self.request_id)
+                })?;
+        } else if row.idem_digest != fingerprint {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT",
             ));
         }
         if let Some(task_id) = &evaluation.task_id

@@ -156,6 +156,8 @@ BEFORE INSERT ON crm_customer_success_review_versions BEGIN
   WHERE tenant=NEW.tenant AND key=NEW.idem_key)
  OR EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations
   WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_risk_requests
+  WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
 END;
 CREATE TRIGGER crm_customer_success_risk_key_guard
@@ -163,6 +165,8 @@ BEFORE INSERT ON crm_customer_success_risk_evaluations BEGIN
  SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_customer_success_receipts
   WHERE tenant=NEW.tenant AND key=NEW.idem_key)
  OR EXISTS(SELECT 1 FROM crm_customer_success_review_versions
+  WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_risk_requests
   WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
 END;
@@ -172,5 +176,39 @@ BEFORE INSERT ON crm_customer_success_receipts BEGIN
   WHERE tenant=NEW.tenant AND idem_key=NEW.key)
  OR EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations
   WHERE tenant=NEW.tenant AND idem_key=NEW.key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_risk_requests
+  WHERE tenant=NEW.tenant AND idem_key=NEW.key)
  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
 END;
+
+-- Every explicitly repeated request has an immutable key binding, even when
+-- its crossing already exists. The original evaluation receipt stays intact.
+CREATE TABLE crm_customer_success_risk_requests (
+ tenant TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+ idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ playbook_id TEXT NOT NULL,
+ playbook_version INTEGER NOT NULL,
+ snapshot_id TEXT NOT NULL,
+ request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+ actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+ PRIMARY KEY(tenant,idem_key),
+ FOREIGN KEY(tenant,playbook_id,playbook_version,snapshot_id)
+  REFERENCES crm_customer_success_risk_evaluations(tenant,playbook_id,playbook_version,snapshot_id)
+);
+CREATE TRIGGER crm_customer_success_risk_request_guard
+BEFORE INSERT ON crm_customer_success_risk_requests BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_customer_success_receipts
+  WHERE tenant=NEW.tenant AND key=NEW.idem_key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_review_versions
+  WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations
+  WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
+END;
+CREATE TRIGGER crm_customer_success_risk_request_no_update
+BEFORE UPDATE ON crm_customer_success_risk_requests
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_SUCCESS_RISK_REQUEST_IMMUTABLE'); END;
+CREATE TRIGGER crm_customer_success_risk_request_no_delete
+BEFORE DELETE ON crm_customer_success_risk_requests
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_SUCCESS_RISK_REQUEST_IMMUTABLE'); END;

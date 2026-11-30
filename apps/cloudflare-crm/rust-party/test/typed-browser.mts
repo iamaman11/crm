@@ -792,7 +792,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      assert.equal(riskEvaluation.task_version,1);
      assert.equal(riskTaskCount,tasksAfterExplicit+1);
    }else assert.equal(riskTaskCount,tasksAfterExplicit);
-   await mutation(page.getByRole("button",{name:"Выполнить Risk Playbook",exact:true}),CustomerSuccessService.method.evaluateRiskPlaybook);
+   await mutation(page.getByRole("button",{name:"Выполнить Risk Playbook",exact:true}),CustomerSuccessService.method.evaluateRiskPlaybook,{replay:true});
    assert.equal(number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n),riskTaskCount);
    await reloadDocument();
    await expect(reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible({timeout:10000});
