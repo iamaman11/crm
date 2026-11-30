@@ -414,7 +414,7 @@ impl wire::OrderService for OrdersV2Service {
         let delivery = input
             .requested_delivery_at
             .as_option()
-            .map(|v| ContactPointV2Service::nanos(v))
+            .map(ContactPointV2Service::nanos)
             .transpose()?;
         let command = (
             input.reason.clone(),
