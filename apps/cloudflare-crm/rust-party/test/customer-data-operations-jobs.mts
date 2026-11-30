@@ -136,7 +136,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   // 64 bounded rows create a >16 KiB source and require two immutable chunks.
   const sourceText="party_id,kind,display_name,resource_version\r\n"+
     Array.from({length:64},(_,index)=>
-      "durable-ext-"+String(index+1).padStart(3,"0")+",person,Durable Person "+index+" "+"x".repeat(220)+",1\r\n"
+      "durable-ext-"+String(index+1).padStart(3,"0")+","+(index===0?"organization":"person")+",Durable Party "+index+" "+"x".repeat(220)+",1\r\n"
     ).join("");
   const sourceBytes=new TextEncoder().encode(sourceText);
   assert.ok(sourceBytes.length>16*1024);
@@ -240,7 +240,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
 
   // A created export job snapshots selection, writes bounded immutable chunks, and is downloadable after reload.
   const exportCreated=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
-    exportJobId:"durable-export-job-primary",kindFilter:PartyExportKind.ALL,maximumResources:100,
+    exportJobId:"durable-export-job-primary",kindFilter:PartyExportKind.ORGANIZATION,maximumResources:100,
     precondition:{idempotencyKey:"durable-export-job-primary-create"},
   });
   let exportJob=exportCreated.body.exportJob!;
