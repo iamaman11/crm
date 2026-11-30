@@ -114,7 +114,9 @@ fn event_wire(e: owner::Event) -> std::result::Result<wire::CaseEvent, ConnectEr
     })
 }
 
-pub(super) fn page(page: Option<&core_v2::PageRequest>) -> std::result::Result<(&str, usize), ConnectError> {
+pub(super) fn page(
+    page: Option<&core_v2::PageRequest>,
+) -> std::result::Result<(&str, usize), ConnectError> {
     let size = page.map(|p| p.page_size).filter(|n| *n > 0).unwrap_or(25);
     if size > 100 {
         return Err(ConnectError::invalid_argument("page_size exceeds 100"));

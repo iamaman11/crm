@@ -129,7 +129,9 @@ fn next(expected: i64) -> WriteResult<i64> {
     if expected < 0 {
         return Err(invalid("SUPPORT_SLA_VERSION_INVALID"));
     }
-    expected.checked_add(1).ok_or_else(|| conflict("SUPPORT_SLA_VERSION_EXHAUSTED"))
+    expected
+        .checked_add(1)
+        .ok_or_else(|| conflict("SUPPORT_SLA_VERSION_EXHAUSTED"))
 }
 async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
     bind(ctx.db,
@@ -141,18 +143,26 @@ async fn case_prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
         "SELECT digest,resource_kind,resource_id,version,state,original_request_id FROM crm_support_receipts WHERE tenant=? AND key=?",
         &[text(ctx.tenant), text(ctx.key)])?.first(None).await
 }
-fn saved<T: DeserializeOwned>(receipt: Receipt, fingerprint: &str, ctx: &Context<'_>) -> WriteResult<Saved<T>> {
+fn saved<T: DeserializeOwned>(
+    receipt: Receipt,
+    fingerprint: &str,
+    ctx: &Context<'_>,
+) -> WriteResult<Saved<T>> {
     if receipt.digest != fingerprint {
         return Err(conflict("SUPPORT_IDEMPOTENCY_CONFLICT"));
     }
-    let record = serde_json::from_str(&receipt.state).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let record = serde_json::from_str(&receipt.state)
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     Ok(Saved {
         record,
         replayed: receipt.original_request_id != ctx.request_id,
         original_request_id: receipt.original_request_id,
     })
 }
-async fn replay<T: DeserializeOwned>(ctx: &Context<'_>, fingerprint: &str) -> WriteResult<Option<Saved<T>>> {
+async fn replay<T: DeserializeOwned>(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+) -> WriteResult<Option<Saved<T>>> {
     match prior(ctx).await {
         Ok(Some(receipt)) => return saved(receipt, fingerprint, ctx).map(Some),
         Ok(None) => (),
@@ -168,54 +178,116 @@ async fn replay<T: DeserializeOwned>(ctx: &Context<'_>, fingerprint: &str) -> Wr
         Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
     }
 }
-async fn finish<T: DeserializeOwned>(ctx: &Context<'_>, fingerprint: &str, write: Result<D1Result>) -> WriteResult<Saved<T>> {
+async fn finish<T: DeserializeOwned>(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    write: Result<D1Result>,
+) -> WriteResult<Saved<T>> {
     match d1_write::confirm(write, prior(ctx), "SUPPORT_SLA_WRITE_CONFLICT", UNCONFIRMED).await? {
-        Confirmation::Applied => prior(ctx).await
+        Confirmation::Applied => prior(ctx)
+            .await
             .map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?
             .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))
             .and_then(|row| saved(row, fingerprint, ctx)),
         Confirmation::Replayed(row) => saved(row, fingerprint, ctx),
     }
 }
-pub(super) async fn evidence(db: &D1Database, tenant: &str, key: &str, kind: &str, id: &str) -> Result<Option<(i64, String)>> {
+pub(super) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    kind: &str,
+    id: &str,
+) -> Result<Option<(i64, String)>> {
     let row = bind(db,
         "SELECT digest,resource_kind,resource_id,version,state,original_request_id FROM crm_support_sla_receipts WHERE tenant=? AND key=?",
         &[text(tenant), text(key)])?.first::<Receipt>(None).await?;
-    Ok(row.filter(|r| r.resource_kind == kind && r.resource_id == id)
+    Ok(row
+        .filter(|r| r.resource_kind == kind && r.resource_id == id)
         .map(|r| (r.version, r.original_request_id)))
 }
 
-async fn one<T: DeserializeOwned>(db: &D1Database, query: &str, values: &[JsValue]) -> Result<Option<T>> {
-    bind(db, query, values)?.first::<JsonRow>(None).await?
-        .map(|r| decode(&r.state)).transpose()
+async fn one<T: DeserializeOwned>(
+    db: &D1Database,
+    query: &str,
+    values: &[JsValue],
+) -> Result<Option<T>> {
+    bind(db, query, values)?
+        .first::<JsonRow>(None)
+        .await?
+        .map(|r| decode(&r.state))
+        .transpose()
 }
-async fn many<T: DeserializeOwned>(db: &D1Database, query: &str, values: &[JsValue]) -> Result<Vec<T>> {
-    bind(db, query, values)?.all().await?.results::<JsonRow>()?
-        .into_iter().map(|r| decode(&r.state)).collect()
+async fn many<T: DeserializeOwned>(
+    db: &D1Database,
+    query: &str,
+    values: &[JsValue],
+) -> Result<Vec<T>> {
+    bind(db, query, values)?
+        .all()
+        .await?
+        .results::<JsonRow>()?
+        .into_iter()
+        .map(|r| decode(&r.state))
+        .collect()
 }
 
-pub(super) async fn get_calendar(db: &D1Database, tenant: &str, id: &str, version: Option<i64>) -> Result<Option<CalendarRevision>> {
+pub(super) async fn get_calendar(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: Option<i64>,
+) -> Result<Option<CalendarRevision>> {
     one(db, &format!("SELECT {CALENDAR_JSON} AS state FROM crm_support_calendar_versions WHERE tenant=?1 AND id=?2 AND (?3 IS NULL OR version=CAST(?3 AS INTEGER)) ORDER BY version DESC LIMIT 1"),
         &[text(tenant), text(id), optional_number(version)]).await
 }
-pub(super) async fn get_policy(db: &D1Database, tenant: &str, id: &str, version: Option<i64>) -> Result<Option<PolicyRevision>> {
+pub(super) async fn get_policy(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: Option<i64>,
+) -> Result<Option<PolicyRevision>> {
     one(db, &format!("SELECT {POLICY_JSON} AS state FROM crm_support_sla_policy_versions WHERE tenant=?1 AND id=?2 AND (?3 IS NULL OR version=CAST(?3 AS INTEGER)) ORDER BY version DESC LIMIT 1"),
         &[text(tenant), text(id), optional_number(version)]).await
 }
-pub(super) async fn list_calendars(db: &D1Database, tenant: &str, cursor: &str, size: usize) -> Result<(Vec<CalendarRevision>, Option<String>)> {
+pub(super) async fn list_calendars(
+    db: &D1Database,
+    tenant: &str,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<CalendarRevision>, Option<String>)> {
     let mut rows: Vec<CalendarRevision> = many(db, &format!("SELECT {CALENDAR_JSON} AS state FROM crm_support_calendars_current WHERE tenant=? AND id>? ORDER BY id LIMIT ?"),
         &[text(tenant), text(cursor), number((size + 1) as i64)]).await?;
-    let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.calendar.id.clone()) } else { None };
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.calendar.id.clone())
+    } else {
+        None
+    };
     Ok((rows, next))
 }
-pub(super) async fn list_policies(db: &D1Database, tenant: &str, cursor: &str, size: usize) -> Result<(Vec<PolicyRevision>, Option<String>)> {
+pub(super) async fn list_policies(
+    db: &D1Database,
+    tenant: &str,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<PolicyRevision>, Option<String>)> {
     let mut rows: Vec<PolicyRevision> = many(db, &format!("SELECT {POLICY_JSON} AS state FROM crm_support_sla_policies_current WHERE tenant=? AND id>? ORDER BY id LIMIT ?"),
         &[text(tenant), text(cursor), number((size + 1) as i64)]).await?;
-    let next = if rows.len() > size { rows.pop(); rows.last().map(|r| r.id.clone()) } else { None };
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.id.clone())
+    } else {
+        None
+    };
     Ok((rows, next))
 }
 
-pub(super) async fn save_calendar(ctx: &Context<'_>, mut calendar: BusinessCalendar, expected: i64) -> Result<WriteResult<Saved<CalendarRevision>>> {
+pub(super) async fn save_calendar(
+    ctx: &Context<'_>,
+    mut calendar: BusinessCalendar,
+    expected: i64,
+) -> Result<WriteResult<Saved<CalendarRevision>>> {
     let fingerprint = digest(ctx, ("save_calendar", expected, &calendar))?;
     match replay(ctx, &fingerprint).await {
         Ok(Some(value)) => return Ok(Ok(value)),
@@ -240,12 +312,18 @@ pub(super) async fn save_calendar(ctx: &Context<'_>, mut calendar: BusinessCalen
 }
 
 fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevision) -> WriteResult<SlaPolicy> {
-    if !revision.active || !calendar.calendar.active || calendar.calculation_version != CALCULATION_VERSION {
+    if !revision.active
+        || !calendar.calendar.active
+        || calendar.calculation_version != CALCULATION_VERSION
+    {
         return Err(invalid("SUPPORT_SLA_CALENDAR_INACTIVE_OR_UNSUPPORTED"));
     }
     let policy = SlaPolicy {
-        id: revision.id.clone(), version: revision.version, queue_id: revision.queue_id.clone(),
-        priority: revision.priority, calendar: calendar.calendar,
+        id: revision.id.clone(),
+        version: revision.version,
+        queue_id: revision.queue_id.clone(),
+        priority: revision.priority,
+        calendar: calendar.calendar,
         first_response_seconds: revision.first_response_seconds,
         resolution_seconds: revision.resolution_seconds,
     };
@@ -253,7 +331,11 @@ fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevision) -> Write
     Ok(policy)
 }
 
-pub(super) async fn save_policy(ctx: &Context<'_>, mut revision: PolicyRevision, expected: i64) -> Result<WriteResult<Saved<PolicyRevision>>> {
+pub(super) async fn save_policy(
+    ctx: &Context<'_>,
+    mut revision: PolicyRevision,
+    expected: i64,
+) -> Result<WriteResult<Saved<PolicyRevision>>> {
     let fingerprint = digest(ctx, ("save_policy", expected, &revision))?;
     match replay(ctx, &fingerprint).await {
         Ok(Some(value)) => return Ok(Ok(value)),
@@ -264,25 +346,42 @@ pub(super) async fn save_policy(ctx: &Context<'_>, mut revision: PolicyRevision,
         Ok(v) => v,
         Err(e) => return Ok(Err(e)),
     };
-    if revision.first_response_seconds <= 0 || revision.resolution_seconds < revision.first_response_seconds {
+    if revision.first_response_seconds <= 0
+        || revision.resolution_seconds < revision.first_response_seconds
+    {
         return Ok(Err(invalid("SUPPORT_SLA_POLICY_INVALID")));
     }
     let current = get_policy(ctx.db, ctx.tenant, &revision.id, None).await?;
     if current.as_ref().map_or(0, |p| p.version) != expected {
         return Ok(Err(conflict("SUPPORT_SLA_POLICY_VERSION_CONFLICT")));
     }
-    if current.as_ref().is_some_and(|p| p.queue_id != revision.queue_id || p.priority != revision.priority) {
+    if current
+        .as_ref()
+        .is_some_and(|p| p.queue_id != revision.queue_id || p.priority != revision.priority)
+    {
         return Ok(Err(invalid("SUPPORT_SLA_POLICY_SCOPE_IMMUTABLE")));
     }
-    let Some(queue) = support_cases::get_queue(ctx.db, ctx.tenant, &revision.queue_id).await? else {
+    let Some(queue) = support_cases::get_queue(ctx.db, ctx.tenant, &revision.queue_id).await?
+    else {
         return Ok(Err(missing("SUPPORT_QUEUE_NOT_FOUND")));
     };
-    let Some(calendar) = get_calendar(ctx.db, ctx.tenant, &revision.calendar_id, Some(revision.calendar_version)).await? else {
+    let Some(calendar) = get_calendar(
+        ctx.db,
+        ctx.tenant,
+        &revision.calendar_id,
+        Some(revision.calendar_version),
+    )
+    .await?
+    else {
         return Ok(Err(missing("SUPPORT_CALENDAR_NOT_FOUND")));
     };
     if revision.active {
-        if queue.active != 1 || get_calendar(ctx.db, ctx.tenant, &revision.calendar_id, None).await?
-            .is_none_or(|c| c.calendar.version != revision.calendar_version || !c.calendar.active)
+        if queue.active != 1
+            || get_calendar(ctx.db, ctx.tenant, &revision.calendar_id, None)
+                .await?
+                .is_none_or(|c| {
+                    c.calendar.version != revision.calendar_version || !c.calendar.active
+                })
         {
             return Ok(Err(invalid("SUPPORT_SLA_CALENDAR_OR_QUEUE_INACTIVE")));
         }
@@ -304,7 +403,9 @@ pub(super) async fn save_policy(ctx: &Context<'_>, mut revision: PolicyRevision,
 async fn active_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Option<SlaPolicy>>> {
     let policy: Option<PolicyRevision> = one(ctx.db, &format!("SELECT {POLICY_JSON} AS state FROM crm_support_sla_policies_current WHERE tenant=? AND queue_id=? AND priority=? AND active=1"),
         &[text(ctx.tenant), text(&case.queue_id), text(support_cases::priority(case.priority))]).await?;
-    let Some(policy) = policy else { return Ok(Ok(None)); };
+    let Some(policy) = policy else {
+        return Ok(Ok(None));
+    };
     let Some(calendar) = get_calendar(ctx.db, ctx.tenant, &policy.calendar_id, None).await? else {
         return Ok(Err(missing("SUPPORT_CALENDAR_NOT_FOUND")));
     };
@@ -314,43 +415,113 @@ async fn active_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Opt
     Ok(domain_policy(&policy, calendar).map(Some))
 }
 
-pub(super) async fn get_case_sla(db: &D1Database, tenant: &str, id: &str) -> Result<Option<StoredSnapshot>> {
-    one(db, "SELECT snapshot AS state FROM crm_support_case_sla_current WHERE tenant=? AND case_id=?",
-        &[text(tenant), text(id)]).await
+pub(super) async fn get_case_sla(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<StoredSnapshot>> {
+    one(
+        db,
+        "SELECT snapshot AS state FROM crm_support_case_sla_current WHERE tenant=? AND case_id=?",
+        &[text(tenant), text(id)],
+    )
+    .await
 }
-pub(super) async fn list_events(db: &D1Database, tenant: &str, id: &str, cursor: i64, size: usize) -> Result<(Vec<Event>, Option<String>)> {
+pub(super) async fn list_events(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    cursor: i64,
+    size: usize,
+) -> Result<(Vec<Event>, Option<String>)> {
     let mut rows = bind(db, "SELECT kind,reason,actor,request_id,occurred_at,snapshot FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version>CAST(? AS INTEGER) ORDER BY version LIMIT ?",
         &[text(tenant), text(id), number(cursor), number((size + 1) as i64)])?.all().await?.results::<Event>()?;
     let next = if rows.len() > size {
         rows.pop();
-        rows.last().map(|r| decode::<StoredSnapshot>(&r.snapshot).map(|s| s.version.to_string())).transpose()?
-    } else { None };
+        rows.last()
+            .map(|r| decode::<StoredSnapshot>(&r.snapshot).map(|s| s.version.to_string()))
+            .transpose()?
+    } else {
+        None
+    };
     Ok((rows, next))
 }
 pub(super) fn remaining(clock: &SlaClock, snapshot: &SlaSnapshot, at: i64) -> WriteResult<i64> {
     if snapshot.calculation_version != CALCULATION_VERSION {
         return Err(conflict("SUPPORT_SLA_CALCULATION_VERSION_UNSUPPORTED"));
     }
-    clock.remaining(&snapshot.policy.calendar, at).map_err(domain)
+    clock
+        .remaining(&snapshot.policy.calendar, at)
+        .map_err(domain)
 }
 fn clock_state(clock: &SlaClock, remaining: i64) -> &'static str {
-    if clock.completed_at.is_some() { "completed" }
-    else if clock.paused_at.is_some() { "paused" }
-    else if remaining < 0 { "breached" }
-    else { "running" }
+    if clock.completed_at.is_some() {
+        "completed"
+    } else if clock.paused_at.is_some() {
+        "paused"
+    } else if remaining < 0 {
+        "breached"
+    } else {
+        "running"
+    }
 }
-fn event_statement(ctx: &Context<'_>, record: &StoredSnapshot, kind: &str, reason: &str, fingerprint: Option<&str>) -> Result<WriteResult<D1PreparedStatement>> {
+fn event_statement(
+    ctx: &Context<'_>,
+    record: &StoredSnapshot,
+    kind: &str,
+    reason: &str,
+    fingerprint: Option<&str>,
+) -> Result<WriteResult<D1PreparedStatement>> {
     let s = &record.snapshot;
-    let first = match remaining(&s.first_response, s, record.evaluated_at) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
-    let resolution = match remaining(&s.resolution, s, record.evaluated_at) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
-    Ok(Ok(bind(ctx.db, "INSERT INTO crm_support_case_sla_events(tenant,case_id,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at,snapshot,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state,idem_key,idem_digest,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        &[text(ctx.tenant), text(&record.case_id), number(record.version), number(record.case_version), text(&s.policy.id), number(s.policy.version), text(&s.policy.calendar.id), number(s.policy.calendar.version), text(&s.calculation_version), text(kind), text(reason), text(ctx.actor), number(record.evaluated_at), text(&json(record)?), number(s.first_response.deadline), number(s.resolution.deadline), number(first), number(resolution), text(clock_state(&s.first_response, first)), text(clock_state(&s.resolution, resolution)), optional(fingerprint.map(|_| ctx.key)), optional(fingerprint), text(ctx.request_id)])?))
+    let first = match remaining(&s.first_response, s, record.evaluated_at) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(e)),
+    };
+    let resolution = match remaining(&s.resolution, s, record.evaluated_at) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(e)),
+    };
+    Ok(Ok(bind(
+        ctx.db,
+        "INSERT INTO crm_support_case_sla_events(tenant,case_id,version,case_version,policy_id,policy_version,calendar_id,calendar_version,calculation_version,kind,reason,actor,occurred_at,snapshot,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state,idem_key,idem_digest,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        &[
+            text(ctx.tenant),
+            text(&record.case_id),
+            number(record.version),
+            number(record.case_version),
+            text(&s.policy.id),
+            number(s.policy.version),
+            text(&s.policy.calendar.id),
+            number(s.policy.calendar.version),
+            text(&s.calculation_version),
+            text(kind),
+            text(reason),
+            text(ctx.actor),
+            number(record.evaluated_at),
+            text(&json(record)?),
+            number(s.first_response.deadline),
+            number(s.resolution.deadline),
+            number(first),
+            number(resolution),
+            text(clock_state(&s.first_response, first)),
+            text(clock_state(&s.resolution, resolution)),
+            optional(fingerprint.map(|_| ctx.key)),
+            optional(fingerprint),
+            text(ctx.request_id),
+        ],
+    )?))
 }
 
 /// Coordinator calls this before constructing the existing case write batch.
 /// Append the returned statement AFTER the original case statement; D1 rolls
 /// back both statements if either CAS/receipt/tenant check fails.
-pub(super) async fn prepare_case_lifecycle(ctx: &Context<'_>, previous: Option<&Case>, case: &Case, kind: &str, reason: &str) -> Result<WriteResult<Option<D1PreparedStatement>>> {
+pub(super) async fn prepare_case_lifecycle(
+    ctx: &Context<'_>,
+    previous: Option<&Case>,
+    case: &Case,
+    kind: &str,
+    reason: &str,
+) -> Result<WriteResult<Option<D1PreparedStatement>>> {
     if kind == "note" {
         return Ok(Ok(None));
     }
@@ -363,7 +534,13 @@ pub(super) async fn prepare_case_lifecycle(ctx: &Context<'_>, previous: Option<&
     Ok(event_statement(ctx, &record, kind, reason, None)?.map(Some))
 }
 
-async fn prepare_snapshot(ctx: &Context<'_>, previous: Option<&Case>, case: &Case, kind: &str, stored: Option<StoredSnapshot>) -> Result<WriteResult<Option<StoredSnapshot>>> {
+async fn prepare_snapshot(
+    ctx: &Context<'_>,
+    previous: Option<&Case>,
+    case: &Case,
+    kind: &str,
+    stored: Option<StoredSnapshot>,
+) -> Result<WriteResult<Option<StoredSnapshot>>> {
     let at = case.updated_at;
     let mut record = if let Some(mut stored) = stored {
         if stored.snapshot.calculation_version != CALCULATION_VERSION || at < stored.evaluated_at {
@@ -387,11 +564,18 @@ async fn prepare_snapshot(ctx: &Context<'_>, previous: Option<&Case>, case: &Cas
             "assign" | "priority" | "escalate" => Ok(()),
             _ => Err(SlaError::InvalidTransition),
         };
-        if let Err(e) = transition { return Ok(Err(domain(e))); }
-        stored.version = match next(stored.version) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+        if let Err(e) = transition {
+            return Ok(Err(domain(e)));
+        }
+        stored.version = match next(stored.version) {
+            Ok(v) => v,
+            Err(e) => return Ok(Err(e)),
+        };
         stored
     } else {
-        if !matches!(kind, "create" | "reopen" | "assign" | "priority" | "attach") || case.status == CaseStatus::Resolved {
+        if !matches!(kind, "create" | "reopen" | "assign" | "priority" | "attach")
+            || case.status == CaseStatus::Resolved
+        {
             return Ok(Ok(None));
         }
         let policy = match active_policy(ctx, case).await? {
@@ -403,10 +587,18 @@ async fn prepare_snapshot(ctx: &Context<'_>, previous: Option<&Case>, case: &Cas
             Ok(s) => s,
             Err(e) => return Ok(Err(domain(e))),
         };
-        if case.status == CaseStatus::InProgress && let Err(e) = snapshot.respond(at) {
+        if case.status == CaseStatus::InProgress
+            && let Err(e) = snapshot.respond(at)
+        {
             return Ok(Err(domain(e)));
         }
-        StoredSnapshot { case_id: case.id.clone(), version: 1, case_version: case.version, evaluated_at: at, snapshot }
+        StoredSnapshot {
+            case_id: case.id.clone(),
+            version: 1,
+            case_version: case.version,
+            evaluated_at: at,
+            snapshot,
+        }
     };
     record.case_version = case.version;
     record.evaluated_at = at;
@@ -414,10 +606,24 @@ async fn prepare_snapshot(ctx: &Context<'_>, previous: Option<&Case>, case: &Cas
 }
 
 #[derive(Clone, Copy, Serialize)]
-pub(super) enum SlaCommand { Attach, Pause, Resume }
+pub(super) enum SlaCommand {
+    Attach,
+    Pause,
+    Resume,
+}
 
-pub(super) async fn mutate_case_sla(ctx: &Context<'_>, id: &str, expected_case: i64, expected_sla: i64, command: SlaCommand, reason: &str) -> Result<WriteResult<Saved<StoredSnapshot>>> {
-    let fingerprint = digest(ctx, ("case_sla", id, expected_case, expected_sla, command, reason))?;
+pub(super) async fn mutate_case_sla(
+    ctx: &Context<'_>,
+    id: &str,
+    expected_case: i64,
+    expected_sla: i64,
+    command: SlaCommand,
+    reason: &str,
+) -> Result<WriteResult<Saved<StoredSnapshot>>> {
+    let fingerprint = digest(
+        ctx,
+        ("case_sla", id, expected_case, expected_sla, command, reason),
+    )?;
     match replay(ctx, &fingerprint).await {
         Ok(Some(value)) => return Ok(Ok(value)),
         Ok(None) => (),
@@ -437,7 +643,10 @@ pub(super) async fn mutate_case_sla(ctx: &Context<'_>, id: &str, expected_case: 
     if current.as_ref().map_or(0, |s| s.version) != expected_sla {
         return Ok(Err(conflict("SUPPORT_SLA_VERSION_CONFLICT")));
     }
-    case.updated_at = case.updated_at.max(now()).max(current.as_ref().map_or(0, |s| s.evaluated_at));
+    case.updated_at = case
+        .updated_at
+        .max(now())
+        .max(current.as_ref().map_or(0, |s| s.evaluated_at));
     let (record, kind) = match (command, current) {
         (SlaCommand::Attach, None) => {
             match prepare_snapshot(ctx, None, &case, "attach", None).await? {
@@ -455,8 +664,13 @@ pub(super) async fn mutate_case_sla(ctx: &Context<'_>, id: &str, expected_case: 
                 SlaCommand::Resume => (record.snapshot.resume(case.updated_at), "resume"),
                 SlaCommand::Attach => unreachable!(),
             };
-            if let Err(e) = result { return Ok(Err(domain(e))); }
-            record.version = match next(record.version) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+            if let Err(e) = result {
+                return Ok(Err(domain(e)));
+            }
+            record.version = match next(record.version) {
+                Ok(v) => v,
+                Err(e) => return Ok(Err(e)),
+            };
             record.case_version = case.version;
             record.evaluated_at = case.updated_at;
             (record, kind)
@@ -464,7 +678,8 @@ pub(super) async fn mutate_case_sla(ctx: &Context<'_>, id: &str, expected_case: 
         _ => return Ok(Err(conflict("SUPPORT_SLA_TRANSITION_INVALID"))),
     };
     let stmt = match event_statement(ctx, &record, kind, &reason, Some(&fingerprint))? {
-        Ok(stmt) => stmt, Err(e) => return Ok(Err(e)),
+        Ok(stmt) => stmt,
+        Err(e) => return Ok(Err(e)),
     };
     Ok(finish(ctx, &fingerprint, stmt.run().await).await)
 }
@@ -476,9 +691,19 @@ pub(super) enum Escalation {
     Assignee(String),
 }
 fn rank(priority: Priority) -> u8 {
-    match priority { Priority::Low => 1, Priority::Normal => 2, Priority::High => 3, Priority::Urgent => 4 }
+    match priority {
+        Priority::Low => 1,
+        Priority::Normal => 2,
+        Priority::High => 3,
+        Priority::Urgent => 4,
+    }
 }
-async fn assign(ctx: &Context<'_>, case: &mut Case, queue: String, assignee: Option<String>) -> Result<WriteResult<()>> {
+async fn assign(
+    ctx: &Context<'_>,
+    case: &mut Case,
+    queue: String,
+    assignee: Option<String>,
+) -> Result<WriteResult<()>> {
     let Some(q) = support_cases::get_queue(ctx.db, ctx.tenant, &queue).await? else {
         return Ok(Err(missing("SUPPORT_QUEUE_NOT_FOUND")));
     };
@@ -489,9 +714,12 @@ async fn assign(ctx: &Context<'_>, case: &mut Case, queue: String, assignee: Opt
         return Ok(Err(invalid("SUPPORT_QUEUE_INACTIVE")));
     }
     if let Some(email) = assignee.as_deref()
-        && (email.starts_with("service:") || access_members::email(email).ok().as_deref() != Some(email)
+        && (email.starts_with("service:")
+            || access_members::email(email).ok().as_deref() != Some(email)
             || !team.member_emails.iter().any(|m| m == email)
-            || !access_members::get(ctx.db, ctx.tenant, email).await?.is_some_and(|m| m.active == 1 && m.role == "admin"))
+            || !access_members::get(ctx.db, ctx.tenant, email)
+                .await?
+                .is_some_and(|m| m.active == 1 && m.role == "admin"))
     {
         return Ok(Err(invalid("SUPPORT_ASSIGNEE_INELIGIBLE")));
     }
@@ -500,20 +728,46 @@ async fn assign(ctx: &Context<'_>, case: &mut Case, queue: String, assignee: Opt
     case.assignee = assignee;
     Ok(Ok(()))
 }
-async fn escalation_case_receipt(ctx: &Context<'_>, fingerprint: &str, saved: Saved<StoredSnapshot>) -> WriteResult<(Case, Saved<StoredSnapshot>)> {
-    let receipt = case_prior(ctx).await.map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?
+async fn escalation_case_receipt(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    saved: Saved<StoredSnapshot>,
+) -> WriteResult<(Case, Saved<StoredSnapshot>)> {
+    let receipt = case_prior(ctx)
+        .await
+        .map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?
         .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))?;
-    if receipt.digest != fingerprint || receipt.resource_kind != "case"
-        || receipt.resource_id != saved.record.case_id || receipt.version != saved.record.case_version
+    if receipt.digest != fingerprint
+        || receipt.resource_kind != "case"
+        || receipt.resource_id != saved.record.case_id
+        || receipt.version != saved.record.case_version
         || receipt.original_request_id != saved.original_request_id
     {
         return Err(uncertain(ReceiptUncertainty::DecodeFailed));
     }
-    let record = serde_json::from_str(&receipt.state).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let record = serde_json::from_str(&receipt.state)
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     Ok((record, saved))
 }
-pub(super) async fn escalate(ctx: &Context<'_>, id: &str, expected_case: i64, expected_sla: i64, target: Escalation, reason: &str) -> Result<WriteResult<(Case, Saved<StoredSnapshot>)>> {
-    let fingerprint = digest(ctx, ("escalate_case", id, expected_case, expected_sla, &target, reason))?;
+pub(super) async fn escalate(
+    ctx: &Context<'_>,
+    id: &str,
+    expected_case: i64,
+    expected_sla: i64,
+    target: Escalation,
+    reason: &str,
+) -> Result<WriteResult<(Case, Saved<StoredSnapshot>)>> {
+    let fingerprint = digest(
+        ctx,
+        (
+            "escalate_case",
+            id,
+            expected_case,
+            expected_sla,
+            &target,
+            reason,
+        ),
+    )?;
     match replay(ctx, &fingerprint).await {
         Ok(Some(saved)) => return Ok(escalation_case_receipt(ctx, &fingerprint, saved).await),
         Ok(None) => (),
@@ -542,38 +796,70 @@ pub(super) async fn escalate(ctx: &Context<'_>, id: &str, expected_case: i64, ex
             "priority"
         }
         Escalation::Queue(queue) if queue != case.queue_id => {
-            if let Err(e) = assign(ctx, &mut case, queue, None).await? { return Ok(Err(e)); }
+            if let Err(e) = assign(ctx, &mut case, queue, None).await? {
+                return Ok(Err(e));
+            }
             "assign"
         }
         Escalation::Assignee(assignee) if case.assignee.as_deref() != Some(assignee.as_str()) => {
             let queue = case.queue_id.clone();
-            if let Err(e) = assign(ctx, &mut case, queue, Some(assignee)).await? { return Ok(Err(e)); }
+            if let Err(e) = assign(ctx, &mut case, queue, Some(assignee)).await? {
+                return Ok(Err(e));
+            }
             "assign"
         }
         _ => return Ok(Err(invalid("SUPPORT_ESCALATION_TARGET_INVALID"))),
     };
     case.version = match crm_support::next_version(case.version, expected_case) {
-        Ok(v) => v, Err(e) => return Ok(Err(MutationFailure::Rejected(Box::new(e)))),
+        Ok(v) => v,
+        Err(e) => return Ok(Err(MutationFailure::Rejected(Box::new(e)))),
     };
     case.updated_at = case.updated_at.max(now()).max(current.evaluated_at);
-    let record = match prepare_snapshot(ctx, Some(&previous), &case, "escalate", Some(current)).await? {
-        Ok(Some(record)) => record,
-        Ok(None) => return Ok(Err(missing("SUPPORT_CASE_SLA_NOT_FOUND"))),
-        Err(e) => return Ok(Err(e)),
-    };
+    let record =
+        match prepare_snapshot(ctx, Some(&previous), &case, "escalate", Some(current)).await? {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(Err(missing("SUPPORT_CASE_SLA_NOT_FOUND"))),
+            Err(e) => return Ok(Err(e)),
+        };
     // The original Case table guard validates assignment/priority, and its
     // trigger writes the original Case receipt/event/audit. The SLA event is
     // inserted in the same atomic batch and checks that exact case mutation.
-    let case_stmt = bind(ctx.db, "UPDATE crm_support_cases SET priority=?,queue_id=?,team_id=?,assignee=?,version=?,updated_at=?,event_kind=?,reason='',note_text='',idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)",
-        &[text(support_cases::priority(case.priority)), text(&case.queue_id), text(&case.team_id), optional(case.assignee.as_deref()), number(case.version), number(case.updated_at), text(kind), text(ctx.key), text(&fingerprint), text(ctx.request_id), text(ctx.actor), text(ctx.tenant), text(id), number(expected_case)])?;
+    let case_stmt = bind(
+        ctx.db,
+        "UPDATE crm_support_cases SET priority=?,queue_id=?,team_id=?,assignee=?,version=?,updated_at=?,event_kind=?,reason='',note_text='',idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)",
+        &[
+            text(support_cases::priority(case.priority)),
+            text(&case.queue_id),
+            text(&case.team_id),
+            optional(case.assignee.as_deref()),
+            number(case.version),
+            number(case.updated_at),
+            text(kind),
+            text(ctx.key),
+            text(&fingerprint),
+            text(ctx.request_id),
+            text(ctx.actor),
+            text(ctx.tenant),
+            text(id),
+            number(expected_case),
+        ],
+    )?;
     let event = match event_statement(ctx, &record, "escalate", &reason, Some(&fingerprint))? {
-        Ok(stmt) => stmt, Err(e) => return Ok(Err(e)),
+        Ok(stmt) => stmt,
+        Err(e) => return Ok(Err(e)),
     };
-    let write = ctx.db.batch(vec![case_stmt, event]).await.and_then(|mut results| {
-        results.pop().ok_or_else(|| worker::Error::RustError("missing SLA batch result".into()))
-    });
+    let write = ctx
+        .db
+        .batch(vec![case_stmt, event])
+        .await
+        .and_then(|mut results| {
+            results
+                .pop()
+                .ok_or_else(|| worker::Error::RustError("missing SLA batch result".into()))
+        });
     let saved = match finish(ctx, &fingerprint, write).await {
-        Ok(saved) => saved, Err(e) => return Ok(Err(e)),
+        Ok(saved) => saved,
+        Err(e) => return Ok(Err(e)),
     };
     Ok(escalation_case_receipt(ctx, &fingerprint, saved).await)
 }

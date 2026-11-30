@@ -412,17 +412,34 @@ pub(super) async fn create_case(
         created_at: at,
         updated_at: at,
     };
-    let sla = match super::support_sla::prepare_case_lifecycle(ctx, None, &planned, "create", "").await? {
+    let sla = match super::support_sla::prepare_case_lifecycle(ctx, None, &planned, "create", "")
+        .await?
+    {
         Ok(stmt) => stmt,
         Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
     };
     let time = number(at);
-    let statement = bind(ctx.db,
+    let statement = bind(
+        ctx.db,
         "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
-        &[text(ctx.tenant), text(&input.id), optional(input.party_id.as_deref()),
-          optional(input.account_id.as_deref()), text(&subject), text(&input.description),
-          text(priority(input.priority)), text(&input.queue_id), text(&team), optional(input.assignee.as_deref()),
-          time.clone(), time, text(ctx.key), text(&fingerprint), text(ctx.request_id), text(ctx.actor)],
+        &[
+            text(ctx.tenant),
+            text(&input.id),
+            optional(input.party_id.as_deref()),
+            optional(input.account_id.as_deref()),
+            text(&subject),
+            text(&input.description),
+            text(priority(input.priority)),
+            text(&input.queue_id),
+            text(&team),
+            optional(input.assignee.as_deref()),
+            time.clone(),
+            time,
+            text(ctx.key),
+            text(&fingerprint),
+            text(ctx.request_id),
+            text(ctx.actor),
+        ],
     )?;
     let write = write_case(ctx, statement, sla).await;
     Ok(finish(ctx, &fingerprint, write).await)
@@ -508,16 +525,40 @@ pub(super) async fn change_case(
         Ok(change) => change,
         Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
     };
-    let sla = match super::support_sla::prepare_case_lifecycle(ctx, Some(&previous), &current, kind, &reason).await? {
+    let sla = match super::support_sla::prepare_case_lifecycle(
+        ctx,
+        Some(&previous),
+        &current,
+        kind,
+        &reason,
+    )
+    .await?
+    {
         Ok(stmt) => stmt,
         Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
     };
-    let statement = bind(ctx.db,
+    let statement = bind(
+        ctx.db,
         "UPDATE crm_support_cases SET priority=?,status=?,queue_id=?,team_id=?,assignee=?,version=?,updated_at=?,event_kind=?,reason=?,note_text=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)",
-        &[text(priority(current.priority)), text(status(current.status)), text(&current.queue_id),
-          text(&current.team_id), optional(current.assignee.as_deref()), number(current.version),
-          number(current.updated_at), text(kind), text(&reason), text(&note), text(ctx.key),
-          text(&fingerprint), text(ctx.request_id), text(ctx.actor), text(ctx.tenant), text(case_id), number(expected)],
+        &[
+            text(priority(current.priority)),
+            text(status(current.status)),
+            text(&current.queue_id),
+            text(&current.team_id),
+            optional(current.assignee.as_deref()),
+            number(current.version),
+            number(current.updated_at),
+            text(kind),
+            text(&reason),
+            text(&note),
+            text(ctx.key),
+            text(&fingerprint),
+            text(ctx.request_id),
+            text(ctx.actor),
+            text(ctx.tenant),
+            text(case_id),
+            number(expected),
+        ],
     )?;
     let write = write_case(ctx, statement, sla).await;
     Ok(finish(ctx, &fingerprint, write).await)
@@ -529,11 +570,15 @@ async fn write_case(
     sla: Option<worker::d1::D1PreparedStatement>,
 ) -> Result<worker::D1Result> {
     match sla {
-        Some(event) => ctx.db.batch(vec![statement, event]).await.and_then(|results| {
-            results.into_iter().next().ok_or_else(|| {
-                worker::Error::RustError("missing Support case batch result".into())
-            })
-        }),
+        Some(event) => ctx
+            .db
+            .batch(vec![statement, event])
+            .await
+            .and_then(|results| {
+                results.into_iter().next().ok_or_else(|| {
+                    worker::Error::RustError("missing Support case batch result".into())
+                })
+            }),
         None => statement.run().await,
     }
 }
