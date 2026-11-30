@@ -20,6 +20,14 @@ function statusLabel(status:OrderStatus):string {
 function operationLabel(kind:OrderOperationKind):string {
   return kind===OrderOperationKind.FULFILLMENT?"Исполнение":"Отмена";
 }
+function operationStatusLabel(status:OrderOperationStatus):string {
+  switch(status){
+    case OrderOperationStatus.REQUESTED:return "запрошено";
+    case OrderOperationStatus.ACKNOWLEDGED:return "подтверждено";
+    case OrderOperationStatus.REJECTED:return "отклонено";
+    default:return "неизвестно";
+  }
+}
 export function OrdersScreen() {
   const list=useQuery(useCallback(async(signal:AbortSignal)=>
     api.orders.listOrders({page:{pageSize:50,pageToken:""}},{signal}),[]));
@@ -95,7 +103,7 @@ export function OrdersScreen() {
       </p>)}
       <p>Итого: {selected.quoteCalculation?.netAmount?.minorUnits.toString()} {selected.quoteCalculation?.currencyCode}</p>
       {selected.operations.map(op=><p key={op.operationId}>
-        {operationLabel(op.kind)} {op.operationId}: {String(op.status)}
+        {operationLabel(op.kind)} {op.operationId}: {operationStatusLabel(op.status)}
         {" · запросил "+op.requestedBy+" · "+dateText(op.requestedAt)}
         {op.outcomeSource?" · Источник: "+op.outcomeSource:""}
         {op.outcomeReference?" · Ссылка: "+op.outcomeReference:""}
