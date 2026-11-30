@@ -938,3 +938,380 @@ pub(super) async fn list_import_rows(
       .all().await?.results::<ImportRowRecord>()?;
     rows.into_iter().map(|r|decode_import_row_state(r.state.as_bytes()).map_err(sdk_error)).collect()
 }
+
+#[derive(Deserialize)]
+struct ExportJobRecord { state:String, version:i64, request_id:String }
+#[derive(Deserialize)]
+struct ExportSelectionRecord { manifest_position:u32, state:String }
+#[derive(Deserialize)]
+struct ExportOutcomeRecord { state:String }
+#[derive(Deserialize)]
+struct ExportChunkRecord { chunk_index:i64, chunk_sha256:String, chunk_hex:String, size_bytes:i64 }
+pub(super) struct ExportChunkSnapshot {
+    pub artifact_id:String,
+    pub chunk_index:u32,
+    pub chunk_count:u32,
+    pub chunk_sha256:String,
+    pub chunk_bytes:Vec<u8>,
+    pub content_sha256:String,
+    pub total_size_bytes:u64,
+}
+fn export_job_status_text(status:PartyExportJobStatus)->&'static str{
+    match status{
+        PartyExportJobStatus::Created=>"created",PartyExportJobStatus::Selecting=>"selecting",
+        PartyExportJobStatus::Ready=>"ready",PartyExportJobStatus::Executing=>"executing",
+        PartyExportJobStatus::Completed=>"completed",PartyExportJobStatus::FailedRetryable=>"failed_retryable",
+        PartyExportJobStatus::Cancelled=>"cancelled",
+    }
+}
+async fn export_job_record(db:&D1Database,tenant:&str,id:&str)->Result<Option<ExportJobRecord>>{
+    bind(db,"SELECT state,version,request_id FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+      &[JsValue::from_str(tenant),JsValue::from_str(id)])?.first::<ExportJobRecord>(None).await
+}
+async fn read_export_job(db:&D1Database,tenant:&str,id:&str)->Result<Option<PartyExportJob>>{
+    export_job_record(db,tenant,id).await?.map(|record|
+        decode_export_job_state(record.state.as_bytes()).map_err(sdk_error)
+    ).transpose()
+}
+pub(super) async fn get_export_job(db:&D1Database,tenant:&str,id:&str)->Result<Option<PartyExportJob>>{
+    read_export_job(db,tenant,id).await
+}
+pub(super) async fn create_export_job(
+    db:&D1Database,
+    actor:&access::Actor,
+    export_job_id:&str,
+    kind_filter:Option<PartyExportKindFilter>,
+    maximum_resources:u32,
+    key:&str,
+    request_id:&str,
+)->Result<std::result::Result<(PartyExportJob,bool,String),parties::MutationFailure>>{
+    if !source_key(key)||export_job_id.is_empty()||maximum_resources==0||maximum_resources>100{
+        return Ok(Err(invalid("CUSTOMER_DATA_EXPORT_JOB_DECLARATION_INVALID")));
+    }
+    let operation="export.job.create";
+    let operation_digest=digest(&format!("{export_job_id}:{kind_filter:?}:{maximum_resources}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let id=result.job_id.unwrap_or_else(||export_job_id.to_owned());
+        let job=read_export_job(db,&actor.tenant,&id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_RECEIPT_TARGET_MISSING".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let scope=PartyExportScope::try_new(kind_filter,maximum_resources).map_err(sdk_error)?;
+    let profile=PartyExportProfile::v1(
+        vec![PartyExportField::PartyId,PartyExportField::Kind,PartyExportField::DisplayName,PartyExportField::ResourceVersion],
+        "crm.customer_data.export_job.d1.v2",
+    ).map_err(sdk_error)?;
+    let specification=PartyExportSpecification::try_new(scope,profile).map_err(sdk_error)?;
+    let job=PartyExportJob::create(ExportJobId::try_new(export_job_id.to_owned()).map_err(sdk_error)?,
+        specification,now_nanos()).map_err(sdk_error)?;
+    let state=String::from_utf8(encode_export_job_state(&job).map_err(sdk_error)?)
+        .map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let result=serde_json::to_string(&json!({"job_id":export_job_id})).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let statements=vec![
+        bind(db,"INSERT INTO crm_customer_data_export_jobs(tenant,id,state,status,version,actor,idem_key,idem_digest,request_id) VALUES(?,?,?,?,?,?,?,?,?)",
+          &[JsValue::from_str(&actor.tenant),JsValue::from_str(export_job_id),JsValue::from_str(&state),
+            JsValue::from_str("created"),JsValue::from_f64(job.version() as f64),JsValue::from_str(&actor.identity),
+            JsValue::from_str(key),JsValue::from_str(&operation_digest),JsValue::from_str(request_id)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2){
+        if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+            let result=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let id=result.job_id.unwrap_or_else(||export_job_id.to_owned());
+            let job=read_export_job(db,&actor.tenant,&id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_RECEIPT_TARGET_MISSING".into()))?;
+            return Ok(Ok((job,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_CREATE_UNCONFIRMED".into()));
+    }
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+async fn export_selection_items(
+    db:&D1Database,tenant:&str,job_id:&str,
+)->Result<Vec<PartyExportSelectionItem>>{
+    let rows=bind(db,"SELECT manifest_position,state FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=? ORDER BY manifest_position",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id)])?
+      .all().await?.results::<ExportSelectionRecord>()?;
+    rows.into_iter().map(|row|decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)).collect()
+}
+async fn export_outcomes(
+    db:&D1Database,tenant:&str,job_id:&str,
+)->Result<Vec<PartyExportExecutionOutcome>>{
+    let rows=bind(db,"SELECT state FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=? ORDER BY manifest_position",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id)])?
+      .all().await?.results::<ExportOutcomeRecord>()?;
+    rows.into_iter().map(|row|decode_export_execution_outcome_state(row.state.as_bytes()).map_err(sdk_error)).collect()
+}
+async fn export_chunks(
+    db:&D1Database,tenant:&str,job_id:&str,
+)->Result<Vec<ExportChunkRecord>>{
+    bind(db,"SELECT chunk_index,chunk_sha256,chunk_hex,size_bytes FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id)])?
+      .all().await?.results::<ExportChunkRecord>()
+}
+fn export_header(job:&PartyExportJob)->Result<Vec<u8>>{
+    let cells=job.specification().profile().fields().iter()
+        .map(|field|field.canonical_name().to_owned()).collect::<Vec<_>>();
+    canonical_party_export_csv_record(&cells).map_err(sdk_error)
+}
+fn export_row_cells(job:&PartyExportJob,party:&crm_parties::Party,resource_version:i64)->Vec<String>{
+    job.specification().profile().fields().iter().map(|field|match field{
+        PartyExportField::PartyId=>party.party_id().as_str().to_owned(),
+        PartyExportField::Kind=>match party.kind(){DomainPartyKind::Person=>"person".to_owned(),DomainPartyKind::Organization=>"organization".to_owned()},
+        PartyExportField::DisplayName=>party.display_name().to_owned(),
+        PartyExportField::ResourceVersion=>resource_version.to_string(),
+    }).collect()
+}
+async fn insert_export_job_state(
+    db:&D1Database,tenant:&str,job_id:&str,old_version:i64,job:&PartyExportJob,request_id:&str,
+)->Result<worker::d1::D1PreparedStatement>{
+    let state=String::from_utf8(encode_export_job_state(job).map_err(sdk_error)?)
+        .map_err(|e|worker::Error::RustError(e.to_string()))?;
+    bind(db,"UPDATE crm_customer_data_export_jobs SET state=?,status=?,version=?,request_id=?,updated_at=datetime('now') WHERE tenant=? AND id=? AND version=?",
+      &[JsValue::from_str(&state),JsValue::from_str(export_job_status_text(job.status())),
+        JsValue::from_f64(job.version() as f64),JsValue::from_str(request_id),
+        JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(old_version as f64)])
+}
+pub(super) async fn start_export_execution(
+    db:&D1Database,actor:&access::Actor,job_id:&str,expected_version:i64,key:&str,request_id:&str,
+)->Result<std::result::Result<(PartyExportJob,bool,String),parties::MutationFailure>>{
+    if !source_key(key){return Ok(Err(invalid("IDEMPOTENCY_KEY_REQUIRED")))}
+    let operation="export.execution.start";
+    let operation_digest=digest(&format!("{job_id}:{expected_version}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let job=read_export_job(db,&actor.tenant,job_id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let Some(record)=export_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND")))};
+    let mut job=decode_export_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_EXPORT_JOB_VERSION_CONFLICT")))}
+    let mut statements=Vec::new();
+    let mut expected_db_version=expected_version;
+    if job.status()==PartyExportJobStatus::Created{
+        job.start_or_resume(expected_db_version,now_nanos().max(job.updated_at_unix_nanos()+1)).map_err(sdk_error)?;
+        let selecting_state=job.clone();
+        let selecting_version=expected_db_version;
+        expected_db_version=job.version();
+        statements.push(insert_export_job_state(db,&actor.tenant,job_id,selecting_version,&selecting_state,request_id).await?);
+        let rows=bind(db,"SELECT id,state,version FROM crm_party_records WHERE tenant=? ORDER BY id LIMIT 101",
+          &[JsValue::from_str(&actor.tenant)])?.all().await?.results::<StoredPartyRow>()?;
+        if rows.len()>100{return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_SCOPE_LIMIT_EXCEEDED")))}
+        let mut selection=Vec::new();
+        let mut occurred=now_nanos().max(job.updated_at_unix_nanos()+1);
+        for row in rows{
+            let party=crm_parties::decode_party_state(row.state.as_bytes()).map_err(sdk_error)?;
+            let matches=match job.specification().scope().kind_filter(){
+                None=>true,
+                Some(PartyExportKindFilter::Person)=>party.kind()==DomainPartyKind::Person,
+                Some(PartyExportKindFilter::Organization)=>party.kind()==DomainPartyKind::Organization,
+            };
+            if !matches{continue;}
+            let position=u32::try_from(selection.len()+1).map_err(|_|worker::Error::RustError("CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into()))?;
+            let item=PartyExportSelectionItem::create(
+                job.job_id().clone(),position,SelectedPartyId::try_new(row.id.clone()).map_err(sdk_error)?,
+                row.version,occurred,
+            ).map_err(sdk_error)?;
+            let state=String::from_utf8(encode_export_selection_item_state(&item).map_err(sdk_error)?)
+                .map_err(|e|worker::Error::RustError(e.to_string()))?;
+            statements.push(bind(db,
+                "INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) VALUES(?,?,?,?,?,?)",
+                &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(position as f64),
+                  JsValue::from_str(item.party_id().as_str()),JsValue::from_f64(row.version as f64),JsValue::from_str(&state)])?);
+            selection.push(item);
+            occurred=occurred.saturating_add(1);
+        }
+        let manifest=party_export_selection_manifest_sha256(job.job_id(),&selection).map_err(sdk_error)?;
+        let summary=PartyExportSelectionSummary::try_new(manifest,selection.len() as u32,
+            job.specification().scope().maximum_resources()).map_err(sdk_error)?;
+        job.complete_selection(job.version(),summary,occurred).map_err(sdk_error)?;
+        let ready_state=job.clone();
+        let ready_old=expected_db_version;
+        expected_db_version=job.version();
+        statements.push(insert_export_job_state(db,&actor.tenant,job_id,ready_old,&ready_state,request_id).await?);
+        job.start_or_resume(job.version(),occurred.saturating_add(1)).map_err(sdk_error)?;
+        let executing_state=job.clone();
+        let executing_old=expected_db_version;
+        expected_db_version=job.version();
+        statements.push(insert_export_job_state(db,&actor.tenant,job_id,executing_old,&executing_state,request_id).await?);
+        let header=export_header(&job)?;
+        let header_sha=hex(Sha256::digest(&header));
+        statements.push(bind(db,
+            "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,0,?,?,?)",
+            &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_str(&header_sha),
+              JsValue::from_str(&hex(&header)),JsValue::from_f64(header.len() as f64)])?);
+    }else if job.status()==PartyExportJobStatus::Executing{
+        // A previous bounded invocation committed its checkpoint. Continue from the durable prefix.
+    }else if job.status()==PartyExportJobStatus::FailedRetryable{
+        let old=job.version();
+        job.start_or_resume(old,now_nanos().max(job.updated_at_unix_nanos()+1)).map_err(sdk_error)?;
+        statements.push(insert_export_job_state(db,&actor.tenant,job_id,expected_db_version,&job,request_id).await?);
+        expected_db_version=job.version();
+    }else{
+        return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_JOB_NOT_EXECUTABLE")));
+    }
+    let selection_count=job.selection().map_or(0,PartyExportSelectionSummary::selected_resources);
+    let next_position=job.checkpoint_manifest_position().saturating_add(1);
+    let selection=export_selection_items(db,&actor.tenant,job_id).await?;
+    if next_position<=selection_count{
+        let mut occurred=now_nanos().max(job.updated_at_unix_nanos()+1);
+        let mut new_chunks=Vec::<Vec<u8>>::new();
+        let existing_chunks=export_chunks(db,&actor.tenant,job_id).await?;
+        let mut next_chunk_index=u32::try_from(existing_chunks.iter().filter(|c|c.chunk_index>0).count()+1)
+            .map_err(|_|worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_INDEX_INVALID".into()))?;
+        for item in selection.iter().filter(|item|item.manifest_position()>=next_position).take(20){
+            let mut outcome=None;
+            if let Some((party,current_version))=parties::stored_versioned(db,&actor.tenant,item.party_id().as_str()).await?{
+                if current_version!=item.party_resource_version(){
+                    outcome=Some(PartyExportExecutionOutcome::excluded(job.job_id().clone(),item.manifest_position(),
+                        PartyExportExclusionReason::VersionChanged,occurred).map_err(sdk_error)?);
+                }else{
+                    let cells=export_row_cells(&job,&party,current_version);
+                    let row_bytes=canonical_party_export_csv_record(&cells).map_err(sdk_error)?;
+                    if row_bytes.len()>MAX_SOURCE_CHUNK_BYTES{
+                        return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_ROW_TOO_LARGE")));
+                    }
+                    let row_utf8=String::from_utf8(row_bytes.clone()).map_err(|_|worker::Error::RustError("CUSTOMER_DATA_EXPORT_ROW_UTF8_INVALID".into()))?;
+                    let stage=PartyExportExecutionStage::emitted(job.job_id().clone(),item.manifest_position(),row_utf8,0,occurred).map_err(sdk_error)?;
+                    let (row_sha,stage_bytes)=match stage.kind(){
+                        PartyExportExecutionStageKind::Emitted{row_sha256,..}=>(row_sha256.clone(),encode_export_execution_stage_state(&stage).map_err(sdk_error)?),
+                        PartyExportExecutionStageKind::Excluded(_)=>unreachable!(),
+                    };
+                    let stage_state=String::from_utf8(stage_bytes).map_err(|e|worker::Error::RustError(e.to_string()))?;
+                    statements.push(bind(db,
+                        "INSERT INTO crm_customer_data_export_stages(tenant,job_id,manifest_position,state,row_sha256) VALUES(?,?,?,?,?)",
+                        &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(item.manifest_position() as f64),
+                          JsValue::from_str(&stage_state),JsValue::from_str(&row_sha)])?);
+                    let chunk_sha=hex(Sha256::digest(&row_bytes));
+                    statements.push(bind(db,
+                        "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+                        &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(next_chunk_index as f64),
+                          JsValue::from_str(&chunk_sha),JsValue::from_str(&hex(&row_bytes)),JsValue::from_f64(row_bytes.len() as f64)])?);
+                    outcome=Some(PartyExportExecutionOutcome::emitted(job.job_id().clone(),item.manifest_position(),
+                        next_chunk_index,chunk_sha,row_bytes.len() as u64,0,occurred).map_err(sdk_error)?);
+                    next_chunk_index=next_chunk_index.saturating_add(1);
+                    new_chunks.push(row_bytes);
+                }
+            }else{
+                outcome=Some(PartyExportExecutionOutcome::excluded(job.job_id().clone(),item.manifest_position(),
+                    PartyExportExclusionReason::Unavailable,occurred).map_err(sdk_error)?);
+            }
+            let outcome=outcome.ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_OUTCOME_MISSING".into()))?;
+            let outcome_bytes=encode_export_execution_outcome_state(&outcome).map_err(sdk_error)?;
+            let outcome_state=String::from_utf8(outcome_bytes).map_err(|e|worker::Error::RustError(e.to_string()))?;
+            statements.push(bind(db,
+                "INSERT INTO crm_customer_data_export_outcomes(tenant,job_id,manifest_position,state) VALUES(?,?,?,?)",
+                &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(item.manifest_position() as f64),
+                  JsValue::from_str(&outcome_state)])?);
+            let old_version=job.version();
+            job.advance_checkpoint(old_version,item.manifest_position(),occurred.saturating_add(1)).map_err(sdk_error)?;
+            statements.push(insert_export_job_state(db,&actor.tenant,job_id,old_version,&job,request_id).await?);
+            expected_db_version=job.version();
+            occurred=occurred.saturating_add(3);
+        }
+    }
+    if job.checkpoint_manifest_position()==selection_count && job.status()==PartyExportJobStatus::Executing{
+        let outcomes=export_outcomes(db,&actor.tenant,job_id).await?;
+        let reconciliation=reconcile_durable_party_export_outcomes(job.job_id(),selection_count,&outcomes).map_err(sdk_error)?;
+        let mut all_bytes=Vec::new();
+        let chunks=export_chunks(db,&actor.tenant,job_id).await?;
+        for chunk in &chunks{
+            let bytes=unhex(&chunk.chunk_hex)?;
+            if bytes.len()!=chunk.size_bytes as usize||hex(Sha256::digest(&bytes))!=chunk.chunk_sha256{
+                return Err(worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_INTEGRITY_FAILED".into()));
+            }
+            all_bytes.extend_from_slice(&bytes);
+        }
+        for bytes in &new_chunks{let _=bytes;}
+        if all_bytes.is_empty()||all_bytes.len()>MAX_SOURCE_BYTES{
+            return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_INVALID")));
+        }
+        let artifact_id=PartyExportArtifactId::try_new(format!("cdo-export-artifact-{}",digest(job_id))).map_err(sdk_error)?;
+        let artifact=PartyExportArtifactEvidence::try_new(artifact_id,hex(Sha256::digest(&all_bytes)),
+            all_bytes.len() as u64,job.specification().profile().retention_policy_id()).map_err(sdk_error)?;
+        let old_version=job.version();
+        job.complete(old_version,artifact,reconciliation,now_nanos().max(job.updated_at_unix_nanos()+1)).map_err(sdk_error)?;
+        statements.push(insert_export_job_state(db,&actor.tenant,job_id,old_version,&job,request_id).await?);
+        expected_db_version=job.version();
+    }
+    let result_state=serde_json::to_string(&json!({"job_id":job_id,"checkpoint":job.checkpoint_manifest_position()}))
+        .map_err(|e|worker::Error::RustError(e.to_string()))?;
+    statements.push(receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result_state,request_id)?);
+    let count=statements.len();
+    if !batch_ack(db.batch(statements).await,count){
+        if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+            let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+            let current=read_export_job(db,&actor.tenant,job_id).await?
+                .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_READBACK_FAILED".into()))?;
+            return Ok(Ok((current,true,old.original_request_id)));
+        }
+        return Err(worker::Error::RustError("CUSTOMER_DATA_EXPORT_EXECUTION_UNCONFIRMED".into()));
+    }
+    let _=expected_db_version;
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+pub(super) async fn cancel_export_job(
+    db:&D1Database,actor:&access::Actor,job_id:&str,expected_version:i64,key:&str,request_id:&str,
+)->Result<std::result::Result<(PartyExportJob,bool,String),parties::MutationFailure>>{
+    if !source_key(key){return Ok(Err(invalid("IDEMPOTENCY_KEY_REQUIRED")))}
+    let operation="export.job.cancel";
+    let operation_digest=digest(&format!("{job_id}:{expected_version}"));
+    if let Some(old)=operation_receipt(db,&actor.tenant,key).await?{
+        let _=match receipt_replay(&old,operation,&operation_digest){Ok(v)=>v,Err(e)=>return Ok(Err(e))};
+        let job=read_export_job(db,&actor.tenant,job_id).await?
+            .ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND".into()))?;
+        return Ok(Ok((job,true,old.original_request_id)));
+    }
+    let Some(record)=export_job_record(db,&actor.tenant,job_id).await? else{return Ok(Err(missing("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND")))};
+    let mut job=decode_export_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_EXPORT_JOB_VERSION_CONFLICT")))}
+    job.cancel(expected_version,now_nanos().max(job.updated_at_unix_nanos()+1)).map_err(sdk_error)?;
+    let state=String::from_utf8(encode_export_job_state(&job).map_err(sdk_error)?).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let result=serde_json::to_string(&json!({"job_id":job_id})).map_err(|e|worker::Error::RustError(e.to_string()))?;
+    let statements=vec![
+        bind(db,"UPDATE crm_customer_data_export_jobs SET state=?,status=?,version=?,request_id=?,updated_at=datetime('now') WHERE tenant=? AND id=? AND version=?",
+          &[JsValue::from_str(&state),JsValue::from_str(export_job_status_text(job.status())),JsValue::from_f64(job.version() as f64),
+            JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(expected_version as f64)])?,
+        receipt_statement(db,&actor.tenant,key,operation,&operation_digest,&result,request_id)?,
+    ];
+    if !batch_ack(db.batch(statements).await,2){return Err(worker::Error::RustError("CUSTOMER_DATA_EXPORT_CANCEL_UNCONFIRMED".into()))}
+    Ok(Ok((job,false,request_id.to_owned())))
+}
+pub(super) async fn list_export_jobs(
+    db:&D1Database,tenant:&str,status:Option<&str>,cursor:&str,page_size:u32,
+)->Result<Vec<PartyExportJob>>{
+    let rows=bind(db,
+      "SELECT state FROM crm_customer_data_export_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
+      &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
+        JsValue::from_str(cursor),JsValue::from_f64(page_size.clamp(1,100) as f64)])?
+      .all().await?.results::<StateOnly>()?;
+    rows.into_iter().map(|r|decode_export_job_state(r.state.as_bytes()).map_err(sdk_error)).collect()
+}
+pub(super) async fn get_export_artifact_chunk(
+    db:&D1Database,tenant:&str,job_id:&str,chunk_index:u32,
+)->Result<Option<ExportChunkSnapshot>>{
+    let Some(job)=read_export_job(db,tenant,job_id).await? else{return Ok(None)};
+    if job.status()!=PartyExportJobStatus::Completed{return Ok(None)}
+    let Some(artifact)=job.artifact() else{return Ok(None)};
+    let Some(chunk)=bind(db,
+      "SELECT chunk_index,chunk_sha256,chunk_hex,size_bytes FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? AND chunk_index=?",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64)])?
+      .first::<ExportChunkRecord>(None).await? else{return Ok(None)};
+    let bytes=unhex(&chunk.chunk_hex)?;
+    if bytes.len()!=chunk.size_bytes as usize||hex(Sha256::digest(&bytes))!=chunk.chunk_sha256{
+        return Err(worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_INTEGRITY_FAILED".into()));
+    }
+    let all=export_chunks(db,tenant,job_id).await?;
+    let total=all.iter().map(|item|u64::try_from(item.size_bytes).unwrap_or(0)).sum();
+    Ok(Some(ExportChunkSnapshot{
+        artifact_id:artifact.artifact_id().as_str().to_owned(),
+        chunk_index,
+        chunk_count:u32::try_from(all.len()).unwrap_or(0),
+        chunk_sha256:chunk.chunk_sha256,
+        chunk_bytes:bytes,
+        content_sha256:artifact.content_sha256().to_owned(),
+        total_size_bytes:total,
+    }))
+}
