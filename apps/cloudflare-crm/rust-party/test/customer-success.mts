@@ -460,7 +460,16 @@ export async function verifyCustomerSuccess({
     },
     precondition: pre("stakeholder-create"),
   };
+  assert.equal((await fixtureRpcError(dispatch, cs.saveStakeholderMap, admin, {
+    ...stakeholderInput, precondition: planInput.precondition,
+  })).status,409);
   const map = await fixtureRpc(dispatch, cs.saveStakeholderMap, admin, stakeholderInput);
+  assert.equal((await fixtureRpcError(dispatch, cs.createSuccessPlan, admin, {
+    ...planInput,planId:planId+"-key-conflict",precondition:stakeholderInput.precondition,
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch, cs.saveStakeholderMap, admin, {
+    ...stakeholderInput,map:{...stakeholderInput.map,stakeholders:[]},
+  })).status,409);
   assert.equal(map.body.map?.missingRoles.length, 4);
   assert.ok(!map.body.map?.missingRoles.includes(StakeholderRole.CHAMPION));
   assert.equal((await fixtureRpc(dispatch, cs.saveStakeholderMap, admin, stakeholderInput))
@@ -539,6 +548,9 @@ export async function verifyCustomerSuccess({
     precondition:pre("risk-evaluate"),
   };
   const beforeRiskTasks=await count(sql,"SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",customerSuccessAccountId);
+  assert.equal((await fixtureRpcError(dispatch,cs.evaluateRiskPlaybook,admin,{
+    ...evaluationInput,precondition:playbookInput.precondition,
+  })).status,409);
   const evaluation=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,evaluationInput);
   assert.equal(evaluation.body.evaluation?.decision,RiskDecision.THRESHOLD_CROSSED);
   assert.equal(evaluation.body.evaluation?.snapshotId,snapshotId);
@@ -574,6 +586,13 @@ export async function verifyCustomerSuccess({
   await fixtureRpc(dispatch,cs.refreshHealth,admin,{
     ...refreshInput,snapshotId:nextSnapshotId,precondition:pre("health-repeat"),
   });
+  assert.equal((await fixtureRpcError(dispatch,cs.evaluateRiskPlaybook,admin,{
+    ...evaluationInput,snapshotId:nextSnapshotId,precondition:repeatEvaluationInput.precondition,
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,cs.saveRiskPlaybook,admin,{
+    playbook:{...playbookInput.playbook,version:2n},
+    precondition:{...repeatEvaluationInput.precondition,expectedVersion:1n},
+  })).status,409);
   const persistentRisk=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,{
     ...evaluationInput,snapshotId:nextSnapshotId,precondition:pre("risk-persistent"),
   });

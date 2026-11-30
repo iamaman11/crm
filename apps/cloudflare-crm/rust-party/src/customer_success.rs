@@ -132,6 +132,22 @@ fn saved<T: DeserializeOwned>(
     })
 }
 
+/// A key is global within the Customer Success owner and tenant, even
+/// when different aggregate families retain their own immutable receipts.
+pub(crate) async fn ensure_key_scope(ctx: &Context<'_>, scope: &str) -> WriteResult<()> {
+    let query = bind(
+        ctx.db,
+        "SELECT 'legacy' AS state FROM crm_customer_success_receipts WHERE tenant=?1 AND key=?2 AND ?3<>'legacy' UNION ALL SELECT 'review' AS state FROM crm_customer_success_review_versions WHERE tenant=?1 AND idem_key=?2 AND ?3<>'review' UNION ALL SELECT 'risk' AS state FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND idem_key=?2 AND ?3<>'risk' UNION ALL SELECT 'risk' AS state FROM crm_customer_success_risk_requests WHERE tenant=?1 AND idem_key=?2 AND ?3<>'risk' LIMIT 1",
+        &[text(ctx.tenant), text(ctx.key), text(scope)],
+    )
+    .map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?;
+    match query.first::<StateRow>(None).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(conflict("CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT")),
+        Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+    }
+}
+
 async fn existing<T: DeserializeOwned>(
     ctx: &Context<'_>,
     fingerprint: &str,
@@ -140,7 +156,7 @@ async fn existing<T: DeserializeOwned>(
 ) -> WriteResult<Option<Saved<T>>> {
     match prior(ctx).await {
         Ok(Some(row)) => saved(row, fingerprint, kind, resource_id, ctx).map(Some),
-        Ok(None) => Ok(None),
+        Ok(None) => ensure_key_scope(ctx, "legacy").await.map(|()| None),
         Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
     }
 }
@@ -699,7 +715,7 @@ pub(crate) async fn replay_review<T: DeserializeOwned>(
 ) -> WriteResult<Option<Saved<T>>> {
     match review_prior(ctx).await {
         Ok(Some(row)) => saved(row, fingerprint, kind, resource_id, ctx).map(Some),
-        Ok(None) => Ok(None),
+        Ok(None) => ensure_key_scope(ctx, "review").await.map(|()| None),
         Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
     }
 }
@@ -712,7 +728,7 @@ pub(crate) async fn save_review_version<T: Serialize + DeserializeOwned>(
     let state = encode(record.state)?;
     let write = bind(
         ctx.db,
-        "INSERT INTO crm_customer_success_review_versions(tenant,kind,id,account_id,account_version,version,state,occurred_at,idem_key,idem_digest,request_id,actor) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 WHERE COALESCE((SELECT MAX(version) FROM crm_customer_success_review_versions WHERE tenant=?1 AND kind=?2 AND id=?3),0)=CAST(?6 AS INTEGER)-1 ON CONFLICT DO NOTHING",
+        "INSERT INTO crm_customer_success_review_versions(tenant,kind,id,account_id,account_version,version,state,occurred_at,idem_key,idem_digest,request_id,actor) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 WHERE COALESCE((SELECT MAX(version) FROM crm_customer_success_review_versions WHERE tenant=?1 AND kind=?2 AND id=?3),0)=CAST(?6 AS INTEGER)-1 AND NOT EXISTS(SELECT 1 FROM crm_customer_success_review_versions WHERE tenant=?1 AND kind=?2 AND id=?3 AND (account_id<>?4 OR account_version>CAST(?5 AS INTEGER) OR occurred_at>CAST(?8 AS INTEGER) OR (?2='customer_review' AND json_extract(state,'$.kind') IS NOT json_extract(?7,'$.kind')))) ON CONFLICT DO NOTHING",
         &[
             text(ctx.tenant),
             text(record.kind),
@@ -742,7 +758,10 @@ pub(crate) async fn save_review_version<T: Serialize + DeserializeOwned>(
             .await
             .and_then(|value| value.ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))),
         Ok(Confirmation::Replayed(row)) => saved(row, fingerprint, record.kind, record.id, ctx),
-        Err(error) => Err(error),
+        Err(error) => match ensure_key_scope(ctx, "review").await {
+            Err(conflict) => Err(conflict),
+            Ok(()) => Err(error),
+        },
     };
     Ok(result)
 }
@@ -935,7 +954,10 @@ pub(crate) async fn reserve_risk(
             Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
         },
         Ok(Confirmation::Replayed(row)) => Ok(row),
-        Err(error) => Err(error),
+        Err(error) => match ensure_key_scope(ctx, "risk").await {
+            Err(conflict) => Err(conflict),
+            Ok(()) => Err(error),
+        },
     };
     Ok(result)
 }

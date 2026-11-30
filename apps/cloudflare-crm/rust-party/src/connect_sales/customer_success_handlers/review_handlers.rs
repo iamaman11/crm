@@ -734,6 +734,14 @@ impl CustomerSuccessV2Service {
         let keyed = owner::risk_by_key(&ctx)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?;
+        if keyed.is_none() {
+            owner::ensure_key_scope(&ctx, "risk")
+                .await
+                .map_err(|failure| {
+                    crate::d1_write::OwnerFailure::Write(failure)
+                        .connect("EvaluateRiskPlaybook", &self.request_id)
+                })?;
+        }
         if keyed
             .as_ref()
             .is_some_and(|row| row.idem_digest != fingerprint)
