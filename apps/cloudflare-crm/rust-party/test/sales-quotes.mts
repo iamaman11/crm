@@ -137,19 +137,10 @@ export async function verifySalesQuotes(f:Fixture) {
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
   await verifyBrowserWrites(f,{bookVersion,itemVersion});
-  // A newer catalog item version must invalidate approval of a submitted old revision.
-  const staleId="quote-stale-"+randomUUID();
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
-  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
-  const nextItemVersion="quote-iv-"+randomUUID();
-  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
-  await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:nextItemVersion,precondition:pre(2n)});
-  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:staleId,precondition:pre(2n)})).status,409);
-  assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleId})).body.quote?.status,QuoteStatus.SUBMITTED);
-  assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
-  await verifyBrowser(f,quoteId);
 
-  // A second independently accepted Quote exercises the cancellation path in Orders.
+  // Reserve two independent accepted Quote snapshots before publishing a newer
+  // Catalog version. Their later Order conversions must retain the accepted
+  // historical prices rather than being blocked by post-acceptance Catalog edits.
   const cancellationQuoteId="quote-order-cancel-"+randomUUID();
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
     quoteId:cancellationQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
@@ -166,7 +157,6 @@ export async function verifySalesQuotes(f:Fixture) {
   });
   assert.equal(cancellationAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
 
-  // A third accepted revision is reserved for the real Orders screen browser scenario.
   const browserQuoteId="quote-order-browser-"+randomUUID();
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
     quoteId:browserQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
@@ -182,6 +172,18 @@ export async function verifySalesQuotes(f:Fixture) {
     occurredAt:ts(Date.now()),precondition:pre(3n)
   });
   assert.equal(browserAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
+
+  // A newer catalog item version must invalidate approval of a submitted old revision.
+  const staleId="quote-stale-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
+  const nextItemVersion="quote-iv-"+randomUUID();
+  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:nextItemVersion,precondition:pre(2n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:staleId,precondition:pre(2n)})).status,409);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleId})).body.quote?.status,QuoteStatus.SUBMITTED);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
+  await verifyBrowser(f,quoteId);
   return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:approvalRaceId,cancellationQuoteId,browserQuoteId};
 }
 
