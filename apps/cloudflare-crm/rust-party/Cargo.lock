@@ -225,7 +225,6 @@ dependencies = [
  "serde",
 ]
 
-
 [[package]]
 name = "cfg-if"
 version = "1.0.5"
@@ -1940,7 +1939,6 @@ dependencies = [
  "serde",
 ]
 
-
 [[package]]
 name = "sha2"
 version = "0.10.9"
@@ -2282,7 +2280,6 @@ dependencies = [
  "percent-encoding",
  "serde",
 ]
-
 
 [[package]]
 name = "utf8_iter"
