@@ -80,7 +80,7 @@ provides:
       version: 2.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.customer_data_operations.v2.CustomerDataOperationsSourceService.CreatePartyImportJobFromSourceArtifact
+        rpc: crm.customer_data_operations.v2.CustomerDataOperationsService.CreatePartyImportJob
     - id: customer_data.import.party.rows.validate
       version: 2.0.0
       binding:

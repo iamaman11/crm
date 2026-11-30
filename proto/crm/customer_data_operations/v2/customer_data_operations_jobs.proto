@@ -191,6 +191,21 @@ message CreatePartyImportJobFromSourceArtifactResponse {
   ImportJob import_job = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+message CreatePartyImportJobRequest {
+  string import_job_id = 1;
+  string artifact_id = 2;
+  string source_id = 3;
+  string source_name = 4;
+  string source_system_id = 5;
+  ImportParserProfile parser_profile = 6;
+  PartyImportMapping mapping = 7;
+  PartialExecutionPolicy partial_execution_policy = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+message CreatePartyImportJobResponse {
+  ImportJob import_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 message ValidatePartyImportSourceBatchRequest {
   string artifact_id = 1;
   uint32 start_row_position = 2;
@@ -325,6 +340,7 @@ service CustomerDataOperationsSourceService {
   rpc ValidatePartyImportSourceBatch(ValidatePartyImportSourceBatchRequest) returns (ValidatePartyImportSourceBatchResponse);
 }
 service CustomerDataOperationsService {
+  rpc CreatePartyImportJob(CreatePartyImportJobRequest) returns (CreatePartyImportJobResponse);
   rpc ValidatePartyImportRows(ValidatePartyImportRowsRequest) returns (ValidatePartyImportRowsResponse);
   rpc FinalizePartyImportValidation(FinalizePartyImportValidationRequest) returns (FinalizePartyImportValidationResponse);
   rpc StartPartyImportExecution(StartPartyImportExecutionRequest) returns (StartPartyImportExecutionResponse);
