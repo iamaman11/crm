@@ -1071,13 +1071,16 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   return <div>
     <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}</p>
     <p>Автор: {quote.author} · Действует до: {dateText(quote.expiresAt)}</p>
-    <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
+    <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
+    <p>Налог: {moneyText(c.taxAmount,currencies)} · Сборы: {moneyText(c.feeAmount,currencies)}</p>
     <p>Точность: {c.currencyPrecision}. Округление: {c.rounding}. Политика {c.approvalPolicyVersion.toString()}; порог {c.reviewAboveBps} bps, предел {c.maximumDiscountBps} bps.</p>
-    <p>{c.reviewRequired?"Превышен порог скидки.":"Скидки в пределах стандартного порога."} {c.taxesIncluded?"Налоги включены.":"Налоги и сборы не включены."}</p>
+    <p>{c.reviewRequired?"Превышен порог скидки.":"Скидки в пределах стандартного порога."} {c.taxesIncluded?"Налоги включены в итог как явные суммы.":"Налоговые начисления не заданы."}</p>
     {c.lines.map((line,index)=><details key={line.catalogItemVersionId+":"+index}>
       <summary>{line.itemName} · {line.quantity} {line.unit} · {moneyText(line.netAmount,currencies)}</summary>
-      <p>Цена: {moneyText(line.unitAmount,currencies)}; до скидки: {moneyText(line.grossAmount,currencies)}; скидка: {line.discountBps} bps ({moneyText(line.discountAmount,currencies)})</p>
+      <p>Цена: {moneyText(line.unitAmount,currencies)}; до скидки: {moneyText(line.grossAmount,currencies)}; скидка: {line.discountBps} bps ({moneyText(line.discountAmount,currencies)}); начисления: {moneyText(line.chargeAmount,currencies)}; итого по строке: {moneyText(line.totalAmount,currencies)}</p>
       <p>Catalog: {line.catalogItemId} / {line.catalogItemVersionId}; Price Book: {line.priceBookId} / {line.priceBookVersionId}; Price Entry: {line.priceEntryId}</p>
+      {line.configuration&&<p>Конфигурация: {line.configuration.configurationId} · {line.configuration.configurationVersionId} · товар {line.configuration.catalogItemVersionId}; опции: {line.configuration.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}; bundles: {line.configuration.selectedBundleIds.join(", ")||"нет"}</p>}
+      {line.charges.map(charge=><p key={charge.chargeId}>Начисление {charge.kind===QuoteChargeKind.TAX?"налог":"сбор"} «{charge.label}»: {moneyText(charge.amount,currencies)} · источник {charge.sourceReference} v{charge.sourceVersion.toString()} · доказательство {charge.evidenceRef} · {charge.roundingPolicy}</p>)}
       <p>{line.matchExplanation}</p>
     </details>)}
     {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}
@@ -1366,6 +1369,13 @@ function QuotePanel({dealId}:{dealId:string}) {
       {comparison.error&&<p role="alert">{comparison.error}</p>}
       {comparison.data?.before?.quoteId===q.quoteId&&comparison.data.after&&<div>
         <p>{comparison.data.currencyChanged?"Валюта изменилась; денежная разница несопоставима.":"Разница итогов: "+(comparison.data.netDelta?.minorUnits.toString()??"—")+" "+(comparison.data.netDelta?.currencyCode??"")+" (minor units)"}</p>
+        {comparison.data.lineChanges.map(change=><div key={change.lineIndex+":"+change.catalogItemId}>
+          <p>Строка {change.lineIndex+1} · {change.catalogItemId}</p>
+          {change.configurationChanged&&<p>Конфигурация: {change.beforeConfiguration?.configurationVersionId??"нет"} → {change.afterConfiguration?.configurationVersionId??"нет"}</p>}
+          <p>Начисления до: {change.beforeCharges.map(charge=>charge.label+" "+(charge.amount?.minorUnits.toString()??"—")+" "+(charge.amount?.currencyCode??"")).join("; ")||"нет"}</p>
+          <p>Начисления после: {change.afterCharges.map(charge=>charge.label+" "+(charge.amount?.minorUnits.toString()??"—")+" "+(charge.amount?.currencyCode??"")).join("; ")||"нет"}</p>
+          <p>Разница начислений: {change.chargeDelta?.minorUnits.toString()??"—"} {change.chargeDelta?.currencyCode??""} minor units</p>
+        </div>)}
         <h5>До</h5><QuoteSnapshot quote={comparison.data.before}/>
         <h5>После</h5><QuoteSnapshot quote={comparison.data.after}/>
       </div>}
