@@ -293,7 +293,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
  await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
- await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,...orderQuoteFixture});
+ await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.

@@ -165,7 +165,24 @@ export async function verifySalesQuotes(f:Fixture) {
     occurredAt:ts(Date.now()),precondition:pre(3n)
   });
   assert.equal(cancellationAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
-  return {acceptedQuoteId:quoteId,unacceptedQuoteId:quoteId,cancellationQuoteId};
+
+  // A third accepted revision is reserved for the real Orders screen browser scenario.
+  const browserQuoteId="quote-order-browser-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
+    quoteId:browserQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
+    expiresAt:draft.expiresAt,precondition:key()
+  });
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:browserQuoteId,precondition:pre(1n)});
+  const browserApproval=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
+    quoteId:browserQuoteId,precondition:pre(2n)
+  });
+  assert.equal(browserApproval.body.quote?.status,QuoteStatus.APPROVED);
+  const browserAcceptance=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:browserQuoteId,source:"email",evidenceRef:"orders-browser-evidence-"+randomUUID(),
+    occurredAt:ts(Date.now()),precondition:pre(3n)
+  });
+  assert.equal(browserAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
+  return {acceptedQuoteId:quoteId,unacceptedQuoteId:quoteId,cancellationQuoteId,browserQuoteId};
 }
 
 async function verifyBrowser(f:Fixture,quoteId:string) {
