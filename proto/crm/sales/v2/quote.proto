@@ -81,6 +81,16 @@ message QuoteAcceptanceEvidence {
   string recorded_by = 4;
 }
 
+message QuoteActions {
+  bool revise = 1;
+  bool clone = 2;
+  bool submit = 3;
+  bool approve = 4;
+  bool reject = 5;
+  bool accept = 6;
+  bool expire = 7;
+}
+
 message Quote {
   string quote_id = 1;
   string deal_id = 2;
@@ -94,6 +104,7 @@ message Quote {
   QuoteAcceptanceEvidence acceptance = 10;
   optional string source_quote_id = 11;
   optional int64 source_revision = 12;
+  QuoteActions actions = 13;
 }
 
 message QuoteEvent {

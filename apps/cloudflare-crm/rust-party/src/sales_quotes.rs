@@ -679,7 +679,7 @@ pub(super) async fn mutate(
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=? AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?)",
+        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?)",
         &[
             text(&ctx.actor.tenant),
             text(quote_id),
