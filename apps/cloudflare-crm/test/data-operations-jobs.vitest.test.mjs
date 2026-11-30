@@ -4,7 +4,11 @@ import {renderToStaticMarkup} from "react-dom/server";
 import {test,vi} from "vitest";
 
 test("DataScreen projects durable import and export jobs without browser-side CSV parsing",async()=>{
-  vi.stubGlobal("window",{location:{origin:"https://crm.test"}});
+  vi.stubGlobal("window",{
+    location:{origin:"https://crm.test",hash:"",pathname:"/",search:"",href:"https://crm.test/"},
+    history:{state:null,pushState(){},replaceState(){},back(){}},
+    navigation:undefined,scrollY:0,addEventListener(){},removeEventListener(){},
+  });
   try{
     const {DataScreen}=await import("../web/src/DataScreen.tsx");
     const markup=renderToStaticMarkup(React.createElement(DataScreen));
