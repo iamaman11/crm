@@ -426,6 +426,28 @@ mod tests {
         );
     }
 
+    proptest::proptest! {
+        #[test]
+        fn pinned_calculation_is_exact_and_reproducible(
+            amount in 0i64..=i64::MAX,
+            bps in 0u32..=5_000,
+            currency_index in 0usize..5,
+        ) {
+            let currency = ["JPY", "USD", "KWD", "CLF", "PLN"][currency_index];
+            let input = vec![(price(currency, amount), bps)];
+            let calculation = QuoteCalculation::calculate(policy(), input.clone()).unwrap();
+            let repeated = QuoteCalculation::calculate(policy(), input).unwrap();
+            let discount = calculation.discount_minor.parse::<i128>().unwrap();
+            let net = calculation.net_minor.parse::<i128>().unwrap();
+            let numerator = i128::from(amount) * i128::from(bps);
+            proptest::prop_assert_eq!(discount, (numerator + 5_000) / 10_000);
+            proptest::prop_assert_eq!(net + discount, i128::from(amount));
+            proptest::prop_assert_eq!(calculation.review_required, bps > 500);
+            calculation.verify().unwrap();
+            proptest::prop_assert_eq!(calculation, repeated);
+        }
+    }
+
     #[test]
     fn version_and_calculation_evidence_are_checked() {
         let mut other = price("USD", 100);

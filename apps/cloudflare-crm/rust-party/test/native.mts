@@ -283,6 +283,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",reviewerEmail,"tenant-a","admin");
  const quoteDealId="quote-fixture-"+crypto.randomUUID();
  await fixtureRpc(rpcFetch,sales.createDeal,admin,{...saleCreate,dealId:quoteDealId,precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
- await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,base,sourceSha});
+ await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:saleCreate.accountId,base,sourceSha});
 
 });

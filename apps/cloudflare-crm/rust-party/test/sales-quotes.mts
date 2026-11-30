@@ -9,7 +9,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture = {
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; base:string; sourceSha:string;
+  admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; accountId:string; base:string; sourceSha:string;
 };
 const key=()=>({idempotencyKey:"quote-"+randomUUID()});
 const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
@@ -32,7 +32,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
     priceEntryId:entryId,priceBookId:bookId,priceBookVersionId:bookVersion,
     catalogItemId:itemId,catalogItemVersionId:itemVersion,unitAmount:{minorUnits:5n,currencyCode:"USD"},
-    quantityMin:"1",effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
+    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
   })).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,precondition:pre(1n)})).status,200);
   const quoteId="quote-"+randomUUID();
@@ -102,6 +102,16 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
+  // A newer catalog item version must invalidate approval of a submitted old revision.
+  const staleId="quote-stale-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
+  const nextItemVersion="quote-iv-"+randomUUID();
+  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:nextItemVersion,precondition:pre(2n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:staleId,precondition:pre(2n)})).status,409);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleId})).body.quote?.status,QuoteStatus.SUBMITTED);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
   await verifyBrowser(f,quoteId);
 }
 
