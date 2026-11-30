@@ -2249,18 +2249,20 @@ pub(super) async fn start_export_execution(
                         &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(item.manifest_position() as f64),
                           JsValue::from_str(&stage_state),JsValue::from_str(&row_sha)])?);
                     let chunk_sha = hex(Sha256::digest(&row_bytes));
+                    let chunk_index = next_chunk_index;
+                    let row_size_bytes = row_bytes.len() as u64;
                     statements.push(bind(db,
                         "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
-                        &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(next_chunk_index as f64),
-                          JsValue::from_str(&chunk_sha),JsValue::from_str(&hex(&row_bytes)),JsValue::from_f64(row_bytes.len() as f64)])?);
+                        &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64),
+                          JsValue::from_str(&chunk_sha),JsValue::from_str(&hex(&row_bytes)),JsValue::from_f64(row_size_bytes as f64)])?);
                     next_chunk_index = next_chunk_index.saturating_add(1);
                     new_chunks.push(row_bytes);
                     PartyExportExecutionOutcome::emitted(
                         job.job_id().clone(),
                         item.manifest_position(),
-                        next_chunk_index.saturating_sub(1),
+                        chunk_index,
                         chunk_sha,
-                        row_bytes.len() as u64,
+                        row_size_bytes,
                         0,
                         occurred,
                     )
