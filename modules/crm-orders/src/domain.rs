@@ -126,6 +126,7 @@ pub struct OrderOperation {
 pub struct Order {
     pub order_id: String,
     pub quote: AcceptedQuoteSnapshot,
+    pub account_id: Option<String>,
     pub status: OrderStatus,
     pub version: i64,
     pub customer_reference: Option<String>,
@@ -149,9 +150,16 @@ impl Order {
         if now <= 0 || now < quote.accepted_event_at_unix_nanos {
             return Err(invalid("ORDERS_TIME_INVALID"));
         }
+        let account_id = quote
+            .quote
+            .calculation
+            .lines
+            .first()
+            .and_then(|line| line.price.customer_account_id.clone());
         Ok(Self {
             order_id,
             quote,
+            account_id,
             status: OrderStatus::Confirmed,
             version: 1,
             customer_reference: None,

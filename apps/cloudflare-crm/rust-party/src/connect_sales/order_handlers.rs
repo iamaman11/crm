@@ -104,7 +104,7 @@ fn order_wire(value:&Order)->std::result::Result<wire::Order,ConnectError>{
         outcome_request_id:op.outcome_request_id.clone(),..Default::default()
     }).collect();
     Ok(wire::Order{
-        order_id:value.order_id.clone(),quote_id:quote.quote.quote_id.clone(),
+        order_id:value.order_id.clone(),account_id:value.account_id.clone().unwrap_or_default(),quote_id:quote.quote.quote_id.clone(),
         quote_revision:quote.quote.revision,quote_accepted_event_version:quote.accepted_event_version,
         deal_id:quote.quote.deal_id.clone(),status:status(value.status).into(),version:value.version,
         customer_reference:value.customer_reference.clone(),

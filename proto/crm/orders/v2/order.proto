@@ -60,6 +60,7 @@ message Order {
   crm.sales.v2.QuoteCalculation quote_calculation = 15;
   crm.sales.v2.QuoteAcceptanceEvidence quote_acceptance = 16;
   string accepted_quote_request_id = 17;
+  string account_id = 18;
 }
 message OrderEvent {
   Order order = 1;
