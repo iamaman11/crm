@@ -65,6 +65,8 @@ mod sales_leads;
 mod sales_performance;
 #[cfg(feature = "native")]
 mod sales_pipelines;
+#[cfg(feature = "native")]
+mod sales_quotes;
 mod sales_routing;
 #[cfg(feature = "native")]
 mod sales_territories;
@@ -169,6 +171,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_knowledge_articles",
         "crm_knowledge_revisions",
         "crm_knowledge_receipts",
+        "crm_sales_quote_events",
     ];
     let db = env.d1("DB")?;
     let bindings: Vec<JsValue> = EXPECTED
@@ -429,6 +432,78 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.sales.v2.QuoteService/CreateQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ReviseQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/CloneQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/GetQuote",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ListQuotes",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ListQuoteHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/CompareQuoteRevisions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/SubmitQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ApproveQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/RejectQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/RecordCustomerAcceptance",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ExpireQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
     (
         "/crm.access.v2.MemberService/GetTeam",
         RpcPolicy {

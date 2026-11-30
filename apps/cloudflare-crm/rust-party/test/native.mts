@@ -24,6 +24,7 @@ import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview} from "./account-overview.mts";
+import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -277,5 +278,14 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled};
  await verifyAutomation(automationFixture);
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
+ // A separate human reviewer, enrolled only in the isolated native fixture.
+ const reviewerEmail="native-quote-reviewer@example.test";
+ await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",reviewerEmail,"tenant-a","admin");
+ const quoteDealId="quote-fixture-"+crypto.randomUUID();
+ // The original sales fixture account is explicitly inactive; Catalog rejects it.
+ const quoteAccountId=String((await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a"))[0]?.id??"");
+ assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
+ await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
+ await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
 
 });
