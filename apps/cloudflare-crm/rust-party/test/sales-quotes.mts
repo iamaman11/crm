@@ -11,7 +11,7 @@ type Fixture = {
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; accountId:string; base:string; sourceSha:string;
 };
-const key=()=>({idempotencyKey:"quote-"+randomUUID()});
+const key=()=>({$typeName:"crm.core.v2.MutationPrecondition" as const,idempotencyKey:"quote-"+randomUUID()});
 const ts=(ms:number)=>({$typeName:"google.protobuf.Timestamp" as const,seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
 
