@@ -508,8 +508,8 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
             <summary>Состав исходного снимка</summary>
             <p>Account version: {latestHealth.inputs?.accountVersion??"—"}; Customer360 version: {latestHealth.inputs?.customer360AccountVersion??"—"}.</p>
             <p>Support: {latestHealth.inputs?.supportCaseCount??0} cases / {latestHealth.inputs?.supportEventCount??0} events.</p>
-            <p>Sales: {latestHealth.inputs?.salesDealCount??0} deals; Activities: {latestHealth.inputs?.activityTaskCount??0} tasks.</p>
-            <p>Полнота: Support {latestHealth.inputs?.supportComplete?"OK":"неполно"}, Sales {latestHealth.inputs?.salesComplete?"OK":"неполно"}, Activities {latestHealth.inputs?.activitiesComplete?"OK":"неполно"}.</p>
+            <p>Sales: {latestHealth.inputs?.salesDealCount??0} deals.</p>
+            <p>Полнота: Support {latestHealth.inputs?.supportComplete?"OK":"неполно"}, Sales {latestHealth.inputs?.salesComplete?"OK":"неполно"}.</p>
             <ul>{latestHealth.sources.map(source=><li key={source.owner+":"+source.resourceId}>{source.owner} · {source.resourceId} · v{source.version}</li>)}</ul>
           </details>
         </>:<p>Снимок здоровья ещё не рассчитан.</p>}

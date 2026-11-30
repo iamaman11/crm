@@ -7,7 +7,7 @@ use crate::customer_success as owner;
 use buffa::Message;
 use buffa::view::HasMessageView;
 use crm_customer_success::{
-    AccountHealthFact, ActivityTaskHealthFact, ActivityTaskStatus, CreateOnboardingMilestone,
+    AccountHealthFact, CreateOnboardingMilestone,
     CreateSuccessPlan, HealthInputs, HealthSnapshot, MilestoneCommand, OnboardingMilestone,
     RenewalRisk, RenewalStage, SalesDealHealthFact, SalesDealStatus, SupportCaseHealthFact,
     SupportCasePriority, SupportCaseStatus, SupportEventHealthFact, SuccessPlan,
@@ -287,7 +287,6 @@ impl CustomerSuccessV2Service {
         let support_cases = input.support_cases.as_deref().unwrap_or_default();
         let support_events = input.support_events.as_deref().unwrap_or_default();
         let sales_deals = input.sales_deals.as_deref().unwrap_or_default();
-        let activity_tasks = input.activity_tasks.as_deref().unwrap_or_default();
         let customer360 = input.customer360.as_ref();
         let account = input.account.as_ref();
         let open_support = support_cases
@@ -305,21 +304,6 @@ impl CustomerSuccessV2Service {
         let lost_deals = sales_deals
             .iter()
             .filter(|deal| deal.status == SalesDealStatus::Lost)
-            .count() as u32;
-        let open_tasks = activity_tasks
-            .iter()
-            .filter(|task| task.status == ActivityTaskStatus::Open)
-            .count() as u32;
-        let completed_tasks = activity_tasks
-            .iter()
-            .filter(|task| task.status == ActivityTaskStatus::Completed)
-            .count() as u32;
-        let overdue_tasks = activity_tasks
-            .iter()
-            .filter(|task| {
-                task.status == ActivityTaskStatus::Open
-                    && task.due_at_unix_nanos.is_some_and(|due| due < input.captured_at_unix_nanos)
-            })
             .count() as u32;
         let input_wire = wire::HealthInputSnapshot {
             captured_at: Some(Self::timestamp(input.captured_at_unix_nanos)).into(),
@@ -387,24 +371,6 @@ impl CustomerSuccessV2Service {
                         SalesDealStatus::Lost => "lost",
                     }.to_owned(),
                     updated_at: Some(Self::timestamp(deal.updated_at_unix_nanos)).into(),
-                    ..Default::default()
-                })
-                .collect(),
-            activity_task_count: activity_tasks.len() as u32,
-            open_activity_task_count: open_tasks,
-            completed_activity_task_count: completed_tasks,
-            overdue_activity_task_count: overdue_tasks,
-            activities_complete: input.activity_tasks_complete,
-            activity_tasks: activity_tasks
-                .iter()
-                .map(|task| wire::HealthActivityTaskInput {
-                    task_id: task.task_id.clone(),
-                    version: task.version,
-                    status: match task.status {
-                        ActivityTaskStatus::Open => "open",
-                        ActivityTaskStatus::Completed => "completed",
-                    }.to_owned(),
-                    due_at: task.due_at_unix_nanos.map(Self::timestamp).into(),
                     ..Default::default()
                 })
                 .collect(),
@@ -735,55 +701,6 @@ impl CustomerSuccessV2Service {
             }
         }
 
-        let task_service = self.task_service();
-        let mut activity_tasks = Vec::new();
-        let mut task_token = String::new();
-        let mut activity_tasks_complete = true;
-        for page_index in 0..10 {
-            let message = task_wire::ListTasksRequest {
-                page: Some(core_v2::PageRequest {
-                    page_size: 100,
-                    page_token: task_token.clone(),
-                    ..Default::default()
-                }).into(),
-                account_id: Some(account_id.to_owned()),
-                ..Default::default()
-            };
-            let response = typed_call!(
-                message,
-                task_wire::ListTasksRequest,
-                |request| task_wire::TaskService::list_tasks(
-                    &task_service,
-                    RequestContext::new(Default::default()),
-                    request
-                )
-            )?;
-            for task in response.body.tasks {
-                let status = if task.status == task_wire::TaskStatus::TASK_STATUS_OPEN {
-                    ActivityTaskStatus::Open
-                } else if task.status == task_wire::TaskStatus::TASK_STATUS_COMPLETED {
-                    ActivityTaskStatus::Completed
-                } else {
-                    return Err(ConnectError::internal("CUSTOMER_SUCCESS_TASK_STATUS_UNKNOWN"));
-                };
-                let due_at = task.due_at.as_option().map(Self::nanos).transpose()?;
-                activity_tasks.push(ActivityTaskHealthFact {
-                    task_id: task.task_id,
-                    version: task.version,
-                    status,
-                    due_at_unix_nanos: due_at,
-                });
-            }
-            task_token = response.body.page_info.as_option()
-                .map(|page| page.next_page_token.clone()).unwrap_or_default();
-            if task_token.is_empty() {
-                break;
-            }
-            if page_index == 9 {
-                activity_tasks_complete = false;
-            }
-        }
-
         Ok(HealthInputs {
             captured_at_unix_nanos: captured_at,
             account: Some(account_fact),
@@ -791,11 +708,9 @@ impl CustomerSuccessV2Service {
             support_cases: Some(support_cases),
             support_events: Some(support_events),
             sales_deals: Some(sales_deals),
-            activity_tasks: Some(activity_tasks),
             support_complete,
             support_events_complete,
             sales_complete,
-            activity_tasks_complete,
         })
     }
 

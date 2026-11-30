@@ -151,13 +151,6 @@ message HealthSalesDealInput {
   string status = 3;
   google.protobuf.Timestamp updated_at = 4;
 }
-message HealthActivityTaskInput {
-  string task_id = 1;
-  int64 version = 2;
-  string status = 3;
-  optional google.protobuf.Timestamp due_at = 4;
-}
-
 message HealthInputSnapshot {
   google.protobuf.Timestamp captured_at = 1;
   int64 account_version = 2;
@@ -184,12 +177,6 @@ message HealthInputSnapshot {
   repeated HealthSupportCaseInput support_cases = 23;
   repeated HealthSupportEventInput support_events = 24;
   repeated HealthSalesDealInput sales_deals = 25;
-  uint32 activity_task_count = 26;
-  uint32 open_activity_task_count = 27;
-  uint32 completed_activity_task_count = 28;
-  uint32 overdue_activity_task_count = 29;
-  bool activities_complete = 30;
-  repeated HealthActivityTaskInput activity_tasks = 31;
 }
 
 message HealthSnapshot {
