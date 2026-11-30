@@ -179,10 +179,14 @@ export async function verifyCustomerSuccess({
     refreshed.body.snapshot?.factors.reduce((sum, factor) => sum + factor.maximum, 0),
     100,
   );
-  const owners = new Set(refreshed.body.snapshot?.sources.map(source => source.owner));
-  assert.deepEqual([...owners].sort(), [
+  const allowedOwners = [
     "crm.customer-accounts", "crm.customer360", "crm.sales", "crm.support",
-  ]);
+  ];
+  const factorOwners = new Set(refreshed.body.snapshot?.factors.map(factor => factor.sourceOwner));
+  assert.deepEqual([...factorOwners].sort(), allowedOwners);
+  const sourceOwners = new Set(refreshed.body.snapshot?.sources.map(source => source.owner));
+  assert.ok([...sourceOwners].every(owner => allowedOwners.includes(owner)));
+  assert.equal(sourceOwners.has("crm.activities"), false);
   assert.equal((await count(
     sql,
     "SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",
