@@ -1416,7 +1416,10 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 let plan = if row.aggregate_kind == "plan" {
                     Some(
                         serde_json::from_str::<SuccessPlan>(&row.state).map_err(|error| {
-                            worker::console_log!("CUSTOMER_SUCCESS_HISTORY_CORRUPT plan: {:?}", error);
+                            worker::console_log!(
+                                "CUSTOMER_SUCCESS_HISTORY_CORRUPT plan: {:?}",
+                                error
+                            );
                             ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
                         })?,
                     )
@@ -1425,10 +1428,15 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 };
                 let milestone = if row.aggregate_kind == "milestone" {
                     Some(
-                        serde_json::from_str::<OnboardingMilestone>(&row.state).map_err(|error| {
-                            worker::console_log!("CUSTOMER_SUCCESS_HISTORY_CORRUPT milestone: {:?}", error);
-                            ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
-                        })?,
+                        serde_json::from_str::<OnboardingMilestone>(&row.state).map_err(
+                            |error| {
+                                worker::console_log!(
+                                    "CUSTOMER_SUCCESS_HISTORY_CORRUPT milestone: {:?}",
+                                    error
+                                );
+                                ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
+                            },
+                        )?,
                     )
                 } else {
                     None
