@@ -184,6 +184,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_knowledge_revisions",
         "crm_knowledge_receipts",
         "crm_sales_quote_events",
+        "crm_order_records",
+        "crm_order_events",
+        "crm_order_receipts",
     ];
     let db = env.d1("DB")?;
     let bindings: Vec<JsValue> = EXPECTED
@@ -216,6 +219,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
             ("activity-tasks", "crm_activity_task_records", "tenant"),
             ("sales-deals", "crm_sales_deal_records", "tenant"),
             ("sales-pipelines", "crm_sales_pipeline_records", "tenant"),
+            ("orders", "crm_order_records", "tenant"),
             ("consents", "crm_consent_records", "tenant"),
             (
                 "sales-activities-link",
