@@ -14,7 +14,6 @@ enum QuoteStatus {
   QUOTE_STATUS_EXPIRED = 6;
 }
 
-
 enum QuoteChargeKind {
   QUOTE_CHARGE_KIND_UNSPECIFIED = 0;
   QUOTE_CHARGE_KIND_TAX = 1;
