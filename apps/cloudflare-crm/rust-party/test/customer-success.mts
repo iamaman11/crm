@@ -275,18 +275,19 @@ export async function verifyCustomerSuccess({
   );
   assert.equal(events.length, 5);
   const receipts = await sql(
-    "SELECT resource_kind,resource_id,version FROM crm_customer_success_receipts WHERE tenant='tenant-a' AND key IN (?,?,?,?,?)",
+    "SELECT resource_kind,resource_id,version FROM crm_customer_success_receipts WHERE tenant='tenant-a' AND key IN (?,?,?,?,?,?)",
     planInput.precondition.idempotencyKey,
     activeInput.precondition.idempotencyKey,
     milestoneInput.precondition.idempotencyKey,
     startInput.precondition.idempotencyKey,
     completeInput.precondition.idempotencyKey,
+    refreshInput.precondition.idempotencyKey,
   );
-  assert.equal(receipts.length, 5);
+  assert.equal(receipts.length, 6);
   const audits = await sql(
     "SELECT action,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?,?) AND action LIKE 'customer_success.%' ORDER BY rowid",
     planId, milestoneId, snapshotId,
   );
-  assert.equal(audits.length, 5);
+  assert.equal(audits.length, 6);
   assert.ok(audits.every(row => row.actor === "native-a@example.test"));
 }
