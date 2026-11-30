@@ -2561,7 +2561,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA))
      .filter(row=>!exportIdsBefore.has(string(row.id)));
    assert.equal(newExportRows.length,1,"DataScreen must create exactly one export job");
-   const durableExportJobId=string(newExportRows[0].id);
+   const durableExportJobId=string(record(newExportRows[0]).id);
    const durableExportArticle=page.locator("article").filter({hasText:durableExportJobId});
    for(let attempt=0;attempt<8;attempt++){
      const exportState=record((await sql(
