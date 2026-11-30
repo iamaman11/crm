@@ -98,3 +98,28 @@ END;
 CREATE TRIGGER crm_order_record_immutable_delete BEFORE DELETE ON crm_order_records BEGIN
   SELECT RAISE(ABORT,'ORDERS_RECORD_RETAINED');
 END;
+
+CREATE TABLE crm_order_receipts (
+  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+  key TEXT NOT NULL CHECK(length(key) BETWEEN 8 AND 120),
+  order_id TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK(version > 0),
+  digest TEXT NOT NULL CHECK(length(digest)=64),
+  state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state)='object'),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  original_request_id TEXT NOT NULL CHECK(length(trim(original_request_id))>0),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(tenant,key),
+  FOREIGN KEY(tenant,order_id) REFERENCES crm_order_records(tenant,order_id)
+);
+CREATE TRIGGER crm_order_receipt_create AFTER INSERT ON crm_order_events BEGIN
+  INSERT INTO crm_order_receipts(tenant,key,order_id,version,digest,state,request_id,original_request_id,created_at)
+  VALUES(NEW.tenant,NEW.idempotency_key,NEW.order_id,NEW.version,NEW.idempotency_digest,
+    NEW.snapshot,NEW.request_id,NEW.request_id,datetime('now'));
+END;
+CREATE TRIGGER crm_order_receipt_immutable_update BEFORE UPDATE ON crm_order_receipts BEGIN
+  SELECT RAISE(ABORT,'ORDERS_RECEIPT_IMMUTABLE');
+END;
+CREATE TRIGGER crm_order_receipt_immutable_delete BEFORE DELETE ON crm_order_receipts BEGIN
+  SELECT RAISE(ABORT,'ORDERS_RECEIPT_RETAINED');
+END;

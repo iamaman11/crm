@@ -16,7 +16,7 @@ const UNCONFIRMED:&str="ORDERS_COMMIT_UNCONFIRMED";
 pub(super) struct Context<'a>{pub db:&'a D1Database,pub actor:&'a Actor,pub key:&'a str,pub request_id:&'a str}
 pub(super) struct Saved{pub order:Order,pub replayed:bool,pub original_request_id:Option<String>}
 #[derive(Deserialize)]struct SnapshotRow{snapshot:String}
-#[derive(Deserialize)]struct EventRow{version:i64,action:String,actor:String,request_id:String,occurred_at_unix_nanos:String,snapshot:String}
+#[derive(Deserialize)]pub(super) struct EventRow{pub version:i64,pub action:String,pub actor:String,pub request_id:String,pub occurred_at_unix_nanos:String,pub snapshot:String}
 #[derive(Deserialize)]struct EvidenceRow{version:i64,original_request_id:String}
 
 fn text(value:&str)->JsValue{JsValue::from_str(value)}
@@ -114,7 +114,7 @@ pub(super) async fn create(ctx:&Context<'_>,order_id:&str,quote_id:&str,revision
     let event=sales_quotes::get(db,&ctx.actor.tenant,quote_id,Some(revision)).await.map_err(read_failed)?
         .ok_or_else(||rejected("ORDERS_QUOTE_NOT_FOUND",ErrorCategory::NotFound))?;
     if event.status!=QuoteStatus::Accepted||event.action!="accept"||event.acceptance_evidence.is_none(){
-        return Err(rejected("ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",ErrorCategory::FailedPrecondition));
+        return Err(rejected("ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",ErrorCategory::Conflict));
     }
     let quote=event.revision_snapshot().map_err(|_|decode_failed())?;
     let acceptance:QuoteAcceptance=serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))

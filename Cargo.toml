@@ -24,6 +24,7 @@ members = [
   "modules/crm-customer-enrichment",
   "modules/crm-customer-privacy",
   "modules/crm-customer-success",
+  "modules/crm-orders",
   "modules/crm-catalog",
   "modules/crm-support",
 ]
