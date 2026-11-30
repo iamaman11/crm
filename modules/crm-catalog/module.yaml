@@ -2,7 +2,7 @@ schema_version: crm.module/v1
 module_id: crm.catalog
 version: 0.1.0
 display_name: CRM Product Catalog
-description: Versioned Products, Services, Price Books and deterministic exact pricing.
+description: Versioned Products, Services, Price Books, configurable product families and deterministic exact pricing.
 owner:
   team: commercial-platform
   contact: crm-owner@example.com
@@ -57,8 +57,23 @@ provides:
     - id: catalog.price.resolve
       version: 2.0.0
       binding: { kind: protobuf_rpc, rpc: crm.catalog.v2.CatalogService.ResolvePrice }
+    - id: catalog.configuration.create
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.catalog.v2.CatalogService.CreateCatalogConfiguration }
+    - id: catalog.configuration.publish
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.catalog.v2.CatalogService.PublishCatalogConfiguration }
+    - id: catalog.configuration.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.catalog.v2.CatalogService.GetCatalogConfiguration }
+    - id: catalog.configuration.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.catalog.v2.CatalogService.ListCatalogConfigurations }
+    - id: catalog.configuration.validate
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.catalog.v2.CatalogService.ValidateCatalogConfiguration }
   events: []
-  objects: [catalog.item, catalog.price_book, catalog.price_entry]
+  objects: [catalog.item, catalog.price_book, catalog.price_entry, catalog.configuration]
   ui_extensions:
     - id: catalog.navigation
       type: navigation.item
@@ -71,7 +86,7 @@ consumes:
       version: 2.0.0
   events: []
 storage:
-  record_types: [catalog.item, catalog.price_book, catalog.price_entry]
+  record_types: [catalog.item, catalog.price_book, catalog.price_entry, catalog.configuration]
   private_state_namespaces: [crm.catalog]
 security:
   data_classes: [internal, confidential, financial]
@@ -85,4 +100,4 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   migrations_path: modules/crm-catalog/migrations
-  retained_record_types: [catalog.item, catalog.price_book, catalog.price_entry]
+  retained_record_types: [catalog.item, catalog.price_book, catalog.price_entry, catalog.configuration]

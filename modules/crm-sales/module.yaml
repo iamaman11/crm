@@ -418,6 +418,10 @@ consumes:
       version: 2.0.0
     - id: catalog.price.resolve
       version: 2.0.0
+    - id: catalog.configuration.get
+      version: 1.0.0
+    - id: catalog.configuration.validate
+      version: 1.0.0
   events: []
 storage:
   record_types:

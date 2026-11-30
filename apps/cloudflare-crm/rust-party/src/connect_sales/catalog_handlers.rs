@@ -4,8 +4,9 @@ use super::*;
 use crate::catalog::CatalogV2Service;
 use crate::{catalog, diagnostics, now_nanos};
 use crm_catalog::{
-    CatalogItemKind, CatalogItemVersion, CatalogLifecycle, PriceBookVersion, PriceEntry,
-    ResolvePriceRequest, format_quantity,
+    CatalogConfigurationVersion, CatalogItemKind, CatalogItemVersion, CatalogLifecycle,
+    ConfigurationBundle, ConfigurationOption, ConfigurationOptionGroup, ConfigurationRule,
+    ConfigurationRuleKind, PriceBookVersion, PriceEntry, ResolvePriceRequest, format_quantity,
 };
 
 fn item_kind(
@@ -82,6 +83,101 @@ fn book_wire(value: &PriceBookVersion) -> catalog_wire::PriceBook {
             .published_at_unix_nanos
             .map(ContactPointV2Service::timestamp)
             .into(),
+        ..Default::default()
+    }
+}
+
+
+fn configuration_rule_kind(
+    value: buffa::EnumValue<catalog_wire::ConfigurationRuleKind>,
+) -> std::result::Result<ConfigurationRuleKind, ConnectError> {
+    if value == catalog_wire::ConfigurationRuleKind::CONFIGURATION_RULE_KIND_REQUIRES {
+        Ok(ConfigurationRuleKind::Requires)
+    } else if value == catalog_wire::ConfigurationRuleKind::CONFIGURATION_RULE_KIND_EXCLUDES {
+        Ok(ConfigurationRuleKind::Excludes)
+    } else {
+        Err(ConnectError::invalid_argument("CATALOG_CONFIGURATION_RULE_KIND_INVALID"))
+    }
+}
+
+fn configuration_wire(value: &CatalogConfigurationVersion) -> catalog_wire::CatalogConfiguration {
+    catalog_wire::CatalogConfiguration {
+        configuration_id: value.configuration_id.clone(),
+        version_id: value.version_id.clone(),
+        version_number: value.version_number,
+        item_id: value.item_id.clone(),
+        item_version_id: value.item_version_id.clone(),
+        family: value.family.clone(),
+        category: value.category.clone(),
+        option_groups: value.option_groups.iter().map(|group| catalog_wire::ConfigurationOptionGroup {
+            group_id: group.group_id.clone(),
+            label: group.label.clone(),
+            minimum_selections: group.minimum_selections,
+            maximum_selections: group.maximum_selections,
+            options: group.options.iter().map(|option| catalog_wire::ConfigurationOption {
+                option_id: option.option_id.clone(),
+                label: option.label.clone(),
+                required_option_ids: option.required_option_ids.clone(),
+                incompatible_option_ids: option.incompatible_option_ids.clone(),
+                compatibility_key: option.compatibility_key.clone(),
+                compatibility_value: option.compatibility_value.clone(),
+                ..Default::default()
+            }).collect(),
+            ..Default::default()
+        }).collect(),
+        bundles: value.bundles.iter().map(|bundle| catalog_wire::ConfigurationBundle {
+            bundle_id: bundle.bundle_id.clone(),
+            label: bundle.label.clone(),
+            option_ids: bundle.option_ids.clone(),
+            ..Default::default()
+        }).collect(),
+        rules: value.rules.iter().map(|rule| catalog_wire::ConfigurationRule {
+            rule_id: rule.rule_id.clone(),
+            kind: match rule.kind {
+                ConfigurationRuleKind::Requires => catalog_wire::ConfigurationRuleKind::CONFIGURATION_RULE_KIND_REQUIRES,
+                ConfigurationRuleKind::Excludes => catalog_wire::ConfigurationRuleKind::CONFIGURATION_RULE_KIND_EXCLUDES,
+            }.into(),
+            when_option_id: rule.when_option_id.clone(),
+            target_option_id: rule.target_option_id.clone(),
+            explanation: rule.explanation.clone(),
+            ..Default::default()
+        }).collect(),
+        created_at: Some(ContactPointV2Service::timestamp(value.created_at_unix_nanos)).into(),
+        published_at: value.published_at_unix_nanos.map(ContactPointV2Service::timestamp).into(),
+        ..Default::default()
+    }
+}
+
+fn configuration_validation_wire(
+    value: &crm_catalog::ConfigurationValidation,
+) -> catalog_wire::ConfigurationValidation {
+    catalog_wire::ConfigurationValidation {
+        valid: value.valid,
+        conflicts: value.conflicts.iter().map(|conflict| catalog_wire::ConfigurationConflict {
+            code: conflict.code.clone(),
+            explanation: conflict.explanation.clone(),
+            option_ids: conflict.option_ids.clone(),
+            ..Default::default()
+        }).collect(),
+        snapshot: value.snapshot.as_ref().map(|snapshot| catalog_wire::ConfigurationSnapshot {
+            configuration_id: snapshot.configuration_id.clone(),
+            configuration_version_id: snapshot.configuration_version_id.clone(),
+            configuration_version_number: snapshot.configuration_version_number,
+            item_id: snapshot.item_id.clone(),
+            item_version_id: snapshot.item_version_id.clone(),
+            family: snapshot.family.clone(),
+            category: snapshot.category.clone(),
+            selected_option_ids: snapshot.selected_option_ids.clone(),
+            selected_bundle_ids: snapshot.selected_bundle_ids.clone(),
+            selected_options: snapshot.selected_options.iter().map(|option| catalog_wire::SelectedConfigurationOption {
+                group_id: option.group_id.clone(),
+                group_label: option.group_label.clone(),
+                option_id: option.option_id.clone(),
+                option_label: option.option_label.clone(),
+                ..Default::default()
+            }).collect(),
+            ..Default::default()
+        }).into(),
         ..Default::default()
     }
 }
@@ -700,4 +796,172 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             ..Default::default()
         })
     }
+
+    #[worker::send]
+    async fn create_catalog_configuration(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::CreateCatalogConfigurationRequest>,
+    ) -> ServiceResult<catalog_wire::CreateCatalogConfigurationResponse> {
+        let input = req.to_owned_message();
+        let pre = input.precondition.as_option();
+        let create = pre.is_some_and(|value| value.expected_version.is_none());
+        let (key, expected) = wire_precondition(pre, create)?;
+        let expected_version = expected.unwrap_or(0);
+        let version_number = expected_version.checked_add(1)
+            .ok_or_else(|| ConnectError::invalid_argument("CATALOG_CONFIGURATION_VERSION_OVERFLOW"))?;
+        let item_id = CatalogV2Service::valid_id(&input.item_id)?;
+        let item_version_id = CatalogV2Service::valid_id(&input.item_version_id)?;
+        let db = self.d1()?;
+        let item = catalog::get_item_version(&db,&self.actor.tenant,&item_id,&item_version_id)
+            .await.map_err(|error| diagnostics::read_error(&self.request_id,&error))?
+            .ok_or_else(|| ConnectError::not_found("CATALOG_ITEM_VERSION_NOT_FOUND"))?;
+        if item.published_at_unix_nanos.is_none() {
+            return Err(ConnectError::aborted("CATALOG_CONFIGURATION_ITEM_VERSION_NOT_PUBLISHED"));
+        }
+        let groups = input.option_groups.into_iter().map(|group| ConfigurationOptionGroup {
+            group_id: group.group_id,
+            label: group.label,
+            minimum_selections: group.minimum_selections,
+            maximum_selections: group.maximum_selections,
+            options: group.options.into_iter().map(|option| ConfigurationOption {
+                option_id: option.option_id,
+                label: option.label,
+                required_option_ids: option.required_option_ids,
+                incompatible_option_ids: option.incompatible_option_ids,
+                compatibility_key: option.compatibility_key,
+                compatibility_value: option.compatibility_value,
+            }).collect(),
+        }).collect();
+        let bundles = input.bundles.into_iter().map(|bundle| ConfigurationBundle {
+            bundle_id: bundle.bundle_id,
+            label: bundle.label,
+            option_ids: bundle.option_ids,
+        }).collect();
+        let rules = input.rules.into_iter().map(|rule| Ok(ConfigurationRule {
+            rule_id: rule.rule_id,
+            kind: configuration_rule_kind(rule.kind)?,
+            when_option_id: rule.when_option_id,
+            target_option_id: rule.target_option_id,
+            explanation: rule.explanation,
+        })).collect::<std::result::Result<Vec<_>,ConnectError>>()?;
+        let configuration = CatalogConfigurationVersion::new(
+            CatalogV2Service::valid_id(&input.configuration_id)?,
+            CatalogV2Service::valid_id(&input.version_id)?,
+            version_number,
+            item.item_id,
+            item.version_id,
+            item.family,
+            item.category,
+            groups,
+            bundles,
+            rules,
+            now_nanos(),
+        ).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let saved = catalog::create_configuration(
+            &db,&self.actor,configuration,expected_version,&key,&self.request_id
+        ).await.map_err(|failure| diagnostics::mutation_error(
+            "CreateCatalogConfiguration",&self.request_id,failure
+        ))?;
+        RpcResponse::ok(catalog_wire::CreateCatalogConfigurationResponse {
+            configuration: Some(configuration_wire(&saved.value)).into(),
+            receipt: Some(mutation_receipt(
+                "CreateCatalogConfiguration",&self.request_id,saved.value.version_number,&saved
+            )).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn publish_catalog_configuration(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::PublishCatalogConfigurationRequest>,
+    ) -> ServiceResult<catalog_wire::PublishCatalogConfigurationResponse> {
+        let input = req.to_owned_message();
+        let (key,expected) = wire_precondition(input.precondition.as_option(),false)?;
+        let saved = catalog::publish_configuration(
+            &self.d1()?,&self.actor,
+            &CatalogV2Service::valid_id(&input.configuration_id)?,
+            &CatalogV2Service::valid_id(&input.version_id)?,
+            expected.unwrap_or_default(),&key,&self.request_id
+        ).await.map_err(|failure| diagnostics::mutation_error(
+            "PublishCatalogConfiguration",&self.request_id,failure
+        ))?;
+        RpcResponse::ok(catalog_wire::PublishCatalogConfigurationResponse {
+            configuration: Some(configuration_wire(&saved.value)).into(),
+            receipt: Some(mutation_receipt(
+                "PublishCatalogConfiguration",&self.request_id,saved.value.version_number,&saved
+            )).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_catalog_configuration(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::GetCatalogConfigurationRequest>,
+    ) -> ServiceResult<catalog_wire::GetCatalogConfigurationResponse> {
+        let input = req.to_owned_message();
+        let configuration_id = CatalogV2Service::valid_id(&input.configuration_id)?;
+        let version_id = input.version_id.as_deref().map(CatalogV2Service::valid_id).transpose()?;
+        let configuration = catalog::get_configuration(
+            &self.d1()?,&self.actor.tenant,&configuration_id,version_id.as_deref()
+        ).await.map_err(|error| diagnostics::read_error(&self.request_id,&error))?
+            .ok_or_else(|| ConnectError::not_found("CATALOG_CONFIGURATION_NOT_FOUND"))?;
+        RpcResponse::ok(catalog_wire::GetCatalogConfigurationResponse {
+            configuration: Some(configuration_wire(&configuration)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_catalog_configurations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::ListCatalogConfigurationsRequest>,
+    ) -> ServiceResult<catalog_wire::ListCatalogConfigurationsResponse> {
+        let input = req.to_owned_message();
+        let size = if input.page.page_size == 0 { 25 } else { input.page.page_size as usize };
+        if size > 100 { return Err(ConnectError::invalid_argument("page_size exceeds 100")); }
+        let item_id = CatalogV2Service::valid_id(&input.item_id)?;
+        let after = if input.page.page_token.is_empty() {
+            String::new()
+        } else {
+            CatalogV2Service::valid_id(&input.page.page_token)?
+        };
+        let (configurations,next) = catalog::list_configurations(
+            &self.d1()?,&self.actor.tenant,&item_id,&after,size
+        ).await.map_err(|error| diagnostics::read_error(&self.request_id,&error))?;
+        RpcResponse::ok(catalog_wire::ListCatalogConfigurationsResponse {
+            configurations: configurations.iter().map(configuration_wire).collect(),
+            page_info: Some(core_v2::PageInfo { next_page_token: next.unwrap_or_default(), ..Default::default() }).into(),
+            can_write: self.actor.role == "admin",
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn validate_catalog_configuration(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, catalog_wire::ValidateCatalogConfigurationRequest>,
+    ) -> ServiceResult<catalog_wire::ValidateCatalogConfigurationResponse> {
+        let input = req.to_owned_message();
+        let selection = input.selection.as_option();
+        let option_ids = selection.map(|value| value.option_ids.clone()).unwrap_or_default();
+        let bundle_ids = selection.map(|value| value.bundle_ids.clone()).unwrap_or_default();
+        let validation = catalog::validate_configuration(
+            &self.d1()?,&self.actor.tenant,
+            &CatalogV2Service::valid_id(&input.configuration_id)?,
+            &CatalogV2Service::valid_id(&input.version_id)?,
+            &option_ids,&bundle_ids
+        ).await.map_err(|error| diagnostics::read_error(&self.request_id,&error))?;
+        RpcResponse::ok(catalog_wire::ValidateCatalogConfigurationResponse {
+            validation: Some(configuration_validation_wire(&validation)).into(),
+            ..Default::default()
+        })
+    }
+
 }
