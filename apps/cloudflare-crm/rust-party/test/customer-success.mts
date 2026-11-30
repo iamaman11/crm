@@ -85,14 +85,14 @@ export async function verifyCustomerSuccess({
     ownerIdentity: planInput.ownerIdentity,
     status: SuccessPlanStatus.ACTIVE,
     renewalDateEpochDays,
-    renewalStage: RenewalStage.RENEWAL_STAGE_REVIEW,
-    renewalRisk: RenewalRisk.RENEWAL_RISK_NONE,
+    renewalStage: RenewalStage.REVIEW,
+    renewalRisk: RenewalRisk.NONE,
     renewalBlockers: [],
     renewalNextAction: planInput.renewalNextAction,
     precondition: pre("plan-activate", 1n),
   };
   const activated = await fixtureRpc(dispatch, cs.updateSuccessPlan, admin, activeInput);
-  assert.equal(activated.body.plan?.status, SuccessPlanStatus.SUCCESS_PLAN_STATUS_ACTIVE);
+  assert.equal(activated.body.plan?.status, SuccessPlanStatus.ACTIVE);
   assert.equal(activated.body.plan?.version, 2n);
   const planReadback = await fixtureRpc(dispatch, cs.getSuccessPlan, viewer, {
     planId,
