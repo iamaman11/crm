@@ -816,6 +816,32 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let account_id = AccountV2Service::valid_id(&input.account_id)?;
+        let db = self.d1()?;
+        let context = self.context(&db, &key);
+        let command_identity = (
+            input.plan_id.clone(),
+            account_id.clone(),
+            input.name.clone(),
+            input.desired_outcome.clone(),
+            input.owner_identity.clone(),
+            input.renewal_date_epoch_days,
+            format!("{:?}", input.renewal_stage),
+            format!("{:?}", input.renewal_risk),
+            input.renewal_blockers.clone(),
+            input.renewal_next_action.clone(),
+        );
+        let fingerprint = owner::command_digest(&context, "plan.create", &input.plan_id, &command_identity)
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_plan(&context, &fingerprint, &input.plan_id)
+            .await
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("CreateSuccessPlan", &self.request_id))?
+        {
+            return RpcResponse::ok(wire::CreateSuccessPlanResponse {
+                plan: Some(Self::plan_to_wire(&saved.record)).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                ..Default::default()
+            });
+        }
         let account = self.get_account(&account_id).await?;
         if account.status != account_wire::AccountStatus::ACCOUNT_STATUS_ACTIVE {
             return Err(ConnectError::failed_precondition("CUSTOMER_SUCCESS_ACCOUNT_INACTIVE"));
@@ -842,9 +868,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             renewal_next_action: input.renewal_next_action,
             occurred_at_unix_nanos: crate::now_nanos(),
         }).map_err(Self::sdk_error)?;
-        let db = self.d1()?;
-        let context = self.context(&db, &key);
-        let saved = owner::save_plan(&context, &plan, true)
+        let saved = owner::save_plan(&context, &plan, true, &fingerprint)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_WRITE_FAILED"))?
             .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("CreateSuccessPlan", &self.request_id))?;
@@ -868,6 +892,32 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_VERSION_PRECONDITION_MISMATCH"));
         }
         let db = self.d1()?;
+        let context = self.context(&db, &key);
+        let command_identity = (
+            input.plan_id.clone(),
+            input.expected_version,
+            input.name.clone(),
+            input.desired_outcome.clone(),
+            input.owner_identity.clone(),
+            format!("{:?}", input.status),
+            input.renewal_date_epoch_days,
+            format!("{:?}", input.renewal_stage),
+            format!("{:?}", input.renewal_risk),
+            input.renewal_blockers.clone(),
+            input.renewal_next_action.clone(),
+        );
+        let fingerprint = owner::command_digest(&context, "plan.update", &input.plan_id, &command_identity)
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_plan(&context, &fingerprint, &input.plan_id)
+            .await
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("UpdateSuccessPlan", &self.request_id))?
+        {
+            return RpcResponse::ok(wire::UpdateSuccessPlanResponse {
+                plan: Some(Self::plan_to_wire(&saved.record)).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                ..Default::default()
+            });
+        }
         let mut plan = owner::get_plan(&db, &self.actor.tenant, &input.plan_id)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
@@ -894,8 +944,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             renewal_next_action: input.renewal_next_action,
             occurred_at_unix_nanos: crate::now_nanos(),
         }).map_err(Self::sdk_error)?;
-        let context = self.context(&db, &key);
-        let saved = owner::save_plan(&context, &plan, false)
+        let saved = owner::save_plan(&context, &plan, false, &fingerprint)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_WRITE_FAILED"))?
             .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("UpdateSuccessPlan", &self.request_id))?;
@@ -979,7 +1028,28 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         self.require_admin()?;
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let due = input.due_at.as_option().map(Self::nanos).transpose()?;
         let db = self.d1()?;
+        let context = self.context(&db, &key);
+        let command_identity = (
+            input.milestone_id.clone(),
+            input.plan_id.clone(),
+            input.title.clone(),
+            input.owner_identity.clone(),
+            due,
+        );
+        let fingerprint = owner::command_digest(&context, "milestone.create", &input.milestone_id, &command_identity)
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_milestone(&context, &fingerprint, &input.milestone_id)
+            .await
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("CreateOnboardingMilestone", &self.request_id))?
+        {
+            return RpcResponse::ok(wire::CreateOnboardingMilestoneResponse {
+                milestone: Some(Self::milestone_to_wire(&saved.record)).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                ..Default::default()
+            });
+        }
         let plan = owner::get_plan(&db, &self.actor.tenant, &input.plan_id)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
@@ -987,7 +1057,6 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         if !matches!(plan.status, crm_customer_success::PlanStatus::Draft | crm_customer_success::PlanStatus::Active) {
             return Err(ConnectError::failed_precondition("CUSTOMER_SUCCESS_PLAN_NOT_ACTIVE"));
         }
-        let due = input.due_at.as_option().map(Self::nanos).transpose()?;
         let milestone = OnboardingMilestone::create(CreateOnboardingMilestone {
             milestone_id: input.milestone_id,
             plan_id: input.plan_id,
@@ -996,8 +1065,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             due_at_unix_nanos: due,
             occurred_at_unix_nanos: crate::now_nanos(),
         }).map_err(Self::sdk_error)?;
-        let context = self.context(&db, &key);
-        let saved = owner::save_milestone(&context, &milestone, true)
+        let saved = owner::save_milestone(&context, &milestone, true, &fingerprint)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_WRITE_FAILED"))?
             .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("CreateOnboardingMilestone", &self.request_id))?;
@@ -1020,11 +1088,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         if expected != Some(input.expected_version) {
             return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_VERSION_PRECONDITION_MISMATCH"));
         }
-        let db = self.d1()?;
-        let mut milestone = owner::get_milestone(&db, &self.actor.tenant, &input.milestone_id)
-            .await
-            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_READ_FAILED"))?
-            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_MILESTONE_NOT_FOUND"))?;
+        let due_at_unix_nanos = input.due_at.as_option().map(Self::nanos).transpose()?;
         let command = match input.command {
             x if x == wire::OnboardingMilestoneCommand::ONBOARDING_MILESTONE_COMMAND_START => Some(MilestoneCommand::Start),
             x if x == wire::OnboardingMilestoneCommand::ONBOARDING_MILESTONE_COMMAND_BLOCK => Some(MilestoneCommand::Block { reason: input.reason.clone() }),
@@ -1034,16 +1098,50 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             x if x == wire::OnboardingMilestoneCommand::ONBOARDING_MILESTONE_COMMAND_UNSPECIFIED => None,
             _ => return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_MILESTONE_COMMAND_INVALID")),
         };
+        let db = self.d1()?;
+        let context = self.context(&db, &key);
+        let command_identity = (
+            input.milestone_id.clone(),
+            input.expected_version,
+            input.title.clone(),
+            input.owner_identity.clone(),
+            due_at_unix_nanos,
+            format!("{:?}", input.command),
+            input.reason.clone(),
+            input.completion_evidence.clone(),
+        );
+        let fingerprint = owner::command_digest(&context, "milestone.update", &input.milestone_id, &command_identity)
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_milestone(&context, &fingerprint, &input.milestone_id)
+            .await
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("UpdateOnboardingMilestone", &self.request_id))?
+        {
+            return RpcResponse::ok(wire::UpdateOnboardingMilestoneResponse {
+                milestone: Some(Self::milestone_to_wire(&saved.record)).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                ..Default::default()
+            });
+        }
+        let mut milestone = owner::get_milestone(&db, &self.actor.tenant, &input.milestone_id)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_MILESTONE_NOT_FOUND"))?;
+        let plan = owner::get_plan(&db, &self.actor.tenant, &milestone.plan_id)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        if !matches!(plan.status, crm_customer_success::PlanStatus::Draft | crm_customer_success::PlanStatus::Active) {
+            return Err(ConnectError::failed_precondition("CUSTOMER_SUCCESS_PLAN_NOT_ACTIVE"));
+        }
         milestone.apply_update(UpdateOnboardingMilestone {
             expected_version: input.expected_version,
             title: input.title,
             owner_identity: input.owner_identity,
-            due_at_unix_nanos: input.due_at.as_option().map(Self::nanos).transpose()?,
+            due_at_unix_nanos,
             command,
             occurred_at_unix_nanos: crate::now_nanos(),
         }).map_err(Self::sdk_error)?;
-        let context = self.context(&db, &key);
-        let saved = owner::save_milestone(&context, &milestone, false)
+        let saved = owner::save_milestone(&context, &milestone, false, &fingerprint)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_WRITE_FAILED"))?
             .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("UpdateOnboardingMilestone", &self.request_id))?;
@@ -1147,6 +1245,24 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let account_id = AccountV2Service::valid_id(&input.account_id)?;
         let plan_id = input.plan_id.as_deref();
         let db = self.d1()?;
+        let context = self.context(&db, &key);
+        let command_identity = (
+            account_id.clone(),
+            plan_id.map(str::to_owned),
+            input.rubric_version.clone(),
+        );
+        let fingerprint = owner::command_digest(&context, "health.refresh", &input.snapshot_id, &command_identity)
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_health_snapshot(&context, &fingerprint, &input.snapshot_id)
+            .await
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("RefreshHealth", &self.request_id))?
+        {
+            return RpcResponse::ok(wire::RefreshHealthResponse {
+                snapshot: Some(Self::health_to_wire(&saved.record)).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                ..Default::default()
+            });
+        }
         if let Some(plan_id) = plan_id {
             let plan = owner::get_plan(&db, &self.actor.tenant, plan_id)
                 .await
@@ -1165,12 +1281,6 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             &input.rubric_version,
             inputs,
         ).map_err(Self::sdk_error)?;
-        let command_identity = (
-            account_id.clone(),
-            plan_id.map(str::to_owned),
-            input.rubric_version,
-        );
-        let context = self.context(&db, &key);
         let saved = owner::save_health_snapshot(&context, &snapshot, &command_identity)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HEALTH_WRITE_FAILED"))?
