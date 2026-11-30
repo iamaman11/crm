@@ -528,6 +528,7 @@ dependencies = [
  "crm-identity-resolution",
  "crm-knowledge",
  "crm-module-sdk",
+ "crm-orders",
  "crm-parties",
  "crm-party-relationships",
  "crm-proto-contracts",
