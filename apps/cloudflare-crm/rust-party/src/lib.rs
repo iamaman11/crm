@@ -769,19 +769,19 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
         "/crm.customer_data_operations.v2.CustomerDataExportService/GetPartyExportJob",
         RpcPolicy {
-            permission: RpcPermission::Read,
+            permission: RpcPermission::AdminRead,
         },
     ),
     (
         "/crm.customer_data_operations.v2.CustomerDataExportService/ListPartyExportJobs",
         RpcPolicy {
-            permission: RpcPermission::Read,
+            permission: RpcPermission::AdminRead,
         },
     ),
     (
         "/crm.customer_data_operations.v2.CustomerDataExportService/GetPartyExportArtifactChunk",
         RpcPolicy {
-            permission: RpcPermission::Read,
+            permission: RpcPermission::AdminRead,
         },
     ),
     (

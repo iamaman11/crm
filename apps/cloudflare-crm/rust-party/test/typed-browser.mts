@@ -2774,6 +2774,22 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const exported=await readFile(await download.path(),"utf8");
    assert.ok(exported.includes("Browser Import "+runId));
    assert.ok(exported.includes("Browser Updated "+runId));
+   const exportViewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders});
+   const exportViewerPage=await exportViewerContext.newPage();
+   const viewerExportRequests:number[]=[];
+   exportViewerPage.on("response",response=>{
+     if(response.url().includes("/crm.customer_data_operations.v2."))
+       viewerExportRequests.push(response.status());
+   });
+   await exportViewerPage.goto(base+"/#data");
+   await exportViewerPage.getByText("Раздел доступен только администратору.",{exact:true}).waitFor();
+   assert.equal(await exportViewerPage.getByRole("button",{name:"Скачать CSV",exact:true}).count(),0);
+   assert.equal(await exportViewerPage.getByRole("button",{name:"Создать пакетный экспорт участников",exact:true}).count(),0);
+   assert.deepEqual(viewerExportRequests,[],
+     "Viewer must not issue privileged import/export RPCs when opening Data Operations");
+   await exportViewerContext.close();
+   checkpoint("Data Operations is admin-only in UI; signed Viewer makes no privileged import/export request");
+
    checkpoint("S5b Enrichment profile/mapping and CSV import: lost acknowledgments, reload, read-only receipt lookup, no duplicate writes or payload storage");
    // Two actual browser forms hold the same version. Only one may commit.
    await navigate("parties","Люди и организации");

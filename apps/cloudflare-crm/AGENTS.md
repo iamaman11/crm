@@ -110,3 +110,8 @@ DONE функции означает законченный пользовате
 ## CI и штатные инструменты
 
 [#486](https://github.com/iamaman11/crm/issues/486) задаёт цели скорости, baseline, историю и методику измерений. Сначала Rust owner unit/integration, затем Wrangler/workerd/D1, затем Playwright и Buf/generated contracts. Свои адаптеры — только при доказанной уникальной гарантии и отсутствии штатного эквивалента. Не убирать уникальные postcommit/recovery tests и не добавлять test hooks в production. Технический CI-only эксперимент принимает полный CI и сравнимое измерение, не новый продуктовый Gate B. Не принимать ускорение по одному cache hit или размеру архива. Технические замечания по надёжности ведутся в #485. Историческая [редакция инструкций](https://github.com/iamaman11/crm/blob/c69f1e1beb621c22b907c877cfdb5cf6ec88c25f/apps/cloudflare-crm/AGENTS.md) сохранена в Git, не нормативна.
+
+
+## Bulk export authorization boundary
+
+Ordinary record-level Read does not grant bulk extraction of tenant data. CSV export preview, durable export-job Get/List, and export-artifact chunk retrieval use `AdminRead`; creating, starting, and cancelling export jobs use `Write`. The Data Operations screen verifies signed membership before issuing privileged RPCs and is available only to an active Admin. This is not field-level ACL and does not change ordinary Get/List/Customer360 read parity. The compiled Rust policy remains authoritative; UI gating is defense in depth.

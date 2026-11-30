@@ -459,11 +459,11 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(hex(sha256(exportedBytes)),exportReloaded.contentSha256Hex);
   assert.match(new TextDecoder().decode(exportedBytes),/^party_id,kind,display_name,resource_version\n/);
 
-  const viewerChunk=await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportArtifactChunk,viewer,{
+  const viewerChunk=await fixtureRpcError(dispatch,CustomerDataExportService.method.getPartyExportArtifactChunk,viewer,{
     exportJobId:exportReloaded.exportJobId,chunkIndex:0,
   });
-  assert.equal(hex(sha256(viewerChunk.body.chunkBytes)),hex(viewerChunk.body.chunkSha256),
-    "Viewer may read the same immutable export chunks as Admin");
+  assert.equal(viewerChunk.body.code,"permission_denied",
+    "Viewer must not retrieve immutable bulk-export artifact chunks");
   const unspecifiedExportKind=await fixtureRpcError(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
     exportJobId:"durable-export-job-unspecified-kind",kindFilter:0,maximumResources:100,
     precondition:{idempotencyKey:"durable-export-job-unspecified-kind"},
@@ -471,12 +471,12 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(unspecifiedExportKind.body.code,"invalid_argument",
     "UNSPECIFIED must not silently mean ALL for an export scope");
 
-  // Viewer can read job state and immutable output but cannot mutate jobs.
-  const viewerRead=await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,viewer,{
+  // Bulk export metadata and artifacts are AdminRead, not ordinary record-level Read.
+  const viewerRead=await fixtureRpcError(dispatch,CustomerDataExportService.method.getPartyExportJob,viewer,{
     exportJobId:exportJob.exportJobId,
   });
-  assert.equal(viewerRead.body.exportJob?.exportJobId,exportJob.exportJobId,
-    "Viewer may read the same job projection as Admin");
+  assert.equal(viewerRead.body.code,"permission_denied",
+    "Viewer must not read bulk-export job metadata");
   const cancelledExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
     exportJobId:"durable-export-job-cancelled",kindFilter:PartyExportKind.ORGANIZATION,maximumResources:100,
     precondition:{idempotencyKey:"durable-export-job-cancelled-create"},
@@ -510,6 +510,11 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   assert.ok(listedExportJobs.body.exportJobs.some(item=>item.exportJobId===exportJob.exportJobId),
     "ListPartyExportJobs must return the persisted export job");
+  const viewerList=await fixtureRpcError(dispatch,CustomerDataExportService.method.listPartyExportJobs,viewer,{
+    page:{pageSize:100,pageToken:""},
+  });
+  assert.equal(viewerList.body.code,"permission_denied",
+    "Viewer must not enumerate bulk-export jobs");
 
   const exportAudit=await sql(
     "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",

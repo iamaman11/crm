@@ -1,12 +1,12 @@
-import {useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
-import {PartyKind} from "@ultimate-crm/client/cloudflare";
+import {MemberRole,PartyKind} from "@ultimate-crm/client/cloudflare";
 import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus} from "@ultimate-crm/client/cloudflare";
 
 import {enumValue} from "./enumFields";
 import {downloadCsv} from "./downloadCsv";
-import {useReadAction,useMutation,prepareMutation,MutationNotice} from "./hooks";
+import {useReadAction,useMutation,prepareMutation,MutationNotice,useQuery} from "./hooks";
 
 // Presentation only. Validation and error codes originate from the one Rust owner.
 const csvColumnLabels:Record<string,string>={
@@ -68,6 +68,9 @@ function exportStatusLabel(status:number):string {
 }
 
 export function DataScreen() {
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>
+    (await api.members.getMyMembership({}, {signal})).member,[]));
+  const isAdmin=me.data?.role===MemberRole.ADMIN&&me.data.active;
   // New file selection supersedes all prior asynchronous file and preview results.
   const fileRevision=useRef(0);
   const [bytes,setBytes]=useState<Uint8Array>();
@@ -95,14 +98,16 @@ export function DataScreen() {
   const [selectedImportRows,setSelectedImportRows]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportRows>>["importRows"]>([]);
 
   useEffect(()=>{
+    if(!isAdmin){setSources([]);return;}
     let active=true;
-    void api.csv.listPartyImportSources({}).then(result=>{
+    const controller=new AbortController();
+    void api.csv.listPartyImportSources({}, {signal:controller.signal}).then(result=>{
       if(active)setSources(result.sources);
     }).catch(error=>{
-      if(active)setSourceError(api.describeError(error));
+      if(active&&!controller.signal.aborted)setSourceError(api.describeError(error));
     });
-    return ()=>{active=false;};
-  },[]);
+    return ()=>{active=false;controller.abort();};
+  },[isAdmin]);
   const knownIdentityConflict=preview?.rowIssues.some(issue=>
     issue.code==="IMPORT_SOURCE_IDENTITY_CONFLICT"||
     issue.code==="IMPORT_SOURCE_IDENTITY_TARGET_MISSING")??false;
@@ -123,14 +128,15 @@ export function DataScreen() {
     refresh:clearSelection
   });
 
-  const refreshDurableJobs=async()=>{
-    const [imports,exports]=await Promise.all([
-      api.dataOperations.listPartyImportJobs({page:{pageSize:50,pageToken:""}}),
-      api.dataExport.listPartyExportJobs({page:{pageSize:50,pageToken:""}})
-    ]);
+  const loadDurableJobs=useCallback((signal?:AbortSignal)=>Promise.all([
+    api.dataOperations.listPartyImportJobs({page:{pageSize:50,pageToken:""}},signal?{signal}:{}),
+    api.dataExport.listPartyExportJobs({page:{pageSize:50,pageToken:""}},signal?{signal}:{})
+  ]),[]);
+  const refreshDurableJobs=useCallback(async()=>{
+    const [imports,exports]=await loadDurableJobs();
     setImportJobs(imports.importJobs);
     setExportJobs(exports.exportJobs);
-  };
+  },[loadDurableJobs]);
   const refreshImportRows=async(jobId:string)=>{
     const result=await api.dataOperations.listPartyImportRows({
       importJobId:jobId,page:{pageSize:100,pageToken:""}
@@ -139,12 +145,23 @@ export function DataScreen() {
     setSelectedImportJobId(jobId);
   };
   useEffect(()=>{
+    if(!isAdmin){
+      setImportJobs([]);setExportJobs([]);
+      setSelectedImportJobId("");setSelectedImportRows([]);
+      return;
+    }
     let active=true;
-    void refreshDurableJobs().catch(error=>{
-      if(active)setDurableJobError(api.describeError(error));
+    const controller=new AbortController();
+    void loadDurableJobs(controller.signal).then(([imports,exports])=>{
+      if(active){
+        setImportJobs(imports.importJobs);
+        setExportJobs(exports.exportJobs);
+      }
+    }).catch(error=>{
+      if(active&&!controller.signal.aborted)setDurableJobError(api.describeError(error));
     });
-    return ()=>{active=false;};
-  },[]);
+    return ()=>{active=false;controller.abort();};
+  },[isAdmin,loadDurableJobs]);
   const createDurableImport=async()=>{
     if(!durableBytes)throw Error("Выберите CSV-файл.");
     if(!sourceId)throw Error("Сначала выберите или зарегистрируйте источник CSV выше.");
@@ -292,6 +309,19 @@ export function DataScreen() {
     catch(error){setDurableJobError(api.describeError(error));}
     finally{setDurableAction("");}
   };
+
+  if(me.busy&&!me.data)return <>
+    <PageHeader title="Импорт и экспорт" description="Доступно администратору."/>
+    <p role="status">Проверяем права доступа…</p>
+  </>;
+  if(me.error&&!me.data)return <>
+    <PageHeader title="Импорт и экспорт" description="Доступно администратору."/>
+    <FeedbackPanel tone="danger" title={me.error}/>
+  </>;
+  if(!isAdmin)return <>
+    <PageHeader title="Импорт и экспорт" description="Доступно администратору."/>
+    <p role="status">Раздел доступен только администратору.</p>
+  </>;
 
   return <>
     <PageHeader title="Импорт и экспорт" description="Доступно администратору. CSV-импорт создаёт новых участников; ID исходной системы не заменяют ID CRM."/>
