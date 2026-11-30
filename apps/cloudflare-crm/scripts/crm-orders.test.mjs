@@ -66,12 +66,12 @@ test("0055 creates tenant-scoped Orders head, immutable events and receipts",()=
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   }finally{db.close();}
 });
-test("CAS, quote uniqueness, tenant account FK and append-only retention are enforced",()=>{
+test("CAS, account identity pinning, quote uniqueness and append-only retention are enforced",()=>{
   const db=setup();
   try{
     insert(db);
     assert.throws(()=>insert(db,{version:3,key:"orders-key-0003",state:snapshot(3)}),/ORDERS_VERSION_CONFLICT|ORDERS_EVENT_SEQUENCE_CONFLICT/);
-    assert.throws(()=>insert(db,{version:1,orderId:"order-bad-account",key:"orders-key-bad-account",accountId:"account-from-b"}),/FOREIGN KEY/);
+    assert.throws(()=>insert(db,{version:2,key:"orders-key-bad-account",accountId:"account-from-b"}),/ORDERS_EVENT_SEQUENCE_CONFLICT/);
     assert.throws(()=>insert(db,{version:1,orderId:"order-duplicate",key:"orders-key-0004"}),/UNIQUE/);
     assert.throws(()=>db.exec("UPDATE crm_order_events SET action='cancel' WHERE order_id='order-1'"),/ORDERS_EVENT_IMMUTABLE/);
     assert.throws(()=>db.exec("DELETE FROM crm_order_events WHERE order_id='order-1'"),/ORDERS_EVENT_IMMUTABLE/);

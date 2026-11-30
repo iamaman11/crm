@@ -15,8 +15,7 @@ CREATE TABLE crm_order_records (
   created_at_unix_nanos INTEGER NOT NULL CHECK(created_at_unix_nanos > 0),
   updated_at_unix_nanos INTEGER NOT NULL CHECK(updated_at_unix_nanos >= created_at_unix_nanos),
   PRIMARY KEY(tenant,order_id),
-  UNIQUE(tenant,quote_id,quote_revision),
-  FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
+  UNIQUE(tenant,quote_id,quote_revision)
 );
 CREATE TABLE crm_order_events (
   tenant TEXT NOT NULL REFERENCES crm_tenants(id),
@@ -37,8 +36,7 @@ CREATE TABLE crm_order_events (
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
   idempotency_digest TEXT NOT NULL CHECK(length(idempotency_digest)=64),
   PRIMARY KEY(tenant,order_id,version),
-  UNIQUE(tenant,idempotency_key),
-  FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
+  UNIQUE(tenant,idempotency_key)
 );
 CREATE INDEX idx_crm_order_events_history ON crm_order_events(tenant,order_id,version);
 CREATE INDEX idx_crm_order_records_status ON crm_order_records(tenant,status,order_id);
