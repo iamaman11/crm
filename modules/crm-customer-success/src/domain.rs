@@ -85,8 +85,6 @@ fn normalize_blockers(values: Vec<String>) -> Result<Vec<String>, SdkError> {
 
 fn validate_renewal_inputs(
     renewal_date_epoch_days: Option<i32>,
-    renewal_stage: RenewalStage,
-    renewal_risk: RenewalRisk,
     blockers: Vec<String>,
     next_action: Option<String>,
 ) -> Result<(Vec<String>, Option<String>), SdkError> {
@@ -209,8 +207,6 @@ impl SuccessPlan {
         )?;
         let (renewal_blockers, renewal_next_action) = validate_renewal_inputs(
             command.renewal_date_epoch_days,
-            command.renewal_stage,
-            command.renewal_risk,
             command.renewal_blockers,
             command.renewal_next_action,
         )?;
@@ -274,8 +270,6 @@ impl SuccessPlan {
         )?;
         let (renewal_blockers, renewal_next_action) = validate_renewal_inputs(
             command.renewal_date_epoch_days,
-            command.renewal_stage,
-            command.renewal_risk,
             command.renewal_blockers,
             command.renewal_next_action,
         )?;
