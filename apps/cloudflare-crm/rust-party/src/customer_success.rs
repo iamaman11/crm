@@ -335,6 +335,25 @@ pub(crate) async fn replay_milestone(
     existing(ctx, fingerprint, "milestone", milestone_id).await
 }
 
+pub(crate) async fn all_milestones(
+    db: &D1Database,
+    tenant: &str,
+    plan_id: &str,
+) -> Result<Vec<OnboardingMilestone>> {
+    let rows = bind(
+        db,
+        "SELECT state FROM crm_customer_success_milestones WHERE tenant=? AND plan_id=? ORDER BY id",
+        &[text(tenant), text(plan_id)],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    rows
+        .into_iter()
+        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .collect()
+}
+
 pub(crate) async fn save_milestone(
     ctx: &Context<'_>,
     milestone: &OnboardingMilestone,
