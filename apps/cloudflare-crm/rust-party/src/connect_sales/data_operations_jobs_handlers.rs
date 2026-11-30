@@ -530,7 +530,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let input = req.to_owned_message();
         let status = Self::import_status_filter(input.status)?;
         let page_size = if input.page_size == 0 { 50 } else { input.page_size.min(100) };
-        let items = owner::list_import_job_details(&self.d1()?, &self.actor.tenant, status, &input.cursor, page_size)
+        let items = owner::list_import_job_details(&self.d1()?, &self.actor.tenant, status, &input.page.page_token, page_size)
             .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         let next = if items.len() == page_size as usize {
             items.last().map(|item| item.0.job_id().as_str().to_owned()).unwrap_or_default()
@@ -550,8 +550,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::ListPartyImportRowsResponse> {
         let input = req.to_owned_message();
         let status = Self::import_row_status_filter(input.status)?;
-        let cursor = if input.cursor.is_empty() { 0 } else {
-            input.cursor.parse::<u32>().map_err(|_|ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_ROW_CURSOR_INVALID"))?
+        let cursor = if input.page.page_token.is_empty() { 0 } else {
+            input.page.page_token.parse::<u32>().map_err(|_|ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_ROW_CURSOR_INVALID"))?
         };
         let page_size = if input.page_size == 0 { 50 } else { input.page_size.min(100) };
         let rows = owner::list_import_rows(&self.d1()?, &self.actor.tenant, &input.import_job_id, status, cursor, page_size)
@@ -660,7 +660,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         let input = req.to_owned_message();
         let status = Self::export_status_filter(input.status)?;
         let page_size = if input.page_size == 0 { 50 } else { input.page_size.min(100) };
-        let items = owner::list_export_jobs(&self.d1()?, &self.actor.tenant, status, &input.cursor, page_size)
+        let items = owner::list_export_jobs(&self.d1()?, &self.actor.tenant, status, &&input.page.page_token, page_size)
             .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         let next = if items.len() == page_size as usize {
             items.last().map(|item|item.job_id().as_str().to_owned()).unwrap_or_default()
