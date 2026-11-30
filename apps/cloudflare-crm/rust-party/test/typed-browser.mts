@@ -698,6 +698,22 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      "reloaded ListOnboardingMilestones response must include the persisted milestone title");
    const milestoneRow=page.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
    await expect(milestoneRow).toHaveCount(1,{timeout:10000});
+   const milestoneVisibility=await milestoneRow.evaluate(element=>{
+     const chain:Array<{tag:string;className:string;hidden:boolean;ariaHidden:string;
+       display:string;visibility:string;opacity:string;width:number;height:number}>=[];
+     let node:HTMLElement|null=element as HTMLElement;
+     while(node&&chain.length<8){
+       const style=getComputedStyle(node),rect=node.getBoundingClientRect();
+       chain.push({tag:node.tagName,className:typeof node.className==="string"?node.className:"",
+         hidden:node.hidden,ariaHidden:node.getAttribute("aria-hidden")??"",
+         display:style.display,visibility:style.visibility,opacity:style.opacity,
+         width:Math.round(rect.width),height:Math.round(rect.height)});
+       node=node.parentElement;
+     }
+     return chain;
+   });
+   console.log(JSON.stringify({event:"crm.customer-success.milestone-visibility",
+     page_errors:pageErrors.length,chain:milestoneVisibility}));
    await expect(milestoneRow).toBeVisible({timeout:10000});
    await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible({timeout:10000});
    await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
