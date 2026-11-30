@@ -71,7 +71,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
   assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
   assert.equal((await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance)).body.receipt?.replayed,true);
-  // Two signed Admins race to approve the same submitted version. Exactly one
+  // Two concurrent requests from the independent reviewer race to approve the same submitted version. Exactly one
   // transition and audit must commit; the losing request must observe the CAS conflict.
   const approvalRaceId="quote-approval-race-"+randomUUID();
   const approvalRaceClone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
@@ -80,7 +80,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(approvalRaceClone.body.quote?.status,QuoteStatus.DRAFT);
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:approvalRaceId,precondition:pre(1n)});
   const approvalRace=await Promise.all([
-    fixtureRpcRace(dispatch,rpc.approveQuote,admin,{quoteId:approvalRaceId,precondition:pre(2n)}),
+    fixtureRpcRace(dispatch,rpc.approveQuote,reviewer,{quoteId:approvalRaceId,precondition:pre(2n)}),
     fixtureRpcRace(dispatch,rpc.approveQuote,reviewer,{quoteId:approvalRaceId,precondition:pre(2n)})
   ]);
   assert.deepEqual(approvalRace.map(result=>result.status).sort(),[200,409]);
