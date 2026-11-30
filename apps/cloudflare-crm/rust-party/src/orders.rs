@@ -67,6 +67,9 @@ fn read_failed(_: worker::Error) -> MutationFailure {
         reason: ReceiptUncertainty::ReadFailed,
     }
 }
+fn dependency_failed(_: worker::Error) -> MutationFailure {
+    rejected("ORDERS_DEPENDENCY_UNAVAILABLE", ErrorCategory::Dependency)
+}
 fn decode_failed() -> MutationFailure {
     MutationFailure::CommitUnconfirmed {
         code: UNCONFIRMED,
