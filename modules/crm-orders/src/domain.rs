@@ -198,13 +198,16 @@ impl Order {
         let reference = customer_reference
             .map(|v| required(v, 180, "ORDERS_CUSTOMER_REFERENCE_INVALID"))
             .transpose()?;
-        if reference == self.customer_reference
-            && requested_delivery_at_unix_nanos == self.requested_delivery_at_unix_nanos
+        let next_reference = reference.or_else(|| self.customer_reference.clone());
+        let next_delivery = requested_delivery_at_unix_nanos
+            .or(self.requested_delivery_at_unix_nanos);
+        if next_reference == self.customer_reference
+            && next_delivery == self.requested_delivery_at_unix_nanos
         {
             return Err(invalid("ORDERS_CHANGE_EMPTY"));
         }
-        self.customer_reference = reference;
-        self.requested_delivery_at_unix_nanos = requested_delivery_at_unix_nanos;
+        self.customer_reference = next_reference;
+        self.requested_delivery_at_unix_nanos = next_delivery;
         self.change_reason = Some(reason);
         self.version = next_version(self.version)?;
         self.updated_at_unix_nanos = now;
@@ -531,6 +534,11 @@ mod tests {
             .unwrap();
         assert_eq!(order.version, 2);
         assert_eq!(order.customer_reference.as_deref(), Some("PO-1"));
+        order
+            .change(2, "Delivery date updated", None, Some(800), "admin@example.test", 800)
+            .unwrap();
+        assert_eq!(order.customer_reference.as_deref(), Some("PO-1"));
+        assert_eq!(order.requested_delivery_at_unix_nanos, Some(800));
     }
 
     #[test]
