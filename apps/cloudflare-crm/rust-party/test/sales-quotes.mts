@@ -51,7 +51,7 @@ export async function verifySalesQuotes(f:Fixture) {
   const rules=[{ruleId:"arm-requires-macos",kind:ConfigurationRuleKind.REQUIRES,
     whenOptionId:"cpu-arm",targetOptionId:"os-macos",explanation:"ARM workstations require macOS."}];
   const configurationCreatePrecondition=key();
-  const configurationCreate={configurationId,versionId:configurationVersion1,itemId,itemVersionId,
+  const configurationCreate={configurationId,versionId:configurationVersion1,itemId,itemVersionId:itemVersion,
     optionGroups,bundles,rules,precondition:configurationCreatePrecondition};
   assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,viewer,configurationCreate)).status,403);
   const configCreated=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,configurationCreate);
@@ -84,11 +84,11 @@ export async function verifySalesQuotes(f:Fixture) {
     sourceKind:QuoteChargeSourceKind.SOURCE_BACKED_RESULT,sourceReference:"fee-source-v1",sourceVersion:1n,
     evidenceRef:"fee-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
   const quoteId="quote-"+randomUUID();
-  const draft={priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
-    lines:[{catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000,
+  const draft={$typeName:"crm.sales.v2.QuoteDraft",priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
+    lines:[{$typeName:"crm.sales.v2.QuoteLineInput",catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000,
       configurationId,configurationVersionId:configurationVersion1,
       selectedOptionIds:["cpu-x86","os-linux"],selectedBundleIds:["bundle-linux-x86"],charges:[taxCharge,feeCharge]}]};
-  const create={quoteId,dealId,draft,precondition:key()};
+  const create={$typeName:"crm.sales.v2.CreateQuoteRequest",quoteId,dealId,draft,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,viewer,create)).status,403);
   const made=await fixtureRpc(dispatch,rpc.createQuote,admin,create);
   assert.equal(made.status,200);
@@ -168,7 +168,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(Number(approvalAudit[0]?.n),3);
   const configurationVersion2="quote-config-v2-"+randomUUID();
   const configV2=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,{
-    configurationId,versionId:configurationVersion2,itemId,itemVersionId,optionGroups,bundles,rules,precondition:pre(1n)
+    configurationId,versionId:configurationVersion2,itemId,itemVersionId:itemVersion,optionGroups,bundles,rules,precondition:pre(1n)
   });
   assert.equal(configV2.body.configuration?.versionNumber,2n);
   await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,{
@@ -183,8 +183,8 @@ export async function verifySalesQuotes(f:Fixture) {
     ]
   }]};
   const races=await Promise.all([
-    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{quoteId,draft:draftV2,precondition:pre(4n)}),
-    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft:draftV2,precondition:pre(4n)})
+    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{$typeName:"crm.sales.v2.ReviseQuoteRequest",quoteId,draft:draftV2,precondition:pre(4n)}),
+    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{$typeName:"crm.sales.v2.ReviseQuoteRequest",quoteId,draft:draftV2,precondition:pre(4n)})
   ]);
   assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
   const old=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n});
