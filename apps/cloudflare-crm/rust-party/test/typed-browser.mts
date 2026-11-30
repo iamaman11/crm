@@ -721,11 +721,21 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      }
      return chain;
    });
-   const milestoneLocatorState={count:await milestoneRow.count(),visible:await milestoneRow.isVisible()};
+   const milestoneLocatorCount=await milestoneRow.count();
+   let playwrightVisible:boolean|null=null;
+   let visibilityError:string|undefined;
+   try {playwrightVisible=await milestoneRow.isVisible();}
+   catch(error){visibilityError=error instanceof Error?error.name:"UnknownError";}
+   const browserConnected=page.context().browser()?.isConnected()??false;
    console.log(JSON.stringify({event:"crm.customer-success.milestone-visibility",
-     page_errors:pageErrors.length,locator:milestoneLocatorState,chain:milestoneVisibility}));
-   assert.equal(milestoneLocatorState.count,1,"reloaded milestone projection must remain unique");
-   assert.equal(milestoneLocatorState.visible,true,"reloaded milestone projection must be visible to Chromium");
+     page_errors:pageErrors.length,page_closed:page.isClosed(),browser_connected:browserConnected,
+     locator_count:milestoneLocatorCount,playwright_visible:playwrightVisible,
+     visibility_error:visibilityError,chain:milestoneVisibility}));
+   assert.equal(page.isClosed(),false,"Customer Success browser page must remain open after reload");
+   assert.equal(browserConnected,true,"Customer Success Chromium process must remain connected");
+   assert.equal(visibilityError,undefined,"Playwright must be able to inspect the reloaded milestone");
+   assert.equal(milestoneLocatorCount,1,"reloaded milestone projection must remain unique");
+   assert.equal(playwrightVisible,true,"reloaded milestone projection must be visible to Chromium");
    await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible({timeout:10000});
    await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
