@@ -41,7 +41,7 @@ function databaseThrough(last){
 function seedExistingParty(database){
   database.exec("INSERT INTO crm_tenants(id,name) VALUES('tenant-upgrade','Upgrade tenant')");
   database.prepare(
-    "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?)"
+    "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,search_name) VALUES(?,?,?,?,?,?,?,?,?)"
   ).run("tenant-upgrade","party-before-0049",'{"display_name":"Preserved"}',1,
     "upgrade-party-create","a".repeat(64),"upgrade-party-request","migration-test@example.test","Preserved");
 }
