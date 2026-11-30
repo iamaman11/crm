@@ -1,7 +1,7 @@
 use crate::domain::{
     ImportJob, ImportJobId, ImportJobSnapshot, ImportJobStatus, ImportRow, ImportRowId,
     ImportRowSnapshot, ImportRowStatus, MappingVersionId, PartialExecutionPolicy, PartyImportKind,
-    PartyImportMapping, PreparedPartyRow, RowDiagnostic, RowIdentitySource, SourceDescriptor,
+    PartyImportMapping, PreparedPartyRow, RowDiagnostic, RowIdentitySource, SourceArtifactId, SourceDescriptor,
     TargetPartyId,
 };
 use crate::profile::{
@@ -9,7 +9,7 @@ use crate::profile::{
     ImportParserProfile, ImportParserVersion, ImportSourceFormat, ImportTextEncoding,
     SourceSystemId,
 };
-use crm_module_sdk::{ErrorCategory, FileId, SdkError};
+use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -283,7 +283,7 @@ impl TryFrom<SourceDescriptorStateV1> for SourceDescriptor {
         let source_artifact_id = value
             .source_artifact_id
             .as_ref()
-            .map(|value| FileId::try_new(value.clone()))
+            .map(|value| SourceArtifactId::try_new(value.clone()))
             .transpose()
             .map_err(|error| persisted_error(error.to_string()))?;
         let source = match source_artifact_id {

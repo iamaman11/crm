@@ -1,5 +1,5 @@
 use crate::profile::{ExternalPartyIdentifierDigest, ImportParserProfile, SourceSystemId};
-use crm_module_sdk::{ErrorCategory, FieldName, FieldViolation, FileId, RecordId, SdkError};
+use crm_module_sdk::{ErrorCategory, FieldName, FieldViolation, RecordId, SdkError};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
@@ -131,9 +131,28 @@ impl TargetPartyId {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceArtifactId(RecordId);
+
+impl SourceArtifactId {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, SdkError> {
+        RecordId::try_new(value.into()).map(Self).map_err(|error| {
+            invalid(
+                "CUSTOMER_DATA_SOURCE_ARTIFACT_ID_INVALID",
+                "customer_data.source.artifact_id",
+                error.to_string(),
+            )
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceDescriptor {
-    source_artifact_id: Option<FileId>,
+    source_artifact_id: Option<SourceArtifactId>,
     source_name: String,
     content_sha256: String,
     row_count: u32,
@@ -160,7 +179,7 @@ impl SourceDescriptor {
     }
 
     pub fn try_new_bound(
-        source_artifact_id: FileId,
+        source_artifact_id: SourceArtifactId,
         source_name: impl Into<String>,
         content_sha256: impl Into<String>,
         row_count: u32,
@@ -178,7 +197,7 @@ impl SourceDescriptor {
     }
 
     fn try_new_internal(
-        source_artifact_id: Option<FileId>,
+        source_artifact_id: Option<SourceArtifactId>,
         source_name: impl Into<String>,
         content_sha256: impl Into<String>,
         row_count: u32,
@@ -208,7 +227,7 @@ impl SourceDescriptor {
         })
     }
 
-    pub fn source_artifact_id(&self) -> Option<&FileId> {
+    pub fn source_artifact_id(&self) -> Option<&SourceArtifactId> {
         self.source_artifact_id.as_ref()
     }
 

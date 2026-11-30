@@ -503,8 +503,12 @@ pub(super) async fn create_import_job(
         Ok(value)=>value,
         Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
     };
-    let source=match SourceDescriptor::try_new(
-        source_name.to_owned(),artifact.expected_sha256_hex.clone(),parsed.row_count(),
+    let source_artifact_id=match SourceArtifactId::try_new(artifact_id.to_owned()) {
+        Ok(value)=>value,
+        Err(error)=>return Ok(Err(parties::MutationFailure::domain(error.code,ErrorCode::InvalidArgument))),
+    };
+    let source=match SourceDescriptor::try_new_bound(
+        source_artifact_id,source_name.to_owned(),artifact.expected_sha256_hex.clone(),parsed.row_count(),
         source_system,parser_profile,
     ) {
         Ok(value)=>value,
