@@ -89,6 +89,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.CreateFollowUpTask
+    - id: customer_success.task.account.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListAccountTasks
+    - id: customer_success.task.follow_up.update
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.UpdateFollowUpTask
   events: []
   objects:
     - customer_success.success_plan
