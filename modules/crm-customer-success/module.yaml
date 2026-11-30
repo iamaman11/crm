@@ -156,6 +156,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.ListRiskEvaluations
+    - id: customer_success.review.mutation.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.GetReviewMutation
   events: []
   objects:
     - customer_success.success_plan

@@ -899,4 +899,34 @@ impl CustomerSuccessV2Service {
             ..Default::default()
         })
     }
+
+    pub(super) async fn get_review_mutation_impl(
+        &self,
+        input: wire::GetReviewMutationRequest,
+    ) -> ServiceResult<wire::GetReviewMutationResponse> {
+        review_domain::validate_idempotency_key(&input.receipt_idempotency_key)
+            .map_err(Self::sdk_error)?;
+        self.get_account(&input.account_id).await?;
+        let db = self.d1()?;
+        let evidence = owner::review_mutation_evidence(
+            &db,
+            &self.actor.tenant,
+            &input.account_id,
+            &input.resource_id,
+            &input.receipt_idempotency_key,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_REVIEW_RECEIPT_READ_FAILED"))?;
+        RpcResponse::ok(wire::GetReviewMutationResponse {
+            confirmed_mutation: evidence
+                .map(|value| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: value.original_request_id,
+                    resource_version: value.version,
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        })
+    }
 }

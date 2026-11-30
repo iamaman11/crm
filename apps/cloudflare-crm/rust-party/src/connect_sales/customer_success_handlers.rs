@@ -893,6 +893,15 @@ impl CustomerSuccessV2Service {
 #[allow(refining_impl_trait)]
 impl wire::CustomerSuccessService for CustomerSuccessV2Service {
     #[worker::send]
+    async fn get_review_mutation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetReviewMutationRequest>,
+    ) -> ServiceResult<wire::GetReviewMutationResponse> {
+        self.get_review_mutation_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
     async fn evaluate_risk_playbook(
         &self,
         _ctx: RequestContext,

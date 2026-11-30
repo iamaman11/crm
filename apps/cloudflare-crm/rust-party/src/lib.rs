@@ -965,6 +965,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_success.v2.CustomerSuccessService/GetReviewMutation",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_success.v2.CustomerSuccessService/EvaluateRiskPlaybook",
         RpcPolicy {
             permission: RpcPermission::Write,

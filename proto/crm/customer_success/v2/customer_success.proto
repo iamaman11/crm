@@ -588,7 +588,19 @@ message ListRiskEvaluationsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+message GetReviewMutationRequest {
+  string account_id = 1;
+  string resource_id = 2;
+  string receipt_idempotency_key = 3;
+}
+message GetReviewMutationResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
 service CustomerSuccessService {
+  rpc GetReviewMutation(GetReviewMutationRequest) returns (GetReviewMutationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   // Explicit administrator operation; no scheduled or automatic delivery.
   rpc EvaluateRiskPlaybook(EvaluateRiskPlaybookRequest) returns (EvaluateRiskPlaybookResponse) {
     option idempotency_level = IDEMPOTENT;

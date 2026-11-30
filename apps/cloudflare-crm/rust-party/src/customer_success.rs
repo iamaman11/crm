@@ -1002,3 +1002,25 @@ pub(crate) async fn list_risk_evaluations(
     };
     Ok((rows, next))
 }
+
+#[derive(Deserialize)]
+pub(crate) struct ReviewReceiptEvidence {
+    pub version: i64,
+    pub original_request_id: String,
+}
+
+pub(crate) async fn review_mutation_evidence(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    resource_id: &str,
+    key: &str,
+) -> Result<Option<ReviewReceiptEvidence>> {
+    bind(
+        db,
+        "SELECT version,request_id AS original_request_id FROM crm_customer_success_review_versions WHERE tenant=?1 AND account_id=?2 AND id=?3 AND idem_key=?4 UNION ALL SELECT 1 AS version,request_id AS original_request_id FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND account_id=?2 AND snapshot_id=?3 AND idem_key=?4 AND (task_id IS NULL OR task_version IS NOT NULL)",
+        &[text(tenant), text(account_id), text(resource_id), text(key)],
+    )?
+    .first(None)
+    .await
+}
