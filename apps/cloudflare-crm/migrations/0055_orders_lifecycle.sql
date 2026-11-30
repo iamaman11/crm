@@ -40,6 +40,14 @@ CREATE TABLE crm_order_events (
 );
 CREATE INDEX idx_crm_order_events_history ON crm_order_events(tenant,order_id,version);
 CREATE INDEX idx_crm_order_records_status ON crm_order_records(tenant,status,order_id);
+CREATE TRIGGER crm_order_record_insert_guard BEFORE INSERT ON crm_order_records
+WHEN NOT EXISTS(
+  SELECT 1 FROM crm_order_events e
+   WHERE e.tenant=NEW.tenant AND e.order_id=NEW.order_id AND e.version=NEW.version
+     AND e.status=NEW.status
+) BEGIN
+  SELECT RAISE(ABORT,'ORDERS_RECORD_INSERT_REQUIRES_EVENT');
+END;
 CREATE TRIGGER crm_order_event_guard BEFORE INSERT ON crm_order_events BEGIN
   SELECT CASE WHEN NEW.version<>COALESCE((
     SELECT MAX(version)+1 FROM crm_order_events
@@ -117,6 +125,15 @@ CREATE TABLE crm_order_receipts (
   created_at TEXT NOT NULL,
   PRIMARY KEY(tenant,key)
 );
+CREATE TRIGGER crm_order_receipt_insert_guard BEFORE INSERT ON crm_order_receipts
+WHEN NOT EXISTS(
+  SELECT 1 FROM crm_order_events e
+   WHERE e.tenant=NEW.tenant AND e.order_id=NEW.order_id AND e.version=NEW.version
+     AND e.idempotency_key=NEW.key AND e.idempotency_digest=NEW.digest
+     AND e.snapshot=NEW.state AND e.request_id=NEW.request_id
+) BEGIN
+  SELECT RAISE(ABORT,'ORDERS_RECEIPT_INSERT_REQUIRES_EVENT');
+END;
 CREATE TRIGGER crm_order_receipt_create AFTER INSERT ON crm_order_events BEGIN
   INSERT INTO crm_order_receipts(tenant,key,order_id,version,digest,state,request_id,original_request_id,created_at)
   VALUES(NEW.tenant,NEW.idempotency_key,NEW.order_id,NEW.version,NEW.idempotency_digest,
