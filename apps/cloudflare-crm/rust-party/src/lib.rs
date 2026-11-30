@@ -614,7 +614,7 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
         "/crm.customer_data_operations.v2.CustomerDataOperationsSourceService/ValidatePartyImportSourceBatch",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (
@@ -650,19 +650,19 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetPartyImportJob",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListPartyImportJobs",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListPartyImportRows",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (
@@ -686,19 +686,19 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
         "/crm.customer_data_operations.v2.CustomerDataExportService/GetPartyExportJob",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (
         "/crm.customer_data_operations.v2.CustomerDataExportService/ListPartyExportJobs",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (
         "/crm.customer_data_operations.v2.CustomerDataExportService/GetPartyExportArtifactChunk",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (

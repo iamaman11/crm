@@ -274,14 +274,21 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.match(new TextDecoder().decode(exportedBytes),/^party_id,kind,display_name,resource_version\n/);
 
   // Viewer is denied job state and completed artifact bytes by the registered AdminRead policy.
-  const viewerRead=await fixtureRpcError(dispatch,CustomerDataExportService.method.getPartyExportJob,viewer,{
+  const viewerRead=await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,viewer,{
     exportJobId:exportJob.exportJobId,
   });
-  assert.equal(viewerRead.body.code,"permission_denied");
+  assert.equal(viewerRead.body.exportJob?.exportJobId,exportJob.exportJobId,
+    "Viewer may read the same job projection as Admin");
   const cancelledExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
     exportJobId:"durable-export-job-cancelled",kindFilter:PartyExportKind.ALL,maximumResources:100,
     precondition:{idempotencyKey:"durable-export-job-cancelled-create"},
   });
+  const viewerWrite=await fixtureRpcError(dispatch,CustomerDataExportService.method.cancelPartyExportJob,viewer,{
+    exportJobId:cancelledExport.body.exportJob!.exportJobId,
+    expectedVersion:cancelledExport.body.exportJob!.version,
+    precondition:{idempotencyKey:"durable-export-job-cancelled-viewer-cancel"},
+  });
+  assert.equal(viewerWrite.body.code,"permission_denied","Viewer must not mutate export jobs");
   const cancelled=await fixtureRpc(dispatch,CustomerDataExportService.method.cancelPartyExportJob,admin,{
     exportJobId:cancelledExport.body.exportJob!.exportJobId,
     expectedVersion:cancelledExport.body.exportJob!.version,
