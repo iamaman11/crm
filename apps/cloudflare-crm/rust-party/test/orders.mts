@@ -9,7 +9,7 @@ type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;accountId:string;
-  acceptedQuoteId:string;unacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;
+  acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;
   base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"orders-"+randomUUID()});
@@ -24,8 +24,12 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,viewer,create)).status,403,
     "Viewer cannot create an Order");
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
-    ...create,orderId:"order-draft-"+randomUUID(),quoteId:f.unacceptedQuoteId,acceptedRevision:2n,precondition:key()
-  })).status,409,"Approved or draft Quote revision is not a customer Order");
+    ...create,orderId:"order-draft-"+randomUUID(),quoteId:f.draftQuoteId,acceptedRevision:2n,precondition:key()
+  })).status,409,"Draft Quote revision is not a customer Order");
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
+    ...create,orderId:"order-approved-unaccepted-"+randomUUID(),
+    quoteId:f.approvedUnacceptedQuoteId,acceptedRevision:1n,precondition:key()
+  })).status,409,"internal Quote approval without customer acceptance is insufficient");
   const created=await fixtureRpc(dispatch,rpc.createOrder,admin,create);
   assert.equal(created.status,200);
   assert.equal(created.body.order?.status,OrderStatus.CONFIRMED);

@@ -182,7 +182,7 @@ export async function verifySalesQuotes(f:Fixture) {
     occurredAt:ts(Date.now()),precondition:pre(3n)
   });
   assert.equal(browserAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
-  return {acceptedQuoteId:quoteId,unacceptedQuoteId:quoteId,cancellationQuoteId,browserQuoteId};
+  return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:approvalRaceId,cancellationQuoteId,browserQuoteId};
 }
 
 async function verifyBrowser(f:Fixture,quoteId:string) {
