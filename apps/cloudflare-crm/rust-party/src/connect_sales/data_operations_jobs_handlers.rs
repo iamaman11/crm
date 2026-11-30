@@ -589,9 +589,7 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-        .map_err(|failure| {
-            failure.connect("ValidatePartyImportSourceBatch", &self.request_id)
-        })?;
+        .map_err(|failure| failure.connect("ValidatePartyImportSourceBatch", &self.request_id))?;
         RpcResponse::ok(csv_wire::ValidatePartyImportSourceBatchResponse {
             parsed_rows: info.parsed_rows,
             next_row_position: info.next_row_position,
