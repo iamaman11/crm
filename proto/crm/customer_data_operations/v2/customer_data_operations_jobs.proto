@@ -1,0 +1,343 @@
+syntax = "proto3";
+
+package crm.customer_data_operations.v2;
+
+import "crm/core/v2/operation.proto";
+
+// The v2 runtime promotes the existing customer-data domain aggregates. Source and
+// export bytes are narrow, immutable CSV-job chunks in D1; they are not generic files.
+enum ImportJobStatus {
+  IMPORT_JOB_STATUS_UNSPECIFIED = 0;
+  IMPORT_JOB_STATUS_CREATED = 1;
+  IMPORT_JOB_STATUS_VALIDATED = 2;
+  IMPORT_JOB_STATUS_EXECUTING = 3;
+  IMPORT_JOB_STATUS_COMPLETED = 4;
+  IMPORT_JOB_STATUS_CANCELLED = 5;
+}
+enum ImportRowStatus {
+  IMPORT_ROW_STATUS_UNSPECIFIED = 0;
+  IMPORT_ROW_STATUS_VALID = 1;
+  IMPORT_ROW_STATUS_INVALID = 2;
+  IMPORT_ROW_STATUS_FAILED_RETRYABLE = 3;
+  IMPORT_ROW_STATUS_SUCCEEDED = 4;
+}
+enum PartialExecutionPolicy {
+  PARTIAL_EXECUTION_POLICY_UNSPECIFIED = 0;
+  PARTIAL_EXECUTION_POLICY_ALL_VALID_ROWS = 1;
+  PARTIAL_EXECUTION_POLICY_REQUIRE_ALL_VALID = 2;
+}
+enum PartyImportKind {
+  PARTY_IMPORT_KIND_UNSPECIFIED = 0;
+  PARTY_IMPORT_KIND_PERSON = 1;
+  PARTY_IMPORT_KIND_ORGANIZATION = 2;
+}
+enum ImportSourceFormat {
+  IMPORT_SOURCE_FORMAT_UNSPECIFIED = 0;
+  IMPORT_SOURCE_FORMAT_CSV = 1;
+}
+enum ImportTextEncoding {
+  IMPORT_TEXT_ENCODING_UNSPECIFIED = 0;
+  IMPORT_TEXT_ENCODING_UTF8 = 1;
+}
+enum ImportHeaderMode {
+  IMPORT_HEADER_MODE_UNSPECIFIED = 0;
+  IMPORT_HEADER_MODE_REQUIRED_FIRST_ROW = 1;
+}
+enum ImportParserVersion {
+  IMPORT_PARSER_VERSION_UNSPECIFIED = 0;
+  IMPORT_PARSER_VERSION_CSV_V1 = 1;
+}
+enum ImportCanonicalizationVersion {
+  IMPORT_CANONICALIZATION_VERSION_UNSPECIFIED = 0;
+  IMPORT_CANONICALIZATION_VERSION_V1 = 1;
+}
+enum PartyExportKind {
+  PARTY_EXPORT_KIND_UNSPECIFIED = 0;
+  PARTY_EXPORT_KIND_ALL = 1;
+  PARTY_EXPORT_KIND_PERSON = 2;
+  PARTY_EXPORT_KIND_ORGANIZATION = 3;
+}
+enum PartyExportJobStatus {
+  PARTY_EXPORT_JOB_STATUS_UNSPECIFIED = 0;
+  PARTY_EXPORT_JOB_STATUS_CREATED = 1;
+  PARTY_EXPORT_JOB_STATUS_SELECTING = 2;
+  PARTY_EXPORT_JOB_STATUS_READY = 3;
+  PARTY_EXPORT_JOB_STATUS_EXECUTING = 4;
+  PARTY_EXPORT_JOB_STATUS_COMPLETED = 5;
+  PARTY_EXPORT_JOB_STATUS_FAILED_RETRYABLE = 6;
+  PARTY_EXPORT_JOB_STATUS_CANCELLED = 7;
+}
+
+message ImportParserProfile {
+  ImportSourceFormat format = 1;
+  ImportTextEncoding encoding = 2;
+  uint32 delimiter_ascii = 3;
+  uint32 quote_ascii = 4;
+  ImportHeaderMode header_mode = 5;
+  ImportParserVersion parser_version = 6;
+  ImportCanonicalizationVersion canonicalization_version = 7;
+}
+message PartyImportMapping {
+  optional string target_party_id_column = 1;
+  string party_kind_column = 2;
+  string display_name_column = 3;
+  optional string source_external_id_column = 4;
+  optional string external_row_key_column = 5;
+}
+message PartyImportSourceArtifact {
+  string artifact_id = 1;
+  uint64 expected_size_bytes = 2;
+  string expected_sha256_hex = 3;
+  uint64 received_size_bytes = 4;
+  uint32 next_chunk_index = 5;
+  bool finalized = 6;
+}
+message ImportJob {
+  string import_job_id = 1;
+  string source_artifact_id = 2;
+  string source_id = 3;
+  string source_name = 4;
+  string source_sha256_hex = 5;
+  string parser_profile_version = 6;
+  string mapping_version_id = 7;
+  PartialExecutionPolicy partial_execution_policy = 8;
+  ImportJobStatus status = 9;
+  uint32 total_rows = 10;
+  uint32 valid_rows = 11;
+  uint32 invalid_rows = 12;
+  uint32 succeeded_rows = 13;
+  uint32 checkpoint_row_position = 14;
+  int64 created_at_unix_nanos = 15;
+  int64 updated_at_unix_nanos = 16;
+  int64 version = 17;
+}
+message ImportRowDiagnostic {
+  string code = 1;
+  string field = 2;
+}
+message ImportRow {
+  string import_row_id = 1;
+  uint32 row_position = 2;
+  string external_row_key_sha256 = 3;
+  string source_external_id_sha256 = 4;
+  ImportRowStatus status = 5;
+  string target_party_id = 6;
+  PartyImportKind kind = 7;
+  string display_name = 8;
+  repeated ImportRowDiagnostic diagnostics = 9;
+  uint32 execution_attempts = 10;
+  string last_execution_error_code = 11;
+  int64 version = 12;
+}
+message PartyExportJob {
+  string export_job_id = 1;
+  PartyExportKind kind_filter = 2;
+  uint32 maximum_resources = 3;
+  PartyExportJobStatus status = 4;
+  uint32 selected_resources = 5;
+  uint32 checkpoint_manifest_position = 6;
+  uint32 execution_attempts = 7;
+  string last_execution_error_code = 8;
+  string artifact_id = 9;
+  string content_sha256_hex = 10;
+  uint64 size_bytes = 11;
+  uint32 chunk_count = 12;
+  int64 created_at_unix_nanos = 13;
+  int64 updated_at_unix_nanos = 14;
+  int64 version = 15;
+}
+
+message CreatePartyImportSourceArtifactRequest {
+  uint64 expected_size_bytes = 1;
+  bytes expected_sha256 = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message CreatePartyImportSourceArtifactResponse {
+  PartyImportSourceArtifact source_artifact = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message AppendPartyImportSourceChunkRequest {
+  string artifact_id = 1;
+  uint32 chunk_index = 2;
+  bytes chunk_sha256 = 3;
+  bytes chunk_bytes = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message AppendPartyImportSourceChunkResponse {
+  PartyImportSourceArtifact source_artifact = 1;
+  bool replayed = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+}
+message FinalizePartyImportSourceArtifactRequest {
+  string artifact_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message FinalizePartyImportSourceArtifactResponse {
+  PartyImportSourceArtifact source_artifact = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CreatePartyImportJobFromSourceArtifactRequest {
+  string import_job_id = 1;
+  string artifact_id = 2;
+  string source_id = 3;
+  string source_name = 4;
+  string source_system_id = 5;
+  ImportParserProfile parser_profile = 6;
+  PartyImportMapping mapping = 7;
+  PartialExecutionPolicy partial_execution_policy = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+message CreatePartyImportJobFromSourceArtifactResponse {
+  ImportJob import_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ValidatePartyImportSourceBatchRequest {
+  string artifact_id = 1;
+  uint32 start_row_position = 2;
+  uint32 max_rows = 3;
+}
+message ValidatePartyImportSourceBatchResponse {
+  uint32 parsed_rows = 1;
+  uint32 next_row_position = 2;
+  bool source_exhausted = 3;
+  string source_sha256_hex = 4;
+}
+message ValidatePartyImportRowsRequest {
+  string import_job_id = 1;
+  uint32 start_row_position = 2;
+  uint32 max_rows = 3;
+  int64 expected_version = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ValidatePartyImportRowsResponse {
+  ImportJob import_job = 1;
+  repeated ImportRow import_rows = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+}
+message FinalizePartyImportValidationRequest {
+  string import_job_id = 1;
+  int64 expected_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message FinalizePartyImportValidationResponse {
+  ImportJob import_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message StartPartyImportExecutionRequest {
+  string import_job_id = 1;
+  int64 expected_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message StartPartyImportExecutionResponse {
+  ImportJob import_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CancelPartyImportJobRequest {
+  string import_job_id = 1;
+  int64 expected_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message CancelPartyImportJobResponse {
+  ImportJob import_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartyImportJobRequest { string import_job_id = 1; }
+message GetPartyImportJobResponse { ImportJob import_job = 1; }
+message ListPartyImportJobsRequest {
+  ImportJobStatus status = 1;
+  uint32 page_size = 2;
+  string cursor = 3;
+}
+message ListPartyImportJobsResponse {
+  repeated ImportJob import_jobs = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ListPartyImportRowsRequest {
+  string import_job_id = 1;
+  ImportRowStatus status = 2;
+  uint32 page_size = 3;
+  string cursor = 4;
+}
+message ListPartyImportRowsResponse {
+  repeated ImportRow import_rows = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message CreatePartyExportJobRequest {
+  string export_job_id = 1;
+  PartyExportKind kind_filter = 2;
+  uint32 maximum_resources = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CreatePartyExportJobResponse {
+  PartyExportJob export_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message StartPartyExportExecutionRequest {
+  string export_job_id = 1;
+  int64 expected_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message StartPartyExportExecutionResponse {
+  PartyExportJob export_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CancelPartyExportJobRequest {
+  string export_job_id = 1;
+  int64 expected_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message CancelPartyExportJobResponse {
+  PartyExportJob export_job = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartyExportJobRequest { string export_job_id = 1; }
+message GetPartyExportJobResponse { PartyExportJob export_job = 1; }
+message ListPartyExportJobsRequest {
+  PartyExportJobStatus status = 1;
+  uint32 page_size = 2;
+  string cursor = 3;
+}
+message ListPartyExportJobsResponse {
+  repeated PartyExportJob export_jobs = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetPartyExportArtifactChunkRequest {
+  string export_job_id = 1;
+  uint32 chunk_index = 2;
+}
+message GetPartyExportArtifactChunkResponse {
+  string artifact_id = 1;
+  uint32 chunk_index = 2;
+  uint32 chunk_count = 3;
+  bytes chunk_sha256 = 4;
+  bytes chunk_bytes = 5;
+  string content_sha256_hex = 6;
+  uint64 total_size_bytes = 7;
+  string media_type = 8;
+}
+
+service CustomerDataOperationsSourceService {
+  rpc CreatePartyImportSourceArtifact(CreatePartyImportSourceArtifactRequest) returns (CreatePartyImportSourceArtifactResponse);
+  rpc AppendPartyImportSourceChunk(AppendPartyImportSourceChunkRequest) returns (AppendPartyImportSourceChunkResponse);
+  rpc FinalizePartyImportSourceArtifact(FinalizePartyImportSourceArtifactRequest) returns (FinalizePartyImportSourceArtifactResponse);
+  rpc CreatePartyImportJobFromSourceArtifact(CreatePartyImportJobFromSourceArtifactRequest) returns (CreatePartyImportJobFromSourceArtifactResponse);
+  rpc ValidatePartyImportSourceBatch(ValidatePartyImportSourceBatchRequest) returns (ValidatePartyImportSourceBatchResponse);
+}
+service CustomerDataOperationsService {
+  rpc ValidatePartyImportRows(ValidatePartyImportRowsRequest) returns (ValidatePartyImportRowsResponse);
+  rpc FinalizePartyImportValidation(FinalizePartyImportValidationRequest) returns (FinalizePartyImportValidationResponse);
+  rpc StartPartyImportExecution(StartPartyImportExecutionRequest) returns (StartPartyImportExecutionResponse);
+  rpc CancelPartyImportJob(CancelPartyImportJobRequest) returns (CancelPartyImportJobResponse);
+  rpc GetPartyImportJob(GetPartyImportJobRequest) returns (GetPartyImportJobResponse);
+  rpc ListPartyImportJobs(ListPartyImportJobsRequest) returns (ListPartyImportJobsResponse);
+  rpc ListPartyImportRows(ListPartyImportRowsRequest) returns (ListPartyImportRowsResponse);
+}
+service CustomerDataExportService {
+  rpc CreatePartyExportJob(CreatePartyExportJobRequest) returns (CreatePartyExportJobResponse);
+  rpc StartPartyExportExecution(StartPartyExportExecutionRequest) returns (StartPartyExportExecutionResponse);
+  rpc CancelPartyExportJob(CancelPartyExportJobRequest) returns (CancelPartyExportJobResponse);
+  rpc GetPartyExportJob(GetPartyExportJobRequest) returns (GetPartyExportJobResponse);
+  rpc ListPartyExportJobs(ListPartyExportJobsRequest) returns (ListPartyExportJobsResponse);
+  rpc GetPartyExportArtifactChunk(GetPartyExportArtifactChunkRequest) returns (GetPartyExportArtifactChunkResponse);
+}

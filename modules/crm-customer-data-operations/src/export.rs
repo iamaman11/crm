@@ -1,4 +1,4 @@
-use crm_module_sdk::{ErrorCategory, FileId, RecordId, SdkError};
+use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use sha2::{Digest, Sha256};
 
 const MAX_PARTY_EXPORT_RESOURCES: u32 = 100_000;
@@ -271,9 +271,28 @@ impl PartyExportSelectionSummary {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartyExportArtifactId(RecordId);
+
+impl PartyExportArtifactId {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, SdkError> {
+        RecordId::try_new(value.into()).map(Self).map_err(|error| {
+            invalid(
+                "CUSTOMER_DATA_EXPORT_ARTIFACT_ID_INVALID",
+                "customer_data.export.artifact.artifact_id",
+                error.to_string(),
+            )
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartyExportArtifactEvidence {
-    file_id: FileId,
+    artifact_id: PartyExportArtifactId,
     content_sha256: String,
     size_bytes: u64,
     retention_policy_id: String,
@@ -281,13 +300,20 @@ pub struct PartyExportArtifactEvidence {
 
 impl PartyExportArtifactEvidence {
     pub fn try_new(
-        file_id: FileId,
+        artifact_id: PartyExportArtifactId,
         content_sha256: impl Into<String>,
         size_bytes: u64,
         retention_policy_id: impl Into<String>,
     ) -> Result<Self, SdkError> {
+        if size_bytes == 0 {
+            return Err(invalid(
+                "CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_INVALID",
+                "customer_data.export.artifact.size_bytes",
+                "completed export artifact must contain at least one byte",
+            ));
+        }
         Ok(Self {
-            file_id,
+            artifact_id,
             content_sha256: normalize_sha256(
                 content_sha256.into(),
                 "CUSTOMER_DATA_EXPORT_ARTIFACT_SHA256_INVALID",
@@ -303,8 +329,8 @@ impl PartyExportArtifactEvidence {
         })
     }
 
-    pub fn file_id(&self) -> &FileId {
-        &self.file_id
+    pub fn artifact_id(&self) -> &PartyExportArtifactId {
+        &self.artifact_id
     }
 
     pub fn content_sha256(&self) -> &str {
@@ -846,7 +872,7 @@ mod tests {
         job.complete(
             6,
             PartyExportArtifactEvidence::try_new(
-                FileId::try_new("export-file-1").unwrap(),
+                PartyExportArtifactId::try_new("cdo-export-artifact-test").unwrap(),
                 "22".repeat(32),
                 128,
                 "customer-export-30d",

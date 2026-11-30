@@ -1,9 +1,9 @@
 use crate::export::{
-    ExportJobId, PartyExportArtifactEvidence, PartyExportField, PartyExportJob,
+    ExportJobId, PartyExportArtifactEvidence, PartyExportArtifactId, PartyExportField, PartyExportJob,
     PartyExportJobStatus, PartyExportKindFilter, PartyExportProfile, PartyExportReconciliation,
     PartyExportScope, PartyExportSelectionSummary, PartyExportSpecification,
 };
-use crm_module_sdk::{ErrorCategory, FileId, SdkError};
+use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -12,7 +12,7 @@ pub const EXPORT_JOB_STATE_SCHEMA_VERSION: &str = "1.0.0";
 pub const EXPORT_JOB_STATE_MAXIMUM_BYTES: u64 = 256 * 1024;
 pub const EXPORT_JOB_STATE_RETENTION_POLICY_ID: &str = "crm.customer_data.export_job";
 
-const EXPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.export_job.state/v1:job_id,specification[scope[kind_filter,maximum_resources],profile[fields,retention_policy_id],specification_version_id],status,selection[manifest_sha256,selected_resources],checkpoint_manifest_position,execution_attempts,last_execution_error_code,artifact[file_id,content_sha256,size_bytes,retention_policy_id],reconciliation[selected_resources,emitted_rows,excluded_not_visible,excluded_version_changed,excluded_unavailable,redacted_fields],created_at_unix_nanos,updated_at_unix_nanos,version";
+const EXPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.export_job.state/v1:job_id,specification[scope[kind_filter,maximum_resources],profile[fields,retention_policy_id],specification_version_id],status,selection[manifest_sha256,selected_resources],checkpoint_manifest_position,execution_attempts,last_execution_error_code,artifact[artifact_id,content_sha256,size_bytes,retention_policy_id],reconciliation[selected_resources,emitted_rows,excluded_not_visible,excluded_version_changed,excluded_unavailable,redacted_fields],created_at_unix_nanos,updated_at_unix_nanos,version";
 
 pub fn export_job_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(EXPORT_JOB_STATE_DESCRIPTOR).into()
@@ -117,7 +117,7 @@ struct PartyExportSelectionStateV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartyExportArtifactStateV1 {
-    file_id: String,
+    artifact_id: String,
     content_sha256: String,
     size_bytes: u64,
     retention_policy_id: String,
@@ -189,7 +189,7 @@ impl From<&PartyExportSelectionSummary> for PartyExportSelectionStateV1 {
 impl From<&PartyExportArtifactEvidence> for PartyExportArtifactStateV1 {
     fn from(artifact: &PartyExportArtifactEvidence) -> Self {
         Self {
-            file_id: artifact.file_id().as_str().to_owned(),
+            artifact_id: artifact.artifact_id().as_str().to_owned(),
             content_sha256: artifact.content_sha256().to_owned(),
             size_bytes: artifact.size_bytes(),
             retention_policy_id: artifact.retention_policy_id().to_owned(),
@@ -438,8 +438,8 @@ impl PartyExportSelectionStateV1 {
 impl PartyExportArtifactStateV1 {
     fn try_into_domain(&self) -> Result<PartyExportArtifactEvidence, SdkError> {
         PartyExportArtifactEvidence::try_new(
-            FileId::try_new(self.file_id.clone())
-                .map_err(|error| persisted_error(format!("export artifact file ID: {error}")))?,
+            PartyExportArtifactId::try_new(self.artifact_id.clone())
+                .map_err(|error| persisted_error(format!("export artifact ID: {error}")))?,
             self.content_sha256.clone(),
             self.size_bytes,
             self.retention_policy_id.clone(),
@@ -760,7 +760,7 @@ mod tests {
             .complete(
                 5,
                 PartyExportArtifactEvidence::try_new(
-                    FileId::try_new("export-file-persistence").unwrap(),
+                    PartyExportArtifactId::try_new("cdo-export-artifact-persistence").unwrap(),
                     "22".repeat(32),
                     128,
                     "customer-export-30d",
