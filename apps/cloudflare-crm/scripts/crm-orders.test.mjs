@@ -4,7 +4,7 @@ import {DatabaseSync} from "node:sqlite";
 import {test} from "node:test";
 
 const migration=readFileSync(new URL("../migrations/0055_orders_lifecycle.sql",import.meta.url),"utf8");
-function setup(){
+function setup(populated=false){
   const db=new DatabaseSync(":memory:");
   db.exec(`
     PRAGMA foreign_keys=ON;
@@ -16,6 +16,7 @@ function setup(){
     INSERT INTO crm_tenants VALUES('a','A'),('b','B');
     INSERT INTO crm_account_records VALUES('a','account-1');
   `);
+  if(populated)db.exec("INSERT INTO crm_audit VALUES('existing-audit','a','sales.deal.create','deal-1','2026-01-01','existing-request','seller@example.test')");
   db.exec(migration);
   return db;
 }
@@ -36,6 +37,19 @@ function insert(db,{version=1,orderId="order-1",action=version===1?"create":"cha
   return db.prepare("INSERT INTO crm_order_events("+columns.join(",")+") VALUES ("+
     columns.map(()=>"?").join(",")+")").run(...values);
 }
+test("0055 supports clean install and preserves populated tenant/account/audit state",()=>{
+  for(const populated of [false,true]){
+    const db=setup(populated);
+    try{
+      assert.equal(db.prepare("SELECT count(*) AS n FROM crm_tenants").get().n,2);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM crm_account_records WHERE tenant='a'").get().n,1);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM crm_audit").get().n,populated?1:0);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM crm_order_records").get().n,0);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM crm_order_events").get().n,0);
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+    }finally{db.close();}
+  }
+});
 test("0055 creates tenant-scoped Orders head, immutable events and receipts",()=>{
   const db=setup();
   try{
