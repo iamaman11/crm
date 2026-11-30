@@ -1,0 +1,580 @@
+//! Customer Success persistence. Every query is tenant-scoped and touches
+//! only tables owned by this module; upstream facts are obtained by typed RPCs.
+use crate::{
+    bind,
+    d1_write::{self, Confirmation, WriteResult, rejected},
+    diagnostics::{MutationFailure, ReceiptUncertainty},
+};
+use crm_customer_success::{HealthSnapshot, OnboardingMilestone, SuccessPlan};
+use crm_module_sdk::{ErrorCategory, RecordId};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use wasm_bindgen::JsValue;
+use worker::{D1Database, Result};
+
+const UNCONFIRMED: &str = "CUSTOMER_SUCCESS_COMMIT_UNCONFIRMED";
+
+pub(crate) struct Context<'a> {
+    pub db: &'a D1Database,
+    pub tenant: &'a str,
+    pub actor: &'a str,
+    pub request_id: &'a str,
+    pub key: &'a str,
+}
+
+pub(crate) struct Saved<T> {
+    pub record: T,
+    pub version: i64,
+    pub replayed: bool,
+    pub original_request_id: String,
+}
+
+#[derive(Deserialize)]
+struct Receipt {
+    digest: String,
+    resource_kind: String,
+    resource_id: String,
+    version: i64,
+    state: String,
+    original_request_id: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct HistoryRow {
+    pub aggregate_kind: String,
+    pub aggregate_id: String,
+    pub plan_id: String,
+    pub version: i64,
+    pub action: String,
+    pub state: String,
+    pub actor: String,
+    pub occurred_at: i64,
+}
+
+fn text(value: &str) -> JsValue {
+    JsValue::from_str(value)
+}
+
+fn optional(value: Option<&str>) -> JsValue {
+    value.map(text).unwrap_or(JsValue::NULL)
+}
+
+fn number(value: i64) -> JsValue {
+    JsValue::from_str(&value.to_string())
+}
+
+fn invalid(code: &'static str) -> MutationFailure {
+    rejected(code, ErrorCategory::InvalidArgument)
+}
+
+fn conflict(code: &'static str) -> MutationFailure {
+    rejected(code, ErrorCategory::Conflict)
+}
+
+fn uncertain(reason: ReceiptUncertainty) -> MutationFailure {
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason,
+    }
+}
+
+fn valid_id(value: &str) -> bool {
+    value == value.trim() && !value.contains('/') && RecordId::try_new(value).is_ok()
+}
+
+fn digest<T: Serialize>(
+    ctx: &Context<'_>,
+    operation: &str,
+    resource_id: &str,
+    command: &T,
+) -> Result<String> {
+    let bytes = serde_json::to_vec(&(operation, resource_id, ctx.actor, command))
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn encode<T: Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|error| worker::Error::RustError(error.to_string()))
+}
+
+fn decode<T: DeserializeOwned>(value: &str) -> WriteResult<T> {
+    serde_json::from_str(value).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))
+}
+
+async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
+    bind(
+        ctx.db,
+        "SELECT digest,resource_kind,resource_id,version,state,original_request_id FROM crm_customer_success_receipts WHERE tenant=? AND key=?",
+        &[text(ctx.tenant), text(ctx.key)],
+    )?
+    .first(None)
+    .await
+}
+
+fn saved<T: DeserializeOwned>(
+    row: Receipt,
+    fingerprint: &str,
+    kind: &str,
+    resource_id: &str,
+    ctx: &Context<'_>,
+) -> WriteResult<Saved<T>> {
+    if row.digest != fingerprint || row.resource_kind != kind || row.resource_id != resource_id {
+        return Err(conflict("CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT"));
+    }
+    if row.version <= 0 {
+        return Err(uncertain(ReceiptUncertainty::DecodeFailed));
+    }
+    Ok(Saved {
+        record: decode(&row.state)?,
+        version: row.version,
+        replayed: row.original_request_id != ctx.request_id,
+        original_request_id: row.original_request_id,
+    })
+}
+
+async fn existing<T: DeserializeOwned>(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    kind: &str,
+    resource_id: &str,
+) -> WriteResult<Option<Saved<T>>> {
+    match prior(ctx).await {
+        Ok(Some(row)) => saved(row, fingerprint, kind, resource_id, ctx).map(Some),
+        Ok(None) => Ok(None),
+        Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+    }
+}
+
+async fn finish<T: DeserializeOwned>(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    kind: &str,
+    resource_id: &str,
+    write: Result<worker::D1Result>,
+) -> WriteResult<Saved<T>> {
+    match d1_write::confirm(
+        write,
+        prior(ctx),
+        "CUSTOMER_SUCCESS_WRITE_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await?
+    {
+        Confirmation::Applied => existing(ctx, fingerprint, kind, resource_id)
+            .await?
+            .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound)),
+        Confirmation::Replayed(row) => saved(row, fingerprint, kind, resource_id, ctx),
+    }
+}
+
+pub(crate) async fn get_plan(
+    db: &D1Database,
+    tenant: &str,
+    plan_id: &str,
+) -> Result<Option<SuccessPlan>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_plans WHERE tenant=? AND id=?",
+        &[text(tenant), text(plan_id)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .transpose()
+}
+
+#[derive(Deserialize)]
+struct StateRow {
+    state: String,
+}
+
+pub(crate) async fn save_plan(
+    ctx: &Context<'_>,
+    plan: &SuccessPlan,
+    create: bool,
+) -> Result<WriteResult<Saved<SuccessPlan>>> {
+    if !valid_id(&plan.plan_id) || !valid_id(&plan.account_id) {
+        return Ok(Err(invalid("CUSTOMER_SUCCESS_PLAN_ID_INVALID")));
+    }
+    let operation = if create { "plan.create" } else { "plan.update" };
+    let fingerprint = digest(ctx, operation, &plan.plan_id, plan)?;
+    match existing(ctx, &fingerprint, "plan", &plan.plan_id).await {
+        Ok(Some(record)) => return Ok(Ok(record)),
+        Ok(None) => (),
+        Err(error) => return Ok(Err(error)),
+    }
+    let state = encode(plan)?;
+    let blockers = encode(&plan.renewal_blockers)?;
+    let values = [
+        text(ctx.tenant),
+        text(&plan.plan_id),
+        text(&plan.account_id),
+        number(plan.account_version),
+        text(&plan.name),
+        text(&plan.desired_outcome),
+        text(&plan.owner_identity),
+        text(match plan.status {
+            crm_customer_success::PlanStatus::Draft => "draft",
+            crm_customer_success::PlanStatus::Active => "active",
+            crm_customer_success::PlanStatus::Completed => "completed",
+            crm_customer_success::PlanStatus::Cancelled => "cancelled",
+        }),
+        plan.renewal_date_epoch_days.map(|day| number(i64::from(day))).unwrap_or(JsValue::NULL),
+        text(match plan.renewal_stage {
+            crm_customer_success::RenewalStage::Unspecified => "unspecified",
+            crm_customer_success::RenewalStage::Planning => "planning",
+            crm_customer_success::RenewalStage::Review => "review",
+            crm_customer_success::RenewalStage::Decision => "decision",
+            crm_customer_success::RenewalStage::Renewed => "renewed",
+            crm_customer_success::RenewalStage::NotRenewing => "not_renewing",
+        }),
+        text(match plan.renewal_risk {
+            crm_customer_success::RenewalRisk::Unspecified => "unspecified",
+            crm_customer_success::RenewalRisk::None => "none",
+            crm_customer_success::RenewalRisk::Low => "low",
+            crm_customer_success::RenewalRisk::Medium => "medium",
+            crm_customer_success::RenewalRisk::High => "high",
+            crm_customer_success::RenewalRisk::Critical => "critical",
+        }),
+        text(&blockers),
+        optional(plan.renewal_next_action.as_deref()),
+        number(plan.version),
+        text(&state),
+        number(plan.created_at_unix_nanos),
+        number(plan.updated_at_unix_nanos),
+        text(ctx.key),
+        text(&fingerprint),
+        text(ctx.request_id),
+        text(ctx.actor),
+    ];
+    let write = if create {
+        bind(
+            ctx.db,
+            "INSERT INTO crm_customer_success_plans(tenant,id,account_id,account_version,name,desired_outcome,owner_identity,status,renewal_date_epoch_days,renewal_stage,renewal_risk,renewal_blockers,renewal_next_action,version,state,created_at,updated_at,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+            &values,
+        )?
+        .run()
+        .await
+    } else {
+        let expected = plan.version - 1;
+        let mut args = values.to_vec();
+        args.push(number(expected));
+        bind(
+            ctx.db,
+            "UPDATE crm_customer_success_plans SET name=?5,desired_outcome=?6,owner_identity=?7,status=?8,renewal_date_epoch_days=?9,renewal_stage=?10,renewal_risk=?11,renewal_blockers=?12,renewal_next_action=?13,version=?14,state=?15,updated_at=?17,idem_key=?18,idem_digest=?19,request_id=?20,actor=?21 WHERE tenant=?1 AND id=?2 AND version=CAST(?22 AS INTEGER)",
+            &args,
+        )?
+        .run()
+        .await
+    };
+    Ok(finish(ctx, &fingerprint, "plan", &plan.plan_id, write).await)
+}
+
+pub(crate) async fn list_plans(
+    db: &D1Database,
+    tenant: &str,
+    account_id: Option<&str>,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<SuccessPlan>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT state FROM crm_customer_success_plans WHERE tenant=? AND (? IS NULL OR account_id=?) ORDER BY id LIMIT ? OFFSET ?",
+        &[
+            text(tenant),
+            optional(account_id),
+            optional(account_id),
+            number((size + 1) as i64),
+            number(offset),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    let plans = rows
+        .into_iter()
+        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((plans, next))
+}
+
+pub(crate) async fn get_milestone(
+    db: &D1Database,
+    tenant: &str,
+    milestone_id: &str,
+) -> Result<Option<OnboardingMilestone>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_milestones WHERE tenant=? AND id=?",
+        &[text(tenant), text(milestone_id)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .transpose()
+}
+
+pub(crate) async fn save_milestone(
+    ctx: &Context<'_>,
+    milestone: &OnboardingMilestone,
+    create: bool,
+) -> Result<WriteResult<Saved<OnboardingMilestone>>> {
+    if !valid_id(&milestone.milestone_id) || !valid_id(&milestone.plan_id) {
+        return Ok(Err(invalid("CUSTOMER_SUCCESS_MILESTONE_ID_INVALID")));
+    }
+    let operation = if create { "milestone.create" } else { "milestone.update" };
+    let fingerprint = digest(ctx, operation, &milestone.milestone_id, milestone)?;
+    match existing(ctx, &fingerprint, "milestone", &milestone.milestone_id).await {
+        Ok(Some(record)) => return Ok(Ok(record)),
+        Ok(None) => (),
+        Err(error) => return Ok(Err(error)),
+    }
+    let state = encode(milestone)?;
+    let values = [
+        text(ctx.tenant),
+        text(&milestone.milestone_id),
+        text(&milestone.plan_id),
+        text(&milestone.title),
+        text(&milestone.owner_identity),
+        milestone.due_at_unix_nanos.map(number).unwrap_or(JsValue::NULL),
+        text(match milestone.status {
+            crm_customer_success::MilestoneStatus::NotStarted => "not_started",
+            crm_customer_success::MilestoneStatus::InProgress => "in_progress",
+            crm_customer_success::MilestoneStatus::Blocked => "blocked",
+            crm_customer_success::MilestoneStatus::Completed => "completed",
+            crm_customer_success::MilestoneStatus::Cancelled => "cancelled",
+        }),
+        optional(milestone.completion_evidence.as_deref()),
+        optional(milestone.last_reason.as_deref()),
+        number(milestone.version),
+        text(&state),
+        number(milestone.created_at_unix_nanos),
+        number(milestone.updated_at_unix_nanos),
+        text(ctx.key),
+        text(&fingerprint),
+        text(ctx.request_id),
+        text(ctx.actor),
+    ];
+    let write = if create {
+        bind(
+            ctx.db,
+            "INSERT INTO crm_customer_success_milestones(tenant,id,plan_id,title,owner_identity,due_at,status,completion_evidence,last_reason,version,state,created_at,updated_at,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+            &values,
+        )?
+        .run()
+        .await
+    } else {
+        let expected = milestone.version - 1;
+        let mut args = values.to_vec();
+        args.push(number(expected));
+        bind(
+            ctx.db,
+            "UPDATE crm_customer_success_milestones SET title=?4,owner_identity=?5,due_at=?6,status=?7,completion_evidence=?8,last_reason=?9,version=?10,state=?11,updated_at=?13,idem_key=?14,idem_digest=?15,request_id=?16,actor=?17 WHERE tenant=?1 AND id=?2 AND version=CAST(?18 AS INTEGER)",
+            &args,
+        )?
+        .run()
+        .await
+    };
+    Ok(finish(
+        ctx,
+        &fingerprint,
+        "milestone",
+        &milestone.milestone_id,
+        write,
+    )
+    .await)
+}
+
+pub(crate) async fn list_milestones(
+    db: &D1Database,
+    tenant: &str,
+    plan_id: &str,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<OnboardingMilestone>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT state FROM crm_customer_success_milestones WHERE tenant=? AND plan_id=? ORDER BY id LIMIT ? OFFSET ?",
+        &[text(tenant), text(plan_id), number((size + 1) as i64), number(offset)],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    let milestones = rows
+        .into_iter()
+        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((milestones, next))
+}
+
+pub(crate) async fn save_health_snapshot(
+    ctx: &Context<'_>,
+    snapshot: &HealthSnapshot,
+    command_identity: &(String, Option<String>, String),
+) -> Result<WriteResult<Saved<HealthSnapshot>>> {
+    if !valid_id(&snapshot.snapshot_id) || !valid_id(&snapshot.account_id) {
+        return Ok(Err(invalid("CUSTOMER_SUCCESS_HEALTH_SNAPSHOT_ID_INVALID")));
+    }
+    // The digest binds the explicit refresh command, not mutable upstream
+    // facts. A retry therefore returns the original immutable snapshot even
+    // if Account, Support or Sales changed after the first commit.
+    let fingerprint = digest(ctx, "health.refresh", &snapshot.snapshot_id, command_identity)?;
+    match existing(ctx, &fingerprint, "health_snapshot", &snapshot.snapshot_id).await {
+        Ok(Some(record)) => return Ok(Ok(record)),
+        Ok(None) => (),
+        Err(error) => return Ok(Err(error)),
+    }
+    let state = encode(snapshot)?;
+    let inputs = encode(&snapshot.inputs)?;
+    let values = [
+        text(ctx.tenant),
+        text(&snapshot.snapshot_id),
+        text(&snapshot.account_id),
+        optional(snapshot.plan_id.as_deref()),
+        text(&snapshot.rubric_version),
+        text(match snapshot.status {
+            crm_customer_success::HealthSnapshotStatus::Complete => "complete",
+            crm_customer_success::HealthSnapshotStatus::InsufficientData => "insufficient_data",
+        }),
+        snapshot.score.map(|score| number(i64::from(score))).unwrap_or(JsValue::NULL),
+        text(match snapshot.band {
+            crm_customer_success::HealthBand::Healthy => "healthy",
+            crm_customer_success::HealthBand::Watch => "watch",
+            crm_customer_success::HealthBand::AtRisk => "at_risk",
+            crm_customer_success::HealthBand::Unknown => "unknown",
+        }),
+        number(i64::from(snapshot.healthy_threshold)),
+        number(i64::from(snapshot.watch_threshold)),
+        text(&inputs),
+        text(&state),
+        number(snapshot.version),
+        number(snapshot.created_at_unix_nanos),
+        text(ctx.key),
+        text(&fingerprint),
+        text(ctx.request_id),
+        text(ctx.actor),
+    ];
+    let write = bind(
+        ctx.db,
+        "INSERT INTO crm_customer_success_health_snapshots(tenant,id,account_id,plan_id,rubric_version,status,score,band,healthy_threshold,watch_threshold,inputs,state,version,created_at,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        &values,
+    )?
+    .run()
+    .await;
+    Ok(finish(
+        ctx,
+        &fingerprint,
+        "health_snapshot",
+        &snapshot.snapshot_id,
+        write,
+    )
+    .await)
+}
+
+pub(crate) async fn list_health_snapshots(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    plan_id: Option<&str>,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<HealthSnapshot>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT state FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND (? IS NULL OR plan_id=?) ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+        &[
+            text(tenant),
+            text(account_id),
+            optional(plan_id),
+            optional(plan_id),
+            number((size + 1) as i64),
+            number(offset),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    let snapshots = rows
+        .into_iter()
+        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((snapshots, next))
+}
+
+pub(crate) async fn latest_health(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    plan_id: Option<&str>,
+) -> Result<Option<HealthSnapshot>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND (? IS NULL OR plan_id=?) ORDER BY created_at DESC,id DESC LIMIT 1",
+        &[text(tenant), text(account_id), optional(plan_id), optional(plan_id)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .transpose()
+}
+
+pub(crate) async fn list_plan_history(
+    db: &D1Database,
+    tenant: &str,
+    plan_id: &str,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<HistoryRow>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT aggregate_kind,aggregate_id,plan_id,version,action,state,actor,occurred_at FROM crm_customer_success_events WHERE tenant=? AND plan_id=? ORDER BY occurred_at DESC,aggregate_kind,aggregate_id,version DESC LIMIT ? OFFSET ?",
+        &[text(tenant), text(plan_id), number((size + 1) as i64), number(offset)],
+    )?
+    .all()
+    .await?
+    .results::<HistoryRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    Ok((rows, next))
+}
+
+pub(crate) async fn receipt_evidence(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    kind: &str,
+    resource_id: &str,
+) -> Result<Option<(i64, String)>> {
+    let row = bind(
+        db,
+        "SELECT digest,resource_kind,resource_id,version,state,original_request_id FROM crm_customer_success_receipts WHERE tenant=? AND key=?",
+        &[text(tenant), text(key)],
+    )?
+    .first::<Receipt>(None)
+    .await?;
+    Ok(row
+        .filter(|receipt| receipt.resource_kind == kind && receipt.resource_id == resource_id)
+        .map(|receipt| (receipt.version, receipt.original_request_id)))
+}
