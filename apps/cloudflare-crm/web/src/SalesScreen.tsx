@@ -1239,7 +1239,7 @@ function QuotePanel({dealId}:{dealId:string}) {
         <h4>Принятие предложения клиентом</h4>
         <TextField label="Источник доказательства" value={source} onChange={e=>{setSource(e.target.value);mutation.changed();}} required/>
         <TextField label="Неизменяемая ссылка на доказательство" value={evidence} onChange={e=>{setEvidence(e.target.value);mutation.changed();}} required/>
-        <TextField label="Время принятия клиентом" type="datetime-local" value={acceptedAt} onChange={e=>{setAcceptedAt(e.target.value);mutation.changed();}} required/>
+        <TextField label="Время принятия клиентом" type="datetime-local" step="0.001" value={acceptedAt} onChange={e=>{setAcceptedAt(e.target.value);mutation.changed();}} required/>
         <Button type="submit" disabled={blocked}>Зафиксировать принятие клиентом</Button>
       </form>}
       {actions?.expire&&<Button disabled={blocked} onClick={()=>void transition("expire")}>Зафиксировать истечение</Button>}

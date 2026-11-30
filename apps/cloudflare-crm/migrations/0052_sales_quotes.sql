@@ -118,6 +118,11 @@ BEFORE INSERT ON crm_sales_quote_events BEGIN
     OR COALESCE(json_extract(NEW.acceptance_evidence,'$.occurred_at_unix_nanos'),0)<=0
     OR json_extract(NEW.acceptance_evidence,'$.occurred_at_unix_nanos')>NEW.occurred_at_unix_nanos
   ) THEN RAISE(ABORT,'SALES_QUOTE_ACCEPTANCE_EVIDENCE_REQUIRED') END;
+  SELECT CASE WHEN NEW.action='accept' AND
+    json_extract(NEW.acceptance_evidence,'$.occurred_at_unix_nanos')<(
+      SELECT p.occurred_at_unix_nanos FROM crm_sales_quote_events p
+      WHERE p.tenant=NEW.tenant AND p.quote_id=NEW.quote_id AND p.version=NEW.version-1
+    ) THEN RAISE(ABORT,'SALES_QUOTE_ACCEPTANCE_BEFORE_APPROVAL') END;
 END;
 
 CREATE TRIGGER crm_sales_quote_event_audit

@@ -66,6 +66,9 @@ test("immutable revision, CAS, duplicate keys, independent approval and acceptan
     append(db,event(3,"approve","approved",{actor:"reviewer"}));
     assert.equal(db.prepare("SELECT status FROM crm_sales_quote_heads").get().status,"approved");
     assert.throws(()=>append(db,event(4,"accept","accepted",{acceptance_evidence:"{}"})),/ACCEPTANCE_EVIDENCE_REQUIRED/);
+    assert.throws(()=>append(db,event(4,"accept","accepted",{acceptance_evidence:JSON.stringify({
+      source:"email", evidence_ref:"message-before", recorded_by:"author", occurred_at_unix_nanos:29
+    })})),/ACCEPTANCE_BEFORE_APPROVAL/);
     append(db,event(4,"accept","accepted",{acceptance_evidence:JSON.stringify({
       source:"email", evidence_ref:"message-123", recorded_by:"author", occurred_at_unix_nanos:35
     })}));

@@ -65,6 +65,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(approved.body.quote?.status,QuoteStatus.APPROVED);
   assert.equal(approved.body.quote?.acceptance,undefined);
   const acceptance={quoteId,source:"email",evidenceRef:"message-"+randomUUID(),occurredAt:ts(Date.now()),precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,occurredAt:ts(Date.now()-60000)})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,evidenceRef:""})).status,400);
   const accepted=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance);
   assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
@@ -197,7 +198,7 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemVe
       await recorder.section.getByRole("button",{name:new RegExp(quoteId)}).click();
       await recorder.section.getByLabel("Источник доказательства",{exact:true}).fill("email");
       await recorder.section.getByLabel("Неизменяемая ссылка на доказательство",{exact:true}).fill(evidenceRef);
-      await recorder.section.getByLabel("Время принятия клиентом",{exact:true}).fill(new Date().toISOString().slice(0,16));
+      await recorder.section.getByLabel("Время принятия клиентом",{exact:true}).fill(new Date().toISOString().slice(0,23));
       acceptRequest=await clickRpc(recorder.page,recorder.section.getByRole("button",{name:"Зафиксировать принятие клиентом",exact:true}),"RecordCustomerAcceptance");
       await recorder.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).waitFor();
     } finally {await recorder.context.close();}
