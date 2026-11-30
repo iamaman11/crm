@@ -77,7 +77,7 @@ message CreateOrderRequest {
 message CreateOrderResponse { Order order = 1; crm.core.v2.MutationReceipt receipt = 2; }
 message GetOrderRequest { string order_id = 1; optional string receipt_idempotency_key = 2; }
 message GetOrderResponse { Order order = 1; crm.core.v2.MutationCommitEvidence confirmed_mutation = 2; }
-message ListOrdersRequest { crm.core.v2.PageRequest page = 1; optional OrderStatus status = 2; }
+message ListOrdersRequest { crm.core.v2.PageRequest page = 1; OrderStatus status = 2; }
 message ListOrdersResponse { repeated Order orders = 1; crm.core.v2.PageInfo page_info = 2; }
 message ChangeOrderRequest {
   string order_id = 1;

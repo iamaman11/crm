@@ -2,7 +2,7 @@
 use super::*;
 use crate::{diagnostics, orders as owner, now_nanos};
 use crm_orders::{OperationKind,OperationOutcome,OperationStatus,Order,OrderStatus};
-use crm_sales::quotes::{QuoteCalculation,QuoteAcceptance};
+use crm_sales::quotes::QuoteCalculation;
 use proto::crm::orders::v2 as wire;
 
 #[derive(Clone)]
@@ -69,10 +69,6 @@ fn calculation(value:&QuoteCalculation)->std::result::Result<sale_wire::QuoteCal
         discount_amount:Some(money(&value.discount_minor,currency)?).into(),
         net_amount:Some(money(&value.net_minor,currency)?).into(),lines,..Default::default()
     })
-}
-fn acceptance(value:&QuoteAcceptance)->wire::Order{
-    let _=value;
-    wire::Order::default()
 }
 fn status(value:OrderStatus)->wire::OrderStatus{match value{
     OrderStatus::Confirmed=>wire::OrderStatus::ORDER_STATUS_CONFIRMED,
@@ -145,19 +141,19 @@ impl OrdersV2Service{
     fn context<'a>(&'a self,db:&'a D1Database,key:&'a str)->owner::Context<'a>{
         owner::Context{db,actor:&self.actor,key,request_id:&self.request_id}
     }
-    fn write_error(&self,operation:&'static str,failure:owner::MutationFailure)->ConnectError{
+    fn write_error(&self,operation:&'static str,failure:crate::diagnostics::MutationFailure)->ConnectError{
         diagnostics::mutation_error(operation,&self.request_id,failure)
     }
     async fn mutate<T:serde::Serialize,F>(&self,order_id:&str,pre:Option<&core_v2::MutationPrecondition>,
         action:&str,input:&T,apply:F,operation:&'static str)->std::result::Result<(wire::Order,core_v2::MutationReceipt),ConnectError>
-    where F:FnOnce(&mut Order)->Result<(),crm_module_sdk::SdkError>{
+    where F:FnOnce(&mut Order,i64)->std::result::Result<(),crm_module_sdk::SdkError>{
         id(order_id)?;
         let (key,expected)=wire_precondition(pre,false)?;
         let expected=expected.ok_or_else(||ConnectError::invalid_argument("ORDERS_VERSION_REQUIRED"))?;
         let db=self.db()?;
-        let saved=owner::mutate(&self.context(&db,&key),order_id,expected,action,input,apply)
+        let value=owner::mutate(&self.context(&db,&key),order_id,expected,action,input,apply)
             .await.map_err(|failure|self.write_error(operation,failure))?;
-        saved(saved,&self.request_id)
+        saved(value,&self.request_id)
     }
 }
 impl wire::OrderService for OrdersV2Service{
@@ -208,18 +204,19 @@ impl wire::OrderService for OrdersV2Service{
         let input=req.to_owned_message();
         let delivery=input.requested_delivery_at.as_option().map(|v|ContactPointV2Service::nanos(v)).transpose()?;
         let command=(input.reason.clone(),input.customer_reference.clone(),delivery);
+        let order_id=input.order_id.clone();let reason=input.reason.clone();let reference=input.customer_reference.clone();
         let actor=self.actor.identity.clone();let now=now_nanos();
-        let (order,receipt)=self.mutate(&input.order_id,input.precondition.as_option(),"change",&command,
-            move|order|order.change(input.precondition.as_option().and_then(|p|p.expected_version).unwrap_or_default(),
-                &input.reason,input.customer_reference.as_deref(),delivery,&actor,now),"ChangeOrder").await?;
+        let (order,receipt)=self.mutate(&order_id,input.precondition.as_option(),"change",&command,
+            move|order,expected|order.change(expected,&reason,reference.as_deref(),delivery,&actor,now),"ChangeOrder").await?;
         RpcResponse::ok(wire::ChangeOrderResponse{order:Some(order).into(),receipt:Some(receipt).into(),..Default::default()})
     }
     #[worker::send]
     async fn request_fulfillment(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RequestFulfillmentRequest>)->ServiceResult<wire::RequestFulfillmentResponse>{
         let input=req.to_owned_message();let actor=self.actor.identity.clone();let now=now_nanos();
-        let command=(input.operation_id.clone(),);
-        let (order,receipt)=self.mutate(&input.order_id,input.precondition.as_option(),"fulfillment_requested",&command,
-            move|order|order.request_fulfillment(input.precondition.as_option().and_then(|p|p.expected_version).unwrap_or_default(),&input.operation_id,&actor,now),
+        let order_id=input.order_id.clone();let operation_id=input.operation_id.clone();
+        let command=(operation_id.clone(),);
+        let (order,receipt)=self.mutate(&order_id,input.precondition.as_option(),"fulfillment_requested",&command,
+            move|order,expected|order.request_fulfillment(expected,&operation_id,&actor,now),
             "RequestFulfillment").await?;
         RpcResponse::ok(wire::RequestFulfillmentResponse{order:Some(order).into(),receipt:Some(receipt).into(),..Default::default()})
     }
@@ -227,29 +224,31 @@ impl wire::OrderService for OrdersV2Service{
     async fn record_fulfillment_outcome(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RecordFulfillmentOutcomeRequest>)->ServiceResult<wire::RecordFulfillmentOutcomeResponse>{
         let input=req.to_owned_message();let result=outcome(input.outcome)?;
         let at=required_time(input.occurred_at.as_option())?;let actor=self.actor.identity.clone();let request=self.request_id.clone();
-        let command=(input.operation_id.clone(),result,input.source.clone(),input.source_reference.clone(),at);
-        let (order,receipt)=self.mutate(&input.order_id,input.precondition.as_option(),"fulfillment_outcome",&command,
-            move|order|order.record_fulfillment(input.precondition.as_option().and_then(|p|p.expected_version).unwrap_or_default(),
-                &input.operation_id,result,&input.source,&input.source_reference,&actor,at,&request),"RecordFulfillmentOutcome").await?;
+        let order_id=input.order_id.clone();let operation_id=input.operation_id.clone();
+        let source=input.source.clone();let reference=input.source_reference.clone();
+        let command=(operation_id.clone(),result,source.clone(),reference.clone(),at);
+        let (order,receipt)=self.mutate(&order_id,input.precondition.as_option(),"fulfillment_outcome",&command,
+            move|order,expected|order.record_fulfillment(expected,&operation_id,result,&source,&reference,&actor,at,&request),"RecordFulfillmentOutcome").await?;
         RpcResponse::ok(wire::RecordFulfillmentOutcomeResponse{order:Some(order).into(),receipt:Some(receipt).into(),..Default::default()})
     }
     #[worker::send]
     async fn request_cancellation(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RequestCancellationRequest>)->ServiceResult<wire::RequestCancellationResponse>{
         let input=req.to_owned_message();let actor=self.actor.identity.clone();let now=now_nanos();
-        let command=(input.operation_id.clone(),input.reason.clone());
-        let (order,receipt)=self.mutate(&input.order_id,input.precondition.as_option(),"cancellation_requested",&command,
-            move|order|order.request_cancellation(input.precondition.as_option().and_then(|p|p.expected_version).unwrap_or_default(),
-                &input.operation_id,&input.reason,&actor,now),"RequestCancellation").await?;
+        let order_id=input.order_id.clone();let operation_id=input.operation_id.clone();let reason=input.reason.clone();
+        let command=(operation_id.clone(),reason.clone());
+        let (order,receipt)=self.mutate(&order_id,input.precondition.as_option(),"cancellation_requested",&command,
+            move|order,expected|order.request_cancellation(expected,&operation_id,&reason,&actor,now),"RequestCancellation").await?;
         RpcResponse::ok(wire::RequestCancellationResponse{order:Some(order).into(),receipt:Some(receipt).into(),..Default::default()})
     }
     #[worker::send]
     async fn record_cancellation_outcome(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RecordCancellationOutcomeRequest>)->ServiceResult<wire::RecordCancellationOutcomeResponse>{
         let input=req.to_owned_message();let result=outcome(input.outcome)?;
         let at=required_time(input.occurred_at.as_option())?;let actor=self.actor.identity.clone();let request=self.request_id.clone();
-        let command=(input.operation_id.clone(),result,input.source.clone(),input.source_reference.clone(),at);
-        let (order,receipt)=self.mutate(&input.order_id,input.precondition.as_option(),"cancellation_outcome",&command,
-            move|order|order.record_cancellation(input.precondition.as_option().and_then(|p|p.expected_version).unwrap_or_default(),
-                &input.operation_id,result,&input.source,&input.source_reference,&actor,at,&request),"RecordCancellationOutcome").await?;
+        let order_id=input.order_id.clone();let operation_id=input.operation_id.clone();
+        let source=input.source.clone();let reference=input.source_reference.clone();
+        let command=(operation_id.clone(),result,source.clone(),reference.clone(),at);
+        let (order,receipt)=self.mutate(&order_id,input.precondition.as_option(),"cancellation_outcome",&command,
+            move|order,expected|order.record_cancellation(expected,&operation_id,result,&source,&reference,&actor,at,&request),"RecordCancellationOutcome").await?;
         RpcResponse::ok(wire::RecordCancellationOutcomeResponse{order:Some(order).into(),receipt:Some(receipt).into(),..Default::default()})
     }
     #[worker::send]

@@ -7,7 +7,7 @@ use crate::{
 use crm_orders::{AcceptedQuoteSnapshot, Order, OrderStatus};
 use crm_sales::quotes::{QuoteAcceptance, QuoteStatus};
 use crm_module_sdk::ErrorCategory;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};

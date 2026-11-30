@@ -110,7 +110,7 @@ CREATE TABLE crm_order_receipts (
   original_request_id TEXT NOT NULL CHECK(length(trim(original_request_id))>0),
   created_at TEXT NOT NULL,
   PRIMARY KEY(tenant,key),
-  FOREIGN KEY(tenant,order_id) REFERENCES crm_order_records(tenant,order_id)
+  FOREIGN KEY(tenant) REFERENCES crm_tenants(id)
 );
 CREATE TRIGGER crm_order_receipt_create AFTER INSERT ON crm_order_events BEGIN
   INSERT INTO crm_order_receipts(tenant,key,order_id,version,digest,state,request_id,original_request_id,created_at)
