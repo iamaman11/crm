@@ -84,17 +84,17 @@ impl QuotePriceSnapshot {
         if self.currency_code.len() != 3
             || !self.currency_code.bytes().all(|c| c.is_ascii_uppercase())
             || ![
-            &self.catalog_item_id,
-            &self.catalog_item_version_id,
-            &self.item_name,
-            &self.unit,
-            &self.price_book_id,
-            &self.price_book_version_id,
-            &self.price_entry_id,
-            &self.match_explanation,
-        ]
-        .iter()
-        .all(|value| present(value))
+                &self.catalog_item_id,
+                &self.catalog_item_version_id,
+                &self.item_name,
+                &self.unit,
+                &self.price_book_id,
+                &self.price_book_version_id,
+                &self.price_entry_id,
+                &self.match_explanation,
+            ]
+            .iter()
+            .all(|value| present(value))
             || !matches!(self.item_kind.as_str(), "product" | "service")
             || self.catalog_item_version_number < 1
             || self.price_book_version_number < 1
@@ -193,7 +193,13 @@ impl QuoteCalculation {
         inputs: Vec<(QuotePriceSnapshot, u32)>,
         currency_precision: u32,
     ) -> Result<Self, SdkError> {
-        if inputs.is_empty() || currency_precision > 4 {
+        if policy.version < 1
+            || policy.maximum_discount_bps > 10_000
+            || policy.review_above_bps > policy.maximum_discount_bps
+            || inputs.is_empty()
+            || inputs.len() > 100
+            || currency_precision > 4
+        {
             return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
         }
         let first = &inputs[0].0;
