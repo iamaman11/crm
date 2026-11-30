@@ -1684,21 +1684,21 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                                 request,
                             )
                         });
-                    if let Ok(evidence) = get_result {
-                        if let Some(confirmed) = evidence.body.confirmed_mutation.as_option() {
-                            let receipt = core_v2::MutationReceipt {
-                                request_id: self.request_id.clone(),
-                                resource_version: confirmed.resource_version,
-                                replayed: true,
-                                original_request_id: Some(confirmed.original_request_id.clone()),
-                                ..Default::default()
-                            };
-                            return RpcResponse::ok(wire::CreateFollowUpTaskResponse {
-                                task: Some(task).into(),
-                                receipt: Some(receipt).into(),
-                                ..Default::default()
-                            });
-                        }
+                    if let Ok(evidence) = get_result
+                        && let Some(confirmed) = evidence.body.confirmed_mutation.as_option()
+                    {
+                        let receipt = core_v2::MutationReceipt {
+                            request_id: self.request_id.clone(),
+                            resource_version: confirmed.resource_version,
+                            replayed: true,
+                            original_request_id: Some(confirmed.original_request_id.clone()),
+                            ..Default::default()
+                        };
+                        return RpcResponse::ok(wire::CreateFollowUpTaskResponse {
+                            task: Some(task).into(),
+                            receipt: Some(receipt).into(),
+                            ..Default::default()
+                        });
                     }
                 }
                 Err(create_error)
@@ -1821,8 +1821,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
         let service = self.task_service();
-        let task = self
-            .get_task_for_plan(&plan, &input.task_id, Some(&key))
+        self.get_task_for_plan(&plan, &input.task_id, Some(&key))
             .await?;
         let message = task_wire::UpdateTaskRequest {
             task_id: input.task_id,

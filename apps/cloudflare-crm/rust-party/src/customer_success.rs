@@ -255,7 +255,7 @@ pub(crate) async fn save_plan(
         number(plan.created_at_unix_nanos),
         number(plan.updated_at_unix_nanos),
         text(ctx.key),
-        text(&fingerprint),
+        text(fingerprint),
         text(ctx.request_id),
         text(ctx.actor),
     ];
@@ -406,7 +406,7 @@ pub(crate) async fn save_milestone(
         number(milestone.created_at_unix_nanos),
         number(milestone.updated_at_unix_nanos),
         text(ctx.key),
-        text(&fingerprint),
+        text(fingerprint),
         text(ctx.request_id),
         text(ctx.actor),
     ];
