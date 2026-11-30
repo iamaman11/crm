@@ -4,6 +4,7 @@ import {
   CustomerSuccessService,
   HealthSnapshotStatus,
   OnboardingMilestoneCommand,
+  OnboardingMilestoneStatus,
   RenewalReadinessStatus,
   RenewalRisk,
   RenewalStage,
@@ -50,15 +51,15 @@ export async function verifyCustomerSuccess({
     desiredOutcome: "Complete onboarding and confirm measurable adoption",
     ownerIdentity: "native-a@example.test",
     renewalDateEpochDays,
-    renewalStage: RenewalStage.RENEWAL_STAGE_REVIEW,
-    renewalRisk: RenewalRisk.RENEWAL_RISK_NONE,
+    renewalStage: RenewalStage.REVIEW,
+    renewalRisk: RenewalRisk.NONE,
     renewalBlockers: [],
     renewalNextAction: "Confirm the success outcomes with the customer",
     precondition: pre("plan-create"),
   };
 
   const created = await fixtureRpc(dispatch, cs.createSuccessPlan, admin, planInput);
-  assert.equal(created.body.plan?.status, SuccessPlanStatus.SUCCESS_PLAN_STATUS_DRAFT);
+  assert.equal(created.body.plan?.status, SuccessPlanStatus.DRAFT);
   assert.equal(created.body.plan?.version, 1n);
   assert.ok((created.body.plan?.accountVersion ?? 0n) > 0n);
   const replayed = await fixtureRpc(dispatch, cs.createSuccessPlan, admin, planInput);
@@ -82,7 +83,7 @@ export async function verifyCustomerSuccess({
     name: planInput.name,
     desiredOutcome: planInput.desiredOutcome,
     ownerIdentity: planInput.ownerIdentity,
-    status: SuccessPlanStatus.SUCCESS_PLAN_STATUS_ACTIVE,
+    status: SuccessPlanStatus.ACTIVE,
     renewalDateEpochDays,
     renewalStage: RenewalStage.RENEWAL_STAGE_REVIEW,
     renewalRisk: RenewalRisk.RENEWAL_RISK_NONE,
@@ -108,7 +109,7 @@ export async function verifyCustomerSuccess({
     precondition: pre("milestone-create"),
   };
   const milestone = await fixtureRpc(dispatch, cs.createOnboardingMilestone, admin, milestoneInput);
-  assert.equal(milestone.body.milestone?.status, 1);
+  assert.equal(milestone.body.milestone?.status, OnboardingMilestoneStatus.NOT_STARTED);
   assert.equal(milestone.body.milestone?.version, 1n);
   assert.equal((await fixtureRpc(dispatch, cs.createOnboardingMilestone, admin, milestoneInput))
     .body.receipt?.replayed, true);
@@ -123,23 +124,23 @@ export async function verifyCustomerSuccess({
     expectedVersion: 1n,
     title: milestoneInput.title,
     ownerIdentity: milestoneInput.ownerIdentity,
-    command: OnboardingMilestoneCommand.ONBOARDING_MILESTONE_COMMAND_START,
+    command: OnboardingMilestoneCommand.START,
     precondition: pre("milestone-start", 1n),
   };
   const started = await fixtureRpc(dispatch, cs.updateOnboardingMilestone, admin, startInput);
-  assert.equal(started.body.milestone?.status, 2);
+  assert.equal(started.body.milestone?.status, OnboardingMilestoneStatus.IN_PROGRESS);
   assert.equal(started.body.milestone?.version, 2n);
   const completeInput = {
     milestoneId,
     expectedVersion: 2n,
     title: milestoneInput.title,
     ownerIdentity: milestoneInput.ownerIdentity,
-    command: OnboardingMilestoneCommand.ONBOARDING_MILESTONE_COMMAND_COMPLETE,
+    command: OnboardingMilestoneCommand.COMPLETE,
     completionEvidence: "Customer kickoff completed and recorded",
     precondition: pre("milestone-complete", 2n),
   };
   const completed = await fixtureRpc(dispatch, cs.updateOnboardingMilestone, admin, completeInput);
-  assert.equal(completed.body.milestone?.status, 4);
+  assert.equal(completed.body.milestone?.status, OnboardingMilestoneStatus.COMPLETED);
   assert.equal(completed.body.milestone?.version, 3n);
   assert.equal((await fixtureRpc(dispatch, cs.updateOnboardingMilestone, admin, completeInput))
     .body.receipt?.replayed, true);
@@ -172,7 +173,7 @@ export async function verifyCustomerSuccess({
     precondition: pre("health-refresh"),
   };
   const refreshed = await fixtureRpc(dispatch, cs.refreshHealth, admin, refreshInput);
-  assert.equal(refreshed.body.snapshot?.status, HealthSnapshotStatus.HEALTH_SNAPSHOT_STATUS_COMPLETE);
+  assert.equal(refreshed.body.snapshot?.status, HealthSnapshotStatus.COMPLETE);
   assert.ok(refreshed.body.snapshot?.score !== undefined);
   assert.equal(refreshed.body.snapshot?.version, 1n);
   assert.equal(
@@ -213,10 +214,10 @@ export async function verifyCustomerSuccess({
 
   const readiness = await fixtureRpc(dispatch, cs.getRenewalReadiness, viewer, { planId });
   assert.ok([
-    RenewalReadinessStatus.RENEWAL_READINESS_STATUS_READY,
-    RenewalReadinessStatus.RENEWAL_READINESS_STATUS_NEEDS_ATTENTION,
-    RenewalReadinessStatus.RENEWAL_READINESS_STATUS_AT_RISK,
-  ].includes(readiness.body.readiness?.status ?? RenewalReadinessStatus.RENEWAL_READINESS_STATUS_UNSPECIFIED));
+    RenewalReadinessStatus.READY,
+    RenewalReadinessStatus.NEEDS_ATTENTION,
+    RenewalReadinessStatus.AT_RISK,
+  ].includes(readiness.body.readiness?.status ?? RenewalReadinessStatus.UNSPECIFIED));
   assert.equal(readiness.body.readiness?.renewalDateEpochDays, renewalDateEpochDays);
   assert.ok(readiness.body.readiness?.reasonCodes.length);
 
@@ -225,7 +226,7 @@ export async function verifyCustomerSuccess({
     taskId,
     subject: "Follow up on onboarding outcome",
     description: "Created only by the explicit Customer Success task command",
-    priority: TaskPriority.TASK_PRIORITY_NORMAL,
+    priority: TaskPriority.NORMAL,
     dueAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 86_400), nanos: 0 },
     precondition: pre("task-create"),
   };
@@ -258,7 +259,7 @@ export async function verifyCustomerSuccess({
     taskId,
     subject: "Confirm onboarding outcome",
     description: "Updated through the Activities owner capability",
-    priority: TaskPriority.TASK_PRIORITY_HIGH,
+    priority: TaskPriority.HIGH,
     dueAt,
     precondition: pre("task-update", 1n),
   };
