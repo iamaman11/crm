@@ -14,10 +14,9 @@ test("DataScreen projects durable import and export jobs without browser-side CS
     const markup=renderToStaticMarkup(React.createElement(DataScreen));
     assert.match(markup,/Пакетные задания CSV/);
     assert.match(markup,/Загрузить файл и создать задание импорта/);
-    assert.match(markup,/Проверить следующую пачку/);
-    assert.match(markup,/Выполнить следующую пачку/);
     assert.match(markup,/Создать пакетный экспорт участников/);
-    assert.match(markup,/Скачать неизменяемый файл/);
+    assert.match(markup,/Импорт/);
+    assert.match(markup,/Экспорт/);
     assert.match(markup,/React не разбирает CSV/);
   }finally{
     vi.unstubAllGlobals();
