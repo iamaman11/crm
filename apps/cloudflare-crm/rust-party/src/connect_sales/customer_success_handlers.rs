@@ -1838,11 +1838,11 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .into(),
             priority: Some(input.priority),
             due_at: Some(core_v2::TimestampPatch {
-                operation: Some(core_v2::timestamp_patch::Operation::Set(
+                operation: Some(core_v2::timestamp_patch::Operation::Set(Box::new(
                     input.due_at.as_option().cloned().ok_or_else(|| {
                         ConnectError::invalid_argument("CUSTOMER_SUCCESS_TASK_DUE_REQUIRED")
                     })?,
-                )),
+                ))),
                 ..Default::default()
             })
             .into(),
@@ -1874,13 +1874,13 @@ impl CustomerSuccessV2Service {
         value: buffa::EnumValue<wire::RenewalStage>,
     ) -> std::result::Result<RenewalStage, ConnectError> {
         match value {
-            wire::RenewalStage::RENEWAL_STAGE_UNSPECIFIED => Ok(RenewalStage::Unspecified),
-            wire::RenewalStage::RENEWAL_STAGE_PLANNING => Ok(RenewalStage::Planning),
-            wire::RenewalStage::RENEWAL_STAGE_REVIEW => Ok(RenewalStage::Review),
-            wire::RenewalStage::RENEWAL_STAGE_DECISION => Ok(RenewalStage::Decision),
-            wire::RenewalStage::RENEWAL_STAGE_RENEWED => Ok(RenewalStage::Renewed),
-            wire::RenewalStage::RENEWAL_STAGE_NOT_RENEWING => Ok(RenewalStage::NotRenewing),
-            _ => Err(ConnectError::invalid_argument(
+            buffa::EnumValue::Known(wire::RenewalStage::RENEWAL_STAGE_UNSPECIFIED) => Ok(RenewalStage::Unspecified),
+            buffa::EnumValue::Known(wire::RenewalStage::RENEWAL_STAGE_PLANNING) => Ok(RenewalStage::Planning),
+            buffa::EnumValue::Known(wire::RenewalStage::RENEWAL_STAGE_REVIEW) => Ok(RenewalStage::Review),
+            buffa::EnumValue::Known(wire::RenewalStage::RENEWAL_STAGE_DECISION) => Ok(RenewalStage::Decision),
+            buffa::EnumValue::Known(wire::RenewalStage::RENEWAL_STAGE_RENEWED) => Ok(RenewalStage::Renewed),
+            buffa::EnumValue::Known(wire::RenewalStage::RENEWAL_STAGE_NOT_RENEWING) => Ok(RenewalStage::NotRenewing),
+            buffa::EnumValue::Unknown(_) => Err(ConnectError::invalid_argument(
                 "CUSTOMER_SUCCESS_RENEWAL_STAGE_INVALID",
             )),
         }
@@ -1890,13 +1890,13 @@ impl CustomerSuccessV2Service {
         value: buffa::EnumValue<wire::RenewalRisk>,
     ) -> std::result::Result<RenewalRisk, ConnectError> {
         match value {
-            wire::RenewalRisk::RENEWAL_RISK_UNSPECIFIED => Ok(RenewalRisk::Unspecified),
-            wire::RenewalRisk::RENEWAL_RISK_NONE => Ok(RenewalRisk::None),
-            wire::RenewalRisk::RENEWAL_RISK_LOW => Ok(RenewalRisk::Low),
-            wire::RenewalRisk::RENEWAL_RISK_MEDIUM => Ok(RenewalRisk::Medium),
-            wire::RenewalRisk::RENEWAL_RISK_HIGH => Ok(RenewalRisk::High),
-            wire::RenewalRisk::RENEWAL_RISK_CRITICAL => Ok(RenewalRisk::Critical),
-            _ => Err(ConnectError::invalid_argument(
+            buffa::EnumValue::Known(wire::RenewalRisk::RENEWAL_RISK_UNSPECIFIED) => Ok(RenewalRisk::Unspecified),
+            buffa::EnumValue::Known(wire::RenewalRisk::RENEWAL_RISK_NONE) => Ok(RenewalRisk::None),
+            buffa::EnumValue::Known(wire::RenewalRisk::RENEWAL_RISK_LOW) => Ok(RenewalRisk::Low),
+            buffa::EnumValue::Known(wire::RenewalRisk::RENEWAL_RISK_MEDIUM) => Ok(RenewalRisk::Medium),
+            buffa::EnumValue::Known(wire::RenewalRisk::RENEWAL_RISK_HIGH) => Ok(RenewalRisk::High),
+            buffa::EnumValue::Known(wire::RenewalRisk::RENEWAL_RISK_CRITICAL) => Ok(RenewalRisk::Critical),
+            buffa::EnumValue::Unknown(_) => Err(ConnectError::invalid_argument(
                 "CUSTOMER_SUCCESS_RENEWAL_RISK_INVALID",
             )),
         }
