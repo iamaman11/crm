@@ -256,8 +256,12 @@ message CancelPartyImportJobResponse {
   ImportJob import_job = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
-message GetPartyImportJobRequest { string import_job_id = 1; }
-message GetPartyImportJobResponse { ImportJob import_job = 1; }
+message GetPartyImportJobRequest {
+  string import_job_id = 1;
+}
+message GetPartyImportJobResponse {
+  ImportJob import_job = 1;
+}
 message ListPartyImportJobsRequest {
   ImportJobStatus status = 1;
   uint32 page_size = 2;
@@ -306,8 +310,12 @@ message CancelPartyExportJobResponse {
   PartyExportJob export_job = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
-message GetPartyExportJobRequest { string export_job_id = 1; }
-message GetPartyExportJobResponse { PartyExportJob export_job = 1; }
+message GetPartyExportJobRequest {
+  string export_job_id = 1;
+}
+message GetPartyExportJobResponse {
+  PartyExportJob export_job = 1;
+}
 message ListPartyExportJobsRequest {
   PartyExportJobStatus status = 1;
   uint32 page_size = 2;
