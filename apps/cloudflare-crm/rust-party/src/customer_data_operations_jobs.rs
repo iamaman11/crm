@@ -1302,7 +1302,7 @@ pub(super) async fn validate_import_rows(
         &operation_digest,
         &result_state,
         request_id,
-            &actor.identity,
+        &actor.identity,
     )?);
     let count = statements.len();
     if !batch_ack(db.batch(statements).await, count) {
@@ -1650,7 +1650,7 @@ pub(super) async fn start_import_execution(
         &operation_digest,
         &result_state,
         request_id,
-            &actor.identity,
+        &actor.identity,
     )?);
     let count = statements.len();
     if !batch_ack(db.batch(statements).await, count) {
@@ -2410,7 +2410,7 @@ pub(super) async fn start_export_execution(
         &operation_digest,
         &result_state,
         request_id,
-            &actor.identity,
+        &actor.identity,
     )?);
     let count = statements.len();
     if !batch_ack(db.batch(statements).await, count) {

@@ -255,6 +255,17 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
 
   // Invalid source identifiers and row keys become row diagnostics instead of aborting the batch.
   // Row keys are compared after the same canonicalization used by the domain identity type.
+  // Keep the original CustomerDataOperationsService create RPC covered as well as the
+  // source-artifact v2 entry point; both must return the same typed mutation receipt.
+  const legacyRouteCreated=await fixtureRpc(dispatch,CustomerDataOperationsService.method.createPartyImportJob,admin,{
+    importJobId:"durable-import-job-legacy-route",artifactId,sourceId,
+    sourceName:"Durable CSV Job Source",sourceSystemId:sourceId,parserProfile,mapping,
+    partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    precondition:{idempotencyKey:"durable-import-job-legacy-route-create"},
+  });
+  assert.ok(legacyRouteCreated.body.importJob);
+  assert.equal(legacyRouteCreated.body.receipt?.replayed,false);
+
   const identityMapping={...mapping,externalRowKeyColumn:"external_row_key"};
   const identityBytes=new TextEncoder().encode([
     "party_id,kind,display_name,external_row_key",
@@ -488,6 +499,22 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     precondition:{idempotencyKey:"durable-export-job-cancelled-cancel"},
   });
   assert.equal(cancelled.body.exportJob?.status,PartyExportJobStatus.CANCELLED);
+
+  const exportAudit=await sql(
+    "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",
+    exportJob.exportJobId,
+  );
+  const exportAuditActions=exportAudit.map(row=>row.action);
+  assert.ok(exportAuditActions.includes("customer_data.export.job.create"));
+  assert.ok(exportAuditActions.includes("customer_data.export.execution.start"));
+  assert.ok(exportAudit.every(row=>row.actor!=="system"&&typeof row.request_id==="string"&&row.request_id.length>0));
+
+  const cancelledExportAudit=await sql(
+    "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",
+    cancelledExportJob.exportJobId,
+  );
+  assert.ok(cancelledExportAudit.some(row=>row.action==="customer_data.export.job.cancel"));
+  assert.ok(cancelledExportAudit.every(row=>row.actor!=="system"&&typeof row.request_id==="string"&&row.request_id.length>0));
 
   const importAudit=await sql(
     "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",
