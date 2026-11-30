@@ -541,6 +541,22 @@ pub(crate) async fn list_health_snapshots(
     Ok((snapshots, next))
 }
 
+pub(crate) async fn get_health_snapshot(
+    db: &D1Database,
+    tenant: &str,
+    snapshot_id: &str,
+) -> Result<Option<HealthSnapshot>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_health_snapshots WHERE tenant=? AND id=?",
+        &[text(tenant), text(snapshot_id)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .transpose()
+}
+
 pub(crate) async fn latest_health(
     db: &D1Database,
     tenant: &str,
