@@ -1095,6 +1095,7 @@ function QuotePanel({dealId}:{dealId:string}) {
   const [currency,setCurrency]=useState("USD");
   const [expiry,setExpiry]=useState("");
   const [lines,setLines]=useState<QuoteLineDraft[]>([emptyQuoteLine()]);
+  const [configurationsByItem,setConfigurationsByItem]=useState<Record<string,CatalogConfiguration[]>>({});
   const [segment,setSegment]=useState("");
   const [channel,setChannel]=useState("");
   const [reason,setReason]=useState("");
@@ -1128,6 +1129,11 @@ function QuotePanel({dealId}:{dealId:string}) {
   const canWrite=!!quotes.data?.canMutate&&!quotes.stale;
   const availableItems=(catalog.data?.items??[]).filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE);
   const availableBooks=(catalog.data?.books??[]).filter(book=>book.publishedAt);
+  const loadConfigurations=useCallback(async(itemId:string)=>{
+    const page=await api.catalog.listCatalogConfigurations({itemId,page:{pageSize:100,pageToken:""}});
+    setConfigurationsByItem(old=>({...old,[itemId]:page.configurations}));
+    return page.configurations;
+  },[]);
   function selectQuote(id:string){
     setSelectedId(id);setHistoryCursor("");setBefore("");setAfter("");setCloneRevision("");setMode(null);
     mutation.changed();
@@ -1136,7 +1142,22 @@ function QuotePanel({dealId}:{dealId:string}) {
     if(next==="revise"&&q?.calculation){
       const c=q.calculation;
       setBookVersion(c.lines[0]?.priceBookVersionId??"");setCurrency(c.currencyCode);
-      setLines(c.lines.map(l=>({rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps)})));
+      setLines(c.lines.map(l=>({
+        rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps),
+        configurationVersionId:l.configuration?.configurationVersionId??"",
+        selectedOptionIds:l.configuration?.selectedOptionIds.join(",")??"",
+        selectedBundleIds:l.configuration?.selectedBundleIds.join(",")??"",
+        taxMinor:l.charges.find(charge=>charge.kind===QuoteChargeKind.TAX)?.amount?.minorUnits.toString()??"",
+        feeMinor:l.charges.find(charge=>charge.kind===QuoteChargeKind.FEE)?.amount?.minorUnits.toString()??"",
+        chargeSourceKind:l.charges[0]?.sourceKind??QuoteChargeSourceKind.GOVERNED_INPUT,
+        chargeSourceReference:l.charges[0]?.sourceReference??"governed-input",
+        chargeSourceVersion:l.charges[0]?.sourceVersion.toString()??"1",
+        chargeEvidenceRef:l.charges[0]?.evidenceRef??""
+      })));
+      for(const line of c.lines){
+        const item=availableItems.find(value=>value.versionId===line.catalogItemVersionId);
+        if(item)void loadConfigurations(item.itemId);
+      }
       setSegment(c.lines[0]?.segmentId??"");setChannel(c.lines[0]?.channelId??"");
     }else{
       setBookVersion("");setCurrency("USD");setLines([emptyQuoteLine()]);setSegment("");setChannel("");
@@ -1145,6 +1166,10 @@ function QuotePanel({dealId}:{dealId:string}) {
   }
   function patchLine(index:number,patch:Partial<QuoteLineDraft>){
     setLines(old=>old.map((line,i)=>i===index?{...line,...patch}:line));mutation.changed();
+    if(patch.itemVersion){
+      const item=availableItems.find(value=>value.versionId===patch.itemVersion);
+      if(item)void loadConfigurations(item.itemId);
+    }
   }
   async function saveDraft(){
     if(!mode||!canWrite||blocked)return;
@@ -1174,6 +1199,7 @@ function QuotePanel({dealId}:{dealId:string}) {
              if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion)||BigInt(l.chargeSourceVersion)<1n)
                throw Error("Для налога или сбора обязательны источник, версия и доказательство.");
              charges.push({
+               $typeName:"crm.sales.v2.QuoteChargeInput",
                chargeId:newId(),label,kind,amount:exactMoney(BigInt(amount),currency.trim().toUpperCase()),
                sourceKind:l.chargeSourceKind,sourceReference:l.chargeSourceReference.trim(),
                sourceVersion:BigInt(l.chargeSourceVersion),evidenceRef:l.chargeEvidenceRef.trim(),
@@ -1278,7 +1304,7 @@ function QuotePanel({dealId}:{dealId:string}) {
           {(line.taxMinor||line.feeMinor)&&<>
             <SelectField label={"Источник начисления "+(index+1)} value={line.chargeSourceKind}
               onChange={e=>patchLine(index,{chargeSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
-              <option value={QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT}>Управляемый ввод</option>
+              <option value={QuoteChargeSourceKind.GOVERNED_INPUT}>Управляемый ввод</option>
               <option value={QuoteChargeSourceKind.SOURCE_BACKED_RESULT}>Результат с источником</option>
             </SelectField>
             <TextField label={"Источник / политика "+(index+1)} value={line.chargeSourceReference}
