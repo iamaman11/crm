@@ -755,6 +755,52 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const tasksAfterExplicit=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    assert.equal(tasksAfterExplicit,tasksBeforeHealth+1,"only the explicit follow-up command may add one Activities Task");
    checkpoint("Customer Success plan, onboarding, verified evidence, health, renewal and explicit Activities follow-up");
+
+   const reviewAgenda="Browser business review "+runId;
+   const riskTitle="Browser risk playbook "+runId;
+   await page.getByLabel("Stakeholder Party ID",{exact:true}).fill(partyId);
+   await page.getByLabel("Stakeholder role",{exact:true}).selectOption({label:"Champion"});
+   await mutation(page.getByRole("button",{name:"Добавить Stakeholder",exact:true}),CustomerSuccessService.method.saveStakeholderMap);
+   const stakeholderSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Stakeholder Maps",exact:true})});
+   await expect(stakeholderSection.locator(".crm-record-row").filter({hasText:partyId}).first()).toBeVisible();
+   await page.getByLabel("Дата встречи",{exact:true}).fill("2030-06-01T10:00");
+   await page.getByLabel("Участники Party IDs",{exact:true}).fill(partyId);
+   await page.getByLabel("Повестка",{exact:true}).fill(reviewAgenda);
+   await page.getByLabel("Результаты встречи",{exact:true}).fill("Progress confirmed");
+   await page.getByLabel("Решения встречи",{exact:true}).fill("Continue rollout");
+   await page.getByLabel("Риски встречи",{exact:true}).fill("Renewal risk");
+   await page.getByLabel("Следующее действие встречи",{exact:true}).fill("Confirm next milestone");
+   await page.getByLabel("Follow-up Task IDs",{exact:true}).fill(successEvidenceTaskId);
+   await mutation(page.getByRole("button",{name:"Сохранить Business Review",exact:true}),CustomerSuccessService.method.saveCustomerReview);
+   const reviewSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})});
+   await expect(reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible();
+   await page.getByLabel("Название Risk Playbook",{exact:true}).fill(riskTitle);
+   await page.getByLabel("Порог Health Score",{exact:true}).fill("100");
+   await page.getByLabel("Название задачи риска",{exact:true}).fill("Browser risk follow-up "+runId);
+   await page.getByLabel("Описание задачи риска",{exact:true}).fill("Owner-approved action");
+   await mutation(page.getByRole("button",{name:"Утвердить Risk Playbook",exact:true}),CustomerSuccessService.method.saveRiskPlaybook);
+   const savedPlaybook=record((await sql("SELECT id,version FROM crm_customer_success_review_versions WHERE tenant=? AND account_id=? AND kind='risk_playbook' AND json_extract(state,'$.title')=?",tenantA,accountId,riskTitle))[0]);
+   const riskPlaybookSelection=String(savedPlaybook.id)+"@"+String(savedPlaybook.version);
+   await page.getByLabel("Версия Risk Playbook",{exact:true}).selectOption(riskPlaybookSelection);
+   const riskSnapshot=String(snapshots[0]?.id);
+   await page.getByLabel("Health snapshot для оценки",{exact:true}).selectOption(riskSnapshot);
+   await mutation(page.getByRole("button",{name:"Выполнить Risk Playbook",exact:true}),CustomerSuccessService.method.evaluateRiskPlaybook);
+   const riskEvaluation=record((await sql("SELECT decision,task_id,task_version FROM crm_customer_success_risk_evaluations WHERE tenant=? AND account_id=? AND playbook_id=? AND snapshot_id=?",tenantA,accountId,String(savedPlaybook.id),riskSnapshot))[0]);
+   const riskTaskCount=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   assert.ok(["threshold_crossed","already_at_risk","insufficient_data"].includes(String(riskEvaluation.decision)));
+   if(riskEvaluation.decision==="threshold_crossed"){
+     assert.equal(riskEvaluation.task_version,1);
+     assert.equal(riskTaskCount,tasksAfterExplicit+1);
+   }else assert.equal(riskTaskCount,tasksAfterExplicit);
+   await mutation(page.getByRole("button",{name:"Выполнить Risk Playbook",exact:true}),CustomerSuccessService.method.evaluateRiskPlaybook);
+   assert.equal(number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n),riskTaskCount);
+   await reloadDocument();
+   await expect(reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible({timeout:10000});
+   await expect(stakeholderSection.locator(".crm-record-row").filter({hasText:partyId}).first()).toBeVisible({timeout:10000});
+   const riskSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Risk Playbooks",exact:true})});
+   await expect(riskSection.locator(".crm-record-row").filter({hasText:riskSnapshot}).first()).toBeVisible({timeout:10000});
+   checkpoint("Customer Success Stakeholder Maps, Business Reviews and Risk Playbooks persist after reload without duplicate tasks");
+
    await navigate("contacts","Контакты");
    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
    await selectPagedPicker(page,"Участник",partyId);
@@ -3751,6 +3797,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(deniedPage.getByRole("button",{name:"Создать план",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Обновить Health Score",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Создать follow-up Task",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("heading",{name:"Stakeholder Maps",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("heading",{name:"Risk Playbooks",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Добавить Stakeholder",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Сохранить Business Review",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Утвердить Risk Playbook",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Выполнить Risk Playbook",exact:true})).toHaveCount(0);
+   await expect(deniedPage.locator("section").filter({has:deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})}).locator(".crm-record-row").filter({hasText:reviewAgenda}).first()).toBeVisible();
    const customerSuccessViewerAuditAfter=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
    const customerSuccessViewerAuditAdded=customerSuccessViewerAuditAfter.filter(row=>
      !customerSuccessViewerAuditIds.has(String(row.id)));

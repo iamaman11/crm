@@ -138,8 +138,8 @@ const riskLabel=(decision:RiskDecision)=>{
   }
 };
 
-function CustomerSuccessReviews({accountId,canWrite,onTasksChanged}:{
-  accountId:string;canWrite:boolean;onTasksChanged:()=>Promise<unknown>
+function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevision}:{
+  accountId:string;canWrite:boolean;onTasksChanged:()=>Promise<unknown>;snapshotRevision:string
 }){
   const [partyId,setPartyId]=useState("");
   const [contactId,setContactId]=useState("");
@@ -170,7 +170,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged}:{
   const playbooksQuery=useQuery(useCallback((signal:AbortSignal)=>
     api.customerSuccess.listRiskPlaybooks({accountId,page:{pageSize:100}},{signal}),[accountId]));
   const snapshotsQuery=useQuery(useCallback((signal:AbortSignal)=>
-    api.customerSuccess.listHealthSnapshots({accountId,page:{pageSize:100}},{signal}),[accountId]));
+    api.customerSuccess.listHealthSnapshots({accountId,page:{pageSize:100}},{signal}),[accountId,snapshotRevision]));
   const evaluationsQuery=useQuery(useCallback((signal:AbortSignal)=>
     api.customerSuccess.listRiskEvaluations({accountId,page:{pageSize:100}},{signal}),[accountId]));
   const maps=mapsQuery.data?.maps??[];
@@ -672,7 +672,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       <MutationNotice state={planMutation}/>
     </Card>
 
-    {accountId.trim()?<CustomerSuccessReviews key={accountId.trim()} accountId={accountId.trim()} canWrite={canWrite} onTasksChanged={tasksQuery.reload}/>:null}
+    {accountId.trim()?<CustomerSuccessReviews key={accountId.trim()} accountId={accountId.trim()} canWrite={canWrite} onTasksChanged={tasksQuery.reload} snapshotRevision={latestHealth?.snapshotId??""}/>:null}
     {selectedPlan?<>
       <Card title="Онбординг и контрольные этапы">
         <p>{onboardingStatusLabel(onboarding?.status)} · завершено {onboarding?.completedMilestones??0} из {onboarding?.totalMilestones??0}

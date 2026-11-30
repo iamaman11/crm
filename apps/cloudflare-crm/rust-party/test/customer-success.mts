@@ -9,6 +9,9 @@ import {
   RenewalRisk,
   RenewalStage,
   SuccessPlanStatus,
+  StakeholderRole,
+  CustomerReviewKind,
+  RiskDecision,
 } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import {
   TaskPriority,
@@ -441,6 +444,141 @@ export async function verifyCustomerSuccess({
   );
   assert.equal(audits.length, 6);
   assert.ok(audits.every(row => row.actor === "native-a@example.test"));
+
+
+  // Wave 4: same existing Account, Party, ContactPoint and Activities owners.
+  const stakeholderInput = {
+    map: {
+      accountId: customerSuccessAccountId,
+      accountVersion: 1n,
+      version: 1n,
+      stakeholders: [{
+        partyId: customerSuccessPartyId,
+        contactPointId: customerSuccessContactPointId,
+        role: StakeholderRole.CHAMPION,
+      }],
+    },
+    precondition: pre("stakeholder-create"),
+  };
+  const map = await fixtureRpc(dispatch, cs.saveStakeholderMap, admin, stakeholderInput);
+  assert.equal(map.body.map?.missingRoles.length, 4);
+  assert.ok(!map.body.map?.missingRoles.includes(StakeholderRole.CHAMPION));
+  assert.equal((await fixtureRpc(dispatch, cs.saveStakeholderMap, admin, stakeholderInput))
+    .body.receipt?.replayed, true);
+  assert.equal((await fixtureRpcError(dispatch, cs.saveStakeholderMap, viewer, stakeholderInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch, cs.listStakeholderMaps, tenantB, {
+    accountId:customerSuccessAccountId,
+  })).status,404);
+  assert.equal((await fixtureRpcError(dispatch, cs.saveStakeholderMap, admin, {
+    map:{...stakeholderInput.map,version:2n,stakeholders:[{partyId:"unrelated-party",role:StakeholderRole.CHAMPION}]},
+    precondition:pre("unrelated-stakeholder",1n),
+  })).status,403);
+  const updatedMap=await fixtureRpc(dispatch,cs.saveStakeholderMap,admin,{
+    map:{...stakeholderInput.map,version:2n,stakeholders:[...stakeholderInput.map.stakeholders,{
+      partyId:customerSuccessPartyId,role:StakeholderRole.EXECUTIVE_SPONSOR,
+    }]},precondition:pre("stakeholder-update",1n),
+  });
+  assert.equal(updatedMap.body.map?.missingRoles.length,3);
+  const mapHistory=await fixtureRpc(dispatch,cs.listStakeholderMaps,viewer,{accountId:customerSuccessAccountId});
+  assert.equal(mapHistory.body.canWrite,false);
+  assert.deepEqual(mapHistory.body.maps.map(item=>item.version),[2n,1n]);
+  assert.equal(mapHistory.body.maps[1]?.stakeholders.length,1);
+  assert.equal((await fixtureRpcError(dispatch,cs.saveStakeholderMap,admin,{
+    map:{...stakeholderInput.map,version:2n},precondition:pre("stakeholder-stale",1n),
+  })).status,409);
+
+  const reviewId="cs-review-"+suffix;
+  const reviewInput={
+    review:{
+      reviewId,accountId:customerSuccessAccountId,accountVersion:1n,version:1n,
+      kind:CustomerReviewKind.BUSINESS_REVIEW,
+      scheduledAt:{seconds:BigInt(Math.floor(Date.now()/1000)),nanos:0},
+      participantPartyIds:[customerSuccessPartyId],agenda:"Adoption review",
+      outcomes:"Confirmed progress",decisions:"Continue onboarding",risks:"Renewal",
+      nextAction:"Review remaining milestones",followUpTaskIds:[taskId],
+    },precondition:pre("review-create"),
+  };
+  const review=await fixtureRpc(dispatch,cs.saveCustomerReview,admin,reviewInput);
+  assert.equal(review.body.review?.followUpTaskIds[0],taskId);
+  assert.equal((await fixtureRpc(dispatch,cs.saveCustomerReview,admin,reviewInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,cs.saveCustomerReview,viewer,reviewInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,cs.listCustomerReviews,tenantB,{accountId:customerSuccessAccountId})).status,404);
+  const reviewUpdate={
+    review:{...reviewInput.review,version:2n,outcomes:"Updated outcome"},
+    precondition:pre("review-update",1n),
+  };
+  await fixtureRpc(dispatch,cs.saveCustomerReview,admin,reviewUpdate);
+  const reviewHistory=await fixtureRpc(dispatch,cs.listCustomerReviews,viewer,{accountId:customerSuccessAccountId});
+  assert.deepEqual(reviewHistory.body.reviews.map(item=>item.version),[2n,1n]);
+  assert.equal(reviewHistory.body.reviews[1]?.outcomes,"Confirmed progress");
+  const proof=await fixtureRpc(dispatch,cs.getReviewMutation,viewer,{
+    accountId:customerSuccessAccountId,resourceId:reviewId,
+    receiptIdempotencyKey:reviewUpdate.precondition.idempotencyKey,
+  });
+  assert.equal(proof.body.confirmedMutation?.resourceVersion,2n);
+  assert.ok(proof.body.confirmedMutation?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,cs.getReviewMutation,tenantB,{
+    accountId:customerSuccessAccountId,resourceId:reviewId,
+    receiptIdempotencyKey:reviewUpdate.precondition.idempotencyKey,
+  })).status,404);
+
+  const playbookId="cs-risk-"+suffix;
+  const playbookInput={
+    playbook:{
+      playbookId,accountId:customerSuccessAccountId,accountVersion:1n,version:1n,
+      title:"Health crossing",scoreAtOrBelow:100,actionSubject:"Recover customer health",
+      actionDescription:"Owner-approved follow-up",
+    },precondition:pre("playbook-create"),
+  };
+  const playbook=await fixtureRpc(dispatch,cs.saveRiskPlaybook,admin,playbookInput);
+  assert.equal(playbook.body.playbook?.approvedBy,"native-a@example.test");
+  assert.equal((await fixtureRpcError(dispatch,cs.saveRiskPlaybook,viewer,playbookInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,cs.listRiskPlaybooks,tenantB,{accountId:customerSuccessAccountId})).status,404);
+  const evaluationInput={
+    accountId:customerSuccessAccountId,playbookId,playbookVersion:1n,snapshotId,
+    precondition:pre("risk-evaluate"),
+  };
+  const beforeRiskTasks=await count(sql,"SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",customerSuccessAccountId);
+  const evaluation=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,evaluationInput);
+  assert.equal(evaluation.body.evaluation?.decision,RiskDecision.THRESHOLD_CROSSED);
+  assert.equal(evaluation.body.evaluation?.snapshotId,snapshotId);
+  assert.equal(evaluation.body.evaluation?.playbookVersion,1n);
+  assert.equal(evaluation.body.evaluation?.taskVersion,1n);
+  const riskTaskId=evaluation.body.evaluation?.taskId;
+  assert.ok(riskTaskId);
+  const createdTask=await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:riskTaskId});
+  assert.equal(createdTask.body.task?.accountId,customerSuccessAccountId);
+  assert.equal(createdTask.body.task?.subject,"Recover customer health");
+  for(const input of [evaluationInput,{...evaluationInput,precondition:pre("risk-repeat")}]) {
+    const replay=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,input);
+    assert.equal(replay.body.evaluation?.taskId,riskTaskId);
+    assert.equal(replay.body.receipt?.replayed,true);
+    assert.equal(replay.body.receipt?.originalRequestId,evaluation.body.receipt?.requestId);
+  }
+  assert.equal(await count(sql,"SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",customerSuccessAccountId),beforeRiskTasks+1);
+  assert.equal((await fixtureRpcError(dispatch,cs.evaluateRiskPlaybook,viewer,evaluationInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,cs.evaluateRiskPlaybook,tenantB,evaluationInput)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,cs.listRiskEvaluations,tenantB,{accountId:customerSuccessAccountId})).status,404);
+  const riskProof=await fixtureRpc(dispatch,cs.getReviewMutation,viewer,{
+    accountId:customerSuccessAccountId,resourceId:snapshotId,
+    receiptIdempotencyKey:evaluationInput.precondition.idempotencyKey,
+  });
+  assert.equal(riskProof.body.confirmedMutation?.resourceVersion,1n);
+  const nextSnapshotId=snapshotId+"-repeat";
+  await fixtureRpc(dispatch,cs.refreshHealth,admin,{
+    ...refreshInput,snapshotId:nextSnapshotId,precondition:pre("health-repeat"),
+  });
+  const persistentRisk=await fixtureRpc(dispatch,cs.evaluateRiskPlaybook,admin,{
+    ...evaluationInput,snapshotId:nextSnapshotId,precondition:pre("risk-persistent"),
+  });
+  assert.equal(persistentRisk.body.evaluation?.decision,RiskDecision.ALREADY_AT_RISK);
+  assert.equal(persistentRisk.body.evaluation?.taskId,undefined);
+  assert.equal(await count(sql,"SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",customerSuccessAccountId),beforeRiskTasks+1);
+  const evaluatedHistory=await fixtureRpc(dispatch,cs.listRiskEvaluations,viewer,{accountId:customerSuccessAccountId});
+  assert.equal(evaluatedHistory.body.evaluations.length,2);
+  assert.equal(evaluatedHistory.body.evaluations.find(item=>item.snapshotId===snapshotId)?.taskId,riskTaskId);
+  assert.equal(await count(sql,"SELECT COUNT(*) AS n FROM crm_customer_success_risk_evaluations WHERE tenant='tenant-a' AND account_id=? AND task_id IS NOT NULL",customerSuccessAccountId),1);
+  assert.equal(await count(sql,"SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? AND action='customer_success.risk.evaluate'",snapshotId),1);
 
   const inactiveAccount = (await sql(
     "SELECT id,version FROM crm_account_records WHERE tenant='tenant-a' AND id=? "+
