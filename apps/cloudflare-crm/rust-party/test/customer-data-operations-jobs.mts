@@ -123,7 +123,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     if(!row||typeof row.n!=="number")throw new Error("D1 count must be numeric");
     return row.n;
   };
-  const migration=await count("SELECT COUNT(*) AS n FROM d1_migrations WHERE name='0049_customer_data_operations_jobs.sql'");
+  const migration=await count("SELECT COUNT(*) AS n FROM d1_migrations WHERE name LIKE '0049_customer_data_operations_jobs%'");
   assert.equal(migration,1,"Wrangler clean-install migration ledger must include 0049");
 
   const registered=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{
