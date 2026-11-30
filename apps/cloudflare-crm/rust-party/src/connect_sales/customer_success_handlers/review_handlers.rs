@@ -820,7 +820,9 @@ impl CustomerSuccessV2Service {
         if row.idem_key != key {
             owner::bind_risk_request(&ctx, &evaluation, &fingerprint)
                 .await
-                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_REQUEST_UNCONFIRMED"))?
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_REQUEST_UNCONFIRMED")
+                })?
                 .map_err(|failure| {
                     crate::d1_write::OwnerFailure::Write(failure)
                         .connect("EvaluateRiskPlaybook", &self.request_id)
