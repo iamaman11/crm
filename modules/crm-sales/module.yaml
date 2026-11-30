@@ -420,6 +420,8 @@ consumes:
       version: 2.0.0
     - id: catalog.configuration.get
       version: 1.0.0
+    - id: catalog.configuration.list
+      version: 1.0.0
     - id: catalog.configuration.validate
       version: 1.0.0
   events: []
