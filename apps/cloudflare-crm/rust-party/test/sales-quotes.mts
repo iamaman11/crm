@@ -71,6 +71,38 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
   assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
   assert.equal((await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance)).body.receipt?.replayed,true);
+  // Two signed Admins race to approve the same submitted version. Exactly one
+  // transition and audit must commit; the losing request must observe the CAS conflict.
+  const approvalRaceId="quote-approval-race-"+randomUUID();
+  const approvalRaceClone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
+    quoteId:approvalRaceId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()
+  });
+  assert.equal(approvalRaceClone.body.quote?.status,QuoteStatus.DRAFT);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:approvalRaceId,precondition:pre(1n)});
+  const approvalRace=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.approveQuote,admin,{quoteId:approvalRaceId,precondition:pre(2n)}),
+    fixtureRpcRace(dispatch,rpc.approveQuote,reviewer,{quoteId:approvalRaceId,precondition:pre(2n)})
+  ]);
+  assert.deepEqual(approvalRace.map(result=>result.status).sort(),[200,409]);
+  const approvalWinner=approvalRace.find(result=>result.status===200);
+  const approvalLoser=approvalRace.find(result=>result.status===409);
+  assert.ok(approvalWinner);
+  assert.ok(approvalLoser?.errorBody);
+  assert.equal(approvalWinner.body?.quote?.status,QuoteStatus.APPROVED);
+  const approvalRequestId=approvalWinner.headers.get("x-request-id");
+  assert.ok(approvalRequestId);
+  const approvalEvents=await sql(
+    "SELECT version,action,status,actor,request_id FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version",
+    "tenant-a",approvalRaceId
+  );
+  assert.deepEqual(approvalEvents.map(row=>row.action),["clone","submit","approve"]);
+  assert.deepEqual(approvalEvents.map(row=>row.status),["draft","submitted","approved"]);
+  assert.equal(approvalEvents[2]?.request_id,approvalRequestId);
+  const approvalAudit=await sql(
+    "SELECT count(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",
+    "tenant-a",approvalRaceId
+  );
+  assert.equal(Number(approvalAudit[0]?.n),3);
   const races=await Promise.all([
     fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{quoteId,draft,precondition:pre(4n)}),
     fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft,precondition:pre(4n)})
