@@ -133,7 +133,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const sourceId=registered.body.source?.sourceId;
   assert.ok(sourceId,"existing source registry must own source identity");
 
-  // 70 rows with bounded cells create a >16 KiB source and require two immutable chunks.
+  // 64 bounded rows create a >16 KiB source and require two immutable chunks.
   const sourceText="party_id,kind,display_name,resource_version\r\n"+
     Array.from({length:64},(_,index)=>
       "durable-ext-"+String(index+1).padStart(3,"0")+",person,Durable Person "+index+" "+"x".repeat(220)+",1\r\n"
@@ -165,9 +165,9 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(job.totalRows,64);
   assert.equal(job.status,ImportJobStatus.CREATED);
   const validated=await validateAllRows(dispatch,admin,job,"durable-import-job-primary-validate");
-  assert.equal(validated.validRows,70);
+  assert.equal(validated.validRows,64);
   assert.equal(validated.invalidRows,0);
-  assert.equal(validated.version,job.version+4n,"70 rows must be validated in four bounded batches");
+  assert.equal(validated.version,job.version+4n,"64 rows must be validated in four bounded batches");
   const finalized=await fixtureRpc(dispatch,CustomerDataOperationsService.method.finalizePartyImportValidation,admin,{
     importJobId:validated.importJobId,expectedVersion:validated.version,
     precondition:{idempotencyKey:"durable-import-job-primary-finalize"},
@@ -213,7 +213,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(repeated.status,ImportJobStatus.COMPLETED);
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),afterFirstImport,
     "same source/external ID must reuse the original Party records");
-  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),70);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),64);
 
   // A changed identity under the same source/external ID is a visible conflict, not an update.
   const conflictBytes=new TextEncoder().encode(
