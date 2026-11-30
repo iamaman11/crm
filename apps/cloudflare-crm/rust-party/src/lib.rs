@@ -80,6 +80,8 @@ mod sales_views;
 mod support_cases;
 #[cfg(feature = "native")]
 mod support_sla;
+#[cfg(feature = "native")]
+mod support_depth;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -171,6 +173,12 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_support_sla_policy_versions",
         "crm_support_case_sla_events",
         "crm_support_sla_receipts",
+        "crm_support_depth_receipts",
+        "crm_support_case_relationship_events",
+        "crm_support_swarm_events",
+        "crm_support_suggestion_events",
+        "crm_support_survey_versions",
+        "crm_support_feedback_responses",
         "crm_party_import_receipts",
         "crm_party_import_sources",
         "crm_party_import_source_receipts",
@@ -1044,6 +1052,84 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.support.v2.CaseService/ListCaseEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/SetCaseRelationship",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ListCaseRelationships",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ChangeCaseSwarm",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ListCaseSwarmEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/RecordKnowledgeSuggestion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ListKnowledgeSuggestionEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/SaveFeedbackSurvey",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ListFeedbackSurveys",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/CaptureCaseFeedback",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ListCaseFeedback",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/RecordKnowledgeOutcome",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/SearchCaseKnowledge",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/GetDeflectionMetrics",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

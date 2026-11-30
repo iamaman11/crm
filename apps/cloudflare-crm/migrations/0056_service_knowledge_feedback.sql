@@ -157,7 +157,7 @@ CREATE TRIGGER crm_support_case_relationship_events_auth BEFORE INSERT ON crm_su
  OR length(trim(NEW.request_id))=0 THEN RAISE(ABORT,'SUPPORT_DEPTH_WRITE_CONFLICT') END;
 END;
 CREATE TRIGGER crm_support_case_relationship_events_receipt AFTER INSERT ON crm_support_case_relationship_events BEGIN
- INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'relationship',NEW.case_id,NEW.version,json_object('case_id',NEW.case_id,'related_case_id',NEW.related_case_id,'kind',NEW.kind,'version',NEW.version,'active',NEW.active,'reason',NEW.reason,'case_version',NEW.case_version,'related_case_version',NEW.related_case_version),NEW.request_id);
+ INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'relationship',NEW.case_id,NEW.version,json_object('case_id',NEW.case_id,'related_case_id',NEW.related_case_id,'kind',NEW.kind,'version',NEW.version,'active',NEW.active,'reason',NEW.reason,'case_version',NEW.case_version,'related_case_version',NEW.related_case_version,'actor',NEW.actor,'occurred_at',NEW.occurred_at,'request_id',NEW.request_id),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.depth.relationship',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
@@ -168,7 +168,7 @@ CREATE TRIGGER crm_support_swarm_events_auth BEFORE INSERT ON crm_support_swarm_
  OR length(trim(NEW.request_id))=0 THEN RAISE(ABORT,'SUPPORT_DEPTH_WRITE_CONFLICT') END;
 END;
 CREATE TRIGGER crm_support_swarm_events_receipt AFTER INSERT ON crm_support_swarm_events BEGIN
- INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'swarm',NEW.case_id,NEW.version,json_object('case_id',NEW.case_id,'version',NEW.version,'kind',NEW.kind,'participant_identity',NEW.participant_identity,'team_id',NEW.team_id,'role',NEW.role,'reason',NEW.reason,'next_action',NEW.next_action,'task_id',NEW.task_id,'case_version',NEW.case_version),NEW.request_id);
+ INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'swarm',NEW.case_id,NEW.version,json_object('case_id',NEW.case_id,'version',NEW.version,'kind',NEW.kind,'participant_identity',NEW.participant_identity,'team_id',NEW.team_id,'role',NEW.role,'reason',NEW.reason,'next_action',NEW.next_action,'task_id',NEW.task_id,'case_version',NEW.case_version,'actor',NEW.actor,'occurred_at',NEW.occurred_at,'request_id',NEW.request_id),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.depth.swarm',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
@@ -179,7 +179,7 @@ CREATE TRIGGER crm_support_suggestion_events_auth BEFORE INSERT ON crm_support_s
  OR length(trim(NEW.request_id))=0 THEN RAISE(ABORT,'SUPPORT_DEPTH_WRITE_CONFLICT') END;
 END;
 CREATE TRIGGER crm_support_suggestion_events_receipt AFTER INSERT ON crm_support_suggestion_events BEGIN
- INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'suggestion',NEW.case_id,NEW.version,json_object('case_id',NEW.case_id,'suggestion_id',NEW.suggestion_id,'version',NEW.version,'article_id',NEW.article_id,'revision_id',NEW.revision_id,'locale',NEW.locale,'title',NEW.title,'outcome',NEW.outcome,'case_version',NEW.case_version),NEW.request_id);
+ INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'suggestion',NEW.case_id,NEW.version,json_object('case_id',NEW.case_id,'suggestion_id',NEW.suggestion_id,'version',NEW.version,'article_id',NEW.article_id,'revision_id',NEW.revision_id,'locale',NEW.locale,'title',NEW.title,'outcome',NEW.outcome,'case_version',NEW.case_version,'actor',NEW.actor,'occurred_at',NEW.occurred_at,'request_id',NEW.request_id),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.depth.suggestion',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
@@ -190,7 +190,7 @@ CREATE TRIGGER crm_support_survey_versions_auth BEFORE INSERT ON crm_support_sur
  OR length(trim(NEW.request_id))=0 THEN RAISE(ABORT,'SUPPORT_DEPTH_WRITE_CONFLICT') END;
 END;
 CREATE TRIGGER crm_support_survey_versions_receipt AFTER INSERT ON crm_support_survey_versions BEGIN
- INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'survey',NEW.survey_id,NEW.version,json_object('survey_id',NEW.survey_id,'version',NEW.version,'kind',NEW.kind,'question',NEW.question,'active',NEW.active),NEW.request_id);
+ INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'survey',NEW.survey_id,NEW.version,json_object('survey_id',NEW.survey_id,'version',NEW.version,'kind',NEW.kind,'question',NEW.question,'active',NEW.active,'actor',NEW.actor,'occurred_at',NEW.occurred_at,'request_id',NEW.request_id),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.depth.survey',NEW.survey_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
@@ -201,7 +201,7 @@ CREATE TRIGGER crm_support_feedback_responses_auth BEFORE INSERT ON crm_support_
  OR length(trim(NEW.request_id))=0 THEN RAISE(ABORT,'SUPPORT_DEPTH_WRITE_CONFLICT') END;
 END;
 CREATE TRIGGER crm_support_feedback_responses_receipt AFTER INSERT ON crm_support_feedback_responses BEGIN
- INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'feedback',NEW.case_id,1,json_object('survey_id',NEW.survey_id,'survey_version',NEW.survey_version,'case_id',NEW.case_id,'case_version',NEW.case_version,'respondent_key',NEW.respondent_key,'score',NEW.score,'comment',NEW.comment,'consent_evidence',NEW.consent_evidence),NEW.request_id);
+ INSERT INTO crm_support_depth_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,'feedback',NEW.case_id,1,json_object('survey_id',NEW.survey_id,'survey_version',NEW.survey_version,'case_id',NEW.case_id,'case_version',NEW.case_version,'respondent_key',NEW.respondent_key,'score',NEW.score,'comment',NEW.comment,'consent_evidence',NEW.consent_evidence,'actor',NEW.actor,'occurred_at',NEW.occurred_at,'request_id',NEW.request_id),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.depth.feedback',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
 END;

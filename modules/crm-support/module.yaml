@@ -159,6 +159,71 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.SlaService.EscalateCase
+    - id: support.depth.set_case_relationship
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.SetCaseRelationship
+    - id: support.depth.list_case_relationships
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.ListCaseRelationships
+    - id: support.depth.change_case_swarm
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.ChangeCaseSwarm
+    - id: support.depth.list_case_swarm_events
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.ListCaseSwarmEvents
+    - id: support.depth.record_knowledge_suggestion
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.RecordKnowledgeSuggestion
+    - id: support.depth.list_knowledge_suggestion_events
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.ListKnowledgeSuggestionEvents
+    - id: support.depth.save_feedback_survey
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.SaveFeedbackSurvey
+    - id: support.depth.list_feedback_surveys
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.ListFeedbackSurveys
+    - id: support.depth.capture_case_feedback
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.CaptureCaseFeedback
+    - id: support.depth.list_case_feedback
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.ListCaseFeedback
+    - id: support.depth.record_knowledge_outcome
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.RecordKnowledgeOutcome
+    - id: support.depth.search_case_knowledge
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.SearchCaseKnowledge
+    - id: support.depth.get_deflection_metrics
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.GetDeflectionMetrics
   events: []
   objects:
     - support.case
@@ -166,6 +231,11 @@ provides:
     - support.business_calendar
     - support.sla_policy
     - support.case_sla
+    - support.case_relationship
+    - support.swarm_event
+    - support.knowledge_suggestion
+    - support.feedback_survey
+    - support.feedback_response
   ui_extensions: []
 consumes:
   capabilities:
@@ -181,6 +251,11 @@ storage:
     - support.business_calendar
     - support.sla_policy
     - support.case_sla
+    - support.case_relationship
+    - support.swarm_event
+    - support.knowledge_suggestion
+    - support.feedback_survey
+    - support.feedback_response
   private_state_namespaces:
     - crm.support
 security:
@@ -200,3 +275,8 @@ lifecycle:
     - support.business_calendar
     - support.sla_policy
     - support.case_sla
+    - support.case_relationship
+    - support.swarm_event
+    - support.knowledge_suggestion
+    - support.feedback_survey
+    - support.feedback_response

@@ -93,6 +93,7 @@ mod support_case_handlers;
 use support_case_handlers::SupportV2Service;
 mod customer_success_handlers;
 use customer_success_handlers::CustomerSuccessV2Service;
+mod support_depth_handlers;
 mod support_sla_handlers;
 use support_sla_handlers::SupportSlaV2Service;
 
@@ -1925,6 +1926,11 @@ pub(super) fn router(
         request_id.to_owned(),
     )))
     .add_service(Arc::new(SupportSlaV2Service(sales.clone())))
+    .add_service(Arc::new(support_depth_handlers::CaseDepthV2Service::new(
+        Arc::clone(&env),
+        verified.clone(),
+        request_id.to_owned(),
+    )))
     .add_service(Arc::new(KnowledgeV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
