@@ -1,8 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from "react";
-import {create} from "@bufbuild/protobuf";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
-import {ExactMoneySchema} from "@ultimate-crm/client/cloudflare";
 import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
@@ -1037,6 +1035,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   </>;
 }
 
+function exactMoney(minorUnits:bigint,currencyCode:string):NonNullable<QuoteChargeInput["amount"]> {
+  return {$typeName:"crm.core.v2.ExactMoney",minorUnits,currencyCode};
+}
+
 type QuoteLineDraft={
   rowId:string;itemVersion:string;quantity:string;discount:string;
   configurationVersionId:string;selectedOptionIds:string;selectedBundleIds:string;
@@ -1172,7 +1174,7 @@ function QuotePanel({dealId}:{dealId:string}) {
              if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion)||BigInt(l.chargeSourceVersion)<1n)
                throw Error("Для налога или сбора обязательны источник, версия и доказательство.");
              charges.push({
-               chargeId:newId(),label,kind,amount:create(ExactMoneySchema,{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()}),
+               chargeId:newId(),label,kind,amount:exactMoney(BigInt(amount),currency.trim().toUpperCase()),
                sourceKind:l.chargeSourceKind,sourceReference:l.chargeSourceReference.trim(),
                sourceVersion:BigInt(l.chargeSourceVersion),evidenceRef:l.chargeEvidenceRef.trim(),
                roundingPolicy:"EXACT_MINOR_UNITS_V1"
