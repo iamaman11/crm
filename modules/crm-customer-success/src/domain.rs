@@ -95,16 +95,6 @@ fn validate_renewal_inputs(
         1_000,
         "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_INVALID",
     )?;
-    if (renewal_stage != RenewalStage::Unspecified
-        || renewal_risk != RenewalRisk::Unspecified
-        || !blockers.is_empty()
-        || next_action.is_some())
-        && renewal_date_epoch_days.is_none()
-    {
-        // The user may draft a renewal plan before entering a date, but the
-        // readiness projection will remain explicitly not-ready. No inferred
-        // contract date is ever substituted.
-    }
     Ok((blockers, next_action))
 }
 
@@ -436,16 +426,17 @@ impl OnboardingMilestone {
         let mut next_reason = self.last_reason.clone();
         if let Some(action) = command.command {
             match (self.status, action) {
-                (MilestoneStatus::NotStarted, MilestoneCommand::Start)
-                | (MilestoneStatus::Blocked, MilestoneCommand::Reopen { .. }) => {
+                (MilestoneStatus::NotStarted, MilestoneCommand::Start) => {
                     next_status = MilestoneStatus::InProgress;
-                    if let MilestoneCommand::Reopen { reason } = action {
-                        next_reason = Some(required_text(
-                            &reason,
-                            MAX_EVIDENCE,
-                            "CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED",
-                        )?);
-                    }
+                    next_reason = None;
+                }
+                (MilestoneStatus::Blocked, MilestoneCommand::Reopen { reason }) => {
+                    next_status = MilestoneStatus::InProgress;
+                    next_reason = Some(required_text(
+                        &reason,
+                        MAX_EVIDENCE,
+                        "CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED",
+                    )?);
                 }
                 (MilestoneStatus::NotStarted | MilestoneStatus::InProgress, MilestoneCommand::Block { reason }) => {
                     next_status = MilestoneStatus::Blocked;
@@ -633,6 +624,8 @@ pub struct HealthSnapshot {
     pub status: HealthSnapshotStatus,
     pub score: Option<u8>,
     pub band: HealthBand,
+    pub healthy_threshold: u8,
+    pub watch_threshold: u8,
     pub factors: Vec<HealthFactor>,
     pub reason_codes: Vec<String>,
     pub sources: Vec<HealthSourceVersion>,
@@ -643,11 +636,14 @@ pub struct HealthSnapshot {
 
 pub fn calculate_health(
     snapshot_id: &str,
+    account_id: &str,
     plan_id: Option<&str>,
     rubric_version: &str,
     inputs: HealthInputs,
 ) -> Result<HealthSnapshot, SdkError> {
     let snapshot_id = checked_id(snapshot_id, "CUSTOMER_SUCCESS_HEALTH_SNAPSHOT_ID_INVALID")?;
+    let account_id = checked_id(account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
+    let created_at_unix_nanos = inputs.captured_at_unix_nanos;
     let plan_id = plan_id
         .map(|id| checked_id(id, "CUSTOMER_SUCCESS_PLAN_ID_INVALID"))
         .transpose()?;
@@ -671,6 +667,9 @@ pub fn calculate_health(
 
     if let Some(account) = account {
         checked_id(&account.account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
+        if account.account_id != account_id {
+            reasons.insert("INPUT_ACCOUNT_ID_MISMATCH".to_owned());
+        }
         if account.version <= 0 {
             return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
         }
@@ -706,6 +705,9 @@ pub fn calculate_health(
 
     if let Some(overview) = customer360 {
         checked_id(&overview.account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
+        if overview.account_id != account_id {
+            reasons.insert("INPUT_CUSTOMER360_ACCOUNT_ID_MISMATCH".to_owned());
+        }
         if overview.account_version <= 0 {
             return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
         }
@@ -798,6 +800,13 @@ pub fn calculate_health(
         });
     } else {
         reasons.insert("INPUT_MISSING_SUPPORT".to_owned());
+    }
+
+    if let (Some(cases), Some(events)) = (support_cases, support_events) {
+        let event_case_ids: BTreeSet<&str> = events.iter().map(|event| event.case_id.as_str()).collect();
+        if cases.iter().any(|case| !event_case_ids.contains(case.case_id.as_str())) {
+            reasons.insert("INPUT_SUPPORT_EVENT_MISSING".to_owned());
+        }
     }
 
     if let Some(events) = support_events {
@@ -932,23 +941,20 @@ pub fn calculate_health(
 
     Ok(HealthSnapshot {
         snapshot_id,
-        account_id: account
-            .map(|fact| fact.account_id.clone())
-            .or_else(|| customer360.map(|fact| fact.account_id.clone()))
-            .unwrap_or_default(),
+        account_id,
         plan_id,
         rubric_version: rubric_version.to_owned(),
         status,
         score,
         band,
+        healthy_threshold: 80,
+        watch_threshold: 60,
         factors,
         reason_codes: reasons.into_iter().collect(),
         sources,
         inputs,
         version: 1,
-        created_at_unix_nanos: account
-            .map(|_| 0)
-            .unwrap_or(0),
+        created_at_unix_nanos,
     })
 }
 
@@ -1009,7 +1015,9 @@ pub fn evaluate_renewal_readiness(
     {
         reasons.insert("RENEWAL_EXPLICIT_RISK_OR_BLOCKERS".to_owned());
         RenewalReadinessStatus::AtRisk
-    } else if !health.is_some_and(|snapshot| snapshot.status == HealthSnapshotStatus::Complete) {
+    } else if !health.is_some_and(|snapshot| {
+        snapshot.status == HealthSnapshotStatus::Complete && snapshot.score.is_some()
+    }) {
         reasons.insert("RENEWAL_HEALTH_DATA_INSUFFICIENT".to_owned());
         RenewalReadinessStatus::InsufficientData
     } else {
@@ -1107,8 +1115,8 @@ mod tests {
 
     #[test]
     fn health_score_is_deterministic_and_factors_explain_the_total() {
-        let first = calculate_health("snapshot-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
-        let second = calculate_health("snapshot-b", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let first = calculate_health("snapshot-a", "account-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let second = calculate_health("snapshot-b", "account-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
         assert_eq!(first.score, second.score);
         assert_eq!(first.band, second.band);
         assert_eq!(first.factors, second.factors);
@@ -1123,7 +1131,7 @@ mod tests {
     fn missing_or_truncated_inputs_fail_closed_without_a_score() {
         let mut inputs = complete_inputs();
         inputs.sales_deals = None;
-        let missing = calculate_health("snapshot-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        let missing = calculate_health("snapshot-a", "account-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
         assert_eq!(missing.status, HealthSnapshotStatus::InsufficientData);
         assert_eq!(missing.score, None);
         assert_eq!(missing.band, HealthBand::Unknown);
@@ -1131,7 +1139,7 @@ mod tests {
 
         let mut inputs = complete_inputs();
         inputs.support_complete = false;
-        let truncated = calculate_health("snapshot-b", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        let truncated = calculate_health("snapshot-b", "account-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
         assert_eq!(truncated.status, HealthSnapshotStatus::InsufficientData);
         assert!(truncated.reason_codes.contains(&"INPUT_SUPPORT_TRUNCATED".to_owned()));
     }
@@ -1249,6 +1257,6 @@ mod tests {
 
     #[test]
     fn unsupported_rubric_is_rejected() {
-        assert!(calculate_health("snapshot-a", None, "future", complete_inputs()).is_err());
+        assert!(calculate_health("snapshot-a", "account-a", None, "future", complete_inputs()).is_err());
     }
 }
