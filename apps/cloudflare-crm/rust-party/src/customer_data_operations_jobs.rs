@@ -2010,15 +2010,22 @@ pub(super) async fn start_export_execution(
             )
             .await?,
         );
-        let kind_filter = job.specification().scope().kind_filter().map(|kind| match kind {
-            PartyExportKindFilter::Person => DomainPartyKind::Person,
-            PartyExportKindFilter::Organization => DomainPartyKind::Organization,
-        });
-        let maximum_resources = usize::try_from(job.specification().scope().maximum_resources())
-            .map_err(|_| {
-                worker::Error::RustError("CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into())
-            })?
-            .min(MAX_EXPORT_SELECTION);
+        let kind_filter = job
+            .specification()
+            .scope()
+            .kind_filter()
+            .map(|kind| match kind {
+                PartyExportKindFilter::Person => DomainPartyKind::Person,
+                PartyExportKindFilter::Organization => DomainPartyKind::Organization,
+            });
+        let maximum_resources =
+            usize::try_from(job.specification().scope().maximum_resources())
+                .map_err(|_| {
+                    worker::Error::RustError(
+                        "CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into(),
+                    )
+                })?
+                .min(MAX_EXPORT_SELECTION);
         let (rows, _) = parties::list_page_typed(
             db,
             &actor.tenant,
@@ -2055,7 +2062,8 @@ pub(super) async fn start_export_execution(
             let item = PartyExportSelectionItem::create(
                 job.job_id().clone(),
                 position,
-                SelectedPartyId::try_new(party.party_id().as_str().to_owned()).map_err(sdk_error)?,
+                SelectedPartyId::try_new(party.party_id().as_str().to_owned())
+                    .map_err(sdk_error)?,
                 party.version(),
                 occurred,
             )
