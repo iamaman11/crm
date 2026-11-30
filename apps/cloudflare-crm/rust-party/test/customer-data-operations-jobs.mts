@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import type {MessageInitShape} from "@bufbuild/protobuf";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {
   CustomerDataOperationsSourceService,
@@ -54,7 +55,7 @@ async function uploadArtifact(dispatch:RpcDispatch,admin:string,bytes:Uint8Array
   const chunkSize=16*1024;
   for(let offset=0,index=1;offset<bytes.length;offset+=chunkSize,index++){
     const chunk=bytes.slice(offset,Math.min(offset+chunkSize,bytes.length));
-    const input={
+    const input:MessageInitShape<typeof CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk.input>={
       artifactId,chunkIndex:index,chunkSha256:sha256(chunk),chunkBytes:chunk,
       precondition:{idempotencyKey:key+"-chunk-"+index},
     };
@@ -120,8 +121,8 @@ async function executeAllRows(dispatch:RpcDispatch,admin:string,job:NonNullable<
 export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer}:JobFixture){
   const count=async(query:string,...params:(string|number|null|ArrayBuffer)[])=>{
     const [row]=await sql(query,...params);
-    assert.equal(typeof row?.n,"number","D1 count must be numeric");
-    return row.n as number;
+    if(!row||typeof row.n!=="number")throw new Error("D1 count must be numeric");
+    return row.n;
   };
   const migration=await count("SELECT COUNT(*) AS n FROM d1_migrations WHERE name='0049_customer_data_operations_jobs.sql'");
   assert.equal(migration,1,"Wrangler clean-install migration ledger must include 0049");
@@ -226,7 +227,9 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const conflictRows=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
     importJobId:conflictJob.importJobId,page:{pageSize:20,pageToken:""},
   });
-  assert.ok(conflictRows.body.importRows[0].diagnostics.some(item=>item.code==="IMPORT_SOURCE_IDENTITY_CONFLICT"));
+  const conflictRow=conflictRows.body.importRows[0];
+  assert.ok(conflictRow);
+  assert.ok(conflictRow.diagnostics.some(item=>item.code==="IMPORT_SOURCE_IDENTITY_CONFLICT"));
   const conflictCancelled=await fixtureRpc(dispatch,CustomerDataOperationsService.method.cancelPartyImportJob,admin,{
     importJobId:conflictJob.importJobId,expectedVersion:conflictJob.version,
     precondition:{idempotencyKey:"durable-import-job-conflict-cancel"},
