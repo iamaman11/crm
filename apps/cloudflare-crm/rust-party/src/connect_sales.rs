@@ -3,8 +3,9 @@
 //! Domain rules and storage belong exclusively to existing crm-sales and D1.
 use super::{
     access, access_members, access_teams, accounts, activity_automation, activity_tasks, consents,
-    contact_points, customer_data_operations_jobs, data_quality, identity_resolution, parties, party_relationships, sales_deals,
-    sales_performance, sales_pipelines, sales_routing, sales_territories, sales_views,
+    contact_points, customer_data_operations_jobs, data_quality, identity_resolution, parties,
+    party_relationships, sales_deals, sales_performance, sales_pipelines, sales_routing,
+    sales_territories, sales_views,
 };
 use axum::Router;
 use buffa_types::google::protobuf::Timestamp;
@@ -1884,9 +1885,15 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
-    .add_service(Arc::new(CustomerDataOperationsSourceV2Service(Arc::clone(&data_operations_jobs))))
-    .add_service(Arc::new(CustomerDataOperationsV2Service(Arc::clone(&data_operations_jobs))))
-    .add_service(Arc::new(CustomerDataExportV2Service(Arc::clone(&data_operations_jobs))))
+    .add_service(Arc::new(CustomerDataOperationsSourceV2Service(Arc::clone(
+        &data_operations_jobs,
+    ))))
+    .add_service(Arc::new(CustomerDataOperationsV2Service(Arc::clone(
+        &data_operations_jobs,
+    ))))
+    .add_service(Arc::new(CustomerDataExportV2Service(Arc::clone(
+        &data_operations_jobs,
+    ))))
     .add_service(Arc::new(EnrichmentV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
