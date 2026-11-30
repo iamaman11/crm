@@ -14,12 +14,69 @@ enum QuoteStatus {
   QUOTE_STATUS_EXPIRED = 6;
 }
 
+
+enum QuoteChargeKind {
+  QUOTE_CHARGE_KIND_UNSPECIFIED = 0;
+  QUOTE_CHARGE_KIND_TAX = 1;
+  QUOTE_CHARGE_KIND_FEE = 2;
+}
+enum QuoteChargeSourceKind {
+  QUOTE_CHARGE_SOURCE_KIND_UNSPECIFIED = 0;
+  QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT = 1;
+  QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT = 2;
+}
+message QuoteChargeInput {
+  string charge_id = 1;
+  string label = 2;
+  QuoteChargeKind kind = 3;
+  crm.core.v2.ExactMoney amount = 4;
+  QuoteChargeSourceKind source_kind = 5;
+  string source_reference = 6;
+  int64 source_version = 7;
+  string evidence_ref = 8;
+  string rounding_policy = 9;
+}
+message QuoteChargeSnapshot {
+  string charge_id = 1;
+  string label = 2;
+  QuoteChargeKind kind = 3;
+  crm.core.v2.ExactMoney amount = 4;
+  QuoteChargeSourceKind source_kind = 5;
+  string source_reference = 6;
+  int64 source_version = 7;
+  string evidence_ref = 8;
+  string rounding_policy = 9;
+}
+message QuoteConfigurationOptionSnapshot {
+  string group_id = 1;
+  string group_label = 2;
+  string option_id = 3;
+  string option_label = 4;
+}
+message QuoteConfigurationSnapshot {
+  string configuration_id = 1;
+  string configuration_version_id = 2;
+  int64 configuration_version_number = 3;
+  string catalog_item_id = 4;
+  string catalog_item_version_id = 5;
+  string family = 6;
+  string category = 7;
+  repeated string selected_option_ids = 8;
+  repeated string selected_bundle_ids = 9;
+  repeated QuoteConfigurationOptionSnapshot selected_options = 10;
+}
+
 message QuoteLineInput {
   string catalog_item_id = 1;
   string catalog_item_version_id = 2;
   // Canonical positive decimal, at most six decimal places, as in Catalog.
   string quantity = 3;
   uint32 discount_bps = 4;
+  optional string configuration_id = 5;
+  optional string configuration_version_id = 6;
+  repeated string selected_option_ids = 7;
+  repeated string selected_bundle_ids = 8;
+  repeated QuoteChargeInput charges = 9;
 }
 
 message QuoteDraft {
@@ -56,6 +113,10 @@ message QuoteLineSnapshot {
   optional string segment_id = 21;
   optional string channel_id = 22;
   string match_explanation = 23;
+  QuoteConfigurationSnapshot configuration = 24;
+  repeated QuoteChargeSnapshot charges = 25;
+  crm.core.v2.ExactMoney charge_amount = 26;
+  crm.core.v2.ExactMoney total_amount = 27;
 }
 
 message QuoteCalculation {
@@ -71,6 +132,9 @@ message QuoteCalculation {
   crm.core.v2.ExactMoney discount_amount = 10;
   crm.core.v2.ExactMoney net_amount = 11;
   repeated QuoteLineSnapshot lines = 12;
+  crm.core.v2.ExactMoney charges_amount = 13;
+  crm.core.v2.ExactMoney tax_amount = 14;
+  crm.core.v2.ExactMoney fee_amount = 15;
 }
 
 message QuoteAcceptanceEvidence {
@@ -178,12 +242,23 @@ message CompareQuoteRevisionsRequest {
   int64 before_revision = 2;
   int64 after_revision = 3;
 }
+message QuoteLineRevisionChange {
+  string catalog_item_id = 1;
+  bool configuration_changed = 2;
+  QuoteConfigurationSnapshot before_configuration = 3;
+  QuoteConfigurationSnapshot after_configuration = 4;
+  repeated QuoteChargeSnapshot before_charges = 5;
+  repeated QuoteChargeSnapshot after_charges = 6;
+  // Absent when the line currencies differ or the delta exceeds int64.
+  crm.core.v2.ExactMoney charge_delta = 7;
+}
 message CompareQuoteRevisionsResponse {
   Quote before = 1;
   Quote after = 2;
   bool currency_changed = 3;
   // Absent for differing currencies or a delta outside int64.
   crm.core.v2.ExactMoney net_delta = 4;
+  repeated QuoteLineRevisionChange line_changes = 5;
 }
 message SubmitQuoteRequest {
   string quote_id = 1;
