@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import type {MessageInitShape} from "@bufbuild/protobuf";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {
   CustomerDataOperationsSourceService,
@@ -55,7 +54,7 @@ async function uploadArtifact(dispatch:RpcDispatch,admin:string,bytes:Uint8Array
   const chunkSize=16*1024;
   for(let offset=0,index=1;offset<bytes.length;offset+=chunkSize,index++){
     const chunk=bytes.slice(offset,Math.min(offset+chunkSize,bytes.length));
-    const input:MessageInitShape<typeof CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk.input>={
+    const input:{artifactId:string;chunkIndex:number;chunkSha256:Uint8Array;chunkBytes:Uint8Array;precondition:{idempotencyKey:string}}={
       artifactId,chunkIndex:index,chunkSha256:sha256(chunk),chunkBytes:chunk,
       precondition:{idempotencyKey:key+"-chunk-"+index},
     };
