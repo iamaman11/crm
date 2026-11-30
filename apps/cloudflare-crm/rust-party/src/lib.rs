@@ -1884,6 +1884,66 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
             permission: RpcPermission::Read,
         },
     ),
+    (
+        "/crm.orders.v2.OrderService/CreateOrder",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/GetOrder",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrders",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ChangeOrder",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RequestFulfillment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RecordFulfillmentOutcome",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RequestCancellation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RecordCancellationOutcome",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrderHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ReconcileOrder",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
 ];
 
 #[cfg(feature = "native")]

@@ -21,6 +21,7 @@ export const sectionLabels={
   enrichment:"Обогащение",
   data:"Импорт и экспорт",
   catalog:"Каталог и цены",
+  orders:"Заказы",
   knowledge:"База знаний",
   "customer-success":"Успех клиентов",
   quality:"Качество данных",
