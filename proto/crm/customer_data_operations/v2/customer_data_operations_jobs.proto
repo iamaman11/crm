@@ -341,27 +341,65 @@ message GetPartyExportArtifactChunkResponse {
 }
 
 service CustomerDataOperationsSourceService {
-  rpc CreatePartyImportSourceArtifact(CreatePartyImportSourceArtifactRequest) returns (CreatePartyImportSourceArtifactResponse);
-  rpc AppendPartyImportSourceChunk(AppendPartyImportSourceChunkRequest) returns (AppendPartyImportSourceChunkResponse);
-  rpc FinalizePartyImportSourceArtifact(FinalizePartyImportSourceArtifactRequest) returns (FinalizePartyImportSourceArtifactResponse);
-  rpc CreatePartyImportJobFromSourceArtifact(CreatePartyImportJobFromSourceArtifactRequest) returns (CreatePartyImportJobFromSourceArtifactResponse);
-  rpc ValidatePartyImportSourceBatch(ValidatePartyImportSourceBatchRequest) returns (ValidatePartyImportSourceBatchResponse);
+  rpc CreatePartyImportSourceArtifact(CreatePartyImportSourceArtifactRequest) returns (CreatePartyImportSourceArtifactResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AppendPartyImportSourceChunk(AppendPartyImportSourceChunkRequest) returns (AppendPartyImportSourceChunkResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc FinalizePartyImportSourceArtifact(FinalizePartyImportSourceArtifactRequest) returns (FinalizePartyImportSourceArtifactResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CreatePartyImportJobFromSourceArtifact(CreatePartyImportJobFromSourceArtifactRequest) returns (CreatePartyImportJobFromSourceArtifactResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ValidatePartyImportSourceBatch(ValidatePartyImportSourceBatchRequest) returns (ValidatePartyImportSourceBatchResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
 service CustomerDataOperationsService {
-  rpc CreatePartyImportJob(CreatePartyImportJobRequest) returns (CreatePartyImportJobResponse);
-  rpc ValidatePartyImportRows(ValidatePartyImportRowsRequest) returns (ValidatePartyImportRowsResponse);
-  rpc FinalizePartyImportValidation(FinalizePartyImportValidationRequest) returns (FinalizePartyImportValidationResponse);
-  rpc StartPartyImportExecution(StartPartyImportExecutionRequest) returns (StartPartyImportExecutionResponse);
-  rpc CancelPartyImportJob(CancelPartyImportJobRequest) returns (CancelPartyImportJobResponse);
-  rpc GetPartyImportJob(GetPartyImportJobRequest) returns (GetPartyImportJobResponse);
-  rpc ListPartyImportJobs(ListPartyImportJobsRequest) returns (ListPartyImportJobsResponse);
-  rpc ListPartyImportRows(ListPartyImportRowsRequest) returns (ListPartyImportRowsResponse);
+  rpc CreatePartyImportJob(CreatePartyImportJobRequest) returns (CreatePartyImportJobResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ValidatePartyImportRows(ValidatePartyImportRowsRequest) returns (ValidatePartyImportRowsResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc FinalizePartyImportValidation(FinalizePartyImportValidationRequest) returns (FinalizePartyImportValidationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc StartPartyImportExecution(StartPartyImportExecutionRequest) returns (StartPartyImportExecutionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelPartyImportJob(CancelPartyImportJobRequest) returns (CancelPartyImportJobResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartyImportJob(GetPartyImportJobRequest) returns (GetPartyImportJobResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPartyImportJobs(ListPartyImportJobsRequest) returns (ListPartyImportJobsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPartyImportRows(ListPartyImportRowsRequest) returns (ListPartyImportRowsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
 service CustomerDataExportService {
-  rpc CreatePartyExportJob(CreatePartyExportJobRequest) returns (CreatePartyExportJobResponse);
-  rpc StartPartyExportExecution(StartPartyExportExecutionRequest) returns (StartPartyExportExecutionResponse);
-  rpc CancelPartyExportJob(CancelPartyExportJobRequest) returns (CancelPartyExportJobResponse);
-  rpc GetPartyExportJob(GetPartyExportJobRequest) returns (GetPartyExportJobResponse);
-  rpc ListPartyExportJobs(ListPartyExportJobsRequest) returns (ListPartyExportJobsResponse);
-  rpc GetPartyExportArtifactChunk(GetPartyExportArtifactChunkRequest) returns (GetPartyExportArtifactChunkResponse);
+  rpc CreatePartyExportJob(CreatePartyExportJobRequest) returns (CreatePartyExportJobResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc StartPartyExportExecution(StartPartyExportExecutionRequest) returns (StartPartyExportExecutionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelPartyExportJob(CancelPartyExportJobRequest) returns (CancelPartyExportJobResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartyExportJob(GetPartyExportJobRequest) returns (GetPartyExportJobResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPartyExportJobs(ListPartyExportJobsRequest) returns (ListPartyExportJobsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPartyExportArtifactChunk(GetPartyExportArtifactChunkRequest) returns (GetPartyExportArtifactChunkResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
