@@ -120,6 +120,7 @@ CREATE TABLE crm_customer_data_import_rows (
  row_id TEXT NOT NULL,
  state TEXT NOT NULL CHECK(json_valid(state)),
  status TEXT NOT NULL CHECK(status IN ('valid','invalid','failed_retryable','succeeded')),
+ source_external_id_sha256 TEXT CHECK(source_external_id_sha256 IS NULL OR (length(source_external_id_sha256)=64 AND source_external_id_sha256 NOT GLOB '*[^0-9a-f]*')),
  expected_party_version INTEGER CHECK(expected_party_version IS NULL OR expected_party_version>0),
  version INTEGER NOT NULL CHECK(version>0),
  request_id TEXT NOT NULL,
@@ -130,6 +131,7 @@ CREATE TABLE crm_customer_data_import_rows (
  FOREIGN KEY(tenant,job_id) REFERENCES crm_customer_data_import_jobs(tenant,id)
 );
 CREATE INDEX crm_customer_data_import_rows_status ON crm_customer_data_import_rows(tenant,job_id,status,row_position);
+CREATE INDEX crm_customer_data_import_rows_source_identity ON crm_customer_data_import_rows(tenant,job_id,source_external_id_sha256) WHERE source_external_id_sha256 IS NOT NULL;
 CREATE TRIGGER crm_customer_data_import_job_update_guard BEFORE UPDATE ON crm_customer_data_import_jobs BEGIN
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id
   OR NEW.artifact_id IS NOT OLD.artifact_id OR NEW.source_id IS NOT OLD.source_id
@@ -152,6 +154,7 @@ CREATE TRIGGER crm_customer_data_import_row_update_guard BEFORE UPDATE ON crm_cu
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.job_id IS NOT OLD.job_id
   OR NEW.row_position IS NOT OLD.row_position OR NEW.row_id IS NOT OLD.row_id
   OR NEW.expected_party_version IS NOT OLD.expected_party_version
+  OR NEW.source_external_id_sha256 IS NOT OLD.source_external_id_sha256
   OR NEW.version<>OLD.version+1 OR json_extract(NEW.state,'$.version')<>NEW.version
   THEN RAISE(ABORT,'CUSTOMER_DATA_IMPORT_ROW_VERSION_CONFLICT') END;
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
