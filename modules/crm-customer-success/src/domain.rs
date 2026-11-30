@@ -63,6 +63,27 @@ fn checked_id(value: &str, code: &'static str) -> Result<String, SdkError> {
         .map_err(|_| invalid(code))
 }
 
+fn required_task_evidence(value: &str) -> Result<String, SdkError> {
+    let value = required_text(
+        value,
+        MAX_EVIDENCE,
+        "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_REQUIRED",
+    )?;
+    let reference = value
+        .strip_prefix("activities.task:")
+        .ok_or_else(|| invalid("CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_INVALID"))?;
+    let (task_id, version) = reference
+        .rsplit_once("@v")
+        .ok_or_else(|| invalid("CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_INVALID"))?;
+    let task_id = checked_id(task_id, "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_INVALID")?;
+    let version = version
+        .parse::<i64>()
+        .ok()
+        .filter(|version| *version > 0)
+        .ok_or_else(|| invalid("CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_INVALID"))?;
+    Ok(format!("activities.task:{task_id}@v{version}"))
+}
+
 fn checked_time(value: i64, code: &'static str) -> Result<i64, SdkError> {
     if value < 0 {
         return Err(invalid(code));
@@ -499,11 +520,7 @@ impl OnboardingMilestone {
                 }
                 (MilestoneStatus::InProgress, MilestoneCommand::Complete { evidence }) => {
                     next_status = MilestoneStatus::Completed;
-                    next_evidence = Some(required_text(
-                        &evidence,
-                        MAX_EVIDENCE,
-                        "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_REQUIRED",
-                    )?);
+                    next_evidence = Some(required_task_evidence(&evidence)?);
                     next_reason = None;
                 }
                 (
@@ -1512,6 +1529,17 @@ mod tests {
                 occurred_at_unix_nanos: 101,
             })
             .unwrap();
+        let fabricated = milestone.apply_update(UpdateOnboardingMilestone {
+            expected_version: 2,
+            title: "Kickoff".into(),
+            owner_identity: "owner@example.test".into(),
+            due_at_unix_nanos: Some(500),
+            command: Some(MilestoneCommand::Complete {
+                evidence: "Training completed".into(),
+            }),
+            occurred_at_unix_nanos: 102,
+        });
+        assert!(fabricated.is_err());
         milestone
             .apply_update(UpdateOnboardingMilestone {
                 expected_version: 2,
@@ -1519,9 +1547,9 @@ mod tests {
                 owner_identity: "owner@example.test".into(),
                 due_at_unix_nanos: Some(500),
                 command: Some(MilestoneCommand::Complete {
-                    evidence: "Training completed".into(),
+                    evidence: "activities.task:task-a@v2".into(),
                 }),
-                occurred_at_unix_nanos: 102,
+                occurred_at_unix_nanos: 103,
             })
             .unwrap();
         assert_eq!(milestone.status, MilestoneStatus::Completed);

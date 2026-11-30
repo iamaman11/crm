@@ -296,6 +296,7 @@ message UpdateOnboardingMilestoneRequest {
   google.protobuf.Timestamp due_at = 5;
   OnboardingMilestoneCommand command = 6;
   string reason = 7;
+  // Activities Task ID; the server verifies same-Account ownership and completion.
   string completion_evidence = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
 }

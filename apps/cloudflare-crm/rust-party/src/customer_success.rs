@@ -48,7 +48,7 @@ pub(crate) struct HistoryRow {
     pub action: String,
     pub state: String,
     pub actor: String,
-    pub occurred_at: i64,
+    pub occurred_at: String,
 }
 
 fn text(value: &str) -> JsValue {
@@ -638,7 +638,7 @@ pub(crate) async fn list_plan_history(
 ) -> Result<(Vec<HistoryRow>, Option<String>)> {
     let mut rows = bind(
         db,
-        "SELECT aggregate_kind,aggregate_id,plan_id,version,action,state,actor,occurred_at FROM crm_customer_success_events WHERE tenant=? AND plan_id=? ORDER BY occurred_at DESC,aggregate_kind,aggregate_id,version DESC LIMIT ? OFFSET ?",
+        "SELECT aggregate_kind,aggregate_id,plan_id,version,action,state,actor,CAST(occurred_at AS TEXT) AS occurred_at FROM crm_customer_success_events WHERE tenant=? AND plan_id=? ORDER BY occurred_at DESC,aggregate_kind,aggregate_id,version DESC LIMIT ? OFFSET ?",
         &[text(tenant), text(plan_id), number((size + 1) as i64), number(offset)],
     )?
     .all()

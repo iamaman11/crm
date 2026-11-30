@@ -117,6 +117,17 @@ impl CustomerSuccessV2Service {
             .map_err(|error| ConnectError::invalid_argument(error.message))
     }
 
+    fn history_timestamp(value: &str) -> std::result::Result<Timestamp, ConnectError> {
+        let unix_nanos = value
+            .parse::<i64>()
+            .ok()
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| {
+                ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_TIMESTAMP_INVALID")
+            })?;
+        Ok(Self::timestamp(unix_nanos))
+    }
+
     fn page(
         request: Option<&core_v2::PageRequest>,
     ) -> std::result::Result<(i64, usize), ConnectError> {
@@ -853,6 +864,27 @@ impl CustomerSuccessV2Service {
         }
         Ok(task)
     }
+
+    async fn completed_task_evidence(
+        &self,
+        plan: &SuccessPlan,
+        task_id: &str,
+    ) -> std::result::Result<String, ConnectError> {
+        let task = self.get_task_for_plan(plan, task_id, None).await?;
+        if task.status != task_wire::TaskStatus::TASK_STATUS_COMPLETED
+            || task.completed_at.as_option().is_none()
+        {
+            return Err(ConnectError::failed_precondition(
+                "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_TASK_NOT_COMPLETED",
+            ));
+        }
+        if task.version <= 0 {
+            return Err(ConnectError::failed_precondition(
+                "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_TASK_VERSION_INVALID",
+            ));
+        }
+        Ok(format!("activities.task:{}@v{}", task.task_id, task.version))
+    }
 }
 
 #[allow(refining_impl_trait)]
@@ -1246,7 +1278,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             ));
         }
         let due_at_unix_nanos = input.due_at.as_option().map(Self::nanos).transpose()?;
-        let command = match input.command {
+        let mut command = match input.command {
             x if x == wire::OnboardingMilestoneCommand::ONBOARDING_MILESTONE_COMMAND_START => {
                 Some(MilestoneCommand::Start)
             }
@@ -1330,6 +1362,13 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 "CUSTOMER_SUCCESS_PLAN_NOT_ACTIVE",
             ));
         }
+        if let Some(task_id) = command.as_ref().and_then(|command| match command {
+            MilestoneCommand::Complete { evidence } => Some(evidence.clone()),
+            _ => None,
+        }) {
+            let evidence = self.completed_task_evidence(&plan, &task_id).await?;
+            command = Some(MilestoneCommand::Complete { evidence });
+        }
         milestone
             .apply_update(UpdateOnboardingMilestone {
                 expected_version: input.expected_version,
@@ -1406,37 +1445,22 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let (rows, next) =
             owner::list_plan_history(&db, &self.actor.tenant, &input.plan_id, offset, size)
                 .await
-                .map_err(|error| {
-                    worker::console_log!("CUSTOMER_SUCCESS_HISTORY_READ_FAILED: {:?}", error);
-                    ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_READ_FAILED")
-                })?;
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_READ_FAILED"))?;
         let events = rows
             .into_iter()
             .map(|row| {
                 let plan = if row.aggregate_kind == "plan" {
                     Some(
-                        serde_json::from_str::<SuccessPlan>(&row.state).map_err(|error| {
-                            worker::console_log!(
-                                "CUSTOMER_SUCCESS_HISTORY_CORRUPT plan: {:?}",
-                                error
-                            );
-                            ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
-                        })?,
+                        serde_json::from_str::<SuccessPlan>(&row.state)
+                            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT"))?,
                     )
                 } else {
                     None
                 };
                 let milestone = if row.aggregate_kind == "milestone" {
                     Some(
-                        serde_json::from_str::<OnboardingMilestone>(&row.state).map_err(
-                            |error| {
-                                worker::console_log!(
-                                    "CUSTOMER_SUCCESS_HISTORY_CORRUPT milestone: {:?}",
-                                    error
-                                );
-                                ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
-                            },
-                        )?,
+                        serde_json::from_str::<OnboardingMilestone>(&row.state)
+                            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT"))?,
                     )
                 } else {
                     None
@@ -1450,7 +1474,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                     plan: plan.as_ref().map(Self::plan_to_wire).into(),
                     milestone: milestone.as_ref().map(Self::milestone_to_wire).into(),
                     actor: row.actor,
-                    occurred_at: Some(Self::timestamp(row.occurred_at)).into(),
+                    occurred_at: Some(Self::history_timestamp(&row.occurred_at)?).into(),
                     ..Default::default()
                 })
             })
@@ -1962,6 +1986,20 @@ impl CustomerSuccessV2Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_timestamp_round_trips_full_nanosecond_precision() {
+        let expected = 1_796_011_945_113_000_000_i64;
+        let timestamp =
+            CustomerSuccessV2Service::history_timestamp(&expected.to_string()).unwrap();
+        let actual = crm_core_contracts::UtcInstant::from_proto_parts(
+            timestamp.seconds,
+            timestamp.nanos,
+        )
+        .unwrap()
+        .unix_nanos();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn viewer_role_is_read_only() {

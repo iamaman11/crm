@@ -225,6 +225,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
     },{signal});
   },[selectedPlanId]));
   const tasks=tasksQuery.data?.tasks??[];
+  const completedTasks=tasks.filter(task=>task.status===TaskStatus.COMPLETED);
   const selectedMilestone=milestones.find(item=>item.milestoneId===selectedMilestoneId);
   const selectedTask=tasks.find(task=>task.taskId===selectedTaskId);
 
@@ -333,7 +334,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       ...(selectedMilestone.dueAt?{dueAt:selectedMilestone.dueAt}:{}),
       command,
       ...(milestoneReason.trim()?{reason:milestoneReason.trim()}:{}),
-      ...(milestoneEvidence.trim()?{completionEvidence:milestoneEvidence.trim()}:{}),
+      ...(command===OnboardingMilestoneCommand.COMPLETE?{completionEvidence:milestoneEvidence}:{}),
       precondition:{idempotencyKey:milestoneMutation.key,expectedVersion:selectedMilestone.version},
     };
     void milestoneMutation.runIntent(
@@ -384,7 +385,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
     );
   };
 
-  const selectPlan=(id:string)=>{setSelectedPlanId(id);setSelectedTaskId("");setSelectedMilestoneId("");};
+  const selectPlan=(id:string)=>{setSelectedPlanId(id);setSelectedTaskId("");setSelectedMilestoneId("");setMilestoneEvidence("");};
   const factors=latestHealth?.factors??[];
   const blockers=readiness?.blockers??[];
 
@@ -452,7 +453,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
         <QueryNotice query={milestonesQuery}/>
         {milestones.map(item=><div key={item.milestoneId} className="crm-record-row">
           <label><input type="radio" name="customer-success-milestone" checked={selectedMilestoneId===item.milestoneId}
-            onChange={()=>setSelectedMilestoneId(item.milestoneId)}/>{" "}
+            onChange={()=>{setSelectedMilestoneId(item.milestoneId);setMilestoneEvidence("");}}/>{" "}
             <strong>{item.title}</strong>{" · "}{milestoneStatusLabel(item.status)}{" · "}
             {item.ownerIdentity}{" · "}{dateText(item.dueAt)}
           </label>
@@ -469,15 +470,19 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
         {selectedMilestone&&canWrite?<>
           <FormGrid>
             <TextField label="Причина блокировки / отмены / повторного открытия" value={milestoneReason} onChange={event=>setMilestoneReason(event.target.value)}/>
-            <TextField label="Доказательство завершения" value={milestoneEvidence} onChange={event=>setMilestoneEvidence(event.target.value)}/>
+            <SelectField label="Завершённая задача Activities — подтверждение" value={milestoneEvidence} onChange={event=>setMilestoneEvidence(event.target.value)}>
+              <option value="">Выберите завершённую задачу</option>
+              {completedTasks.map(task=><option key={task.taskId} value={task.taskId}>{task.subject} · {task.taskId}</option>)}
+            </SelectField>
           </FormGrid>
+          <p>Подтверждением может быть только завершённая задача Activities этого Account; текстовое описание не принимается.</p>
           <div className="crm-actions">
             {selectedMilestone.status===OnboardingMilestoneStatus.NOT_STARTED?
               <Button variant="secondary" disabled={milestoneMutation.busy||milestoneMutation.pending} onClick={()=>updateMilestone(OnboardingMilestoneCommand.START)}>Начать</Button>:null}
             {[OnboardingMilestoneStatus.NOT_STARTED,OnboardingMilestoneStatus.IN_PROGRESS].includes(selectedMilestone.status)?
               <Button variant="secondary" disabled={milestoneMutation.busy||milestoneMutation.pending||!milestoneReason.trim()} onClick={()=>updateMilestone(OnboardingMilestoneCommand.BLOCK)}>Заблокировать</Button>:null}
             {selectedMilestone.status===OnboardingMilestoneStatus.IN_PROGRESS?
-              <Button variant="secondary" disabled={milestoneMutation.busy||milestoneMutation.pending||!milestoneEvidence.trim()} onClick={()=>updateMilestone(OnboardingMilestoneCommand.COMPLETE)}>Завершить с доказательством</Button>:null}
+              <Button variant="secondary" disabled={milestoneMutation.busy||milestoneMutation.pending||!completedTasks.some(task=>task.taskId===milestoneEvidence)} onClick={()=>updateMilestone(OnboardingMilestoneCommand.COMPLETE)}>Завершить с доказательством</Button>:null}
             {selectedMilestone.status===OnboardingMilestoneStatus.BLOCKED?
               <Button variant="secondary" disabled={milestoneMutation.busy||milestoneMutation.pending||!milestoneReason.trim()} onClick={()=>updateMilestone(OnboardingMilestoneCommand.REOPEN)}>Возобновить</Button>:null}
             {[OnboardingMilestoneStatus.NOT_STARTED,OnboardingMilestoneStatus.IN_PROGRESS,OnboardingMilestoneStatus.BLOCKED].includes(selectedMilestone.status)?

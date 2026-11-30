@@ -10,7 +10,11 @@ import {
   RenewalStage,
   SuccessPlanStatus,
 } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
-import { TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {
+  TaskPriority,
+  TaskService,
+  TaskStatus,
+} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -130,18 +134,76 @@ export async function verifyCustomerSuccess({
   const started = await fixtureRpc(dispatch, cs.updateOnboardingMilestone, admin, startInput);
   assert.equal(started.body.milestone?.status, OnboardingMilestoneStatus.IN_PROGRESS);
   assert.equal(started.body.milestone?.version, 2n);
+  const fabricatedEvidence = await fixtureRpcError(
+    dispatch,
+    cs.updateOnboardingMilestone,
+    admin,
+    {
+      milestoneId,
+      expectedVersion: 2n,
+      title: milestoneInput.title,
+      ownerIdentity: milestoneInput.ownerIdentity,
+      command: OnboardingMilestoneCommand.COMPLETE,
+      completionEvidence: "Customer kickoff completed and recorded",
+      precondition: pre("milestone-fabricated-evidence", 2n),
+    },
+  );
+  assert.equal(fabricatedEvidence.status, 400);
+
+  const evidenceTaskId = "cs-evidence-" + suffix;
+  const evidenceTask = await fixtureRpc(dispatch, TaskService.method.createTask, admin, {
+    taskId: evidenceTaskId,
+    subject: "Verify customer kickoff",
+    description: "Authoritative Activities evidence for onboarding completion",
+    accountId,
+    priority: TaskPriority.NORMAL,
+    dueAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 86_400), nanos: 0 },
+    precondition: pre("evidence-task-create"),
+  });
+  assert.equal(evidenceTask.body.task?.status, TaskStatus.OPEN);
+  const openEvidence = await fixtureRpcError(
+    dispatch,
+    cs.updateOnboardingMilestone,
+    admin,
+    {
+      milestoneId,
+      expectedVersion: 2n,
+      title: milestoneInput.title,
+      ownerIdentity: milestoneInput.ownerIdentity,
+      command: OnboardingMilestoneCommand.COMPLETE,
+      completionEvidence: evidenceTaskId,
+      precondition: pre("milestone-open-task-evidence", 2n),
+    },
+  );
+  assert.equal(openEvidence.status, 412);
+  const evidenceTaskCompleted = await fixtureRpc(
+    dispatch,
+    TaskService.method.completeTask,
+    admin,
+    {
+      taskId: evidenceTaskId,
+      precondition: pre("evidence-task-complete", 1n),
+    },
+  );
+  assert.equal(evidenceTaskCompleted.body.task?.status, TaskStatus.COMPLETED);
+  assert.ok(evidenceTaskCompleted.body.task?.completedAt);
+
   const completeInput = {
     milestoneId,
     expectedVersion: 2n,
     title: milestoneInput.title,
     ownerIdentity: milestoneInput.ownerIdentity,
     command: OnboardingMilestoneCommand.COMPLETE,
-    completionEvidence: "Customer kickoff completed and recorded",
+    completionEvidence: evidenceTaskId,
     precondition: pre("milestone-complete", 2n),
   };
   const completed = await fixtureRpc(dispatch, cs.updateOnboardingMilestone, admin, completeInput);
   assert.equal(completed.body.milestone?.status, OnboardingMilestoneStatus.COMPLETED);
   assert.equal(completed.body.milestone?.version, 3n);
+  assert.equal(
+    completed.body.milestone?.completionEvidence,
+    `activities.task:${evidenceTaskId}@v${evidenceTaskCompleted.body.task?.version}`,
+  );
   assert.equal((await fixtureRpc(dispatch, cs.updateOnboardingMilestone, admin, completeInput))
     .body.receipt?.replayed, true);
   assert.equal((await fixtureRpcError(dispatch, cs.updateOnboardingMilestone, admin, {
