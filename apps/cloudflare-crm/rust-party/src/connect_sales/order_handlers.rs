@@ -462,6 +462,9 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         let result = outcome(input.outcome)?;
         let at = required_time(input.occurred_at.as_option())?;
+        if at > now_nanos() {
+            return Err(ConnectError::invalid_argument("ORDERS_OUTCOME_TIME_FUTURE"));
+        }
         let actor = self.actor.identity.clone();
         let request = self.request_id.clone();
         let order_id = input.order_id.clone();
@@ -542,6 +545,9 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         let result = outcome(input.outcome)?;
         let at = required_time(input.occurred_at.as_option())?;
+        if at > now_nanos() {
+            return Err(ConnectError::invalid_argument("ORDERS_OUTCOME_TIME_FUTURE"));
+        }
         let actor = self.actor.identity.clone();
         let request = self.request_id.clone();
         let order_id = input.order_id.clone();
