@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const MAX_NAME: usize = 160;
-const MAX_OUTCOME: usize = 4_000;
+const MAX_OUTCOME: usize = 2_000;
 const MAX_OWNER: usize = 180;
 const MAX_EVIDENCE: usize = 4_000;
 const MAX_BLOCKERS: usize = 20;
