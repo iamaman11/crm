@@ -1988,7 +1988,6 @@ pub(super) async fn start_export_execution(
     let mut statements = Vec::new();
     let mut expected_db_version = expected_version;
     let mut selection_items = Vec::<PartyExportSelectionItem>::new();
-    let existing_chunks: Vec<ExportChunkRecord>;
     let mut new_chunks = Vec::<Vec<u8>>::new();
     let mut new_outcomes = Vec::<PartyExportExecutionOutcome>::new();
     if job.status() == PartyExportJobStatus::Created {
@@ -2147,7 +2146,7 @@ pub(super) async fn start_export_execution(
     if selection_items.is_empty() && selection_count > 0 {
         selection_items = export_selection_items(db, &actor.tenant, job_id).await?;
     }
-    existing_chunks = export_chunks(db, &actor.tenant, job_id).await?;
+    let existing_chunks = export_chunks(db, &actor.tenant, job_id).await?;
     let mut staged_export_bytes = existing_chunks
         .iter()
         .map(|chunk| chunk.size_bytes as usize)
