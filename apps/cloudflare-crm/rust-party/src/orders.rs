@@ -250,15 +250,12 @@ async fn append(
     }
 }
 
-pub(super) async fn create(
+pub(super) async fn replay_create(
     ctx: &Context<'_>,
     order_id: &str,
     quote_id: &str,
     revision: i64,
-    accepted_quote: Option<AcceptedQuoteCapability>,
-    account_identity: Option<AccountIdentity>,
-    now: i64,
-) -> WriteResult<Saved> {
+) -> WriteResult<Option<Saved>> {
     if !can_mutate(ctx.actor) {
         return Err(rejected(
             "ORDERS_MUTATION_DENIED",
@@ -275,8 +272,25 @@ pub(super) async fn create(
     let input = (quote_id, revision);
     let digest = digest(ctx, order_id, 0, "create", &input)?;
     if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
-        return replay(receipt, &digest);
+        return replay(receipt, &digest).map(Some);
     }
+    Ok(None)
+}
+
+pub(super) async fn create(
+    ctx: &Context<'_>,
+    order_id: &str,
+    quote_id: &str,
+    revision: i64,
+    accepted_quote: Option<AcceptedQuoteCapability>,
+    account_identity: Option<AccountIdentity>,
+    now: i64,
+) -> WriteResult<Saved> {
+    if let Some(value) = replay_create(ctx, order_id, quote_id, revision).await? {
+        return Ok(value);
+    }
+    let input = (quote_id, revision);
+    let digest = digest(ctx, order_id, 0, "create", &input)?;
     let accepted_quote = accepted_quote.ok_or_else(|| {
         rejected(
             "ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",

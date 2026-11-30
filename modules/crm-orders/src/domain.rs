@@ -390,6 +390,9 @@ impl Order {
     ) -> Result<(), SdkError> {
         let operation_id = checked_id(operation_id, "ORDERS_OPERATION_ID_INVALID")?;
         let source = required(source, 120, "ORDERS_OUTCOME_SOURCE_REQUIRED")?;
+        if source != "manual" {
+            return Err(invalid("ORDERS_OUTCOME_SOURCE_UNSUPPORTED"));
+        }
         let reference = required(reference, 500, "ORDERS_OUTCOME_REFERENCE_REQUIRED")?;
         let actor = required(actor, 254, "ORDERS_ACTOR_REQUIRED")?;
         let request_id = required(request_id, 120, "ORDERS_REQUEST_ID_REQUIRED")?;
@@ -555,6 +558,21 @@ mod tests {
             .request_fulfillment(1, "fulfill-1", "admin@example.test", 700)
             .unwrap();
         assert_eq!(order.status, OrderStatus::FulfillmentPending);
+        assert!(
+            order
+                .record_fulfillment(
+                    2,
+                    "fulfill-1",
+                    OperationOutcome::Accepted,
+                    "webhook",
+                    "provider-event-1",
+                    "operator@example.test",
+                    800,
+                    "request-1"
+                )
+                .is_err(),
+            "no external provider is configured; only explicit manual acknowledgment is supported"
+        );
         assert!(
             order
                 .record_fulfillment(

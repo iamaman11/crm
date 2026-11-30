@@ -287,6 +287,23 @@ impl wire::OrderService for OrdersV2Service {
         id(&input.quote_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let db = self.db()?;
+        let context = self.context(&db, &key);
+        if let Some(value) = owner::replay_create(
+            &context,
+            &input.order_id,
+            &input.quote_id,
+            input.accepted_revision,
+        )
+        .await
+        .map_err(|failure| self.write_error("CreateOrder", failure))?
+        {
+            let (order, receipt) = saved(value, &self.request_id)?;
+            return RpcResponse::ok(wire::CreateOrderResponse {
+                order: Some(order).into(),
+                receipt: Some(receipt).into(),
+                ..Default::default()
+            });
+        }
         let accepted_quote = match sales_quotes::accepted_revision(
             &db,
             &self.actor.tenant,
@@ -314,7 +331,7 @@ impl wire::OrderService for OrdersV2Service {
             None
         };
         let value = owner::create(
-            &self.context(&db, &key),
+            &context,
             &input.order_id,
             &input.quote_id,
             input.accepted_revision,

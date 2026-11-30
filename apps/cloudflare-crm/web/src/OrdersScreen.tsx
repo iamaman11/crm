@@ -86,6 +86,8 @@ export function OrdersScreen() {
       <p>Принятый Quote: {selected.quoteId}, редакция {selected.quoteRevision.toString()}, событие принятия v{selected.quoteAcceptedEventVersion.toString()}</p>
       <p>Доказательство: {selected.quoteAcceptance?.source} / {selected.quoteAcceptance?.evidenceRef} · {selected.quoteAcceptance?.recordedBy}</p>
       <p>Создан: {dateText(selected.createdAt)} · Обновлён: {dateText(selected.updatedAt)}</p>
+      <p>Изменение: {selected.changeReason||"—"} · Заказ клиента: {selected.customerReference||"—"} · Доставка: {selected.requestedDeliveryAt?dateText(selected.requestedDeliveryAt):"—"}</p>
+      {selected.cancellationReason&&<p>Причина отмены: {selected.cancellationReason}</p>}
       <h3>Снимок состава и цен</h3>
       {selected.quoteCalculation?.lines.map((line,index)=><p key={index}>
         {line.itemName} · {line.quantity} · {line.netAmount?.minorUnits.toString()} {line.netAmount?.currencyCode}
@@ -93,7 +95,13 @@ export function OrdersScreen() {
       </p>)}
       <p>Итого: {selected.quoteCalculation?.netAmount?.minorUnits.toString()} {selected.quoteCalculation?.currencyCode}</p>
       {selected.operations.map(op=><p key={op.operationId}>
-        {operationLabel(op.kind)} {op.operationId}: {String(op.status)} · {op.outcomeReference||"ожидает подтверждения"}
+        {operationLabel(op.kind)} {op.operationId}: {String(op.status)}
+        {" · запросил "+op.requestedBy+" · "+dateText(op.requestedAt)}
+        {op.outcomeSource?" · Источник: "+op.outcomeSource:""}
+        {op.outcomeReference?" · Ссылка: "+op.outcomeReference:""}
+        {op.outcomeBy?" · Оператор: "+op.outcomeBy:""}
+        {op.outcomeAt?" · Время: "+dateText(op.outcomeAt):""}
+        {op.outcomeRequestId?" · Request: "+op.outcomeRequestId:" · ожидает подтверждения"}
       </p>)}
       {canWrite&&selected.status===OrderStatus.CONFIRMED&&<>
         <h3>Изменить заказ</h3>

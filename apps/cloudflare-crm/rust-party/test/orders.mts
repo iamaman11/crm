@@ -39,6 +39,9 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpc(dispatch,rpc.createOrder,admin,create)).body.receipt?.replayed,true,
     "same idempotency key replays the original Order");
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
+    ...create,quoteId:"missing-quote-"+randomUUID()
+  })).status,409,"idempotency replay/conflict is resolved before Sales capability lookup");
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
     ...create,orderId:"different-order-"+randomUUID()
   })).status,409,"idempotency key cannot be reused for a different order");
   assert.equal((await fixtureRpcError(dispatch,rpc.getOrder,tenantB,{orderId})).status,404,
@@ -71,9 +74,17 @@ export async function verifyOrders(f:Fixture){
   const outcomeInput={orderId,operationId:fulfillmentId,outcome:OrderOperationOutcome.ACCEPTED,
     source:"manual",sourceReference:"warehouse-receipt-"+randomUUID(),occurredAt:ts(Date.now()),
     precondition:pre(4n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordFulfillmentOutcome,admin,{
+    ...outcomeInput,source:"webhook",sourceReference:"provider-event-"+randomUUID(),precondition:pre(4n)
+  })).status,400,"unconfigured provider sources are rejected; only manual acknowledgment is supported");
   const fulfilled=await fixtureRpc(dispatch,rpc.recordFulfillmentOutcome,admin,outcomeInput);
   assert.equal(fulfilled.body.order?.status,OrderStatus.FULFILLED);
-  assert.equal(fulfilled.body.order?.operations.at(-1)?.outcomeReference,outcomeInput.sourceReference);
+  const fulfillmentOperation=fulfilled.body.order?.operations.at(-1);
+  assert.equal(fulfillmentOperation?.outcomeReference,outcomeInput.sourceReference);
+  assert.equal(fulfillmentOperation?.outcomeSource,"manual");
+  assert.equal(fulfillmentOperation?.outcomeBy,"native-a@example.test");
+  assert.ok(fulfillmentOperation?.outcomeAt);
+  assert.ok(fulfillmentOperation?.outcomeRequestId);
   assert.equal((await fixtureRpc(dispatch,rpc.recordFulfillmentOutcome,admin,outcomeInput)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.changeOrder,admin,{
     orderId,reason:"late change",customerReference:"PO-LATE",precondition:pre(5n)
@@ -91,16 +102,27 @@ export async function verifyOrders(f:Fixture){
   });
   assert.equal(cancelCreated.body.order?.status,OrderStatus.CONFIRMED);
   const cancelId="cancellation-"+randomUUID();
-  const cancelRequest=await fixtureRpc(dispatch,rpc.requestCancellation,admin,{
+  const cancelRequestInput={
     orderId:cancelOrderId,operationId:cancelId,reason:"Customer cancelled before dispatch",precondition:pre(1n)
-  });
+  };
+  const cancelRequest=await fixtureRpc(dispatch,rpc.requestCancellation,admin,cancelRequestInput);
   assert.equal(cancelRequest.body.order?.status,OrderStatus.CANCELLATION_PENDING);
-  const cancelOutcome=await fixtureRpc(dispatch,rpc.recordCancellationOutcome,admin,{
+  assert.equal((await fixtureRpc(dispatch,rpc.requestCancellation,admin,cancelRequestInput)).body.receipt?.replayed,true,
+    "cancellation handoff is idempotent");
+  const cancelOutcomeInput={
     orderId:cancelOrderId,operationId:cancelId,outcome:OrderOperationOutcome.ACCEPTED,
     source:"manual",sourceReference:"cancellation-confirmation-"+randomUUID(),
     occurredAt:ts(Date.now()),precondition:pre(2n)
-  });
+  };
+  const cancelOutcome=await fixtureRpc(dispatch,rpc.recordCancellationOutcome,admin,cancelOutcomeInput);
   assert.equal(cancelOutcome.body.order?.status,OrderStatus.CANCELLED);
+  const cancellationOperation=cancelOutcome.body.order?.operations.at(-1);
+  assert.equal(cancellationOperation?.outcomeSource,"manual");
+  assert.equal(cancellationOperation?.outcomeBy,"native-a@example.test");
+  assert.ok(cancellationOperation?.outcomeAt);
+  assert.ok(cancellationOperation?.outcomeRequestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordCancellationOutcome,admin,cancelOutcomeInput)).body.receipt?.replayed,true,
+    "cancellation outcome retries replay the original receipt");
   assert.equal(cancelOutcome.body.order?.cancellationReason,"Customer cancelled before dispatch");
   assert.equal((await fixtureRpc(dispatch,rpc.reconcileOrder,viewer,{orderId:cancelOrderId})).body.reconciliationComplete,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.changeOrder,admin,{
@@ -170,8 +192,13 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("button",{name:"Подтвердить исполнение",exact:true}).click();
       const outcome=await outcomePending;
       assert.equal(outcome.status(),200);
+      const outcomeRequestId=outcome.headers()["x-request-id"];
+      assert.ok(outcomeRequestId);
       await page.getByText("Исполнен",{exact:false}).waitFor();
       await page.getByText(sourceReference,{exact:false}).waitFor();
+      await page.getByText("Источник: manual",{exact:false}).waitFor();
+      await page.getByText("Оператор: native-a@example.test",{exact:false}).waitFor();
+      await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
       await page.reload();
       const reloadList=page.waitForResponse(r=>
         r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
@@ -180,6 +207,7 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
       await page.getByText("Исполнен",{exact:false}).waitFor();
       await page.getByText(sourceReference,{exact:false}).waitFor();
+      await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({
