@@ -1,0 +1,695 @@
+//! Typed v2 Connect adapters for durable CSV Import/Export Jobs.
+//! The adapter only translates protobuf values. Rust domain models own all decisions.
+use super::super::customer_data_operations_jobs as owner;
+use super::*;
+use crm_customer_data_operations::{
+    ImportJob, ImportJobStatus, ImportParserProfile, ImportRow, ImportRowStatus,
+    PartialExecutionPolicy, PartyExportJob, PartyExportJobStatus, PartyExportKindFilter,
+    PartyImportKind, PartyImportMapping, RowIdentitySource,
+};
+
+pub(super) struct CustomerDataOperationsJobsV2Service {
+    pub(super) env: Arc<Env>,
+    pub(super) actor: access::Actor,
+    pub(super) request_id: String,
+}
+
+impl OwnedService for CustomerDataOperationsJobsV2Service {
+    const OWNER: &'static str = crm_customer_data_operations::MODULE_ID;
+}
+
+impl CustomerDataOperationsJobsV2Service {
+    fn d1(&self) -> std::result::Result<D1Database, ConnectError> {
+        self.env.d1("DB").map_err(|_| ConnectError::internal("D1 unavailable"))
+    }
+
+    fn source_view(value: &owner::SourceArtifactSnapshot) -> csv_wire::PartyImportSourceArtifact {
+        csv_wire::PartyImportSourceArtifact {
+            artifact_id: value.id.clone(),
+            expected_size_bytes: value.expected_size_bytes,
+            expected_sha256_hex: value.expected_sha256_hex.clone(),
+            received_size_bytes: value.received_size_bytes,
+            next_chunk_index: value.next_chunk_index,
+            finalized: value.finalized,
+            ..Default::default()
+        }
+    }
+
+    fn receipt(request_id: &str, version: i64, replayed: bool, original: String) -> core_v2::MutationReceipt {
+        core_v2::MutationReceipt {
+            request_id: request_id.to_owned(),
+            resource_version: version,
+            replayed,
+            original_request_id: Some(original),
+            ..Default::default()
+        }
+    }
+
+    fn import_job_view(job: &ImportJob, artifact_id: &str, source_id: &str) -> csv_wire::ImportJob {
+        let snapshot = job.snapshot();
+        let status = match job.status() {
+            ImportJobStatus::Created => csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CREATED,
+            ImportJobStatus::Validated => csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_VALIDATED,
+            ImportJobStatus::Executing => csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_EXECUTING,
+            ImportJobStatus::Completed => csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_COMPLETED,
+            ImportJobStatus::Cancelled => csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CANCELLED,
+        };
+        let policy = match snapshot.partial_execution_policy {
+            PartialExecutionPolicy::AllValidRows => csv_wire::PartialExecutionPolicy::PARTIAL_EXECUTION_POLICY_ALL_VALID_ROWS,
+            PartialExecutionPolicy::RequireAllValid => csv_wire::PartialExecutionPolicy::PARTIAL_EXECUTION_POLICY_REQUIRE_ALL_VALID,
+        };
+        csv_wire::ImportJob {
+            import_job_id: job.job_id().as_str().to_owned(),
+            source_artifact_id: artifact_id.to_owned(),
+            source_id: source_id.to_owned(),
+            source_name: job.source().source_name().to_owned(),
+            source_sha256_hex: job.source().content_sha256().to_owned(),
+            parser_profile_version: job.source().parser_profile().parser_version().code().to_owned(),
+            mapping_version_id: job.mapping_version_id().as_str().to_owned(),
+            partial_execution_policy: policy.into(),
+            status: status.into(),
+            total_rows: job.total_rows(),
+            valid_rows: job.valid_rows(),
+            invalid_rows: job.invalid_rows(),
+            succeeded_rows: job.succeeded_rows(),
+            checkpoint_row_position: job.checkpoint_row_position(),
+            created_at_unix_nanos: snapshot.created_at_unix_nanos,
+            updated_at_unix_nanos: snapshot.updated_at_unix_nanos,
+            version: job.version(),
+            ..Default::default()
+        }
+    }
+
+    fn import_row_view(row: &ImportRow) -> csv_wire::ImportRow {
+        let snapshot = row.snapshot();
+        let status = match row.status() {
+            ImportRowStatus::Pending => csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_UNSPECIFIED,
+            ImportRowStatus::Valid => csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_VALID,
+            ImportRowStatus::Invalid => csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_INVALID,
+            ImportRowStatus::FailedRetryable => csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_FAILED_RETRYABLE,
+            ImportRowStatus::Succeeded => csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_SUCCEEDED,
+        };
+        let (target_party_id, kind, display_name) = match snapshot.prepared_party.as_ref() {
+            Some(prepared) => (
+                prepared.party_id().as_str().to_owned(),
+                match prepared.kind() {
+                    PartyImportKind::Person => csv_wire::PartyImportKind::PARTY_IMPORT_KIND_PERSON,
+                    PartyImportKind::Organization => csv_wire::PartyImportKind::PARTY_IMPORT_KIND_ORGANIZATION,
+                },
+                prepared.display_name().to_owned(),
+            ),
+            None => (String::new(), csv_wire::PartyImportKind::PARTY_IMPORT_KIND_UNSPECIFIED, String::new()),
+        };
+        let external_key = match &snapshot.identity_source {
+            RowIdentitySource::ExternalKeySha256(value) => value.clone(),
+            RowIdentitySource::Position(_) => String::new(),
+        };
+        csv_wire::ImportRow {
+            import_row_id: row.row_id().as_str().to_owned(),
+            row_position: row.row_position(),
+            external_row_key_sha256: external_key,
+            source_external_id_sha256: snapshot.source_external_id_sha256
+                .as_ref().map(|value| value.as_str().to_owned()).unwrap_or_default(),
+            status: status.into(),
+            target_party_id,
+            kind: kind.into(),
+            display_name,
+            diagnostics: snapshot.diagnostics.iter().map(|item| csv_wire::ImportRowDiagnostic {
+                code: item.code().to_owned(),
+                field: item.field().to_owned(),
+                ..Default::default()
+            }).collect(),
+            execution_attempts: snapshot.execution_attempts,
+            last_execution_error_code: snapshot.last_execution_error_code.unwrap_or_default(),
+            version: row.version(),
+            ..Default::default()
+        }
+    }
+
+    fn export_job_view(job: &PartyExportJob, chunk_count: u32) -> csv_wire::PartyExportJob {
+        let kind_filter = match job.specification().scope().kind_filter() {
+            None => csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ALL,
+            Some(PartyExportKindFilter::Person) => csv_wire::PartyExportKind::PARTY_EXPORT_KIND_PERSON,
+            Some(PartyExportKindFilter::Organization) => csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ORGANIZATION,
+        };
+        let status = match job.status() {
+            PartyExportJobStatus::Created => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CREATED,
+            PartyExportJobStatus::Selecting => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_SELECTING,
+            PartyExportJobStatus::Ready => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_READY,
+            PartyExportJobStatus::Executing => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_EXECUTING,
+            PartyExportJobStatus::Completed => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_COMPLETED,
+            PartyExportJobStatus::FailedRetryable => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_FAILED_RETRYABLE,
+            PartyExportJobStatus::Cancelled => csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CANCELLED,
+        };
+        let selection = job.selection();
+        let artifact = job.artifact();
+        csv_wire::PartyExportJob {
+            export_job_id: job.job_id().as_str().to_owned(),
+            kind_filter: kind_filter.into(),
+            maximum_resources: job.specification().scope().maximum_resources(),
+            status: status.into(),
+            selected_resources: selection.map_or(0, |value| value.selected_resources()),
+            checkpoint_manifest_position: job.checkpoint_manifest_position(),
+            execution_attempts: job.execution_attempts(),
+            last_execution_error_code: job.last_execution_error_code().unwrap_or_default().to_owned(),
+            artifact_id: artifact.map_or_else(String::new, |value| value.artifact_id().as_str().to_owned()),
+            content_sha256_hex: artifact.map_or_else(String::new, |value| value.content_sha256().to_owned()),
+            size_bytes: artifact.map_or(0, |value| value.size_bytes()),
+            chunk_count,
+            created_at_unix_nanos: job.created_at_unix_nanos(),
+            updated_at_unix_nanos: job.updated_at_unix_nanos(),
+            version: job.version(),
+            ..Default::default()
+        }
+    }
+
+    fn parser_profile(value: Option<&csv_wire::ImportParserProfile>) -> std::result::Result<ImportParserProfile, ConnectError> {
+        let value = value.ok_or_else(|| ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_PARSER_PROFILE_REQUIRED"))?;
+        if value.format != csv_wire::ImportSourceFormat::IMPORT_SOURCE_FORMAT_CSV
+            || value.encoding != csv_wire::ImportTextEncoding::IMPORT_TEXT_ENCODING_UTF8
+            || value.header_mode != csv_wire::ImportHeaderMode::IMPORT_HEADER_MODE_REQUIRED_FIRST_ROW
+            || value.parser_version != csv_wire::ImportParserVersion::IMPORT_PARSER_VERSION_CSV_V1
+            || value.canonicalization_version != csv_wire::ImportCanonicalizationVersion::IMPORT_CANONICALIZATION_VERSION_V1
+        {
+            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_PARSER_PROFILE_UNSUPPORTED"));
+        }
+        let delimiter = u8::try_from(value.delimiter_ascii)
+            .map_err(|_| ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_DELIMITER_INVALID"))?;
+        let quote = u8::try_from(value.quote_ascii)
+            .map_err(|_| ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_QUOTE_INVALID"))?;
+        ImportParserProfile::csv_v1(delimiter, quote)
+            .map_err(|error| ConnectError::invalid_argument(error.code))
+    }
+
+    fn import_mapping(value: Option<&csv_wire::PartyImportMapping>) -> std::result::Result<PartyImportMapping, ConnectError> {
+        let value = value.ok_or_else(|| ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_MAPPING_REQUIRED"))?;
+        PartyImportMapping::try_new(
+            value.target_party_id_column.clone(),
+            value.party_kind_column.clone(),
+            value.display_name_column.clone(),
+            value.source_external_id_column.clone(),
+            value.external_row_key_column.clone(),
+        ).map_err(|error| ConnectError::invalid_argument(error.code))
+    }
+
+    fn partial_policy(value: buffa::EnumValue<csv_wire::PartialExecutionPolicy>) -> std::result::Result<PartialExecutionPolicy, ConnectError> {
+        match value {
+            csv_wire::PartialExecutionPolicy::PARTIAL_EXECUTION_POLICY_ALL_VALID_ROWS => Ok(PartialExecutionPolicy::AllValidRows),
+            csv_wire::PartialExecutionPolicy::PARTIAL_EXECUTION_POLICY_REQUIRE_ALL_VALID => Ok(PartialExecutionPolicy::RequireAllValid),
+            _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_PARTIAL_EXECUTION_POLICY_INVALID")),
+        }
+    }
+
+    fn export_kind(value: buffa::EnumValue<csv_wire::PartyExportKind>) -> std::result::Result<Option<PartyExportKindFilter>, ConnectError> {
+        match value {
+            csv_wire::PartyExportKind::PARTY_EXPORT_KIND_UNSPECIFIED
+            | csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ALL => Ok(None),
+            csv_wire::PartyExportKind::PARTY_EXPORT_KIND_PERSON => Ok(Some(PartyExportKindFilter::Person)),
+            csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ORGANIZATION => Ok(Some(PartyExportKindFilter::Organization)),
+            _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_EXPORT_KIND_INVALID")),
+        }
+    }
+
+    fn import_status_filter(value: buffa::EnumValue<csv_wire::ImportJobStatus>) -> std::result::Result<Option<&'static str>, ConnectError> {
+        match value {
+            csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_UNSPECIFIED => Ok(None),
+            csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CREATED => Ok(Some("created")),
+            csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_VALIDATED => Ok(Some("validated")),
+            csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_EXECUTING => Ok(Some("executing")),
+            csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_COMPLETED => Ok(Some("completed")),
+            csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CANCELLED => Ok(Some("cancelled")),
+            _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_STATUS_FILTER_INVALID")),
+        }
+    }
+
+    fn import_row_status_filter(value: buffa::EnumValue<csv_wire::ImportRowStatus>) -> std::result::Result<Option<&'static str>, ConnectError> {
+        match value {
+            csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_UNSPECIFIED => Ok(None),
+            csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_VALID => Ok(Some("valid")),
+            csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_INVALID => Ok(Some("invalid")),
+            csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_FAILED_RETRYABLE => Ok(Some("failed_retryable")),
+            csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_SUCCEEDED => Ok(Some("succeeded")),
+            _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_ROW_STATUS_FILTER_INVALID")),
+        }
+    }
+
+    fn export_status_filter(value: buffa::EnumValue<csv_wire::PartyExportJobStatus>) -> std::result::Result<Option<&'static str>, ConnectError> {
+        match value {
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_UNSPECIFIED => Ok(None),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CREATED => Ok(Some("created")),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_SELECTING => Ok(Some("selecting")),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_READY => Ok(Some("ready")),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_EXECUTING => Ok(Some("executing")),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_COMPLETED => Ok(Some("completed")),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_FAILED_RETRYABLE => Ok(Some("failed_retryable")),
+            csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CANCELLED => Ok(Some("cancelled")),
+            _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_EXPORT_STATUS_FILTER_INVALID")),
+        }
+    }
+
+    fn decode_hex(value: &str) -> std::result::Result<Vec<u8>, ConnectError> {
+        if value.len() % 2 != 0 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ConnectError::internal("CUSTOMER_DATA_EXPORT_DIGEST_INVALID"));
+        }
+        let mut result = Vec::with_capacity(value.len() / 2);
+        for pair in value.as_bytes().chunks_exact(2) {
+            let digit = |byte: u8| match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => 0,
+            };
+            result.push((digit(pair[0]) << 4) | digit(pair[1]));
+        }
+        Ok(result)
+    }
+}
+
+impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJobsV2Service {
+    #[worker::send]
+    async fn create_party_import_source_artifact(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CreatePartyImportSourceArtifactRequest>,
+    ) -> ServiceResult<csv_wire::CreatePartyImportSourceArtifactResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        if input.expected_sha256.len() != 32 {
+            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SOURCE_SHA256_INVALID"));
+        }
+        let sha = hex::encode(&input.expected_sha256);
+        let (artifact, replayed, original) = owner::create_source_artifact(
+            &self.d1()?, &self.actor, input.expected_size_bytes, &sha, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("CreatePartyImportSourceArtifact", &self.request_id))?;
+        RpcResponse::ok(csv_wire::CreatePartyImportSourceArtifactResponse {
+            source_artifact: Some(Self::source_view(&artifact)).into(),
+            receipt: Some(Self::receipt(&self.request_id, 1, replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn append_party_import_source_chunk(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::AppendPartyImportSourceChunkRequest>,
+    ) -> ServiceResult<csv_wire::AppendPartyImportSourceChunkResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        if input.chunk_sha256.len() != 32 {
+            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SOURCE_CHUNK_SHA256_INVALID"));
+        }
+        let sha = hex::encode(&input.chunk_sha256);
+        let (artifact, replayed, original) = owner::append_source_chunk(
+            &self.d1()?, &self.actor, &input.artifact_id, input.chunk_index, &sha,
+            &input.chunk_bytes, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("AppendPartyImportSourceChunk", &self.request_id))?;
+        RpcResponse::ok(csv_wire::AppendPartyImportSourceChunkResponse {
+            source_artifact: Some(Self::source_view(&artifact)).into(),
+            replayed,
+            receipt: Some(Self::receipt(&self.request_id, artifact.next_chunk_index as i64, replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn finalize_party_import_source_artifact(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::FinalizePartyImportSourceArtifactRequest>,
+    ) -> ServiceResult<csv_wire::FinalizePartyImportSourceArtifactResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (artifact, replayed, original) = owner::finalize_source_artifact(
+            &self.d1()?, &self.actor, &input.artifact_id, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("FinalizePartyImportSourceArtifact", &self.request_id))?;
+        RpcResponse::ok(csv_wire::FinalizePartyImportSourceArtifactResponse {
+            source_artifact: Some(Self::source_view(&artifact)).into(),
+            receipt: Some(Self::receipt(&self.request_id, artifact.next_chunk_index as i64, replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn create_party_import_job_from_source_artifact(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CreatePartyImportJobFromSourceArtifactRequest>,
+    ) -> ServiceResult<csv_wire::CreatePartyImportJobFromSourceArtifactResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let profile = Self::parser_profile(input.parser_profile.as_option())?;
+        let mapping = Self::import_mapping(input.mapping.as_option())?;
+        let policy = Self::partial_policy(input.partial_execution_policy)?;
+        let (job, replayed, original) = owner::create_import_job(
+            &self.d1()?, &self.actor, &input.import_job_id, &input.artifact_id,
+            &input.source_id, &input.source_name, &input.source_system_id,
+            profile, mapping, policy, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("CreatePartyImportJobFromSourceArtifact", &self.request_id))?;
+        RpcResponse::ok(csv_wire::CreatePartyImportJobFromSourceArtifactResponse {
+            import_job: Some(Self::import_job_view(&job, &input.artifact_id, &input.source_id)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn validate_party_import_source_batch(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ValidatePartyImportSourceBatchRequest>,
+    ) -> ServiceResult<csv_wire::ValidatePartyImportSourceBatchResponse> {
+        let input = req.to_owned_message();
+        let info = owner::validate_source_batch(
+            &self.d1()?, &self.actor.tenant, &input.artifact_id,
+            input.start_row_position, input.max_rows,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(csv_wire::ValidatePartyImportSourceBatchResponse {
+            parsed_rows: info.parsed_rows,
+            next_row_position: info.next_row_position,
+            source_exhausted: info.source_exhausted,
+            source_sha256_hex: info.source_sha256_hex,
+            ..Default::default()
+        })
+    }
+}
+
+impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Service {
+    #[worker::send]
+    async fn create_party_import_job(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CreatePartyImportJobRequest>,
+    ) -> ServiceResult<csv_wire::CreatePartyImportJobResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let profile = Self::parser_profile(input.parser_profile.as_option())?;
+        let mapping = Self::import_mapping(input.mapping.as_option())?;
+        let policy = Self::partial_policy(input.partial_execution_policy)?;
+        let (job, replayed, original) = owner::create_import_job(
+            &self.d1()?, &self.actor, &input.import_job_id, &input.artifact_id,
+            &input.source_id, &input.source_name, &input.source_system_id,
+            profile, mapping, policy, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("CreatePartyImportJob", &self.request_id))?;
+        RpcResponse::ok(csv_wire::CreatePartyImportJobResponse {
+            import_job: Some(Self::import_job_view(&job, &input.artifact_id, &input.source_id)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn validate_party_import_rows(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ValidatePartyImportRowsRequest>,
+    ) -> ServiceResult<csv_wire::ValidatePartyImportRowsResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (job, rows, replayed, original) = owner::validate_import_rows(
+            &self.d1()?, &self.actor, &input.import_job_id, input.start_row_position,
+            input.max_rows, input.expected_version, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("ValidatePartyImportRows", &self.request_id))?;
+        let details = owner::get_import_job_details(&self.d1()?, &self.actor.tenant, &input.import_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::internal("CUSTOMER_DATA_IMPORT_JOB_READBACK_FAILED"))?;
+        RpcResponse::ok(csv_wire::ValidatePartyImportRowsResponse {
+            import_job: Some(Self::import_job_view(&job, &details.1, &details.2)).into(),
+            import_rows: rows.iter().map(Self::import_row_view).collect(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn finalize_party_import_validation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::FinalizePartyImportValidationRequest>,
+    ) -> ServiceResult<csv_wire::FinalizePartyImportValidationResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (job, replayed, original) = owner::finalize_import_validation(
+            &self.d1()?, &self.actor, &input.import_job_id, input.expected_version,
+            &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("FinalizePartyImportValidation", &self.request_id))?;
+        let details = owner::get_import_job_details(&self.d1()?, &self.actor.tenant, &input.import_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::internal("CUSTOMER_DATA_IMPORT_JOB_READBACK_FAILED"))?;
+        RpcResponse::ok(csv_wire::FinalizePartyImportValidationResponse {
+            import_job: Some(Self::import_job_view(&job, &details.1, &details.2)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn start_party_import_execution(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::StartPartyImportExecutionRequest>,
+    ) -> ServiceResult<csv_wire::StartPartyImportExecutionResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (job, replayed, original) = owner::start_import_execution(
+            &self.d1()?, &self.actor, &input.import_job_id, input.expected_version,
+            &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("StartPartyImportExecution", &self.request_id))?;
+        let details = owner::get_import_job_details(&self.d1()?, &self.actor.tenant, &input.import_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::internal("CUSTOMER_DATA_IMPORT_JOB_READBACK_FAILED"))?;
+        RpcResponse::ok(csv_wire::StartPartyImportExecutionResponse {
+            import_job: Some(Self::import_job_view(&job, &details.1, &details.2)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn cancel_party_import_job(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CancelPartyImportJobRequest>,
+    ) -> ServiceResult<csv_wire::CancelPartyImportJobResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (job, replayed, original) = owner::cancel_import_job(
+            &self.d1()?, &self.actor, &input.import_job_id, input.expected_version,
+            &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("CancelPartyImportJob", &self.request_id))?;
+        let details = owner::get_import_job_details(&self.d1()?, &self.actor.tenant, &input.import_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::internal("CUSTOMER_DATA_IMPORT_JOB_READBACK_FAILED"))?;
+        RpcResponse::ok(csv_wire::CancelPartyImportJobResponse {
+            import_job: Some(Self::import_job_view(&job, &details.1, &details.2)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_party_import_job(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::GetPartyImportJobRequest>,
+    ) -> ServiceResult<csv_wire::GetPartyImportJobResponse> {
+        let input = req.to_owned_message();
+        let (job, artifact_id, source_id) = owner::get_import_job_details(&self.d1()?, &self.actor.tenant, &input.import_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND"))?;
+        RpcResponse::ok(csv_wire::GetPartyImportJobResponse {
+            import_job: Some(Self::import_job_view(&job, &artifact_id, &source_id)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_party_import_jobs(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ListPartyImportJobsRequest>,
+    ) -> ServiceResult<csv_wire::ListPartyImportJobsResponse> {
+        let input = req.to_owned_message();
+        let status = Self::import_status_filter(input.status)?;
+        let page_size = if input.page_size == 0 { 50 } else { input.page_size.min(100) };
+        let items = owner::list_import_job_details(&self.d1()?, &self.actor.tenant, status, &input.cursor, page_size)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let next = if items.len() == page_size as usize {
+            items.last().map(|item| item.0.job_id().as_str().to_owned()).unwrap_or_default()
+        } else { String::new() };
+        RpcResponse::ok(csv_wire::ListPartyImportJobsResponse {
+            import_jobs: items.iter().map(|(job,artifact,source)|Self::import_job_view(job,artifact,source)).collect(),
+            page_info: Some(core_v2::PageInfo { next_page_token: next, ..Default::default() }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_party_import_rows(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ListPartyImportRowsRequest>,
+    ) -> ServiceResult<csv_wire::ListPartyImportRowsResponse> {
+        let input = req.to_owned_message();
+        let status = Self::import_row_status_filter(input.status)?;
+        let cursor = if input.cursor.is_empty() { 0 } else {
+            input.cursor.parse::<u32>().map_err(|_|ConnectError::invalid_argument("CUSTOMER_DATA_IMPORT_ROW_CURSOR_INVALID"))?
+        };
+        let page_size = if input.page_size == 0 { 50 } else { input.page_size.min(100) };
+        let rows = owner::list_import_rows(&self.d1()?, &self.actor.tenant, &input.import_job_id, status, cursor, page_size)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let next = if rows.len() == page_size as usize {
+            rows.last().map(|row|row.row_position().to_string()).unwrap_or_default()
+        } else { String::new() };
+        RpcResponse::ok(csv_wire::ListPartyImportRowsResponse {
+            import_rows: rows.iter().map(Self::import_row_view).collect(),
+            page_info: Some(core_v2::PageInfo { next_page_token: next, ..Default::default() }).into(),
+            ..Default::default()
+        })
+    }
+}
+
+impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service {
+    #[worker::send]
+    async fn create_party_export_job(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CreatePartyExportJobRequest>,
+    ) -> ServiceResult<csv_wire::CreatePartyExportJobResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let kind = Self::export_kind(input.kind_filter)?;
+        let (job, replayed, original) = owner::create_export_job(
+            &self.d1()?, &self.actor, &input.export_job_id, kind,
+            input.maximum_resources, &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("CreatePartyExportJob", &self.request_id))?;
+        RpcResponse::ok(csv_wire::CreatePartyExportJobResponse {
+            export_job: Some(Self::export_job_view(&job, 0)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn start_party_export_execution(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::StartPartyExportExecutionRequest>,
+    ) -> ServiceResult<csv_wire::StartPartyExportExecutionResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (job, replayed, original) = owner::start_export_execution(
+            &self.d1()?, &self.actor, &input.export_job_id, input.expected_version,
+            &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("StartPartyExportExecution", &self.request_id))?;
+        let chunks = owner::export_artifact_chunk_count(&self.d1()?, &self.actor.tenant, &input.export_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(csv_wire::StartPartyExportExecutionResponse {
+            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn cancel_party_export_job(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CancelPartyExportJobRequest>,
+    ) -> ServiceResult<csv_wire::CancelPartyExportJobResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let (job, replayed, original) = owner::cancel_export_job(
+            &self.d1()?, &self.actor, &input.export_job_id, input.expected_version,
+            &key, &self.request_id,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("CancelPartyExportJob", &self.request_id))?;
+        let chunks = owner::export_artifact_chunk_count(&self.d1()?, &self.actor.tenant, &input.export_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(csv_wire::CancelPartyExportJobResponse {
+            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            receipt: Some(Self::receipt(&self.request_id, job.version(), replayed, original)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_party_export_job(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::GetPartyExportJobRequest>,
+    ) -> ServiceResult<csv_wire::GetPartyExportJobResponse> {
+        let input = req.to_owned_message();
+        let job = owner::get_export_job(&self.d1()?, &self.actor.tenant, &input.export_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(||ConnectError::not_found("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND"))?;
+        let chunks = owner::export_artifact_chunk_count(&self.d1()?, &self.actor.tenant, &input.export_job_id)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(csv_wire::GetPartyExportJobResponse {
+            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_party_export_jobs(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ListPartyExportJobsRequest>,
+    ) -> ServiceResult<csv_wire::ListPartyExportJobsResponse> {
+        let input = req.to_owned_message();
+        let status = Self::export_status_filter(input.status)?;
+        let page_size = if input.page_size == 0 { 50 } else { input.page_size.min(100) };
+        let items = owner::list_export_jobs(&self.d1()?, &self.actor.tenant, status, &input.cursor, page_size)
+            .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let next = if items.len() == page_size as usize {
+            items.last().map(|item|item.job_id().as_str().to_owned()).unwrap_or_default()
+        } else { String::new() };
+        let mut export_jobs = Vec::with_capacity(items.len());
+        for item in &items {
+            let chunks = owner::export_artifact_chunk_count(&self.d1()?, &self.actor.tenant, item.job_id().as_str())
+                .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+            export_jobs.push(Self::export_job_view(item, chunks));
+        }
+        RpcResponse::ok(csv_wire::ListPartyExportJobsResponse {
+            export_jobs,
+            page_info: Some(core_v2::PageInfo { next_page_token: next, ..Default::default() }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_party_export_artifact_chunk(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::GetPartyExportArtifactChunkRequest>,
+    ) -> ServiceResult<csv_wire::GetPartyExportArtifactChunkResponse> {
+        let input = req.to_owned_message();
+        let chunk = owner::get_export_artifact_chunk(
+            &self.d1()?, &self.actor.tenant, &input.export_job_id, input.chunk_index,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(||ConnectError::not_found("CUSTOMER_DATA_EXPORT_ARTIFACT_CHUNK_NOT_FOUND"))?;
+        RpcResponse::ok(csv_wire::GetPartyExportArtifactChunkResponse {
+            artifact_id: chunk.artifact_id,
+            chunk_index: chunk.chunk_index,
+            chunk_count: chunk.chunk_count,
+            chunk_sha256: Self::decode_hex(&chunk.chunk_sha256)?,
+            chunk_bytes: chunk.chunk_bytes,
+            content_sha256_hex: chunk.content_sha256,
+            total_size_bytes: chunk.total_size_bytes,
+            media_type: "text/csv; charset=utf-8".to_owned(),
+            ..Default::default()
+        })
+    }
+}
