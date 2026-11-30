@@ -1578,8 +1578,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(snapshot.status, HealthSnapshotStatus::Complete);
-        assert!(snapshot.reason_codes.contains(&"ACCOUNT_INACTIVE".to_owned()));
-        assert!(snapshot.score.is_some_and(|score| score < snapshot.healthy_threshold));
+        assert!(
+            snapshot
+                .reason_codes
+                .contains(&"ACCOUNT_INACTIVE".to_owned())
+        );
+        assert!(
+            snapshot
+                .score
+                .is_some_and(|score| score < snapshot.healthy_threshold)
+        );
     }
 
     #[test]
@@ -1599,9 +1607,11 @@ mod tests {
         assert_eq!(health.status, HealthSnapshotStatus::Complete);
         let readiness = evaluate_renewal_readiness(&plan, Some(&health), 19_000);
         assert_eq!(readiness.status, RenewalReadinessStatus::NotReady);
-        assert!(readiness.reason_codes.contains(
-            &"RENEWAL_PLAN_ACCOUNT_VERSION_STALE".to_owned()
-        ));
+        assert!(
+            readiness
+                .reason_codes
+                .contains(&"RENEWAL_PLAN_ACCOUNT_VERSION_STALE".to_owned())
+        );
     }
 
     #[test]
