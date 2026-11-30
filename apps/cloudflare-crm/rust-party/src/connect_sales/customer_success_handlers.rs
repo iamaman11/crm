@@ -1406,13 +1406,17 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let (rows, next) =
             owner::list_plan_history(&db, &self.actor.tenant, &input.plan_id, offset, size)
                 .await
-                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_READ_FAILED"))?;
+                .map_err(|error| {
+                    worker::console_log!("CUSTOMER_SUCCESS_HISTORY_READ_FAILED: {:?}", error);
+                    ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_READ_FAILED")
+                })?;
         let events = rows
             .into_iter()
             .map(|row| {
                 let plan = if row.aggregate_kind == "plan" {
                     Some(
-                        serde_json::from_str::<SuccessPlan>(&row.state).map_err(|_| {
+                        serde_json::from_str::<SuccessPlan>(&row.state).map_err(|error| {
+                            worker::console_log!("CUSTOMER_SUCCESS_HISTORY_CORRUPT plan: {:?}", error);
                             ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
                         })?,
                     )
@@ -1421,7 +1425,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 };
                 let milestone = if row.aggregate_kind == "milestone" {
                     Some(
-                        serde_json::from_str::<OnboardingMilestone>(&row.state).map_err(|_| {
+                        serde_json::from_str::<OnboardingMilestone>(&row.state).map_err(|error| {
+                            worker::console_log!("CUSTOMER_SUCCESS_HISTORY_CORRUPT milestone: {:?}", error);
                             ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
                         })?,
                     )
