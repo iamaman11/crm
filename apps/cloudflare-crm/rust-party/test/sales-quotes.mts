@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -35,9 +35,59 @@ export async function verifySalesQuotes(f:Fixture) {
     quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
   })).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,precondition:pre(1n)})).status,200);
+  const configurationId="quote-config-"+randomUUID();
+  const configurationVersion1="quote-config-v1-"+randomUUID();
+  const optionGroups=[
+    {groupId:"group-cpu",label:"Processor",minimumSelections:1,maximumSelections:1,options:[
+      {optionId:"cpu-x86",label:"x86",requiredOptionIds:[],incompatibleOptionIds:[]},
+      {optionId:"cpu-arm",label:"ARM",requiredOptionIds:[],incompatibleOptionIds:[]}
+    ]},
+    {groupId:"group-os",label:"Operating system",minimumSelections:1,maximumSelections:1,options:[
+      {optionId:"os-linux",label:"Linux",requiredOptionIds:[],incompatibleOptionIds:[]},
+      {optionId:"os-macos",label:"macOS",requiredOptionIds:[],incompatibleOptionIds:[]}
+    ]}
+  ];
+  const bundles=[{bundleId:"bundle-linux-x86",label:"Linux x86",optionIds:["cpu-x86","os-linux"]}];
+  const rules=[{ruleId:"arm-requires-macos",kind:ConfigurationRuleKind.REQUIRES,
+    whenOptionId:"cpu-arm",targetOptionId:"os-macos",explanation:"ARM workstations require macOS."}];
+  const configurationCreatePrecondition=key();
+  const configurationCreate={configurationId,versionId:configurationVersion1,itemId,itemVersionId,
+    optionGroups,bundles,rules,precondition:configurationCreatePrecondition};
+  assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,viewer,configurationCreate)).status,403);
+  const configCreated=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,configurationCreate);
+  assert.equal(configCreated.body.configuration?.versionNumber,1n);
+  assert.equal((await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,configurationCreate)).body.receipt?.replayed,true);
+  const configurationPublishPrecondition=pre(1n);
+  const configurationPublish={configurationId,versionId:configurationVersion1,precondition:configurationPublishPrecondition};
+  assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,configurationPublish)).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,configurationPublish)).body.receipt?.replayed,true);
+  const invalidConfiguration=await fixtureRpc(dispatch,catalog.validateCatalogConfiguration,viewer,{
+    configurationId,versionId:configurationVersion1,selection:{optionIds:["cpu-arm","os-linux"],bundleIds:[]}
+  });
+  assert.equal(invalidConfiguration.body.validation?.valid,false);
+  assert.ok(invalidConfiguration.body.validation?.conflicts.some(conflict=>conflict.code==="CATALOG_CONFIGURATION_RULE_REQUIRES"));
+  const validConfiguration=await fixtureRpc(dispatch,catalog.validateCatalogConfiguration,viewer,{
+    configurationId,versionId:configurationVersion1,selection:{optionIds:["cpu-x86","os-linux"],bundleIds:["bundle-linux-x86"]}
+  });
+  assert.equal(validConfiguration.body.validation?.valid,true);
+  assert.equal(validConfiguration.body.validation?.snapshot?.configurationVersionId,configurationVersion1);
+  assert.equal(validConfiguration.body.validation?.snapshot?.itemVersionId,itemVersion);
+  assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{
+    configurationId,versionId:configurationVersion1
+  })).status,404);
+  const taxCharge={chargeId:"tax-"+randomUUID(),label:"Tax",kind:QuoteChargeKind.TAX,
+    amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:8n,currencyCode:"USD"},
+    sourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,sourceReference:"tax-policy-v1",sourceVersion:1n,
+    evidenceRef:"tax-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
+  const feeCharge={chargeId:"fee-"+randomUUID(),label:"Fee",kind:QuoteChargeKind.FEE,
+    amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:2n,currencyCode:"USD"},
+    sourceKind:QuoteChargeSourceKind.SOURCE_BACKED_RESULT,sourceReference:"fee-source-v1",sourceVersion:1n,
+    evidenceRef:"fee-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
   const quoteId="quote-"+randomUUID();
   const draft={priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
-    lines:[{catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000}]};
+    lines:[{catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000,
+      configurationId,configurationVersionId:configurationVersion1,
+      selectedOptionIds:["cpu-x86","os-linux"],selectedBundleIds:["bundle-linux-x86"],charges:[taxCharge,feeCharge]}]};
   const create={quoteId,dealId,draft,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,viewer,create)).status,403);
   const made=await fixtureRpc(dispatch,rpc.createQuote,admin,create);
@@ -45,15 +95,28 @@ export async function verifySalesQuotes(f:Fixture) {
   const calc=made.body.quote?.calculation;
   assert.equal(calc?.grossAmount?.minorUnits,5n);
   assert.equal(calc?.discountAmount?.minorUnits,1n);
-  assert.equal(calc?.netAmount?.minorUnits,4n);
+  assert.equal(calc?.chargesAmount?.minorUnits,10n);
+  assert.equal(calc?.taxAmount?.minorUnits,8n);
+  assert.equal(calc?.feeAmount?.minorUnits,2n);
+  assert.equal(calc?.netAmount?.minorUnits,14n);
   assert.equal(calc?.currencyPrecision,2);
   assert.equal(calc?.reviewRequired,true);
   assert.equal(calc?.lines[0]?.priceEntryId,entryId);
   assert.equal(calc?.lines[0]?.catalogItemVersionId,itemVersion);
   assert.equal(calc?.lines[0]?.priceBookVersionId,bookVersion);
+  assert.equal(calc?.lines[0]?.configuration?.configurationVersionId,configurationVersion1);
+  assert.deepEqual(calc?.lines[0]?.configuration?.selectedOptionIds,["cpu-x86","os-linux"]);
+  assert.equal(calc?.lines[0]?.charges.length,2);
   assert.equal((await fixtureRpc(dispatch,rpc.createQuote,admin,create)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,admin,{...create,draft:{...draft,lines:[{...draft.lines[0],discountBps:0}]}})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.getQuote,tenantB,{quoteId})).status,404);
+  const quoteCharges=await sql("SELECT kind,amount_minor_units,source_reference,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1","tenant-a",quoteId);
+  assert.equal(quoteCharges.length,2);
+  assert.equal(Number(quoteCharges.find(row=>row.kind==="tax")?.amount_minor_units),8);
+  assert.equal(Number(quoteCharges.find(row=>row.kind==="fee")?.amount_minor_units),2);
+  const quoteConfig=await sql("SELECT configuration_version_id,catalog_item_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1","tenant-a",quoteId);
+  assert.equal(quoteConfig[0]?.configuration_version_id,configurationVersion1);
+  assert.equal(quoteConfig[0]?.catalog_item_version_id,itemVersion);
   const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
   assert.equal(read.body.canMutate,false);
   assert.equal(read.body.quote?.actions?.revise,false);
@@ -103,9 +166,25 @@ export async function verifySalesQuotes(f:Fixture) {
     "tenant-a",approvalRaceId
   );
   assert.equal(Number(approvalAudit[0]?.n),3);
+  const configurationVersion2="quote-config-v2-"+randomUUID();
+  const configV2=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,{
+    configurationId,versionId:configurationVersion2,itemId,itemVersionId,optionGroups,bundles,rules,precondition:pre(1n)
+  });
+  assert.equal(configV2.body.configuration?.versionNumber,2n);
+  await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,{
+    configurationId,versionId:configurationVersion2,precondition:pre(2n)
+  });
+  const draftV2={...draft,lines:[{...draft.lines[0],configurationVersionId:configurationVersion2,
+    selectedOptionIds:["cpu-arm","os-macos"],selectedBundleIds:[],
+    charges:[
+      {...taxCharge,chargeId:"tax-v2-"+randomUUID(),amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:9n,currencyCode:"USD"},
+        sourceReference:"tax-policy-v2",sourceVersion:2n,evidenceRef:"tax-evidence-v2"},
+      {...feeCharge,chargeId:"fee-v2-"+randomUUID()}
+    ]
+  }]};
   const races=await Promise.all([
-    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{quoteId,draft,precondition:pre(4n)}),
-    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft,precondition:pre(4n)})
+    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{quoteId,draft:draftV2,precondition:pre(4n)}),
+    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft:draftV2,precondition:pre(4n)})
   ]);
   assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
   const old=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n});
@@ -114,12 +193,20 @@ export async function verifySalesQuotes(f:Fixture) {
   const compare=await fixtureRpc(dispatch,rpc.compareQuoteRevisions,viewer,{quoteId,beforeRevision:1n,afterRevision:2n});
   assert.equal(compare.body.before?.revision,1n);
   assert.equal(compare.body.after?.revision,2n);
-  assert.equal(compare.body.netDelta?.minorUnits,0n);
+  assert.equal(compare.body.netDelta?.minorUnits,1n);
+  assert.equal(compare.body.lineChanges.length,1);
+  assert.equal(compare.body.lineChanges[0]?.configurationChanged,true);
+  assert.equal(compare.body.lineChanges[0]?.beforeConfiguration?.configurationVersionId,configurationVersion1);
+  assert.equal(compare.body.lineChanges[0]?.afterConfiguration?.configurationVersionId,configurationVersion2);
+  assert.equal(compare.body.lineChanges[0]?.beforeCharges.length,2);
+  assert.equal(compare.body.lineChanges[0]?.afterCharges.length,2);
+  assert.equal(compare.body.lineChanges[0]?.chargeDelta?.minorUnits,1n);
   const cloneId="quote-copy-"+randomUUID();
-  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:cloneId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  const revision2Calc=compare.body.after?.calculation;
+  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:cloneId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   assert.equal(clone.body.quote?.status,QuoteStatus.DRAFT);
-  assert.deepEqual(clone.body.quote?.calculation,calc);
-  assert.equal(clone.body.quote?.sourceRevision,1n);
+  assert.deepEqual(clone.body.quote?.calculation,revision2Calc);
+  assert.equal(clone.body.quote?.sourceRevision,2n);
   const rows=await sql("SELECT version,status,snapshot FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
   assert.deepEqual(rows.map(x=>x.status),["draft","submitted","approved","accepted","draft"]);
   assert.equal(rows[0]?.snapshot,rows[3]?.snapshot);
@@ -133,13 +220,16 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:cloneId,reason:"Fixture rejection",precondition:pre(2n)})).body.quote?.status,QuoteStatus.REJECTED);
   const expiringId="quote-expiring-"+randomUUID();
   const expires=Date.now()+3000;
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:ts(expires),precondition:key()});
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
-  await verifyBrowserWrites(f,{bookVersion,itemVersion});
+  await verifyBrowserWrites(f,{bookVersion,itemVersion,configurationId,configurationVersionId:configurationVersion2});
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  const staleConfigId="quote-stale-config-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleConfigId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  assert.equal((await fixtureRpcError(dispatch,rpc.submitQuote,admin,{quoteId:staleConfigId,precondition:pre(1n)})).status,409);
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
   const nextItemVersion="quote-iv-"+randomUUID();
   await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
@@ -172,7 +262,7 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
   } finally { await browser.close(); }
 }
 
-async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemVersion:string}) {
+async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemVersion:string;configurationId:string;configurationVersionId:string}) {
   const browser=await chromium.launch({headless:true});
   const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
   const open=async(token:string)=>{
@@ -204,12 +294,31 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemVe
       await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
       await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
       await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
+      await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);
+      await author.section.getByLabel("Выбранные option IDs 1",{exact:true}).fill("cpu-arm,os-macos");
+      await author.section.getByLabel("Выбранные bundle IDs 1",{exact:true}).fill("");
+      await author.section.getByLabel("Налог, minor units 1",{exact:true}).fill("9");
+      await author.section.getByLabel("Сбор, minor units 1",{exact:true}).fill("2");
+      await author.section.getByLabel("Источник / политика 1",{exact:true}).fill("tax-policy-v2");
+      await author.section.getByLabel("Версия источника 1",{exact:true}).fill("2");
+      await author.section.getByLabel("Evidence ref 1",{exact:true}).fill("browser-evidence-tax-v2");
       await author.section.getByLabel("Срок действия предложения",{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
       createRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Сохранить предложение",exact:true}),"CreateQuote");
       const created=(await f.sql("SELECT quote_id,status FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",createRequest))[0];
       assert.equal(created?.status,"draft");
       quoteId=String(created?.quote_id??"");
       assert.ok(quoteId);
+      const persistedCharges=await f.sql(
+        "SELECT kind,amount_minor_units FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1",
+        "tenant-a",quoteId
+      );
+      assert.equal(persistedCharges.length,2);
+      const persistedConfiguration=await f.sql(
+        "SELECT configuration_id,configuration_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1",
+        "tenant-a",quoteId
+      );
+      assert.equal(persistedConfiguration[0]?.configuration_id,catalog.configurationId);
+      assert.equal(persistedConfiguration[0]?.configuration_version_id,catalog.configurationVersionId);
       await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
       submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
       await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();

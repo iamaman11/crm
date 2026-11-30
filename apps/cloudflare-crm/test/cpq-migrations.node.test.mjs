@@ -9,7 +9,7 @@ const migration0054=readFileSync(new URL("../migrations/0054_quote_charges.sql",
 
 function setup(populated=false) {
   const db=new DatabaseSync(":memory:");
-  db.exec(\`
+  db.exec(`
     PRAGMA foreign_keys=ON;
     CREATE TABLE crm_tenants(id TEXT PRIMARY KEY,name TEXT NOT NULL);
     CREATE TABLE crm_sales_deal_records(
@@ -28,7 +28,7 @@ function setup(populated=false) {
     INSERT INTO crm_tenants VALUES('a','A'),('b','B');
     INSERT INTO crm_sales_deal_records VALUES('a','deal','open');
     INSERT INTO crm_catalog_item_versions VALUES('a','item','item-v1',10);
-  \`);
+  `);
   if(populated)db.exec("INSERT INTO crm_audit VALUES('old','a','legacy','old','old','old-request','author')");
   db.exec(migration0052);
   db.exec(migration0053);
@@ -99,11 +99,11 @@ function appendQuote(db,row) {
 }
 
 function appendConfiguration(db,{tenant="a",version="config-v1",number=1,action="create",snapshot,idem="config-create-01"}={}) {
-  return db.prepare(\`INSERT INTO crm_catalog_configuration_events(
+  return db.prepare(`INSERT INTO crm_catalog_configuration_events(
     tenant,configuration_id,version_id,version_number,item_id,item_version_id,
     action,snapshot,published_at_unix_nanos,idem_key,idem_digest,request_id,actor,occurred_at_unix_nanos
-  ) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?)\`).run(
-    "a","config-workstation",version,number,"item","item-v1",action,
+  ) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?)`).run(
+    tenant,"config-workstation",version,number,"item","item-v1",action,
     JSON.stringify(snapshot??{
       configuration_id:"config-workstation",version_id:version,version_number:number,
       item_id:"item",item_version_id:"item-v1",family:"Hardware",category:"Workstations",
