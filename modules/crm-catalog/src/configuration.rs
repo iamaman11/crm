@@ -705,10 +705,7 @@ mod tests {
             .incompatible_option_ids
             .push("cpu-x86".into());
 
-        let invalid = config.validate_selection(
-            &["cpu-x86".into(), "os-linux".into()],
-            &[],
-        );
+        let invalid = config.validate_selection(&["cpu-x86".into(), "os-linux".into()], &[]);
         assert!(!invalid.valid);
         let conflicts: Vec<_> = invalid
             .conflicts
