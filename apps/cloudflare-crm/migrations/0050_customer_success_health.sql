@@ -23,7 +23,6 @@ CREATE TABLE crm_customer_success_plans (
  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
  PRIMARY KEY(tenant,id),
- FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id),
  CHECK(json_extract(state,'$.plan_id') IS id AND
        json_extract(state,'$.account_id') IS account_id AND
        json_extract(state,'$.account_version') IS account_version AND
@@ -100,7 +99,6 @@ CREATE TABLE crm_customer_success_health_snapshots (
  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
  PRIMARY KEY(tenant,id),
- FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id),
  FOREIGN KEY(tenant,plan_id) REFERENCES crm_customer_success_plans(tenant,id),
  CHECK(healthy_threshold>watch_threshold),
  CHECK((status='complete' AND score IS NOT NULL AND band<>'unknown') OR
@@ -157,13 +155,6 @@ CREATE TRIGGER crm_customer_success_plan_insert_guard
 BEFORE INSERT ON crm_customer_success_plans BEGIN
  SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'draft' OR NEW.created_at<>NEW.updated_at
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_PLAN_CREATE_INVALID') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users
-  WHERE tenant_id=NEW.tenant AND email=NEW.actor AND role='admin' AND active=1)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ADMIN_REQUIRED') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_account_records a
-  WHERE a.tenant=NEW.tenant AND a.id=NEW.account_id AND a.version=NEW.account_version
-   AND json_extract(a.state,'$.status')='active')
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ACCOUNT_VERSION_STALE') END;
 END;
 
 CREATE TRIGGER crm_customer_success_plan_update_guard
@@ -173,12 +164,6 @@ BEFORE UPDATE ON crm_customer_success_plans BEGIN
   OR NEW.created_at<>OLD.created_at OR NEW.version<>OLD.version+1
   OR NEW.updated_at<OLD.updated_at
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_PLAN_VERSION_CONFLICT') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users
-  WHERE tenant_id=NEW.tenant AND email=NEW.actor AND role='admin' AND active=1)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ADMIN_REQUIRED') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_account_records a
-  WHERE a.tenant=NEW.tenant AND a.id=NEW.account_id AND a.version=NEW.account_version)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ACCOUNT_VERSION_STALE') END;
  SELECT CASE WHEN NOT (
   (OLD.status='draft' AND NEW.status IN ('draft','active','cancelled')) OR
   (OLD.status='active' AND NEW.status IN ('active','completed','cancelled'))
@@ -210,9 +195,6 @@ BEFORE INSERT ON crm_customer_success_milestones BEGIN
  SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'not_started' OR NEW.created_at<>NEW.updated_at
   OR NEW.completion_evidence IS NOT NULL OR NEW.last_reason IS NOT NULL
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_MILESTONE_CREATE_INVALID') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users
-  WHERE tenant_id=NEW.tenant AND email=NEW.actor AND role='admin' AND active=1)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ADMIN_REQUIRED') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_customer_success_plans p
   WHERE p.tenant=NEW.tenant AND p.id=NEW.plan_id AND p.status IN ('draft','active'))
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_PLAN_NOT_ACTIVE') END;
@@ -224,9 +206,6 @@ BEFORE UPDATE ON crm_customer_success_milestones BEGIN
   OR NEW.plan_id IS NOT OLD.plan_id OR NEW.created_at<>OLD.created_at
   OR NEW.version<>OLD.version+1 OR NEW.updated_at<OLD.updated_at
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_MILESTONE_VERSION_CONFLICT') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users
-  WHERE tenant_id=NEW.tenant AND email=NEW.actor AND role='admin' AND active=1)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ADMIN_REQUIRED') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_customer_success_plans p
   WHERE p.tenant=NEW.tenant AND p.id=NEW.plan_id AND p.status IN ('draft','active'))
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_PLAN_NOT_ACTIVE') END;
@@ -276,12 +255,6 @@ END;
 
 CREATE TRIGGER crm_customer_success_health_insert_guard
 BEFORE INSERT ON crm_customer_success_health_snapshots BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users
-  WHERE tenant_id=NEW.tenant AND email=NEW.actor AND role='admin' AND active=1)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ADMIN_REQUIRED') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_account_records a
-  WHERE a.tenant=NEW.tenant AND a.id=NEW.account_id)
-  THEN RAISE(ABORT,'CUSTOMER_SUCCESS_ACCOUNT_NOT_FOUND') END;
  SELECT CASE WHEN NEW.plan_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_customer_success_plans p
   WHERE p.tenant=NEW.tenant AND p.id=NEW.plan_id AND p.account_id=NEW.account_id)
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_PLAN_ACCOUNT_MISMATCH') END;
