@@ -3591,7 +3591,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
    // Viewer can read the same persisted plan/health but gets no mutation controls.
-   const customerSuccessViewerAudit=number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]?.n);
+   const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
+   const customerSuccessViewerAuditIds=new Set(customerSuccessViewerAuditBefore.map(row=>String(row.id)));
    await deniedPage.goto(base+"/#customer-success?accountId="+encodeURIComponent(accountId));
    await deniedPage.getByRole("heading",{name:"Успех клиента",exact:true}).waitFor();
    await expect(deniedPage.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
@@ -3599,7 +3600,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(deniedPage.getByRole("button",{name:"Создать план",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Обновить Health Score",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Создать follow-up Task",exact:true})).toHaveCount(0);
-   assert.equal(number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant=?",tenantA))[0]?.n),customerSuccessViewerAudit,
+   const customerSuccessViewerAuditAfter=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
+   const customerSuccessViewerAuditAdded=customerSuccessViewerAuditAfter.filter(row=>
+     !customerSuccessViewerAuditIds.has(String(row.id)));
+   console.log(JSON.stringify({event:"crm.customer-success.viewer-audit",
+     added_count:customerSuccessViewerAuditAdded.length,
+     added_actions:customerSuccessViewerAuditAdded.map(row=>String(row.action))}));
+   assert.equal(customerSuccessViewerAuditAdded.length,0,
      "Customer Success Viewer reads must not write audit");
    checkpoint("Customer Success signed Viewer reads health and history without write controls");
    await deniedPage.goto(base+"/#parties");
