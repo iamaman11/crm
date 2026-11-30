@@ -930,7 +930,7 @@ pub fn calculate_health(
         if open_count > 0 {
             reasons.insert("SUPPORT_OPEN_CASES".to_owned());
         }
-        let contribution = 30u16.saturating_sub(penalty.min(30)) as u8;
+        let contribution = 25u16.saturating_sub(penalty.min(25)) as u8;
         factors.push(HealthFactor {
             key: "support_health".to_owned(),
             source_owner: "crm.support".to_owned(),
