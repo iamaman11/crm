@@ -75,7 +75,9 @@ function verifyBoundedImmutableSourceArtifact(database){
   const progress=database.prepare(
     "SELECT received_size_bytes,next_chunk_index,finalized FROM crm_customer_data_source_artifacts WHERE tenant=? AND id=?"
   ).get("tenant-upgrade","artifact-valid");
-  assert.deepEqual(progress,{received_size_bytes:3,next_chunk_index:2,finalized:0});
+  assert.equal(progress?.received_size_bytes,3);
+  assert.equal(progress?.next_chunk_index,2);
+  assert.equal(progress?.finalized,0);
   assert.throws(()=>insertChunk.run("tenant-upgrade","artifact-valid",2,"b".repeat(64),"00".repeat(16385),16385),
     /CHECK constraint failed/i);
   database.prepare(
