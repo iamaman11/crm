@@ -700,7 +700,10 @@ impl CustomerSuccessV2Service {
         playbook: &review_domain::RiskPlaybook,
         task_id: &str,
     ) -> std::result::Result<i64, ConnectError> {
-        if let Ok(version) = self.risk_task_receipt(task_id, &evaluation.account_id).await {
+        if let Ok(version) = self
+            .risk_task_receipt(task_id, &evaluation.account_id)
+            .await
+        {
             return Ok(version);
         }
         let service = self.task_service();
@@ -769,13 +772,20 @@ impl CustomerSuccessV2Service {
             &ctx,
             "risk.evaluate",
             &input.playbook_id,
-            &(&input.account_id, input.playbook_version, &input.snapshot_id),
+            &(
+                &input.account_id,
+                input.playbook_version,
+                &input.snapshot_id,
+            ),
         )
         .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         let keyed = owner::risk_by_key(&ctx)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?;
-        if keyed.as_ref().is_some_and(|row| row.idem_digest != fingerprint) {
+        if keyed
+            .as_ref()
+            .is_some_and(|row| row.idem_digest != fingerprint)
+        {
             return Err(ConnectError::new(
                 connectrpc::error::ErrorCode::Aborted,
                 "CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT",
@@ -881,15 +891,10 @@ impl CustomerSuccessV2Service {
         self.get_account(&input.account_id).await?;
         let (offset, size) = Self::page(input.page.as_option())?;
         let db = self.d1()?;
-        let (rows, next) = owner::list_risk_evaluations(
-            &db,
-            &self.actor.tenant,
-            &input.account_id,
-            offset,
-            size,
-        )
-        .await
-        .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?;
+        let (rows, next) =
+            owner::list_risk_evaluations(&db, &self.actor.tenant, &input.account_id, offset, size)
+                .await
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?;
         RpcResponse::ok(wire::ListRiskEvaluationsResponse {
             evaluations: rows
                 .iter()

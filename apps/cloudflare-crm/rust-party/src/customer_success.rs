@@ -967,7 +967,10 @@ pub(crate) async fn confirm_risk_task(
         &evaluation.snapshot_id,
     )
     .await?;
-    if row.as_ref().is_some_and(|row| row.task_version == Some(task_version)) {
+    if row
+        .as_ref()
+        .is_some_and(|row| row.task_version == Some(task_version))
+    {
         return Ok(row);
     }
     write?;

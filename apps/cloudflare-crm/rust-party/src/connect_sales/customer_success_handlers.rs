@@ -2,8 +2,6 @@
 //! obtained by invoking the existing Account, Customer360, Support, Sales and
 //! Activities service traits with their Protobuf request/response contracts.
 //! This module never queries another owner's D1 tables.
-mod review_handlers;
-
 use super::proto::crm::customer_success::v2 as wire;
 use super::proto::crm::support::v2 as support_wire;
 use super::*;
@@ -30,6 +28,8 @@ macro_rules! typed_call {
         ($call)(request).await
     }};
 }
+
+mod review_handlers;
 
 pub(super) struct CustomerSuccessV2Service {
     env: Arc<Env>,
