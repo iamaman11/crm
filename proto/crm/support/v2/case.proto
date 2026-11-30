@@ -423,6 +423,10 @@ message GetCaseSlaResponse {
   CaseSlaSnapshot snapshot = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   bool can_write = 3;
+  bool can_attach = 4;
+  bool can_pause = 5;
+  bool can_resume = 6;
+  bool can_escalate = 7;
 }
 
 message ListCaseSlaEventsRequest {
@@ -438,8 +442,9 @@ message ListCaseSlaEventsResponse {
 message AttachCaseSlaRequest {
   string case_id = 1;
   string reason = 2;
-  // Version of the existing case; SLA must not already exist.
+  // Creation precondition (no SLA version); case CAS is separate.
   crm.core.v2.MutationPrecondition precondition = 3;
+  int64 expected_case_version = 4;
 }
 
 message PauseCaseSlaRequest {
@@ -460,9 +465,9 @@ message ResumeCaseSlaRequest {
 message EscalateCaseRequest {
   string case_id = 1;
   string reason = 2;
-  // Expected case version; expected SLA version must also match.
+  // Expected SLA version; case CAS is separate.
   crm.core.v2.MutationPrecondition precondition = 3;
-  int64 expected_sla_version = 4;
+  int64 expected_case_version = 4;
   optional CasePriority priority = 5;
   optional string queue_id = 6;
   optional string assignee_identity = 7;

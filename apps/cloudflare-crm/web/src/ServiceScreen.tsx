@@ -126,6 +126,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       </div>)}
       {!queues.busy&&!catalog.queues.length&&<p>Нет очередей поддержки.</p>}
     </Card>
+    <SlaConfiguration queues={catalog.queues} parentLocked={locked}/>
     <Card title="Фильтры обращений">
       <FormGrid>
         <SelectField label="Очередь" value={queueFilter} onChange={e=>filter(setQueueFilter,e.target.value)}>
@@ -178,6 +179,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           {record.status===CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"reopen",record})}>Открыть повторно</Button>}{" "}
           <Button disabled={locked} onClick={()=>open({kind:"note",record})}>Добавить внутреннюю заметку</Button>
         </>}
+        <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
+          parentLocked={locked} refreshCase={refresh}/>
         <h3>История обращения</h3>
         <ol>{detail.data?.history.events.map(e=><li key={e.version.toString()}>
           <strong>{eventLabels[e.kind]??e.kind}</strong>{" · "}{dateText(e.occurredAt)}{" · "}{e.actor}
@@ -301,4 +304,284 @@ function AssignmentFields({queues,teams,members,initialQueue,initialAssignee}:{
       {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
     </SelectField>
   </>;
+}
+
+type SlaCalendar=NonNullable<Awaited<ReturnType<typeof api.supportSla.getBusinessCalendar>>["calendar"]>;
+type SlaPolicyRecord=NonNullable<Awaited<ReturnType<typeof api.supportSla.getSlaPolicy>>["policy"]>;
+type SlaRecord=NonNullable<Awaited<ReturnType<typeof api.supportSla.getCaseSla>>["snapshot"]>;
+type SlaClockRecord=NonNullable<SlaRecord["resolution"]>;
+type SlaWindow={startMinute:number;endMinute:number};
+
+const weekdays=["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"];
+const minuteText=(value:number)=>String(Math.floor(value/60)).padStart(2,"0")+":"+String(value%60).padStart(2,"0");
+const windowsText=(windows:SlaWindow[])=>windows.map(w=>minuteText(w.startMinute)+"-"+minuteText(w.endMinute)).join(", ");
+function windowInput(raw:string):SlaWindow[] {
+  if(!raw.trim())return [];
+  const minute=(value:string)=>{
+    const m=/^(\d{2}):(\d{2})$/.exec(value);
+    if(!m)throw Error("Введите время в формате ЧЧ:ММ.");
+    const hours=Number(m[1]),minutes=Number(m[2]);
+    if(minutes>59||hours>24||(hours===24&&minutes!==0))throw Error("Некорректное время.");
+    return hours*60+minutes;
+  };
+  return raw.split(",").map(part=>{
+    const pair=part.trim().split("-");
+    if(pair.length!==2)throw Error("Введите интервал ЧЧ:ММ-ЧЧ:ММ.");
+    return {startMinute:minute(pair[0]!.trim()),endMinute:minute(pair[1]!.trim())};
+  });
+}
+function exceptionInput(raw:string) {
+  return raw.split(/\r?\n/).filter(line=>line.trim()).map(line=>{
+    const [localDate,...rest]=line.split("=");
+    if(!localDate||rest.length!==1)throw Error("Введите исключение ГГГГ-ММ-ДД=интервалы.");
+    return {localDate:localDate.trim(),windows:windowInput(rest[0]!)};
+  });
+}
+const calendarChoice=(id:string,version:bigint)=>JSON.stringify([id,version.toString()]);
+
+function SlaConfiguration({queues,parentLocked}:{queues:SupportQueue[];parentLocked:boolean}) {
+  const [calendarCursor,setCalendarCursor]=useState("");
+  const [policyCursor,setPolicyCursor]=useState("");
+  const [calendarEditor,setCalendarEditor]=useState<{id:string;record?:SlaCalendar}>();
+  const [policyEditor,setPolicyEditor]=useState<{id:string;record?:SlaPolicyRecord}>();
+  const calendars=useQuery(useCallback((signal:AbortSignal)=>api.supportSla.listBusinessCalendars({
+    page:{pageSize:25,pageToken:calendarCursor},
+  },{signal}),[calendarCursor]));
+  const policies=useQuery(useCallback((signal:AbortSignal)=>api.supportSla.listSlaPolicies({
+    page:{pageSize:25,pageToken:policyCursor},
+  },{signal}),[policyCursor]));
+  const calendarMutation=useMutation({
+    storageKey:"crm.support.sla.calendar.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.supportSla.getBusinessCalendar({
+      calendarId:resourceId,receiptIdempotencyKey:key,
+    },{signal})).confirmedMutation,
+    refresh:async()=>{setCalendarEditor(undefined);await calendars.reload();},
+  });
+  const policyMutation=useMutation({
+    storageKey:"crm.support.sla.policy.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.supportSla.getSlaPolicy({
+      policyId:resourceId,receiptIdempotencyKey:key,
+    },{signal})).confirmedMutation,
+    refresh:async()=>{setPolicyEditor(undefined);await policies.reload();},
+  });
+  const locked=parentLocked||calendarMutation.busy||calendarMutation.pending||policyMutation.busy||policyMutation.pending;
+  const canCalendar=calendars.data?.canWrite===true&&!calendars.stale;
+  const canPolicy=policies.data?.canWrite===true&&!policies.stale;
+  const openCalendar=(record?:SlaCalendar)=>{
+    calendarMutation.changed();
+    setCalendarEditor(record?{id:record.calendarId,record}:{id:newId()});
+  };
+  const openPolicy=(record?:SlaPolicyRecord)=>{
+    policyMutation.changed();
+    setPolicyEditor(record?{id:record.policyId,record}:{id:newId()});
+  };
+  return <Card title="Рабочие календари и SLA">
+    <QueryNotice query={calendars}/><QueryNotice query={policies}/>
+    <h3>Бизнес-календари</h3>
+    {canCalendar&&<Button disabled={locked} onClick={()=>openCalendar()}>Новый календарь</Button>}
+    {calendars.data?.calendars.map(c=><div key={c.calendarId}>
+      <strong>{c.calendarId}</strong> · {c.timezone} · версия {c.version.toString()} · {c.active?"Активен":"Неактивен"}
+      <p>{c.weekly.map(d=>weekdays[d.weekday-1]+": "+(windowsText(d.windows)||"выходной")).join("; ")}</p>
+      {c.exceptions.length>0&&<p>Исключения: {c.exceptions.map(d=>d.localDate+" "+(windowsText(d.windows)||"выходной")).join("; ")}</p>}
+      <p>Версия расчёта: {c.calculationVersion}</p>
+      {canCalendar&&<Button variant="secondary" disabled={locked} onClick={()=>openCalendar(c)}>Новая версия календаря</Button>}
+    </div>)}
+    <Paging next={calendars.data?.pageInfo?.nextPageToken??""} busy={calendars.busy}
+      onFirst={()=>setCalendarCursor("")} onNext={()=>setCalendarCursor(calendars.data?.pageInfo?.nextPageToken??"")}/>
+    <h3>SLA Policies</h3>
+    {canPolicy&&<Button disabled={locked} onClick={()=>openPolicy()}>Новая политика SLA</Button>}
+    {policies.data?.policies.map(p=><div key={p.policyId}>
+      <strong>{p.policyId}</strong> · версия {p.version.toString()} · {p.active?"Активна":"Неактивна"}
+      <p>{queues.find(q=>q.queueId===p.queueId)?.name??p.queueId} · {priorityLabels[p.priority]}</p>
+      <p>Календарь {p.calendarId}, версия {p.calendarVersion.toString()} · первый ответ {p.firstResponseSeconds.toString()} с · решение {p.resolutionSeconds.toString()} с</p>
+      {canPolicy&&<Button variant="secondary" disabled={locked} onClick={()=>openPolicy(p)}>Новая версия политики</Button>}
+    </div>)}
+    <Paging next={policies.data?.pageInfo?.nextPageToken??""} busy={policies.busy}
+      onFirst={()=>setPolicyCursor("")} onNext={()=>setPolicyCursor(policies.data?.pageInfo?.nextPageToken??"")}/>
+    {calendarEditor&&canCalendar&&<RecordPanel open title="Версия бизнес-календаря" onClose={()=>{if(!locked)setCalendarEditor(undefined);}}>
+      <form onChange={calendarMutation.changed} onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);
+        void calendarMutation.runIntent(()=>{
+          const record=calendarEditor.record;
+          const calendarId=record?.calendarId??field(data,"calendarId");
+          return prepareMutation(api.supportSla.saveBusinessCalendar,{
+            calendarId,active:field(data,"active")==="true",timezone:field(data,"timezone"),
+            weekly:weekdays.map((_,i)=>({weekday:i+1,windows:windowInput(field(data,"day"+i))})),
+            exceptions:exceptionInput(field(data,"exceptions")),
+            precondition:{idempotencyKey:calendarMutation.key,...(record?{expectedVersion:record.version}:{})},
+          },calendarId);
+        },async()=>{setCalendarEditor(undefined);await calendars.reload();});
+      }}>
+        <FormGrid>
+          {!calendarEditor.record&&<TextField name="calendarId" label="ID календаря" required defaultValue={calendarEditor.id} maxLength={200}/>}
+          <TextField name="timezone" label="Часовой пояс IANA" required defaultValue={calendarEditor.record?.timezone??"Europe/Warsaw"}/>
+          <SelectField name="active" label="Активность" defaultValue={String(calendarEditor.record?.active??true)}>
+            <option value="true">Активен</option><option value="false">Неактивен</option>
+          </SelectField>
+          <p>Интервалы через запятую (например 09:00-12:00, 13:00-17:00). Пустой день — выходной.</p>
+          {weekdays.map((day,i)=><TextField key={day} label={day} name={"day"+i}
+            defaultValue={calendarEditor.record?windowsText(calendarEditor.record.weekly.find(d=>d.weekday===i+1)?.windows??[]):i<5?"09:00-17:00":""}/>)}
+          <label>Исключения (ГГГГ-ММ-ДД=интервалы; пусто после = означает праздник)
+            <textarea name="exceptions" rows={4} defaultValue={calendarEditor.record?.exceptions.map(d=>d.localDate+"="+windowsText(d.windows)).join("\n")??""}/>
+          </label>
+        </FormGrid>
+        <Button type="submit" disabled={locked}>Сохранить версию календаря</Button>
+      </form>
+      <MutationNotice state={calendarMutation}/>
+    </RecordPanel>}
+    {!calendarEditor&&<MutationNotice state={calendarMutation}/>}
+    {policyEditor&&canPolicy&&<RecordPanel open title="Версия политики SLA" onClose={()=>{if(!locked)setPolicyEditor(undefined);}}>
+      <form onChange={policyMutation.changed} onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);
+        void policyMutation.runIntent(()=>{
+          const record=policyEditor.record;
+          const policyId=record?.policyId??field(data,"policyId");
+          const [calendarId,calendarVersion]=JSON.parse(field(data,"calendar")) as [string,string];
+          return prepareMutation(api.supportSla.saveSlaPolicy,{
+            policyId,active:field(data,"active")==="true",
+            queueId:record?.queueId??field(data,"queueId"),
+            priority:record?.priority??enumValue(field(data,"priority"),priorities,"Приоритет"),
+            calendarId,calendarVersion:BigInt(calendarVersion),
+            firstResponseSeconds:BigInt(field(data,"firstResponseSeconds")),
+            resolutionSeconds:BigInt(field(data,"resolutionSeconds")),
+            precondition:{idempotencyKey:policyMutation.key,...(record?{expectedVersion:record.version}:{})},
+          },policyId);
+        },async()=>{setPolicyEditor(undefined);await policies.reload();});
+      }}>
+        <FormGrid>
+          {!policyEditor.record?<><TextField name="policyId" label="ID политики" required defaultValue={policyEditor.id} maxLength={200}/>
+            <SelectField name="queueId" label="Очередь" required>
+              <option value="">Выберите очередь</option>
+              {queues.map(q=><option value={q.queueId} key={q.queueId}>{q.name}</option>)}
+            </SelectField>
+            <SelectField name="priority" label="Приоритет" defaultValue={CasePriority.NORMAL}>
+              {priorities.map(p=><option key={p} value={p}>{priorityLabels[p]}</option>)}
+            </SelectField></>:<p>Область: {policyEditor.record.queueId} · {priorityLabels[policyEditor.record.priority]}</p>}
+          <SelectField name="calendar" label="Календарь и версия" required defaultValue={policyEditor.record?calendarChoice(policyEditor.record.calendarId,policyEditor.record.calendarVersion):""}>
+            <option value="">Выберите календарь</option>
+            {policyEditor.record&&!calendars.data?.calendars.some(c=>c.calendarId===policyEditor.record?.calendarId&&c.version===policyEditor.record?.calendarVersion)&&
+              <option value={calendarChoice(policyEditor.record.calendarId,policyEditor.record.calendarVersion)}>{policyEditor.record.calendarId} · версия {policyEditor.record.calendarVersion.toString()}</option>}
+            {calendars.data?.calendars.map(c=><option key={c.calendarId} value={calendarChoice(c.calendarId,c.version)}>{c.calendarId} · {c.version.toString()} · {c.timezone}</option>)}
+          </SelectField>
+          <SelectField name="active" label="Активность" defaultValue={String(policyEditor.record?.active??true)}>
+            <option value="true">Активна</option><option value="false">Неактивна</option>
+          </SelectField>
+          <TextField name="firstResponseSeconds" label="Первый ответ, рабочих секунд" type="number" required defaultValue={policyEditor.record?.firstResponseSeconds.toString()??"3600"}/>
+          <TextField name="resolutionSeconds" label="Решение, рабочих секунд" type="number" required defaultValue={policyEditor.record?.resolutionSeconds.toString()??"28800"}/>
+        </FormGrid>
+        <Button type="submit" disabled={locked}>Сохранить версию политики</Button>
+      </form>
+      <MutationNotice state={policyMutation}/>
+    </RecordPanel>}
+    {!policyEditor&&<MutationNotice state={policyMutation}/>}
+  </Card>;
+}
+
+function ClockProjection({label,clock}:{label:string;clock:SlaClockRecord|undefined}) {
+  if(!clock)return null;
+  return <div>
+    <strong>{label}</strong> · срок {dateText(clock.dueAt)}
+    <p>{clock.breached?"Просрочено":clock.completedAt?"Завершено":clock.pausedAt?"Пауза":"В работе"} · остаток (рабочие секунды): {clock.remainingSeconds.toString()}</p>
+    {clock.completedAt&&<p>Завершено: {dateText(clock.completedAt)}</p>}
+    {clock.pausedAt&&<p>Пауза с: {dateText(clock.pausedAt)}</p>}
+  </div>;
+}
+
+function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
+  record:Case;queues:SupportQueue[];members:Member[];parentLocked:boolean;refreshCase:()=>Promise<void>;
+}) {
+  const [cursor,setCursor]=useState("");
+  const [editor,setEditor]=useState<{kind:"attach"|"pause"|"resume"|"escalate";caseVersion:bigint;slaVersion:bigint}>();
+  const [target,setTarget]=useState("priority");
+  useEffect(()=>{setCursor("");setEditor(undefined);},[record.caseId]);
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    const [state,history]=await Promise.all([
+      api.supportSla.getCaseSla({caseId:record.caseId},{signal}),
+      api.supportSla.listCaseSlaEvents({caseId:record.caseId,page:{pageSize:25,pageToken:cursor}},{signal}),
+    ]);
+    return {state,history};
+  },[record.caseId,record.version,cursor]));
+  const refresh=async()=>{setEditor(undefined);setCursor("");await Promise.all([query.reload(),refreshCase()]);};
+  const mutation=useMutation({
+    storageKey:"crm.support.sla.case.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.supportSla.getCaseSla({
+      caseId:resourceId,receiptIdempotencyKey:key,
+    },{signal})).confirmedMutation,
+    refresh,
+  });
+  const state=query.data?.state;
+  const snapshot=state?.snapshot;
+  const locked=parentLocked||mutation.busy||mutation.pending;
+  const open=(kind:"attach"|"pause"|"resume"|"escalate")=>{
+    mutation.changed();setTarget("priority");
+    setEditor({kind,caseVersion:record.version,slaVersion:snapshot?.version??0n});
+  };
+  const canWrite=state?.canWrite===true&&!query.stale;
+  const labels={attach:"Назначить SLA",pause:"Приостановить SLA",resume:"Возобновить SLA",escalate:"Ручная эскалация"};
+  return <section aria-label="SLA обращения">
+    <h3>SLA обращения</h3>
+    <QueryNotice query={query}/>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload()}>Обновить SLA</Button>
+    {snapshot?<div>
+      <p>Политика {snapshot.policy?.policyId} · версия {snapshot.policy?.version.toString()} · календарь {snapshot.calendar?.calendarId} · версия {snapshot.calendar?.version.toString()} · {snapshot.calendar?.timezone}</p>
+      <p>Версия SLA {snapshot.version.toString()} · рассчитано {dateText(snapshot.evaluatedAt)}</p>
+      <ClockProjection label="Первый ответ" clock={snapshot.firstResponse}/>
+      <ClockProjection label="Решение" clock={snapshot.resolution}/>
+    </div>:!query.busy&&!query.error&&<p>SLA не назначен.</p>}
+    {canWrite&&<>
+      {state.canAttach&&<Button disabled={locked} onClick={()=>open("attach")}>{labels.attach}</Button>}{" "}
+      {state.canPause&&<Button disabled={locked} onClick={()=>open("pause")}>{labels.pause}</Button>}{" "}
+      {state.canResume&&<Button disabled={locked} onClick={()=>open("resume")}>{labels.resume}</Button>}{" "}
+      {state.canEscalate&&<Button disabled={locked} onClick={()=>open("escalate")}>{labels.escalate}</Button>}
+    </>}
+    <h4>История SLA</h4>
+    <ol>{query.data?.history.events.map(e=><li key={e.snapshot?.version.toString()??e.requestId}>
+      {e.kind} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.requestId}
+      {e.reason&&<p>{e.reason}</p>}
+      <p>Политика {e.snapshot?.policy?.policyId}, версия {e.snapshot?.policy?.version.toString()} · решение до {dateText(e.snapshot?.resolution?.dueAt)}</p>
+    </li>)}</ol>
+    <Paging next={query.data?.history.pageInfo?.nextPageToken??""} busy={query.busy}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.history.pageInfo?.nextPageToken??"")}/>
+    {editor&&canWrite&&<RecordPanel open title={labels[editor.kind]} onClose={()=>{if(!locked)setEditor(undefined);}}>
+      <form onChange={mutation.changed} onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);
+        void mutation.runIntent(()=>{
+          const caseId=record.caseId,reason=field(data,"reason"),idempotencyKey=mutation.key;
+          const expectedCaseVersion=editor.caseVersion;
+          if(editor.kind==="attach")return prepareMutation(api.supportSla.attachCaseSla,{
+            caseId,reason,expectedCaseVersion,precondition:{idempotencyKey},
+          },caseId);
+          const base={caseId,reason,expectedCaseVersion,precondition:{idempotencyKey,expectedVersion:editor.slaVersion}};
+          if(editor.kind==="pause")return prepareMutation(api.supportSla.pauseCaseSla,base,caseId);
+          if(editor.kind==="resume")return prepareMutation(api.supportSla.resumeCaseSla,base,caseId);
+          const choice=target==="priority"?{priority:enumValue(field(data,"priority"),priorities,"Приоритет")}:
+            target==="queue"?{queueId:field(data,"queueId")}:{assigneeIdentity:field(data,"assigneeIdentity")};
+          return prepareMutation(api.supportSla.escalateCase,{...base,...choice},caseId);
+        },refresh);
+      }}>
+        <FormGrid>
+          <TextField name="reason" label="Причина" required maxLength={4000}/>
+          {editor.kind==="escalate"&&<>
+            <SelectField label="Вид эскалации" value={target} onChange={e=>{setTarget(e.target.value);mutation.changed();}}>
+              <option value="priority">Приоритет</option><option value="queue">Очередь</option><option value="assignee">Ответственный</option>
+            </SelectField>
+            {target==="priority"&&<SelectField name="priority" label="Приоритет" defaultValue={CasePriority.URGENT}>
+              {priorities.map(p=><option key={p} value={p}>{priorityLabels[p]}</option>)}
+            </SelectField>}
+            {target==="queue"&&<SelectField name="queueId" label="Очередь" required>
+              <option value="">Выберите очередь</option>
+              {queues.map(q=><option key={q.queueId} value={q.queueId}>{q.name}</option>)}
+            </SelectField>}
+            {target==="assignee"&&<SelectField name="assigneeIdentity" label="Ответственный" required>
+              <option value="">Выберите сотрудника</option>
+              {members.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+            </SelectField>}
+          </>}
+        </FormGrid>
+        <Button type="submit" disabled={locked}>Подтвердить</Button>
+      </form>
+      <MutationNotice state={mutation}/>
+    </RecordPanel>}
+    {!editor&&<MutationNotice state={mutation}/>}
+  </section>;
 }

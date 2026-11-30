@@ -228,16 +228,15 @@ impl SupportSlaV2Service {
         }
         Ok(())
     }
-    async fn mutate(&self, operation: &'static str, id: &str, pre: Option<&core_v2::MutationPrecondition>, expected_case: Option<i64>, command: owner::SlaCommand, reason: &str) -> Checked<wire::MutateCaseSlaResponse> {
+    async fn mutate(&self, operation: &'static str, id: &str, pre: Option<&core_v2::MutationPrecondition>, expected_case: i64, command: owner::SlaCommand, reason: &str) -> Checked<wire::MutateCaseSlaResponse> {
         self.writable()?;
         checked_id(id)?;
-        let (key, ver) = wire_precondition(pre, false)?;
-        let ver = ver.unwrap_or_default();
-        let (case_version, sla_version) = match expected_case {
-            Some(v) if v > 0 => (v, ver),
-            Some(_) => return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_INVALID")),
-            None => (ver, 0),
-        };
+        let (key, ver) = wire_precondition(pre, matches!(command, owner::SlaCommand::Attach))?;
+        if expected_case <= 0 {
+            return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_INVALID"));
+        }
+        let case_version = expected_case;
+        let sla_version = ver.unwrap_or_default();
         let db = self.0.d1()?;
         let saved = self.write(operation, owner::mutate_case_sla(&self.context(&db, &key), id, case_version, sla_version, command, reason).await)?;
         let receipt = self.receipt(operation, &saved, saved.record.version);
@@ -328,12 +327,22 @@ impl wire::SlaService for SupportSlaV2Service {
     async fn get_case_sla(&self, _ctx: RequestContext, req: ServiceRequest<'_, wire::GetCaseSlaRequest>) -> ServiceResult<wire::GetCaseSlaResponse> {
         let input = req.to_owned_message();
         let db = self.0.d1()?;
-        self.check_case(&db, &input.case_id).await?;
+        checked_id(&input.case_id)?;
+        let case = support_cases::get_case(&db, &self.0.tenant, &input.case_id).await
+            .map_err(|e| self.read_error(e))?.ok_or_else(|| ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"))?;
         let at = crate::now_nanos() / 1_000_000_000;
-        let record = owner::get_case_sla(&db, &self.0.tenant, &input.case_id).await.map_err(|e| self.read_error(e))?
-            .map(|s| snapshot_wire(s, at)).transpose()?;
+        let stored = owner::get_case_sla(&db, &self.0.tenant, &input.case_id).await.map_err(|e| self.read_error(e))?;
+        let writable = self.0.admin && case.status != crm_support::CaseStatus::Resolved;
+        let can_attach = writable && stored.is_none();
+        let can_escalate = writable && stored.is_some();
+        let can_pause = writable && stored.as_ref().is_some_and(|s| s.snapshot.resolution.running_since.is_some());
+        let can_resume = writable && stored.as_ref().is_some_and(|s| s.snapshot.resolution.paused_at.is_some());
+        let record = stored.map(|s| snapshot_wire(s, at)).transpose()?;
         let confirmed = self.evidence(&db, input.receipt_idempotency_key.as_deref(), "case_sla", &input.case_id).await?;
-        RpcResponse::ok(wire::GetCaseSlaResponse { snapshot: record.into(), confirmed_mutation: confirmed.into(), can_write: self.0.admin, ..Default::default() })
+        RpcResponse::ok(wire::GetCaseSlaResponse {
+            snapshot: record.into(), confirmed_mutation: confirmed.into(), can_write: self.0.admin,
+            can_attach, can_pause, can_resume, can_escalate, ..Default::default()
+        })
     }
 
     #[worker::send]
@@ -352,19 +361,19 @@ impl wire::SlaService for SupportSlaV2Service {
     #[worker::send]
     async fn attach_case_sla(&self, _ctx: RequestContext, req: ServiceRequest<'_, wire::AttachCaseSlaRequest>) -> ServiceResult<wire::MutateCaseSlaResponse> {
         let input = req.to_owned_message();
-        RpcResponse::ok(self.mutate("AttachCaseSla", &input.case_id, input.precondition.as_option(), None, owner::SlaCommand::Attach, &input.reason).await?)
+        RpcResponse::ok(self.mutate("AttachCaseSla", &input.case_id, input.precondition.as_option(), input.expected_case_version, owner::SlaCommand::Attach, &input.reason).await?)
     }
 
     #[worker::send]
     async fn pause_case_sla(&self, _ctx: RequestContext, req: ServiceRequest<'_, wire::PauseCaseSlaRequest>) -> ServiceResult<wire::MutateCaseSlaResponse> {
         let input = req.to_owned_message();
-        RpcResponse::ok(self.mutate("PauseCaseSla", &input.case_id, input.precondition.as_option(), Some(input.expected_case_version), owner::SlaCommand::Pause, &input.reason).await?)
+        RpcResponse::ok(self.mutate("PauseCaseSla", &input.case_id, input.precondition.as_option(), input.expected_case_version, owner::SlaCommand::Pause, &input.reason).await?)
     }
 
     #[worker::send]
     async fn resume_case_sla(&self, _ctx: RequestContext, req: ServiceRequest<'_, wire::ResumeCaseSlaRequest>) -> ServiceResult<wire::MutateCaseSlaResponse> {
         let input = req.to_owned_message();
-        RpcResponse::ok(self.mutate("ResumeCaseSla", &input.case_id, input.precondition.as_option(), Some(input.expected_case_version), owner::SlaCommand::Resume, &input.reason).await?)
+        RpcResponse::ok(self.mutate("ResumeCaseSla", &input.case_id, input.precondition.as_option(), input.expected_case_version, owner::SlaCommand::Resume, &input.reason).await?)
     }
 
     #[worker::send]
@@ -372,7 +381,7 @@ impl wire::SlaService for SupportSlaV2Service {
         self.writable()?;
         let input = req.to_owned_message();
         checked_id(&input.case_id)?;
-        version(Some(input.expected_sla_version))?;
+        version(Some(input.expected_case_version))?;
         let target = match (input.priority, input.queue_id, input.assignee_identity) {
             (Some(p), None, None) => owner::Escalation::Priority(parse_priority(p)?),
             (None, Some(q), None) => { checked_id(&q)?; owner::Escalation::Queue(q) }
@@ -382,7 +391,7 @@ impl wire::SlaService for SupportSlaV2Service {
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let db = self.0.d1()?;
         let operation = "EscalateCase";
-        let (case, saved) = self.write(operation, owner::escalate(&self.context(&db, &key), &input.case_id, expected.unwrap_or_default(), input.expected_sla_version, target, &input.reason).await)?;
+        let (case, saved) = self.write(operation, owner::escalate(&self.context(&db, &key), &input.case_id, input.expected_case_version, expected.unwrap_or_default(), target, &input.reason).await)?;
         let receipt = self.receipt(operation, &saved, saved.record.version);
         let at = saved.record.evaluated_at;
         RpcResponse::ok(wire::EscalateCaseResponse { case: case_wire(case).into(), snapshot: snapshot_wire(saved.record, at)?.into(), receipt: receipt.into(), ..Default::default() })
