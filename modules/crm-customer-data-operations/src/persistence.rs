@@ -1,8 +1,8 @@
 use crate::domain::{
     ImportJob, ImportJobId, ImportJobSnapshot, ImportJobStatus, ImportRow, ImportRowId,
     ImportRowSnapshot, ImportRowStatus, MappingVersionId, PartialExecutionPolicy, PartyImportKind,
-    PartyImportMapping, PreparedPartyRow, RowDiagnostic, RowIdentitySource, SourceArtifactId, SourceDescriptor,
-    TargetPartyId,
+    PartyImportMapping, PreparedPartyRow, RowDiagnostic, RowIdentitySource, SourceArtifactId,
+    SourceDescriptor, TargetPartyId,
 };
 use crate::profile::{
     ExternalPartyIdentifierDigest, ImportCanonicalizationVersion, ImportHeaderMode,
