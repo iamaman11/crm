@@ -264,188 +264,188 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
 
 async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId:string;itemVersion:string;itemSku:string;configurationId:string;configurationVersionId:string}) {
   const browser=await chromium.launch({headless:true});
-  const catalogContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"});
   try {
-    const catalogPage=await catalogContext.newPage();
-    catalogPage.setDefaultTimeout(15000);
-    // Drain the initial page-load requests before registering the filtered
-    // search waiter; otherwise it can accidentally consume the initial list
-    // response and race the React state update from the search input.
-    const initialItems=catalogPage.waitForResponse(response=>
-      response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
-      &&response.request().method()==="POST");
-    const initialBooks=catalogPage.waitForResponse(response=>
-      response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")
-      &&response.request().method()==="POST");
-    await catalogPage.goto(f.base+"/#catalog");
-    await catalogPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor();
-    const [initialItemsResponse,initialBooksResponse]=await Promise.all([initialItems,initialBooks]);
-    assert.equal(initialItemsResponse.status(),200,"Initial Catalog list must load");
-    assert.equal(initialBooksResponse.status(),200,"Initial Price Book list must load");
-    console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-loaded",source_sha:f.sourceSha}));
-    // The catalog can contain more than one page of items. Search by the
-    // unique fixture SKU before selecting the item so browser acceptance
-    // does not depend on whichever 100 rows happen to be returned first.
-    const filteredItems=catalogPage.waitForResponse(response=>
-      response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
-      &&response.request().method()==="POST");
-    await catalogPage.getByLabel("Поиск по каталогу",{exact:true}).fill(catalog.itemSku);
-    const filteredItemsResponse=await filteredItems;
-    assert.equal(filteredItemsResponse.status(),200,"Catalog fixture search must succeed");
-    assert.equal(filteredItemsResponse.headers()["x-crm-source-sha"],f.sourceSha);
-    const itemSelector=catalogPage.getByLabel("Товар для конфигурации",{exact:true});
-    await itemSelector.locator("option").filter({hasText:catalog.itemVersion})
-      .waitFor({state:"attached",timeout:15000});
-    assert.ok(await itemSelector.locator("option").count()>0,
-      "Catalog search must expose the exact fixture SKU: "+catalog.itemSku);
-    await itemSelector.selectOption(catalog.itemId);
-    console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-item-selected",item_id:catalog.itemId,source_sha:f.sourceSha}));
-    const configurationButton=catalogPage.getByRole("button").filter({hasText:catalog.configurationVersionId});
+    const catalogContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"});
     try {
-      await configurationButton.waitFor({state:"visible",timeout:15000});
-    } catch(error) {
-      console.error(JSON.stringify({
-        event:"crm.native.cpq-browser.configuration-not-visible",
-        expected_configuration_version_id:catalog.configurationVersionId,
-        selected_item_id:await itemSelector.inputValue().catch(()=>null),
-        option_count:await itemSelector.locator("option").count().catch(()=>-1),
-        main_text:(await catalogPage.locator("main").innerText().catch(()=>"")).slice(0,2500)
-      }));
-      throw error;
-    }
-    await configurationButton.click();
-    console.log(JSON.stringify({event:"crm.native.cpq-browser.configuration-selected",configuration_version_id:catalog.configurationVersionId,source_sha:f.sourceSha}));
-    const validate=async(optionIds:string)=>{
-      await catalogPage.getByLabel("Option IDs (через запятую)",{exact:true}).fill(optionIds);
-      const pending=catalogPage.waitForResponse(response=>
-        response.url().endsWith("/crm.catalog.v2.CatalogService/ValidateCatalogConfiguration")
+      const catalogPage=await catalogContext.newPage();
+      catalogPage.setDefaultTimeout(15000);
+      // Drain the initial page-load requests before registering the filtered
+      // search waiter; otherwise it can accidentally consume the initial list
+      // response and race the React state update from the search input.
+      const initialItems=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
         &&response.request().method()==="POST");
-      await catalogPage.getByRole("button",{name:"Проверить совместимость",exact:true}).click();
-      const response=await pending;
-      assert.equal(response.status(),200);
-      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
-    };
-    await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("");
-    await validate("cpu-arm,os-linux");
-    await catalogPage.getByText("Найдены конфликты",{exact:true}).waitFor();
-    await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("bundle-linux-x86");
-    await validate("cpu-x86,os-linux");
-    await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
-    await catalogPage.getByText(catalog.configurationVersionId,{exact:false}).waitFor();
-    await catalogPage.getByText(catalog.itemVersion,{exact:false}).waitFor();
-  } finally {await catalogContext.close();}
-  const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
-  const open=async(token:string)=>{
-    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
-    const page=await context.newPage();
-    await page.goto(route);
-    const section=page.getByRole("region",{name:"Коммерческие предложения"});
-    await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
-    return {context,page,section};
-  };
-  const clickRpc=async(page:import("playwright").Page,button:import("playwright").Locator,method:string)=>{
-    const pending=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/"+method)&&r.request().method()==="POST");
-    await button.click();
-    const response=await pending;
-    assert.equal(response.status(),200,method+" must commit through the real Worker");
-    assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
-    const requestId=response.headers()["x-request-id"];
-    assert.ok(requestId);
-    return requestId;
-  };
-  try {
-    const author=await open(f.admin);
-    let quoteId:string;
-    let createRequest:string;
-    let submitRequest:string;
-    try {
-      await author.section.getByRole("button",{name:"Создать предложение",exact:true}).click();
-      await author.section.getByLabel("Версия прайс-листа",{exact:true}).selectOption(catalog.bookVersion);
-      await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
-      await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
-      await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
-      await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);
-      await author.section.getByLabel("Опции Processor 1",{exact:true}).selectOption("cpu-arm");
-      await author.section.getByLabel("Опции Operating system 1",{exact:true}).selectOption("os-macos");
-      await author.section.getByRole("button",{name:"Проверить конфигурацию 1",exact:true}).click();
-      await author.section.getByText("Конфигурация допустима",{exact:false}).waitFor();
-      await author.section.getByLabel("Налог, minor units 1",{exact:true}).fill("9");
-      await author.section.getByLabel("Сбор, minor units 1",{exact:true}).fill("2");
-      await author.section.getByLabel("Ссылка источника налога 1",{exact:true}).fill("tax-policy-v2");
-      await author.section.getByLabel("Версия источника налога 1",{exact:true}).fill("2");
-      await author.section.getByLabel("Evidence налога 1",{exact:true}).fill("browser-evidence-tax-v2");
-      await author.section.getByLabel("Источник сбора 1",{exact:true}).selectOption(String(QuoteChargeSourceKind.SOURCE_BACKED_RESULT));
-      await author.section.getByLabel("Ссылка источника сбора 1",{exact:true}).fill("fee-source-v2");
-      await author.section.getByLabel("Версия источника сбора 1",{exact:true}).fill("3");
-      await author.section.getByLabel("Evidence сбора 1",{exact:true}).fill("browser-evidence-fee-v2");
-      await author.section.getByLabel("Срок действия предложения",{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
-      createRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Сохранить предложение",exact:true}),"CreateQuote");
-      const created=(await f.sql("SELECT quote_id,status FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",createRequest))[0];
-      assert.equal(created?.status,"draft");
-      quoteId=String(created?.quote_id??"");
-      assert.ok(quoteId);
-      const persistedCharges=await f.sql(
-        "SELECT kind,amount_minor_units,source_kind,source_reference,source_version,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1",
-        "tenant-a",quoteId
-      );
-      assert.equal(persistedCharges.length,2);
-      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_kind,"governed_input");
-      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_reference,"tax-policy-v2");
-      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_version,2);
-      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.evidence_ref,"browser-evidence-tax-v2");
-      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_kind,"source_backed_result");
-      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_reference,"fee-source-v2");
-      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_version,3);
-      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.evidence_ref,"browser-evidence-fee-v2");
-      const persistedConfiguration=await f.sql(
-        "SELECT configuration_id,configuration_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1",
-        "tenant-a",quoteId
-      );
-      assert.equal(persistedConfiguration[0]?.configuration_id,catalog.configurationId);
-      assert.equal(persistedConfiguration[0]?.configuration_version_id,catalog.configurationVersionId);
-      await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
-      submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
-      await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
-      assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);
-    } finally {await author.context.close();}
-    const reviewer=await open(f.reviewer);
-    let approveRequest:string;
-    try {
-      await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-      approveRequest=await clickRpc(reviewer.page,reviewer.section.getByRole("button",{name:"Согласовать",exact:true}),"ApproveQuote");
-      await reviewer.section.getByRole("button",{name:new RegExp(quoteId+" · Внутренне согласовано")}).waitFor();
-      assert.equal((await f.sql("SELECT status,actor,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",approveRequest))[0]?.acceptance_evidence,null);
-    } finally {await reviewer.context.close();}
-    const recorder=await open(f.admin);
-    let acceptRequest:string;
-    const evidenceRef="browser-evidence-"+randomUUID();
-    try {
-      await recorder.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-      await recorder.section.getByLabel("Источник доказательства",{exact:true}).fill("email");
-      await recorder.section.getByLabel("Неизменяемая ссылка на доказательство",{exact:true}).fill(evidenceRef);
-      await recorder.section.getByLabel("Время принятия клиентом",{exact:true}).fill(new Date().toISOString().slice(0,23));
-      acceptRequest=await clickRpc(recorder.page,recorder.section.getByRole("button",{name:"Зафиксировать принятие клиентом",exact:true}),"RecordCustomerAcceptance");
-      await recorder.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).waitFor();
-    } finally {await recorder.context.close();}
-    const rows=await f.sql("SELECT status,actor,request_id,idem_key,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
-    assert.deepEqual(rows.map(row=>row.status),["draft","submitted","approved","accepted"]);
-    assert.deepEqual(rows.map(row=>row.request_id),[createRequest,submitRequest,approveRequest,acceptRequest]);
-    assert.equal(rows[2]?.actor,"native-quote-reviewer@example.test");
-    assert.equal(new Set(rows.map(row=>row.idem_key)).size,4);
-    assert.equal(JSON.parse(String(rows[3]?.acceptance_evidence)).evidence_ref,evidenceRef);
-    const audits=await f.sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",quoteId);
-    assert.deepEqual(audits.map(row=>row.request_id),rows.map(row=>row.request_id));
-    const viewer=await open(f.viewer);
-    try {
-      await viewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-      await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
-      await viewer.page.reload();
-      await viewer.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).click();
-      await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
-      for(const label of ["Создать предложение","Создать редакцию","Согласовать","Зафиксировать принятие клиентом"]){
-        assert.equal(await viewer.section.getByRole("button",{name:label,exact:true}).count(),0);
+      const initialBooks=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")
+        &&response.request().method()==="POST");
+      await catalogPage.goto(f.base+"/#catalog");
+      await catalogPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor();
+      const [initialItemsResponse,initialBooksResponse]=await Promise.all([initialItems,initialBooks]);
+      assert.equal(initialItemsResponse.status(),200,"Initial Catalog list must load");
+      assert.equal(initialBooksResponse.status(),200,"Initial Price Book list must load");
+      console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-loaded",source_sha:f.sourceSha}));
+      // The catalog can contain more than one page of items. Search by the
+      // unique fixture SKU before selecting the item so browser acceptance
+      // does not depend on whichever 100 rows happen to be returned first.
+      const filteredItems=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
+        &&response.request().method()==="POST");
+      await catalogPage.getByLabel("Поиск по каталогу",{exact:true}).fill(catalog.itemSku);
+      const filteredItemsResponse=await filteredItems;
+      assert.equal(filteredItemsResponse.status(),200,"Catalog fixture search must succeed");
+      assert.equal(filteredItemsResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      const itemSelector=catalogPage.getByLabel("Товар для конфигурации",{exact:true});
+      await itemSelector.locator("option").filter({hasText:catalog.itemVersion})
+        .waitFor({state:"attached",timeout:15000});
+      assert.ok(await itemSelector.locator("option").count()>0,
+        "Catalog search must expose the exact fixture SKU: "+catalog.itemSku);
+      await itemSelector.selectOption(catalog.itemId);
+      console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-item-selected",item_id:catalog.itemId,source_sha:f.sourceSha}));
+      const configurationButton=catalogPage.getByRole("button").filter({hasText:catalog.configurationVersionId});
+      try {
+        await configurationButton.waitFor({state:"visible",timeout:15000});
+      } catch(error) {
+        console.error(JSON.stringify({
+          event:"crm.native.cpq-browser.configuration-not-visible",
+          expected_configuration_version_id:catalog.configurationVersionId,
+          selected_item_id:await itemSelector.inputValue().catch(()=>null),
+          option_count:await itemSelector.locator("option").count().catch(()=>-1),
+          main_text:(await catalogPage.locator("main").innerText().catch(()=>"")).slice(0,2500)
+        }));
+        throw error;
       }
-    } finally {await viewer.context.close();}
-    console.log(JSON.stringify({event:"crm.native.sales-quote-browser",result:"PASS",quote_id:quoteId,source_sha:f.sourceSha,request_ids:rows.map(row=>row.request_id),physical_d1:true}));
+      await configurationButton.click();
+      console.log(JSON.stringify({event:"crm.native.cpq-browser.configuration-selected",configuration_version_id:catalog.configurationVersionId,source_sha:f.sourceSha}));
+      const validate=async(optionIds:string)=>{
+        await catalogPage.getByLabel("Option IDs (через запятую)",{exact:true}).fill(optionIds);
+        const pending=catalogPage.waitForResponse(response=>
+          response.url().endsWith("/crm.catalog.v2.CatalogService/ValidateCatalogConfiguration")
+          &&response.request().method()==="POST");
+        await catalogPage.getByRole("button",{name:"Проверить совместимость",exact:true}).click();
+        const response=await pending;
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      };
+      await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("");
+      await validate("cpu-arm,os-linux");
+      await catalogPage.getByText("Найдены конфликты",{exact:true}).waitFor();
+      await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("bundle-linux-x86");
+      await validate("cpu-x86,os-linux");
+      await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
+      await catalogPage.getByText(catalog.configurationVersionId,{exact:false}).waitFor();
+      await catalogPage.getByText(catalog.itemVersion,{exact:false}).waitFor();
+    } finally {await catalogContext.close();}
+    const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
+    const open=async(token:string)=>{
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
+      const page=await context.newPage();
+      await page.goto(route);
+      const section=page.getByRole("region",{name:"Коммерческие предложения"});
+      await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
+      return {context,page,section};
+    };
+    const clickRpc=async(page:import("playwright").Page,button:import("playwright").Locator,method:string)=>{
+      const pending=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/"+method)&&r.request().method()==="POST");
+      await button.click();
+      const response=await pending;
+      assert.equal(response.status(),200,method+" must commit through the real Worker");
+      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      const requestId=response.headers()["x-request-id"];
+      assert.ok(requestId);
+      return requestId;
+    };
+      const author=await open(f.admin);
+      let quoteId:string;
+      let createRequest:string;
+      let submitRequest:string;
+      try {
+        await author.section.getByRole("button",{name:"Создать предложение",exact:true}).click();
+        await author.section.getByLabel("Версия прайс-листа",{exact:true}).selectOption(catalog.bookVersion);
+        await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
+        await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
+        await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
+        await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);
+        await author.section.getByLabel("Опции Processor 1",{exact:true}).selectOption("cpu-arm");
+        await author.section.getByLabel("Опции Operating system 1",{exact:true}).selectOption("os-macos");
+        await author.section.getByRole("button",{name:"Проверить конфигурацию 1",exact:true}).click();
+        await author.section.getByText("Конфигурация допустима",{exact:false}).waitFor();
+        await author.section.getByLabel("Налог, minor units 1",{exact:true}).fill("9");
+        await author.section.getByLabel("Сбор, minor units 1",{exact:true}).fill("2");
+        await author.section.getByLabel("Ссылка источника налога 1",{exact:true}).fill("tax-policy-v2");
+        await author.section.getByLabel("Версия источника налога 1",{exact:true}).fill("2");
+        await author.section.getByLabel("Evidence налога 1",{exact:true}).fill("browser-evidence-tax-v2");
+        await author.section.getByLabel("Источник сбора 1",{exact:true}).selectOption(String(QuoteChargeSourceKind.SOURCE_BACKED_RESULT));
+        await author.section.getByLabel("Ссылка источника сбора 1",{exact:true}).fill("fee-source-v2");
+        await author.section.getByLabel("Версия источника сбора 1",{exact:true}).fill("3");
+        await author.section.getByLabel("Evidence сбора 1",{exact:true}).fill("browser-evidence-fee-v2");
+        await author.section.getByLabel("Срок действия предложения",{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+        createRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Сохранить предложение",exact:true}),"CreateQuote");
+        const created=(await f.sql("SELECT quote_id,status FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",createRequest))[0];
+        assert.equal(created?.status,"draft");
+        quoteId=String(created?.quote_id??"");
+        assert.ok(quoteId);
+        const persistedCharges=await f.sql(
+          "SELECT kind,amount_minor_units,source_kind,source_reference,source_version,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1",
+          "tenant-a",quoteId
+        );
+        assert.equal(persistedCharges.length,2);
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_kind,"governed_input");
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_reference,"tax-policy-v2");
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_version,2);
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.evidence_ref,"browser-evidence-tax-v2");
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_kind,"source_backed_result");
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_reference,"fee-source-v2");
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_version,3);
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.evidence_ref,"browser-evidence-fee-v2");
+        const persistedConfiguration=await f.sql(
+          "SELECT configuration_id,configuration_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1",
+          "tenant-a",quoteId
+        );
+        assert.equal(persistedConfiguration[0]?.configuration_id,catalog.configurationId);
+        assert.equal(persistedConfiguration[0]?.configuration_version_id,catalog.configurationVersionId);
+        await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
+        await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
+        assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);
+      } finally {await author.context.close();}
+      const reviewer=await open(f.reviewer);
+      let approveRequest:string;
+      try {
+        await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        approveRequest=await clickRpc(reviewer.page,reviewer.section.getByRole("button",{name:"Согласовать",exact:true}),"ApproveQuote");
+        await reviewer.section.getByRole("button",{name:new RegExp(quoteId+" · Внутренне согласовано")}).waitFor();
+        assert.equal((await f.sql("SELECT status,actor,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",approveRequest))[0]?.acceptance_evidence,null);
+      } finally {await reviewer.context.close();}
+      const recorder=await open(f.admin);
+      let acceptRequest:string;
+      const evidenceRef="browser-evidence-"+randomUUID();
+      try {
+        await recorder.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await recorder.section.getByLabel("Источник доказательства",{exact:true}).fill("email");
+        await recorder.section.getByLabel("Неизменяемая ссылка на доказательство",{exact:true}).fill(evidenceRef);
+        await recorder.section.getByLabel("Время принятия клиентом",{exact:true}).fill(new Date().toISOString().slice(0,23));
+        acceptRequest=await clickRpc(recorder.page,recorder.section.getByRole("button",{name:"Зафиксировать принятие клиентом",exact:true}),"RecordCustomerAcceptance");
+        await recorder.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).waitFor();
+      } finally {await recorder.context.close();}
+      const rows=await f.sql("SELECT status,actor,request_id,idem_key,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
+      assert.deepEqual(rows.map(row=>row.status),["draft","submitted","approved","accepted"]);
+      assert.deepEqual(rows.map(row=>row.request_id),[createRequest,submitRequest,approveRequest,acceptRequest]);
+      assert.equal(rows[2]?.actor,"native-quote-reviewer@example.test");
+      assert.equal(new Set(rows.map(row=>row.idem_key)).size,4);
+      assert.equal(JSON.parse(String(rows[3]?.acceptance_evidence)).evidence_ref,evidenceRef);
+      const audits=await f.sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",quoteId);
+      assert.deepEqual(audits.map(row=>row.request_id),rows.map(row=>row.request_id));
+      const viewer=await open(f.viewer);
+      try {
+        await viewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
+        await viewer.page.reload();
+        await viewer.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).click();
+        await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
+        for(const label of ["Создать предложение","Создать редакцию","Согласовать","Зафиксировать принятие клиентом"]){
+          assert.equal(await viewer.section.getByRole("button",{name:label,exact:true}).count(),0);
+        }
+      } finally {await viewer.context.close();}
+      console.log(JSON.stringify({event:"crm.native.sales-quote-browser",result:"PASS",quote_id:quoteId,source_sha:f.sourceSha,request_ids:rows.map(row=>row.request_id),physical_d1:true}));
   } finally {await browser.close();}
 }
