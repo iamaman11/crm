@@ -101,7 +101,7 @@ CREATE VIEW crm_support_suggestion_current AS
 CREATE TRIGGER crm_support_suggestion_guard BEFORE INSERT ON crm_support_suggestion_events BEGIN
  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_support_cases WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.case_version)
  OR (NEW.version=1 AND (NEW.outcome<>'suggested' OR EXISTS (
- SELECT 1 FROM crm_support_suggestion_events WHERE tenant=NEW.tenant AND case_id=NEW.case_id AND (suggestion_id=NEW.suggestion_id OR (article_id=NEW.article_id AND revision_id=NEW.revision_id AND locale=NEW.locale))))
+ SELECT 1 FROM crm_support_suggestion_events WHERE tenant=NEW.tenant AND case_id=NEW.case_id AND (suggestion_id=NEW.suggestion_id OR (article_id=NEW.article_id AND revision_id=NEW.revision_id AND locale=NEW.locale)))))
  OR (NEW.version>1 AND NOT EXISTS (SELECT 1 FROM crm_support_suggestion_current
  WHERE tenant=NEW.tenant AND case_id=NEW.case_id AND suggestion_id=NEW.suggestion_id AND version=NEW.version-1
  AND article_id=NEW.article_id AND revision_id=NEW.revision_id AND locale=NEW.locale AND title=NEW.title

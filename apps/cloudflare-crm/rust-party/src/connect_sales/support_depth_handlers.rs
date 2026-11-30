@@ -153,7 +153,8 @@ impl CaseDepthV2Service {
         let body = Bytes::from(Message::encode_to_vec(&message));
         let view = knowledge_wire::SearchArticlesRequest::decode_view(&body)
             .map_err(|_| ConnectError::internal("SUPPORT_KNOWLEDGE_REQUEST_INVALID"))?;
-        let request = ServiceRequest::<knowledge_wire::SearchArticlesRequest>::from_parts(&view, &body);
+        let request =
+            ServiceRequest::<knowledge_wire::SearchArticlesRequest>::from_parts(&view, &body);
         let response = knowledge_wire::KnowledgeService::search_articles(
             &service,
             RequestContext::new(Default::default()),
@@ -184,13 +185,27 @@ impl CaseDepthV2Service {
             request,
         )
         .await?;
-        let task = response.body.task.as_option()
+        let task = response
+            .body
+            .task
+            .as_option()
             .ok_or_else(|| ConnectError::not_found("SUPPORT_TASK_NOT_FOUND"))?;
         if case.account_id.as_deref() != Some(task.account_id.as_str()) {
             return Err(ConnectError::permission_denied("SUPPORT_TASK_ACCOUNT_MISMATCH"));
         }
         Ok(())
     }
+}
+
+fn page_offset(cursor: &str) -> Checked<i64> {
+    if cursor.is_empty() {
+        return Ok(0);
+    }
+    cursor
+        .parse::<i64>()
+        .ok()
+        .filter(|v| (0..=i64::MAX - 100).contains(v))
+        .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_DEPTH_PAGE_INVALID"))
 }
 
 fn time(seconds: i64) -> Timestamp {
@@ -266,7 +281,9 @@ fn case_swarm_event_wire(row: owner::CaseSwarmEvent) -> wire::CaseSwarmEvent {
     }
 }
 
-fn knowledge_suggestion_event_wire(row: owner::KnowledgeSuggestionEvent) -> wire::KnowledgeSuggestionEvent {
+fn knowledge_suggestion_event_wire(
+    row: owner::KnowledgeSuggestionEvent,
+) -> wire::KnowledgeSuggestionEvent {
     wire::KnowledgeSuggestionEvent {
         case_id: row.case_id,
         suggestion_id: row.suggestion_id,
@@ -346,7 +363,6 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         })
     }
 
-
     #[worker::send]
     async fn set_case_relationship(
         &self,
@@ -359,15 +375,20 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             self.prepare(operation, &input, input.precondition.as_option(), false)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        if let Some((record, receipt)) = self.replay::<owner::CaseRelationship>(operation, &ctx, &fingerprint).await? {
+        if let Some((record, receipt)) = self
+            .replay::<owner::CaseRelationship>(operation, &ctx, &fingerprint)
+            .await?
+        {
             return RpcResponse::ok(wire::SetCaseRelationshipResponse {
                 record: case_relationship_wire(record).into(),
                 receipt: receipt.into(),
                 ..Default::default()
             });
         }
-        self.check_case_version(&db, &input.case_id, input.case_version).await?;
-        self.check_case_version(&db, &input.related_case_id, input.related_case_version).await?;
+        self.check_case_version(&db, &input.case_id, input.case_version)
+            .await?;
+        self.check_case_version(&db, &input.related_case_id, input.related_case_version)
+            .await?;
         crm_support::depth::validate_relationship(&input.case_id, &input.related_case_id)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
         if !matches!(input.kind.as_str(), "parent" | "duplicate" | "major_incident") {
@@ -406,15 +427,16 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         let db = self.d1()?;
         self.case(&db, &input.case_id).await?;
         let (cursor, size) = page(input.page.as_option())?;
-        let offset = if cursor.is_empty() {
-            0
-        } else {
-            cursor.parse::<i64>().ok().filter(|v| (0..=i64::MAX-100).contains(v))
-                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_DEPTH_PAGE_INVALID"))?
-        };
+        let offset = page_offset(cursor)?;
         let (records, next) = owner::list::<owner::CaseRelationship>(
-            &db, &self.actor.tenant, &input.case_id, offset, size,
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+            &db,
+            &self.actor.tenant,
+            &input.case_id,
+            offset,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListCaseRelationshipsResponse {
             records: records.into_iter().map(case_relationship_wire).collect(),
             page_info: page_info(next).into(),
@@ -435,14 +457,19 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             self.prepare(operation, &input, input.precondition.as_option(), false)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        if let Some((record, receipt)) = self.replay::<owner::CaseSwarmEvent>(operation, &ctx, &fingerprint).await? {
+        if let Some((record, receipt)) = self
+            .replay::<owner::CaseSwarmEvent>(operation, &ctx, &fingerprint)
+            .await?
+        {
             return RpcResponse::ok(wire::ChangeCaseSwarmResponse {
                 record: case_swarm_event_wire(record).into(),
                 receipt: receipt.into(),
                 ..Default::default()
             });
         }
-        let case = self.check_case_version(&db, &input.case_id, input.case_version).await?;
+        let case = self
+            .check_case_version(&db, &input.case_id, input.case_version)
+            .await?;
         checked_id(&input.team_id)?;
         if !matches!(input.kind.as_str(), "join" | "leave" | "escalate")
             || !matches!(input.role.as_str(), "lead" | "expert" | "observer")
@@ -494,15 +521,16 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         let db = self.d1()?;
         self.case(&db, &input.case_id).await?;
         let (cursor, size) = page(input.page.as_option())?;
-        let offset = if cursor.is_empty() {
-            0
-        } else {
-            cursor.parse::<i64>().ok().filter(|v| (0..=i64::MAX-100).contains(v))
-                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_DEPTH_PAGE_INVALID"))?
-        };
+        let offset = page_offset(cursor)?;
         let (records, next) = owner::list::<owner::CaseSwarmEvent>(
-            &db, &self.actor.tenant, &input.case_id, offset, size,
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+            &db,
+            &self.actor.tenant,
+            &input.case_id,
+            offset,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListCaseSwarmEventsResponse {
             records: records.into_iter().map(case_swarm_event_wire).collect(),
             page_info: page_info(next).into(),
@@ -523,31 +551,44 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             self.prepare(operation, &input, input.precondition.as_option(), true)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        if let Some((record, receipt)) = self.replay::<owner::KnowledgeSuggestionEvent>(operation, &ctx, &fingerprint).await? {
+        if let Some((record, receipt)) = self
+            .replay::<owner::KnowledgeSuggestionEvent>(operation, &ctx, &fingerprint)
+            .await?
+        {
             return RpcResponse::ok(wire::RecordKnowledgeSuggestionResponse {
                 record: knowledge_suggestion_event_wire(record).into(),
                 receipt: receipt.into(),
                 ..Default::default()
             });
         }
-        let case = self.check_case_version(&db, &input.case_id, input.case_version).await?;
+        let case = self
+            .check_case_version(&db, &input.case_id, input.case_version)
+            .await?;
         checked_id(&input.suggestion_id)?;
-        let found = self.search(knowledge_wire::SearchArticlesRequest {
-            query: query_for(&case, &input.query)?,
-            locale: input.locale.clone(),
-            page: core_v2::PageRequest {
-                page_size: 100,
-                page_token: input.search_page_token.clone(),
+        let found = self
+            .search(knowledge_wire::SearchArticlesRequest {
+                query: query_for(&case, &input.query)?,
+                locale: input.locale.clone(),
+                page: core_v2::PageRequest {
+                    page_size: 100,
+                    page_token: input.search_page_token.clone(),
+                    ..Default::default()
+                }.into(),
                 ..Default::default()
-            }.into(),
-            ..Default::default()
-        }).await?;
-        let revision = found.revisions.into_iter().find(|r| {
+            })
+            .await?;
+        let revision = found
+            .revisions
+            .into_iter()
+            .find(|r| {
             r.article_id == input.article_id && r.revision_id == input.revision_id
                 && r.locale == input.locale
                 && r.status == knowledge_wire::ArticleRevisionStatus::ARTICLE_REVISION_STATUS_PUBLISHED
-        }).ok_or_else(|| ConnectError::not_found("SUPPORT_PUBLISHED_SUGGESTION_NOT_FOUND"))?;
-        let title = revision.content.as_option()
+            })
+            .ok_or_else(|| ConnectError::not_found("SUPPORT_PUBLISHED_SUGGESTION_NOT_FOUND"))?;
+        let title = revision
+            .content
+            .as_option()
             .ok_or_else(|| ConnectError::internal("SUPPORT_KNOWLEDGE_CONTENT_MISSING"))?
             .title.clone();
         let row = owner::KnowledgeSuggestionEvent {
@@ -582,15 +623,16 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         let db = self.d1()?;
         self.case(&db, &input.case_id).await?;
         let (cursor, size) = page(input.page.as_option())?;
-        let offset = if cursor.is_empty() {
-            0
-        } else {
-            cursor.parse::<i64>().ok().filter(|v| (0..=i64::MAX-100).contains(v))
-                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_DEPTH_PAGE_INVALID"))?
-        };
+        let offset = page_offset(cursor)?;
         let (records, next) = owner::list::<owner::KnowledgeSuggestionEvent>(
-            &db, &self.actor.tenant, &input.case_id, offset, size,
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+            &db,
+            &self.actor.tenant,
+            &input.case_id,
+            offset,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListKnowledgeSuggestionEventsResponse {
             records: records.into_iter().map(knowledge_suggestion_event_wire).collect(),
             page_info: page_info(next).into(),
@@ -611,7 +653,10 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             self.prepare(operation, &input, input.precondition.as_option(), false)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        if let Some((record, receipt)) = self.replay::<owner::FeedbackSurvey>(operation, &ctx, &fingerprint).await? {
+        if let Some((record, receipt)) = self
+            .replay::<owner::FeedbackSurvey>(operation, &ctx, &fingerprint)
+            .await?
+        {
             return RpcResponse::ok(wire::SaveFeedbackSurveyResponse {
                 record: feedback_survey_wire(record).into(),
                 receipt: receipt.into(),
@@ -649,15 +694,16 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         let input = req.to_owned_message();
         let db = self.d1()?;
         let (cursor, size) = page(input.page.as_option())?;
-        let offset = if cursor.is_empty() {
-            0
-        } else {
-            cursor.parse::<i64>().ok().filter(|v| (0..=i64::MAX-100).contains(v))
-                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_DEPTH_PAGE_INVALID"))?
-        };
+        let offset = page_offset(cursor)?;
         let (records, next) = owner::list::<owner::FeedbackSurvey>(
-            &db, &self.actor.tenant, "", offset, size,
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+            &db,
+            &self.actor.tenant,
+            "",
+            offset,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListFeedbackSurveysResponse {
             records: records.into_iter().map(feedback_survey_wire).collect(),
             page_info: page_info(next).into(),
@@ -678,17 +724,22 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             self.prepare(operation, &input, input.precondition.as_option(), true)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        if let Some((record, receipt)) = self.replay::<owner::CaseFeedback>(operation, &ctx, &fingerprint).await? {
+        if let Some((record, receipt)) = self
+            .replay::<owner::CaseFeedback>(operation, &ctx, &fingerprint)
+            .await?
+        {
             return RpcResponse::ok(wire::CaptureCaseFeedbackResponse {
                 record: case_feedback_wire(record).into(),
                 receipt: receipt.into(),
                 ..Default::default()
             });
         }
-        self.check_case_version(&db, &input.case_id, input.case_version).await?;
+        self.check_case_version(&db, &input.case_id, input.case_version)
+            .await?;
         checked_id(&input.survey_id)?;
         let survey = owner::current_survey(&db, &self.actor.tenant, &input.survey_id)
-            .await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+            .await
+            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_SURVEY_NOT_FOUND"))?;
         if survey.version != input.survey_version || survey.active != 1 {
             return Err(ConnectError::failed_precondition("SUPPORT_SURVEY_NOT_CURRENT"));
@@ -738,15 +789,16 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         let db = self.d1()?;
         self.case(&db, &input.case_id).await?;
         let (cursor, size) = page(input.page.as_option())?;
-        let offset = if cursor.is_empty() {
-            0
-        } else {
-            cursor.parse::<i64>().ok().filter(|v| (0..=i64::MAX-100).contains(v))
-                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_DEPTH_PAGE_INVALID"))?
-        };
+        let offset = page_offset(cursor)?;
         let (records, next) = owner::list::<owner::CaseFeedback>(
-            &db, &self.actor.tenant, &input.case_id, offset, size,
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+            &db,
+            &self.actor.tenant,
+            &input.case_id,
+            offset,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListCaseFeedbackResponse {
             records: records.into_iter().map(case_feedback_wire).collect(),
             page_info: page_info(next).into(),
@@ -767,7 +819,10 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             self.prepare(operation, &input, input.precondition.as_option(), false)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        if let Some((record, receipt)) = self.replay::<owner::KnowledgeSuggestionEvent>(operation, &ctx, &fingerprint).await? {
+        if let Some((record, receipt)) = self
+            .replay::<owner::KnowledgeSuggestionEvent>(operation, &ctx, &fingerprint)
+            .await?
+        {
             return RpcResponse::ok(wire::RecordKnowledgeOutcomeResponse {
                 record: knowledge_suggestion_event_wire(record).into(),
                 receipt: receipt.into(),
@@ -777,11 +832,18 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         if version <= 1 {
             return Err(ConnectError::invalid_argument("SUPPORT_SUGGESTION_VERSION_REQUIRED"));
         }
-        self.check_case_version(&db, &input.case_id, input.case_version).await?;
+        self.check_case_version(&db, &input.case_id, input.case_version)
+            .await?;
         checked_id(&input.suggestion_id)?;
-        let mut row = owner::current_suggestion(&db, &self.actor.tenant, &input.case_id, &input.suggestion_id)
-            .await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?
-            .ok_or_else(|| ConnectError::not_found("SUPPORT_SUGGESTION_NOT_FOUND"))?;
+        let mut row = owner::current_suggestion(
+            &db,
+            &self.actor.tenant,
+            &input.case_id,
+            &input.suggestion_id,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+        .ok_or_else(|| ConnectError::not_found("SUPPORT_SUGGESTION_NOT_FOUND"))?;
         if row.version != version - 1 {
             if let Some((record, receipt)) = self
                 .replay::<owner::KnowledgeSuggestionEvent>(operation, &ctx, &fingerprint)
@@ -819,12 +881,14 @@ impl wire::CaseDepthService for CaseDepthV2Service {
     ) -> ServiceResult<wire::SearchCaseKnowledgeResponse> {
         let input = req.to_owned_message();
         let case = self.case(&self.d1()?, &input.case_id).await?;
-        let result = self.search(knowledge_wire::SearchArticlesRequest {
-            query: query_for(&case, &input.query)?,
-            locale: input.locale,
-            page: input.page,
-            ..Default::default()
-        }).await?;
+        let result = self
+            .search(knowledge_wire::SearchArticlesRequest {
+                query: query_for(&case, &input.query)?,
+                locale: input.locale,
+                page: input.page,
+                ..Default::default()
+            })
+            .await?;
         RpcResponse::ok(wire::SearchCaseKnowledgeResponse {
             revisions: result.revisions,
             page_info: result.page_info,
@@ -839,7 +903,8 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         _req: ServiceRequest<'_, wire::GetDeflectionMetricsRequest>,
     ) -> ServiceResult<wire::GetDeflectionMetricsResponse> {
         let result = owner::deflection(&self.d1()?, &self.actor.tenant)
-            .await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+            .await
+            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::GetDeflectionMetricsResponse {
             suggested: result.suggested,
             solved: result.solved,
