@@ -1,5 +1,5 @@
-//! Independent Orders D1 owner. Sales Quote is read only and consumed through
-//! its typed accepted-revision snapshot; no Sales/Accounts table is written here.
+//! Independent Orders D1 owner. Sales Quote and Account are resolved through
+//! typed owner capabilities; this module persists only Orders-owned tables.
 use crate::{
     access::Actor,
     accounts::AccountIdentity,
@@ -10,7 +10,7 @@ use crate::{
 };
 use crm_module_sdk::ErrorCategory;
 use crm_orders::{AcceptedQuoteSnapshot, Order, OrderStatus};
-use crm_sales::quotes::{QuoteAcceptance, QuoteStatus};
+use crm_sales::quotes::QuoteStatus;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -67,9 +67,6 @@ fn read_failed(_: worker::Error) -> MutationFailure {
         code: UNCONFIRMED,
         reason: ReceiptUncertainty::ReadFailed,
     }
-}
-fn dependency_failed(_: worker::Error) -> MutationFailure {
-    rejected("ORDERS_DEPENDENCY_UNAVAILABLE", ErrorCategory::Dependency)
 }
 fn decode_failed() -> MutationFailure {
     MutationFailure::CommitUnconfirmed {
