@@ -1042,14 +1042,20 @@ function exactMoney(minorUnits:bigint,currencyCode:string):NonNullable<QuoteChar
 type QuoteLineDraft={
   rowId:string;itemVersion:string;quantity:string;discount:string;
   configurationVersionId:string;selectedOptionIds:string;selectedBundleIds:string;
-  taxMinor:string;feeMinor:string;chargeSourceKind:QuoteChargeSourceKind;
-  chargeSourceReference:string;chargeSourceVersion:string;chargeEvidenceRef:string;
+  taxMinor:string;feeMinor:string;taxChargeId:string;feeChargeId:string;
+  taxLabel:string;feeLabel:string;
+  taxSourceKind:QuoteChargeSourceKind;feeSourceKind:QuoteChargeSourceKind;
+  taxSourceReference:string;feeSourceReference:string;
+  taxSourceVersion:string;feeSourceVersion:string;
+  taxEvidenceRef:string;feeEvidenceRef:string;
 };
 const emptyQuoteLine=():QuoteLineDraft=>({
   rowId:newId(),itemVersion:"",quantity:"1",discount:"0",
   configurationVersionId:"",selectedOptionIds:"",selectedBundleIds:"",
-  taxMinor:"",feeMinor:"",chargeSourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,
-  chargeSourceReference:"governed-input",chargeSourceVersion:"1",chargeEvidenceRef:""
+  taxMinor:"",feeMinor:"",taxChargeId:"",feeChargeId:"",taxLabel:"Налог",feeLabel:"Сбор",
+  taxSourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,feeSourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,
+  taxSourceReference:"governed-input",feeSourceReference:"governed-input",
+  taxSourceVersion:"1",feeSourceVersion:"1",taxEvidenceRef:"",feeEvidenceRef:""
 });
 
 function quoteStatusLabel(status:QuoteStatus) {
@@ -1147,18 +1153,26 @@ function QuotePanel({dealId}:{dealId:string}) {
     if(next==="revise"&&q?.calculation){
       const c=q.calculation;
       setBookVersion(c.lines[0]?.priceBookVersionId??"");setCurrency(c.currencyCode);
-      setLines(c.lines.map(l=>({
-        rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps),
-        configurationVersionId:l.configuration?.configurationVersionId??"",
-        selectedOptionIds:l.configuration?.selectedOptionIds.join(",")??"",
-        selectedBundleIds:l.configuration?.selectedBundleIds.join(",")??"",
-        taxMinor:l.charges.find(charge=>charge.kind===QuoteChargeKind.TAX)?.amount?.minorUnits.toString()??"",
-        feeMinor:l.charges.find(charge=>charge.kind===QuoteChargeKind.FEE)?.amount?.minorUnits.toString()??"",
-        chargeSourceKind:l.charges[0]?.sourceKind??QuoteChargeSourceKind.GOVERNED_INPUT,
-        chargeSourceReference:l.charges[0]?.sourceReference??"governed-input",
-        chargeSourceVersion:l.charges[0]?.sourceVersion.toString()??"1",
-        chargeEvidenceRef:l.charges[0]?.evidenceRef??""
-      })));
+      setLines(c.lines.map(l=>{
+        const tax=l.charges.find(charge=>charge.kind===QuoteChargeKind.TAX);
+        const fee=l.charges.find(charge=>charge.kind===QuoteChargeKind.FEE);
+        return {
+          rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps),
+          configurationVersionId:l.configuration?.configurationVersionId??"",
+          selectedOptionIds:l.configuration?.selectedOptionIds.join(",")??"",
+          selectedBundleIds:l.configuration?.selectedBundleIds.join(",")??"",
+          taxMinor:tax?.amount?.minorUnits.toString()??"",feeMinor:fee?.amount?.minorUnits.toString()??"",
+          taxChargeId:tax?.chargeId??"",feeChargeId:fee?.chargeId??"",
+          taxLabel:tax?.label??"Налог",feeLabel:fee?.label??"Сбор",
+          taxSourceKind:tax?.sourceKind??QuoteChargeSourceKind.GOVERNED_INPUT,
+          feeSourceKind:fee?.sourceKind??QuoteChargeSourceKind.GOVERNED_INPUT,
+          taxSourceReference:tax?.sourceReference??"governed-input",
+          feeSourceReference:fee?.sourceReference??"governed-input",
+          taxSourceVersion:tax?.sourceVersion.toString()??"1",
+          feeSourceVersion:fee?.sourceVersion.toString()??"1",
+          taxEvidenceRef:tax?.evidenceRef??"",feeEvidenceRef:fee?.evidenceRef??""
+        };
+      }));
       for(const line of c.lines){
         const item=availableItems.find(value=>value.versionId===line.catalogItemVersionId);
         if(item)void loadConfigurations(item.itemId);
@@ -1172,9 +1186,13 @@ function QuotePanel({dealId}:{dealId:string}) {
   }
   function patchLine(index:number,patch:Partial<QuoteLineDraft>){
     const current=lines[index];
-    setLines(old=>old.map((line,i)=>i===index?{...line,...patch}:line));mutation.changed();
-    if(current&&(patch.itemVersion!==undefined||patch.configurationVersionId!==undefined
-      ||patch.selectedOptionIds!==undefined||patch.selectedBundleIds!==undefined)){
+    const itemVersionChanged=!!current&&patch.itemVersion!==undefined&&patch.itemVersion!==current.itemVersion;
+    const appliedPatch=itemVersionChanged
+      ?{...patch,configurationVersionId:"",selectedOptionIds:"",selectedBundleIds:""}
+      :patch;
+    setLines(old=>old.map((line,i)=>i===index?{...line,...appliedPatch}:line));mutation.changed();
+    if(current&&(appliedPatch.itemVersion!==undefined||appliedPatch.configurationVersionId!==undefined
+      ||appliedPatch.selectedOptionIds!==undefined||appliedPatch.selectedBundleIds!==undefined)){
       setConfigurationValidations(old=>{const next={...old};delete next[current.rowId];return next;});
     }
     if(patch.itemVersion){
@@ -1187,8 +1205,9 @@ function QuotePanel({dealId}:{dealId:string}) {
     if(!line)return;
     const item=availableItems.find(value=>value.versionId===line.itemVersion);
     const configuration=(configurationsByItem[item?.itemId??""]??[])
-      .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt);
-    if(!configuration){mutation.reportError(Error("Выберите опубликованную конфигурацию."));return;}
+      .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt
+        &&value.itemVersionId===item?.versionId);
+    if(!configuration){mutation.reportError(Error("Выберите опубликованную конфигурацию для точной версии позиции."));return;}
     try{
       const result=await api.catalog.validateCatalogConfiguration({
         configurationId:configuration.configurationId,versionId:configuration.versionId,
@@ -1216,9 +1235,11 @@ function QuotePanel({dealId}:{dealId:string}) {
           if(!item)throw Error("Выберите опубликованную версию товара или услуги.");
           if(!/^\d{1,5}$/.test(l.discount))throw Error("Скидка должна быть целым числом bps.");
           const configuration=l.configurationVersionId
-             ?(configurationsByItem[item.itemId]??[]).find(value=>value.versionId===l.configurationVersionId)
+             ?(configurationsByItem[item.itemId]??[]).find(value=>value.versionId===l.configurationVersionId
+               &&value.itemVersionId===item.versionId&&!!value.publishedAt)
              :undefined;
-           if(l.configurationVersionId&&!configuration)throw Error("Обновите список конфигураций выбранной позиции.");
+           if(l.configurationVersionId&&!configuration)
+             throw Error("Выберите опубликованную конфигурацию, привязанную к точной версии позиции.");
            if(configuration&&!configurationValidations[l.rowId]?.valid)
              throw Error("Сначала проверьте конфигурацию и устраните все конфликты.");
            const optionIds=l.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
@@ -1226,21 +1247,25 @@ function QuotePanel({dealId}:{dealId:string}) {
            if(!configuration&&(optionIds.length||bundleIds.length))
              throw Error("Выберите опубликованную конфигурацию перед указанием опций.");
            const charges:QuoteChargeInput[]=[];
-           const addCharge=(amount:string,kind:QuoteChargeKind,label:string)=>{
+           const addCharge=(amount:string,kind:QuoteChargeKind,label:string,chargeId:string,
+             sourceKind:QuoteChargeSourceKind,sourceReference:string,sourceVersion:string,evidenceRef:string)=>{
              if(!amount.trim())return;
              if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Начисление должно быть целым числом minor units.");
-             if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion)||BigInt(l.chargeSourceVersion)<1n)
-               throw Error("Для налога или сбора обязательны источник, версия и доказательство.");
+             if(!sourceReference.trim()||!evidenceRef.trim()||!/^\d+$/.test(sourceVersion)||BigInt(sourceVersion)<1n)
+               throw Error("Для каждого начисления обязательны источник, версия и доказательство.");
              charges.push({
                $typeName:"crm.sales.v2.QuoteChargeInput",
-               chargeId:newId(),label,kind,amount:exactMoney(BigInt(amount),currency.trim().toUpperCase()),
-               sourceKind:l.chargeSourceKind,sourceReference:l.chargeSourceReference.trim(),
-               sourceVersion:BigInt(l.chargeSourceVersion),evidenceRef:l.chargeEvidenceRef.trim(),
+               chargeId:chargeId||newId(),label:label.trim()||(kind===QuoteChargeKind.TAX?"Налог":"Сбор"),
+               kind,amount:exactMoney(BigInt(amount),currency.trim().toUpperCase()),
+               sourceKind,sourceReference:sourceReference.trim(),
+               sourceVersion:BigInt(sourceVersion),evidenceRef:evidenceRef.trim(),
                roundingPolicy:"EXACT_MINOR_UNITS_V1"
              });
            };
-           addCharge(l.taxMinor,QuoteChargeKind.TAX,"Налог");
-           addCharge(l.feeMinor,QuoteChargeKind.FEE,"Сбор");
+           addCharge(l.taxMinor,QuoteChargeKind.TAX,l.taxLabel,l.taxChargeId,
+             l.taxSourceKind,l.taxSourceReference,l.taxSourceVersion,l.taxEvidenceRef);
+           addCharge(l.feeMinor,QuoteChargeKind.FEE,l.feeLabel,l.feeChargeId,
+             l.feeSourceKind,l.feeSourceReference,l.feeSourceVersion,l.feeEvidenceRef);
            return {
              catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,
              discountBps:Number(l.discount),...(configuration?{
@@ -1314,7 +1339,8 @@ function QuotePanel({dealId}:{dealId:string}) {
         {lines.map((line,index)=>{
           const item=availableItems.find(value=>value.versionId===line.itemVersion);
           const selectedConfiguration=(configurationsByItem[item?.itemId??""]??[])
-            .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt);
+            .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt
+              &&value.itemVersionId===item?.versionId);
           const selectedOptionIds=line.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
           const selectedBundleIds=line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
           const validation=configurationValidations[line.rowId];
@@ -1329,7 +1355,7 @@ function QuotePanel({dealId}:{dealId:string}) {
             onChange={e=>patchLine(index,{configurationVersionId:e.target.value})}>
             <option value="">Без конфигурации</option>
             {(configurationsByItem[availableItems.find(item=>item.versionId===line.itemVersion)?.itemId??""]??[])
-              .filter(configuration=>configuration.publishedAt)
+              .filter(configuration=>configuration.publishedAt&&configuration.itemVersionId===line.itemVersion)
               .map(configuration=><option key={configuration.versionId} value={configuration.versionId}>
                 {configuration.configurationId} · v{configuration.versionNumber.toString()} · {configuration.publishedAt?"опубликована":"черновик"}
               </option>)}
@@ -1394,20 +1420,37 @@ function QuotePanel({dealId}:{dealId:string}) {
             onChange={e=>patchLine(index,{selectedBundleIds:e.target.value})}/>
           <TextField label={"Налог, minor units "+(index+1)} value={line.taxMinor}
             onChange={e=>patchLine(index,{taxMinor:e.target.value})}/>
-          <TextField label={"Сбор, minor units "+(index+1)} value={line.feeMinor}
-            onChange={e=>patchLine(index,{feeMinor:e.target.value})}/>
-          {(line.taxMinor||line.feeMinor)&&<>
-            <SelectField label={"Источник начисления "+(index+1)} value={line.chargeSourceKind}
-              onChange={e=>patchLine(index,{chargeSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
+          {line.taxMinor.trim()&&<>
+            <TextField label={"Название налога "+(index+1)} value={line.taxLabel}
+              onChange={e=>patchLine(index,{taxLabel:e.target.value})}/>
+            <SelectField label={"Источник налога "+(index+1)} value={line.taxSourceKind}
+              onChange={e=>patchLine(index,{taxSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
               <option value={QuoteChargeSourceKind.GOVERNED_INPUT}>Управляемый ввод</option>
               <option value={QuoteChargeSourceKind.SOURCE_BACKED_RESULT}>Результат с источником</option>
             </SelectField>
-            <TextField label={"Источник / политика "+(index+1)} value={line.chargeSourceReference}
-              onChange={e=>patchLine(index,{chargeSourceReference:e.target.value})}/>
-            <TextField label={"Версия источника "+(index+1)} value={line.chargeSourceVersion}
-              onChange={e=>patchLine(index,{chargeSourceVersion:e.target.value})}/>
-            <TextField label={"Evidence ref "+(index+1)} value={line.chargeEvidenceRef}
-              onChange={e=>patchLine(index,{chargeEvidenceRef:e.target.value})}/>
+            <TextField label={"Ссылка источника налога "+(index+1)} value={line.taxSourceReference}
+              onChange={e=>patchLine(index,{taxSourceReference:e.target.value})}/>
+            <TextField label={"Версия источника налога "+(index+1)} value={line.taxSourceVersion}
+              onChange={e=>patchLine(index,{taxSourceVersion:e.target.value})}/>
+            <TextField label={"Evidence налога "+(index+1)} value={line.taxEvidenceRef}
+              onChange={e=>patchLine(index,{taxEvidenceRef:e.target.value})}/>
+          </>}
+          <TextField label={"Сбор, minor units "+(index+1)} value={line.feeMinor}
+            onChange={e=>patchLine(index,{feeMinor:e.target.value})}/>
+          {line.feeMinor.trim()&&<>
+            <TextField label={"Название сбора "+(index+1)} value={line.feeLabel}
+              onChange={e=>patchLine(index,{feeLabel:e.target.value})}/>
+            <SelectField label={"Источник сбора "+(index+1)} value={line.feeSourceKind}
+              onChange={e=>patchLine(index,{feeSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
+              <option value={QuoteChargeSourceKind.GOVERNED_INPUT}>Управляемый ввод</option>
+              <option value={QuoteChargeSourceKind.SOURCE_BACKED_RESULT}>Результат с источником</option>
+            </SelectField>
+            <TextField label={"Ссылка источника сбора "+(index+1)} value={line.feeSourceReference}
+              onChange={e=>patchLine(index,{feeSourceReference:e.target.value})}/>
+            <TextField label={"Версия источника сбора "+(index+1)} value={line.feeSourceVersion}
+              onChange={e=>patchLine(index,{feeSourceVersion:e.target.value})}/>
+            <TextField label={"Evidence сбора "+(index+1)} value={line.feeEvidenceRef}
+              onChange={e=>patchLine(index,{feeEvidenceRef:e.target.value})}/>
           </>}
           {lines.length>1&&<Button type="button" variant="secondary" onClick={()=>{setLines(old=>old.filter((_,i)=>i!==index));mutation.changed();}}>Удалить строку</Button>}
           </div>;
@@ -1464,7 +1507,13 @@ function QuotePanel({dealId}:{dealId:string}) {
         <p>{comparison.data.currencyChanged?"Валюта изменилась; денежная разница несопоставима.":"Разница итогов: "+(comparison.data.netDelta?.minorUnits.toString()??"—")+" "+(comparison.data.netDelta?.currencyCode??"")+" (minor units)"}</p>
         {comparison.data.lineChanges.map(change=><div key={change.lineIndex+":"+change.catalogItemId}>
           <p>Строка {change.lineIndex+1} · {change.catalogItemId}</p>
-          {change.configurationChanged&&<p>Конфигурация: {change.beforeConfiguration?.configurationVersionId??"нет"} → {change.afterConfiguration?.configurationVersionId??"нет"}</p>}
+          {change.configurationChanged&&<>
+            <p>Конфигурация: {change.beforeConfiguration?.configurationVersionId??"нет"} → {change.afterConfiguration?.configurationVersionId??"нет"}</p>
+            <p>Опции до: {change.beforeConfiguration?.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}</p>
+            <p>Опции после: {change.afterConfiguration?.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}</p>
+            <p>Пакеты до: {change.beforeConfiguration?.selectedBundleIds.join(", ")||"нет"}</p>
+            <p>Пакеты после: {change.afterConfiguration?.selectedBundleIds.join(", ")||"нет"}</p>
+          </>}
           <p>Начисления до: {change.beforeCharges.map(charge=>charge.label+" "+(charge.amount?.minorUnits.toString()??"—")+" "+(charge.amount?.currencyCode??"")).join("; ")||"нет"}</p>
           <p>Начисления после: {change.afterCharges.map(charge=>charge.label+" "+(charge.amount?.minorUnits.toString()??"—")+" "+(charge.amount?.currencyCode??"")).join("; ")||"нет"}</p>
           <p>Разница начислений: {change.chargeDelta?.minorUnits.toString()??"—"} {change.chargeDelta?.currencyCode??""} minor units</p>

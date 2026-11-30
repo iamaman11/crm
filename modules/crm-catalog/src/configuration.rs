@@ -399,6 +399,7 @@ impl CatalogConfigurationVersion {
             }
         }
 
+        let mut incompatible_pairs = BTreeSet::new();
         for id in selected.iter() {
             let Some((_, option)) = options.get(id) else {
                 continue;
@@ -413,15 +414,31 @@ impl CatalogConfigurationVersion {
                 }
             }
             for incompatible in &option.incompatible_option_ids {
-                if selected.contains(incompatible.as_str()) && id < &incompatible.as_str() {
-                    conflicts.push(ConfigurationConflict {
-                        code: "CATALOG_CONFIGURATION_INCOMPATIBLE_OPTIONS".into(),
-                        explanation: format!(
-                            "{} cannot be selected with option {}.",
-                            option.label, incompatible
-                        ),
-                        option_ids: vec![option.option_id.clone(), incompatible.clone()],
-                    });
+                if selected.contains(incompatible.as_str()) {
+                    let (left_id, right_id) = if *id < incompatible.as_str() {
+                        (*id, incompatible.as_str())
+                    } else {
+                        (incompatible.as_str(), *id)
+                    };
+                    let pair = (left_id.to_owned(), right_id.to_owned());
+                    if incompatible_pairs.insert(pair.clone()) {
+                        let left_label = options
+                            .get(left_id)
+                            .map(|(_, value)| value.label.as_str())
+                            .unwrap_or(left_id);
+                        let right_label = options
+                            .get(right_id)
+                            .map(|(_, value)| value.label.as_str())
+                            .unwrap_or(right_id);
+                        conflicts.push(ConfigurationConflict {
+                            code: "CATALOG_CONFIGURATION_INCOMPATIBLE_OPTIONS".into(),
+                            explanation: format!(
+                                "{} cannot be selected with {}.",
+                                left_label, right_label
+                            ),
+                            option_ids: vec![pair.0, pair.1],
+                        });
+                    }
                 }
             }
         }
@@ -679,6 +696,27 @@ mod tests {
                 .iter()
                 .any(|c| c.code == "CATALOG_CONFIGURATION_BUNDLE_INCOMPLETE")
         );
+    }
+
+    #[test]
+    fn rejects_incompatible_options_when_only_the_higher_id_declares_the_conflict() {
+        let mut config = published_configuration();
+        config.option_groups[1].options[0]
+            .incompatible_option_ids
+            .push("cpu-x86".into());
+
+        let invalid = config.validate_selection(
+            &["cpu-x86".into(), "os-linux".into()],
+            &[],
+        );
+        assert!(!invalid.valid);
+        let conflicts: Vec<_> = invalid
+            .conflicts
+            .iter()
+            .filter(|conflict| conflict.code == "CATALOG_CONFIGURATION_INCOMPATIBLE_OPTIONS")
+            .collect();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].option_ids, vec!["cpu-x86", "os-linux"]);
     }
 
     #[test]

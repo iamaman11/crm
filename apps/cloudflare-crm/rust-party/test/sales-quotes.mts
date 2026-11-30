@@ -329,9 +329,13 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       await author.section.getByText("Конфигурация допустима",{exact:false}).waitFor();
       await author.section.getByLabel("Налог, minor units 1",{exact:true}).fill("9");
       await author.section.getByLabel("Сбор, minor units 1",{exact:true}).fill("2");
-      await author.section.getByLabel("Источник / политика 1",{exact:true}).fill("tax-policy-v2");
-      await author.section.getByLabel("Версия источника 1",{exact:true}).fill("2");
-      await author.section.getByLabel("Evidence ref 1",{exact:true}).fill("browser-evidence-tax-v2");
+      await author.section.getByLabel("Ссылка источника налога 1",{exact:true}).fill("tax-policy-v2");
+      await author.section.getByLabel("Версия источника налога 1",{exact:true}).fill("2");
+      await author.section.getByLabel("Evidence налога 1",{exact:true}).fill("browser-evidence-tax-v2");
+      await author.section.getByLabel("Источник сбора 1",{exact:true}).selectOption(String(QuoteChargeSourceKind.SOURCE_BACKED_RESULT));
+      await author.section.getByLabel("Ссылка источника сбора 1",{exact:true}).fill("fee-source-v2");
+      await author.section.getByLabel("Версия источника сбора 1",{exact:true}).fill("3");
+      await author.section.getByLabel("Evidence сбора 1",{exact:true}).fill("browser-evidence-fee-v2");
       await author.section.getByLabel("Срок действия предложения",{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
       createRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Сохранить предложение",exact:true}),"CreateQuote");
       const created=(await f.sql("SELECT quote_id,status FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",createRequest))[0];
@@ -339,10 +343,18 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       quoteId=String(created?.quote_id??"");
       assert.ok(quoteId);
       const persistedCharges=await f.sql(
-        "SELECT kind,amount_minor_units FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1",
+        "SELECT kind,amount_minor_units,source_kind,source_reference,source_version,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1",
         "tenant-a",quoteId
       );
       assert.equal(persistedCharges.length,2);
+      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_kind,"governed_input");
+      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_reference,"tax-policy-v2");
+      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_version,2);
+      assert.equal(persistedCharges.find(row=>row.kind==="tax")?.evidence_ref,"browser-evidence-tax-v2");
+      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_kind,"source_backed_result");
+      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_reference,"fee-source-v2");
+      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_version,3);
+      assert.equal(persistedCharges.find(row=>row.kind==="fee")?.evidence_ref,"browser-evidence-fee-v2");
       const persistedConfiguration=await f.sql(
         "SELECT configuration_id,configuration_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1",
         "tenant-a",quoteId

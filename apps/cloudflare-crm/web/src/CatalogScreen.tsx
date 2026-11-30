@@ -150,6 +150,30 @@ export function CatalogScreen() {
   const selectedItem=useMemo(()=>items.find(item=>item.itemId===selectedItemId),[items,selectedItemId]);
   const selectedConfiguration=useMemo(()=>configurations.find(value=>value.versionId===selectedConfigVersionId),
     [configurations,selectedConfigVersionId]);
+  useEffect(()=>{
+    if(!selectedConfiguration||selectedConfiguration.itemId!==selectedItemId)return;
+    setConfigurationGroupsJson(JSON.stringify(selectedConfiguration.optionGroups.map(group=>({
+      groupId:group.groupId,label:group.label,
+      minimumSelections:group.minimumSelections,maximumSelections:group.maximumSelections,
+      options:group.options.map(option=>({
+        optionId:option.optionId,label:option.label,
+        requiredOptionIds:[...option.requiredOptionIds],
+        incompatibleOptionIds:[...option.incompatibleOptionIds],
+        ...(option.compatibilityKey?{compatibilityKey:option.compatibilityKey}:{}),
+        ...(option.compatibilityValue?{compatibilityValue:option.compatibilityValue}:{})
+      }))
+    })),null,2));
+    setConfigurationBundlesJson(JSON.stringify(selectedConfiguration.bundles.map(bundle=>({
+      bundleId:bundle.bundleId,label:bundle.label,optionIds:[...bundle.optionIds]
+    })),null,2));
+    setConfigurationRulesJson(JSON.stringify(selectedConfiguration.rules.map(rule=>({
+      ruleId:rule.ruleId,kind:rule.kind,whenOptionId:rule.whenOptionId,
+      targetOptionId:rule.targetOptionId,explanation:rule.explanation
+    })),null,2));
+    setSelectedOptionIds("");
+    setSelectedBundleIds("");
+    setConfigurationValidation(null);
+  },[selectedConfiguration,selectedItemId]);
   const selectedBook=useMemo(()=>books.find(book=>book.versionId===selectedBookVersionId),[books,selectedBookVersionId]);
   const selectedBookIsCurrent=useMemo(()=>selectedBook!==undefined&&books
     .filter(book=>book.priceBookId===selectedBook.priceBookId)

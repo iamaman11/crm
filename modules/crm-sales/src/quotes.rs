@@ -366,6 +366,10 @@ impl QuoteCalculation {
             return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
         }
         let first = &inputs[0].0;
+        let authoritative_precision = quote_currency_precision(&first.currency_code)?;
+        if currency_precision != authoritative_precision {
+            return Err(invalid("SALES_QUOTE_CURRENCY_PRECISION_MISMATCH"));
+        }
         let currency_code = first.currency_code.clone();
         let book_id = first.price_book_id.clone();
         let book_version = first.price_book_version_id.clone();
@@ -637,6 +641,14 @@ mod tests {
             QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 0), (other, 0)])
                 .is_err()
         );
+        let mut invalid_precision =
+            QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 0)]).unwrap();
+        invalid_precision.currency_precision = 3;
+        assert_eq!(
+            invalid_precision.verify().unwrap_err().code,
+            "SALES_QUOTE_CURRENCY_PRECISION_MISMATCH"
+        );
+
         let mut calculation =
             QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 500)]).unwrap();
         assert!(!calculation.review_required);
