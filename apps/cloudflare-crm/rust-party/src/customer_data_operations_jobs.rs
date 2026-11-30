@@ -15,6 +15,7 @@ use worker::{D1Database, Result};
 const MAX_SOURCE_BYTES: usize = 262_144;
 const MAX_SOURCE_CHUNK_BYTES: usize = 16_384;
 const MAX_SOURCE_CHUNKS: u32 = 16;
+const MAX_EXPORT_ARTIFACT_BYTES: usize = 262_144;
 const MAX_IMPORT_VALIDATION_BATCH: u32 = 20;
 const MAX_IMPORT_EXECUTION_BATCH: usize = 20;
 
@@ -2141,6 +2142,11 @@ pub(super) async fn start_export_execution(
         selection_items = export_selection_items(db, &actor.tenant, job_id).await?;
     }
     existing_chunks = export_chunks(db, &actor.tenant, job_id).await?;
+    let mut staged_export_bytes = existing_chunks
+        .iter()
+        .map(|chunk| chunk.size_bytes as usize)
+        .sum::<usize>()
+        .saturating_add(new_chunks.iter().map(Vec::len).sum::<usize>());
     if next_position <= selection_count {
         let mut occurred = now_nanos().max(job.updated_at_unix_nanos() + 1);
         let mut next_chunk_index =
@@ -2173,6 +2179,14 @@ pub(super) async fn start_export_execution(
                     if row_bytes.len() > MAX_SOURCE_CHUNK_BYTES {
                         return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_ROW_TOO_LARGE")));
                     }
+                    if staged_export_bytes.saturating_add(row_bytes.len())
+                        > MAX_EXPORT_ARTIFACT_BYTES
+                    {
+                        return Ok(Err(precondition(
+                            "CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_LIMIT",
+                        )));
+                    }
+                    staged_export_bytes = staged_export_bytes.saturating_add(row_bytes.len());
                     let row_utf8 = String::from_utf8(row_bytes.clone()).map_err(|_| {
                         worker::Error::RustError("CUSTOMER_DATA_EXPORT_ROW_UTF8_INVALID".into())
                     })?;
@@ -2278,7 +2292,7 @@ pub(super) async fn start_export_execution(
         for bytes in &new_chunks {
             all_bytes.extend_from_slice(bytes);
         }
-        if all_bytes.is_empty() || all_bytes.len() > MAX_SOURCE_BYTES {
+        if all_bytes.is_empty() || all_bytes.len() > MAX_EXPORT_ARTIFACT_BYTES {
             return Ok(Err(precondition(
                 "CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_INVALID",
             )));

@@ -102,6 +102,24 @@ function verifyBoundedImmutableSourceArtifact(database){
     {action:"customer_data.import.source_chunk.append",request_id:"artifact-create"},
     {action:"customer_data.import.source_artifact.finalize",request_id:"artifact-create"},
   ]);
+
+  database.prepare(
+    "INSERT INTO crm_customer_data_export_jobs(tenant,id,state,status,version,actor,idem_key,idem_digest,request_id) VALUES(?,?,?,?,?,?,?,?,?)"
+  ).run("tenant-upgrade","export-cap-job",'{"version":1}',"created",1,"migration-test@example.test",
+    "export-cap-job-key","e".repeat(64),"export-cap-job-request");
+  const insertExportChunk=database.prepare(
+    "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)"
+  );
+  const maximumChunkHex="00".repeat(16384);
+  for(let index=0;index<16;index++){
+    insertExportChunk.run("tenant-upgrade","export-cap-job",index,"f".repeat(64),maximumChunkHex,16384);
+  }
+  const exportSize=database.prepare(
+    "SELECT SUM(size_bytes) AS n FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?"
+  ).get("tenant-upgrade","export-cap-job");
+  assert.equal(exportSize?.n,262144,"the per-job export byte cap is exactly 256 KiB");
+  assert.throws(()=>insertExportChunk.run("tenant-upgrade","export-cap-job",16,"f".repeat(64),"00",1),
+    /CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_LIMIT/);
 }
 
 test("0049 installs cleanly and enforces bounded immutable source chunks",()=>{

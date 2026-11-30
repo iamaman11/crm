@@ -256,6 +256,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     assert.notEqual(exportJob.status,PartyExportJobStatus.CANCELLED);
   }
   assert.ok(exportJob.chunkCount>0);
+  assert.ok(exportJob.sizeBytes<=262144n,"export artifact must remain within the 256 KiB per-job cap");
   const exportReloaded=(await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,admin,{
     exportJobId:exportJob.exportJobId,
   })).body.exportJob!;
