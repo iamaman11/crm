@@ -631,9 +631,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Завершённая задача Activities — подтверждение",{exact:true}).selectOption(successEvidenceTaskId);
    await mutation(page.getByRole("button",{name:"Завершить с доказательством",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
    const savedMilestone=record((await sql(
-     "SELECT version,status,completion_evidence FROM crm_customer_success_milestones WHERE tenant=? AND id=?",
+     "SELECT plan_id,title,version,status,completion_evidence,state FROM crm_customer_success_milestones WHERE tenant=? AND id=?",
      tenantA,successMilestoneId,
    ))[0]);
+   assert.equal(savedMilestone.plan_id,successPlanId,"milestone must remain attached to the selected plan");
+   assert.equal(savedMilestone.title,successMilestoneTitle,"persisted milestone title must be stable");
+   assert.ok(String(savedMilestone.state).includes(successMilestoneTitle),
+     "serialized milestone snapshot must retain the title used by the typed list owner");
    assert.equal(savedMilestone.status,"completed");
    assert.equal(savedMilestone.version,3);
    const completionEvidence=String(savedMilestone.completion_evidence);
@@ -675,10 +679,27 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
    await page.getByRole("heading",{name:"История плана и контрольных этапов",exact:true}).waitFor();
    await page.getByText(/Контрольная точка · update · версия 3/).waitFor();
+   // Observe the actual Rust Connect read after a full document reload. The
+   // binary payload check is intentionally limited to this synthetic fixture
+   // title; it distinguishes an owner/D1 read defect from a React projection
+   // defect without storing response bodies or customer data in CI artifacts.
+   const milestoneListRead=page.waitForResponse(response=>
+     matchesRpcPath(response,fixtureRpcPath(CustomerSuccessService.method.listOnboardingMilestones))&&
+     response.request().method()==="POST");
    await reloadDocument();
-   await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
-   await expect(page.getByText(successMilestoneTitle,{exact:true})).toBeVisible();
-   await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible();
+   await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName,{timeout:10000});
+   const milestoneListResponse=await milestoneListRead;
+   assert.equal(milestoneListResponse.status(),200);
+   const milestoneListPayload=await milestoneListResponse.body();
+   const ownerReturnedMilestone=milestoneListPayload.includes(Buffer.from(successMilestoneTitle));
+   console.log(JSON.stringify({event:"crm.customer-success.reload-readback",
+     owner_http_status:milestoneListResponse.status(),owner_returned_milestone:ownerReturnedMilestone}));
+   assert.ok(ownerReturnedMilestone,
+     "reloaded ListOnboardingMilestones response must include the persisted milestone title");
+   const milestoneRow=page.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
+   await expect(milestoneRow).toHaveCount(1,{timeout:10000});
+   await expect(milestoneRow).toBeVisible({timeout:10000});
+   await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible({timeout:10000});
    await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
    await page.getByLabel("Задача",{exact:true}).fill("Browser CS follow-up "+runId);
