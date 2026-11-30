@@ -1374,12 +1374,15 @@ mod tests {
         ];
         assert_eq!(first.sources.len(), expected_sources.len());
         for (owner, resource_id, version, observed_at) in expected_sources {
-            assert!(first.sources.iter().any(|source| {
-                source.owner == owner
-                    && source.resource_id == resource_id
-                    && source.version == version
-                    && source.observed_at_unix_nanos == observed_at
-            }), "missing exact source provenance for {owner}/{resource_id}");
+            assert!(
+                first.sources.iter().any(|source| {
+                    source.owner == owner
+                        && source.resource_id == resource_id
+                        && source.version == version
+                        && source.observed_at_unix_nanos == observed_at
+                }),
+                "missing exact source provenance for {owner}/{resource_id}"
+            );
         }
     }
 
