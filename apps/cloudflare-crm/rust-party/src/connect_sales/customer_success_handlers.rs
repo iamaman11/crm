@@ -362,18 +362,9 @@ impl CustomerSuccessV2Service {
             support_complete: input.support_complete,
             support_events_complete: input.support_events_complete,
             sales_complete: input.sales_complete,
-            customer360_truncated: customer360.is_some_and(|fact| {
-                fact.contact_points_truncated
-                    || fact.relationships_truncated
-                    || fact.deals_truncated
-                    || fact.tasks_truncated
-            }),
             account_active: account.is_some_and(|fact| fact.active),
             primary_party_present: customer360.is_some_and(|fact| fact.primary_party_present),
             contact_points_truncated: customer360.is_some_and(|fact| fact.contact_points_truncated),
-            relationships_truncated: customer360.is_some_and(|fact| fact.relationships_truncated),
-            deals_truncated: customer360.is_some_and(|fact| fact.deals_truncated),
-            tasks_truncated: customer360.is_some_and(|fact| fact.tasks_truncated),
             support_cases: support_cases
                 .iter()
                 .map(|case| wire::HealthSupportCaseInput {
@@ -612,9 +603,6 @@ impl CustomerSuccessV2Service {
                 contact_point_count: overview.contact_points.len() as u32,
                 relationship_count: overview.relationships.len() as u32,
                 contact_points_truncated: truncated.contact_points,
-                relationships_truncated: truncated.relationships,
-                deals_truncated: truncated.deals,
-                tasks_truncated: truncated.tasks,
             }
         });
 

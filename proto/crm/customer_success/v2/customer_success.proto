@@ -167,13 +167,12 @@ message HealthInputSnapshot {
   bool support_complete = 13;
   bool support_events_complete = 14;
   bool sales_complete = 15;
-  bool customer360_truncated = 16;
   bool account_active = 17;
   bool primary_party_present = 18;
   bool contact_points_truncated = 19;
-  bool relationships_truncated = 20;
-  bool deals_truncated = 21;
-  bool tasks_truncated = 22;
+  // Health uses Customer360 contact coverage only; Sales and Activities are independent owners.
+  reserved 16, 20 to 22;
+  reserved "customer360_truncated", "relationships_truncated", "deals_truncated", "tasks_truncated";
   repeated HealthSupportCaseInput support_cases = 23;
   repeated HealthSupportEventInput support_events = 24;
   repeated HealthSalesDealInput sales_deals = 25;

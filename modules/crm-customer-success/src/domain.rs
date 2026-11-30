@@ -648,9 +648,6 @@ pub struct Customer360HealthFact {
     pub contact_point_count: u32,
     pub relationship_count: u32,
     pub contact_points_truncated: bool,
-    pub relationships_truncated: bool,
-    pub deals_truncated: bool,
-    pub tasks_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -887,12 +884,8 @@ pub fn calculate_health(
                 "CUSTOMER_CONTACT_COVERAGE_LOW".to_owned()
             },
         });
-        if overview.contact_points_truncated
-            || overview.relationships_truncated
-            || overview.deals_truncated
-            || overview.tasks_truncated
-        {
-            reasons.insert("INPUT_CUSTOMER360_TRUNCATED".to_owned());
+        if overview.contact_points_truncated {
+            reasons.insert("INPUT_CUSTOMER360_CONTACT_POINTS_TRUNCATED".to_owned());
         }
     } else {
         reasons.insert("INPUT_MISSING_CUSTOMER360".to_owned());
@@ -1253,9 +1246,6 @@ mod tests {
                 contact_point_count: 2,
                 relationship_count: 1,
                 contact_points_truncated: false,
-                relationships_truncated: false,
-                deals_truncated: false,
-                tasks_truncated: false,
             }),
             support_cases: Some(vec![SupportCaseHealthFact {
                 case_id: "case-a".into(),
