@@ -395,13 +395,13 @@ impl CustomerDataOperationsJobsV2Service {
     }
 
     fn decode_hex(value: &str) -> std::result::Result<Vec<u8>, ConnectError> {
-        if value.len() % 2 != 0 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !value.len().is_multiple_of(2) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(ConnectError::internal(
                 "CUSTOMER_DATA_EXPORT_DIGEST_INVALID",
             ));
         }
         let mut result = Vec::with_capacity(value.len() / 2);
-        for pair in value.as_bytes().chunks_exact(2) {
+        for pair in value.as_bytes().as_chunks::<2>().0 {
             let digit = |byte: u8| match byte {
                 b'0'..=b'9' => byte - b'0',
                 b'a'..=b'f' => byte - b'a' + 10,
@@ -464,12 +464,14 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
         let (artifact, replayed, original) = owner::append_source_chunk(
             &self.d1()?,
             &self.actor,
-            &input.artifact_id,
-            input.chunk_index,
-            &sha,
-            &input.chunk_bytes,
-            &key,
-            &self.request_id,
+            owner::AppendSourceChunkInput {
+                artifact_id: &input.artifact_id,
+                chunk_index: input.chunk_index,
+                chunk_sha256: &sha,
+                chunk_bytes: &input.chunk_bytes,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -535,16 +537,18 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
         let (job, replayed, original) = owner::create_import_job(
             &self.d1()?,
             &self.actor,
-            &input.import_job_id,
-            &input.artifact_id,
-            &input.source_id,
-            &input.source_name,
-            &input.source_system_id,
-            profile,
-            mapping,
-            policy,
-            &key,
-            &self.request_id,
+            owner::CreateImportJobInput {
+                import_job_id: &input.import_job_id,
+                artifact_id: &input.artifact_id,
+                source_id: &input.source_id,
+                source_name: &input.source_name,
+                source_system_id: &input.source_system_id,
+                parser_profile: profile,
+                mapping,
+                partial_policy: policy,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -610,16 +614,18 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let (job, replayed, original) = owner::create_import_job(
             &self.d1()?,
             &self.actor,
-            &input.import_job_id,
-            &input.artifact_id,
-            &input.source_id,
-            &input.source_name,
-            &input.source_system_id,
-            profile,
-            mapping,
-            policy,
-            &key,
-            &self.request_id,
+            owner::CreateImportJobInput {
+                import_job_id: &input.import_job_id,
+                artifact_id: &input.artifact_id,
+                source_id: &input.source_id,
+                source_name: &input.source_name,
+                source_system_id: &input.source_system_id,
+                parser_profile: profile,
+                mapping,
+                partial_policy: policy,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -653,12 +659,14 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let (job, rows, replayed, original) = owner::validate_import_rows(
             &self.d1()?,
             &self.actor,
-            &input.import_job_id,
-            input.start_row_position,
-            input.max_rows,
-            input.expected_version,
-            &key,
-            &self.request_id,
+            owner::ValidateImportRowsInput {
+                job_id: &input.import_job_id,
+                start_row: input.start_row_position,
+                max_rows: input.max_rows,
+                expected_version: input.expected_version,
+                key: &key,
+                request_id: &self.request_id,
+            },
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?

@@ -105,7 +105,7 @@ fn hex(bytes: impl AsRef<[u8]>) -> String {
     output
 }
 fn unhex(value: &str) -> Result<Vec<u8>> {
-    if value.len() % 2 != 0
+    if !value.len().is_multiple_of(2)
         || !value
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -115,7 +115,7 @@ fn unhex(value: &str) -> Result<Vec<u8>> {
         ));
     }
     let mut output = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().chunks_exact(2) {
+    for pair in value.as_bytes().as_chunks::<2>().0 {
         let digit = |b: u8| -> u8 {
             match b {
                 b'0'..=b'9' => b - b'0',
@@ -369,13 +369,16 @@ pub(super) async fn create_source_artifact(
 pub(super) async fn append_source_chunk(
     db: &D1Database,
     actor: &access::Actor,
-    artifact_id: &str,
-    chunk_index: u32,
-    chunk_sha256: &str,
-    chunk_bytes: &[u8],
-    key: &str,
-    request_id: &str,
+    input: AppendSourceChunkInput<'_>,
 ) -> Result<std::result::Result<(SourceArtifactSnapshot, bool, String), parties::MutationFailure>> {
+    let AppendSourceChunkInput {
+        artifact_id,
+        chunk_index,
+        chunk_sha256,
+        chunk_bytes,
+        key,
+        request_id,
+    } = input;
     if !source_key(key)
         || chunk_index == 0
         || chunk_index > MAX_SOURCE_CHUNKS
@@ -496,6 +499,37 @@ pub(super) async fn append_source_chunk(
         })?;
     Ok(Ok((refreshed, false, request_id.to_owned())))
 }
+pub(super) struct AppendSourceChunkInput<'a> {
+    pub(super) artifact_id: &'a str,
+    pub(super) chunk_index: u32,
+    pub(super) chunk_sha256: &'a str,
+    pub(super) chunk_bytes: &'a [u8],
+    pub(super) key: &'a str,
+    pub(super) request_id: &'a str,
+}
+
+pub(super) struct CreateImportJobInput<'a> {
+    pub(super) import_job_id: &'a str,
+    pub(super) artifact_id: &'a str,
+    pub(super) source_id: &'a str,
+    pub(super) source_name: &'a str,
+    pub(super) source_system_id: &'a str,
+    pub(super) parser_profile: ImportParserProfile,
+    pub(super) mapping: PartyImportMapping,
+    pub(super) partial_policy: PartialExecutionPolicy,
+    pub(super) key: &'a str,
+    pub(super) request_id: &'a str,
+}
+
+pub(super) struct ValidateImportRowsInput<'a> {
+    pub(super) job_id: &'a str,
+    pub(super) start_row: u32,
+    pub(super) max_rows: u32,
+    pub(super) expected_version: i64,
+    pub(super) key: &'a str,
+    pub(super) request_id: &'a str,
+}
+
 pub(super) async fn finalize_source_artifact(
     db: &D1Database,
     actor: &access::Actor,
@@ -524,24 +558,13 @@ pub(super) async fn finalize_source_artifact(
     let Some(artifact) = source_artifact(db, &actor.tenant, artifact_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
     };
-    if artifact.finalized {
-        let bytes = source_bytes(db, &actor.tenant, artifact_id, false).await?;
-        if bytes.len() as u64 != artifact.expected_size_bytes
-            || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex
-        {
-            return Ok(Err(conflict(
-                "CUSTOMER_DATA_SOURCE_ARTIFACT_DIGEST_MISMATCH",
-            )));
-        }
-    } else {
-        let bytes = source_bytes(db, &actor.tenant, artifact_id, false).await?;
-        if bytes.len() as u64 != artifact.expected_size_bytes
-            || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex
-        {
-            return Ok(Err(conflict(
-                "CUSTOMER_DATA_SOURCE_ARTIFACT_DIGEST_MISMATCH",
-            )));
-        }
+    let bytes = source_bytes(db, &actor.tenant, artifact_id, false).await?;
+    if bytes.len() as u64 != artifact.expected_size_bytes
+        || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex
+    {
+        return Ok(Err(conflict(
+            "CUSTOMER_DATA_SOURCE_ARTIFACT_DIGEST_MISMATCH",
+        )));
     }
     let result_state = serde_json::to_string(&json!({"artifact_id":artifact_id}))
         .map_err(|error| worker::Error::RustError(error.to_string()))?;
@@ -631,17 +654,20 @@ pub(super) async fn validate_source_batch(
 pub(super) async fn create_import_job(
     db: &D1Database,
     actor: &access::Actor,
-    import_job_id: &str,
-    artifact_id: &str,
-    source_id: &str,
-    source_name: &str,
-    source_system_id: &str,
-    parser_profile: ImportParserProfile,
-    mapping: PartyImportMapping,
-    partial_policy: PartialExecutionPolicy,
-    key: &str,
-    request_id: &str,
+    input: CreateImportJobInput<'_>,
 ) -> Result<std::result::Result<(ImportJob, bool, String), parties::MutationFailure>> {
+    let CreateImportJobInput {
+        import_job_id,
+        artifact_id,
+        source_id,
+        source_name,
+        source_system_id,
+        parser_profile,
+        mapping,
+        partial_policy,
+        key,
+        request_id,
+    } = input;
     if !source_key(key)
         || import_job_id.is_empty()
         || source_id.is_empty()
@@ -652,9 +678,8 @@ pub(super) async fn create_import_job(
     }
     let operation = "import.job.create";
     let operation_digest = digest(&format!(
-        "{import_job_id}:{artifact_id}:{source_id}:{source_name}:{source_system_id}:{}:{}",
-        mapping.version_id().map_err(sdk_error)?.as_str(),
-        format!("{partial_policy:?}")
+        "{import_job_id}:{artifact_id}:{source_id}:{source_name}:{source_system_id}:{}:{partial_policy:?}",
+        mapping.version_id().map_err(sdk_error)?.as_str()
     ));
     if let Some(old) = operation_receipt(db, &actor.tenant, key).await? {
         let result = match receipt_replay(&old, operation, &operation_digest) {
@@ -894,13 +919,17 @@ fn party_kind(kind: PartyImportKind) -> DomainPartyKind {
 pub(super) async fn validate_import_rows(
     db: &D1Database,
     actor: &access::Actor,
-    job_id: &str,
-    start_row: u32,
-    max_rows: u32,
-    expected_version: i64,
-    key: &str,
-    request_id: &str,
+    input: ValidateImportRowsInput<'_>,
 ) -> Result<std::result::Result<(ImportJob, Vec<ImportRow>, bool, String), parties::MutationFailure>>
+{
+    let ValidateImportRowsInput {
+        job_id,
+        start_row,
+        max_rows,
+        expected_version,
+        key,
+        request_id,
+    } = input;
 {
     if !source_key(key) || start_row == 0 || max_rows == 0 || max_rows > MAX_IMPORT_VALIDATION_BATCH
     {
@@ -946,11 +975,6 @@ pub(super) async fn validate_import_rows(
             "CUSTOMER_DATA_IMPORT_VALIDATION_SEQUENCE_CONFLICT",
         )));
     }
-    let artifact = source_artifact(db, &actor.tenant, &record.artifact_id)
-        .await?
-        .ok_or_else(|| {
-            worker::Error::RustError("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND".into())
-        })?;
     let bytes = source_bytes(db, &actor.tenant, &record.artifact_id, true).await?;
     let parsed = match parse_import_source(&bytes, job.source().parser_profile()) {
         Ok(value) => value,
@@ -1001,10 +1025,10 @@ pub(super) async fn validate_import_rows(
             .as_ref()
             .and_then(|value| ExternalPartyIdentifierDigest::for_identifier(value.clone()).ok());
         let mut row_key = raw_row_key.filter(|value| !value.trim().is_empty());
-        if let Some(value) = row_key.as_ref() {
-            if !seen_row_keys.insert(value.clone()) {
-                row_key = None;
-            }
+        if let Some(value) = row_key.as_ref()
+            && !seen_row_keys.insert(value.clone())
+        {
+            row_key = None;
         }
         let mut diagnostics = Vec::new();
         let kind = kind_from_source(raw_kind);
@@ -1160,7 +1184,7 @@ pub(super) async fn validate_import_rows(
                                 .push(diagnostic(&error.code, job.mapping().display_name_column())),
                         }
                     }
-                    Err(error) => diagnostics.push(diagnostic(
+                    Err(_) => diagnostics.push(diagnostic(
                         "IMPORT_TARGET_ID_INVALID",
                         job.mapping().target_party_id_column().unwrap_or("party_id"),
                     )),
@@ -1994,7 +2018,7 @@ pub(super) async fn start_export_execution(
     let mut statements = Vec::new();
     let mut expected_db_version = expected_version;
     let mut selection_items = Vec::<PartyExportSelectionItem>::new();
-    let mut existing_chunks = Vec::<ExportChunkRecord>::new();
+    let existing_chunks: Vec<ExportChunkRecord>;
     let mut new_chunks = Vec::<Vec<u8>>::new();
     let mut new_outcomes = Vec::<PartyExportExecutionOutcome>::new();
     if job.status() == PartyExportJobStatus::Created {
@@ -2175,20 +2199,17 @@ pub(super) async fn start_export_execution(
             .filter(|item| item.manifest_position() >= next_position)
             .take(20)
         {
-            let mut outcome = None;
-            if let Some((party, current_version)) =
+            let outcome = if let Some((party, current_version)) =
                 parties::stored_versioned(db, &actor.tenant, item.party_id().as_str()).await?
             {
                 if current_version != item.party_resource_version() {
-                    outcome = Some(
-                        PartyExportExecutionOutcome::excluded(
-                            job.job_id().clone(),
-                            item.manifest_position(),
-                            PartyExportExclusionReason::VersionChanged,
-                            occurred,
-                        )
-                        .map_err(sdk_error)?,
-                    );
+                    PartyExportExecutionOutcome::excluded(
+                        job.job_id().clone(),
+                        item.manifest_position(),
+                        PartyExportExclusionReason::VersionChanged,
+                        occurred,
+                    )
+                    .map_err(sdk_error)?
                 } else {
                     let cells = export_row_cells(&job, &party, current_version);
                     let row_bytes = canonical_party_export_csv_record(&cells).map_err(sdk_error)?;
@@ -2232,35 +2253,28 @@ pub(super) async fn start_export_execution(
                         "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
                         &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(next_chunk_index as f64),
                           JsValue::from_str(&chunk_sha),JsValue::from_str(&hex(&row_bytes)),JsValue::from_f64(row_bytes.len() as f64)])?);
-                    outcome = Some(
-                        PartyExportExecutionOutcome::emitted(
-                            job.job_id().clone(),
-                            item.manifest_position(),
-                            next_chunk_index,
-                            chunk_sha,
-                            row_bytes.len() as u64,
-                            0,
-                            occurred,
-                        )
-                        .map_err(sdk_error)?,
-                    );
                     next_chunk_index = next_chunk_index.saturating_add(1);
                     new_chunks.push(row_bytes);
-                }
-            } else {
-                outcome = Some(
-                    PartyExportExecutionOutcome::excluded(
+                    PartyExportExecutionOutcome::emitted(
                         job.job_id().clone(),
                         item.manifest_position(),
-                        PartyExportExclusionReason::Unavailable,
+                        next_chunk_index.saturating_sub(1),
+                        chunk_sha,
+                        row_bytes.len() as u64,
+                        0,
                         occurred,
                     )
-                    .map_err(sdk_error)?,
-                );
-            }
-            let outcome = outcome.ok_or_else(|| {
-                worker::Error::RustError("CUSTOMER_DATA_EXPORT_OUTCOME_MISSING".into())
-            })?;
+                    .map_err(sdk_error)?
+                }
+            } else {
+                PartyExportExecutionOutcome::excluded(
+                    job.job_id().clone(),
+                    item.manifest_position(),
+                    PartyExportExclusionReason::Unavailable,
+                    occurred,
+                )
+                .map_err(sdk_error)?
+            };
             new_outcomes.push(outcome.clone());
             let outcome_bytes =
                 encode_export_execution_outcome_state(&outcome).map_err(sdk_error)?;
