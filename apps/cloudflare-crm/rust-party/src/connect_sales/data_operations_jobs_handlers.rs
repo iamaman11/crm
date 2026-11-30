@@ -298,12 +298,24 @@ impl CustomerDataOperationsJobsV2Service {
         value: buffa::EnumValue<csv_wire::ImportJobStatus>,
     ) -> std::result::Result<Option<&'static str>, ConnectError> {
         match value {
-            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_UNSPECIFIED) => Ok(None),
-            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CREATED) => Ok(Some("created")),
-            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_VALIDATED) => Ok(Some("validated")),
-            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_EXECUTING) => Ok(Some("executing")),
-            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_COMPLETED) => Ok(Some("completed")),
-            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CANCELLED) => Ok(Some("cancelled")),
+            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_UNSPECIFIED) => {
+                Ok(None)
+            }
+            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CREATED) => {
+                Ok(Some("created"))
+            }
+            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_VALIDATED) => {
+                Ok(Some("validated"))
+            }
+            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_EXECUTING) => {
+                Ok(Some("executing"))
+            }
+            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_COMPLETED) => {
+                Ok(Some("completed"))
+            }
+            buffa::EnumValue::Known(csv_wire::ImportJobStatus::IMPORT_JOB_STATUS_CANCELLED) => {
+                Ok(Some("cancelled"))
+            }
             _ => Err(ConnectError::invalid_argument(
                 "CUSTOMER_DATA_IMPORT_STATUS_FILTER_INVALID",
             )),
@@ -314,13 +326,21 @@ impl CustomerDataOperationsJobsV2Service {
         value: buffa::EnumValue<csv_wire::ImportRowStatus>,
     ) -> std::result::Result<Option<&'static str>, ConnectError> {
         match value {
-            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_UNSPECIFIED) => Ok(None),
-            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_VALID) => Ok(Some("valid")),
-            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_INVALID) => Ok(Some("invalid")),
-            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_FAILED_RETRYABLE) => {
-                Ok(Some("failed_retryable"))
+            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_UNSPECIFIED) => {
+                Ok(None)
             }
-            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_SUCCEEDED) => Ok(Some("succeeded")),
+            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_VALID) => {
+                Ok(Some("valid"))
+            }
+            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_INVALID) => {
+                Ok(Some("invalid"))
+            }
+            buffa::EnumValue::Known(
+                csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_FAILED_RETRYABLE,
+            ) => Ok(Some("failed_retryable")),
+            buffa::EnumValue::Known(csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_SUCCEEDED) => {
+                Ok(Some("succeeded"))
+            }
             _ => Err(ConnectError::invalid_argument(
                 "CUSTOMER_DATA_IMPORT_ROW_STATUS_FILTER_INVALID",
             )),
@@ -331,18 +351,30 @@ impl CustomerDataOperationsJobsV2Service {
         value: buffa::EnumValue<csv_wire::PartyExportJobStatus>,
     ) -> std::result::Result<Option<&'static str>, ConnectError> {
         match value {
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_UNSPECIFIED) => Ok(None),
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CREATED) => Ok(Some("created")),
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_SELECTING) => Ok(Some("selecting")),
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_READY) => Ok(Some("ready")),
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_EXECUTING) => Ok(Some("executing")),
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_COMPLETED) => Ok(Some("completed")),
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_FAILED_RETRYABLE) => {
-                Ok(Some("failed_retryable"))
-            }
-            buffa::EnumValue::Known(csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CANCELLED) => {
-                Ok(Some("cancelled"))
-            }
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_UNSPECIFIED,
+            ) => Ok(None),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CREATED,
+            ) => Ok(Some("created")),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_SELECTING,
+            ) => Ok(Some("selecting")),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_READY,
+            ) => Ok(Some("ready")),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_EXECUTING,
+            ) => Ok(Some("executing")),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_COMPLETED,
+            ) => Ok(Some("completed")),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_FAILED_RETRYABLE,
+            ) => Ok(Some("failed_retryable")),
+            buffa::EnumValue::Known(
+                csv_wire::PartyExportJobStatus::PARTY_EXPORT_JOB_STATUS_CANCELLED,
+            ) => Ok(Some("cancelled")),
             _ => Err(ConnectError::invalid_argument(
                 "CUSTOMER_DATA_EXPORT_STATUS_FILTER_INVALID",
             )),
