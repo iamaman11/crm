@@ -2014,7 +2014,10 @@ pub(super) async fn start_export_execution(
             PartyExportKindFilter::Person => DomainPartyKind::Person,
             PartyExportKindFilter::Organization => DomainPartyKind::Organization,
         });
-        let maximum_resources = (job.specification().scope().maximum_resources() as usize)
+        let maximum_resources = usize::try_from(job.specification().scope().maximum_resources())
+            .map_err(|_| {
+                worker::Error::RustError("CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into())
+            })?
             .min(MAX_EXPORT_SELECTION);
         let (rows, _) = parties::list_page_typed(
             db,
