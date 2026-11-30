@@ -75,20 +75,20 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{
     configurationId,versionId:configurationVersion1
   })).status,404);
-  const taxCharge={$typeName:"crm.sales.v2.QuoteChargeInput",chargeId:"tax-"+randomUUID(),label:"Tax",kind:QuoteChargeKind.TAX,
-    amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:8n,currencyCode:"USD"},
+  const taxCharge={$typeName:"crm.sales.v2.QuoteChargeInput" as const,chargeId:"tax-"+randomUUID(),label:"Tax",kind:QuoteChargeKind.TAX,
+    amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:8n,currencyCode:"USD"},
     sourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,sourceReference:"tax-policy-v1",sourceVersion:1n,
     evidenceRef:"tax-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
-  const feeCharge={$typeName:"crm.sales.v2.QuoteChargeInput",chargeId:"fee-"+randomUUID(),label:"Fee",kind:QuoteChargeKind.FEE,
-    amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:2n,currencyCode:"USD"},
+  const feeCharge={$typeName:"crm.sales.v2.QuoteChargeInput" as const,chargeId:"fee-"+randomUUID(),label:"Fee",kind:QuoteChargeKind.FEE,
+    amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:2n,currencyCode:"USD"},
     sourceKind:QuoteChargeSourceKind.SOURCE_BACKED_RESULT,sourceReference:"fee-source-v1",sourceVersion:1n,
     evidenceRef:"fee-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
   const quoteId="quote-"+randomUUID();
-  const draft={$typeName:"crm.sales.v2.QuoteDraft",priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
-    lines:[{$typeName:"crm.sales.v2.QuoteLineInput",catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000,
+  const draft={$typeName:"crm.sales.v2.QuoteDraft" as const,priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
+    lines:[{$typeName:"crm.sales.v2.QuoteLineInput" as const,catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000,
       configurationId,configurationVersionId:configurationVersion1,
       selectedOptionIds:["cpu-x86","os-linux"],selectedBundleIds:["bundle-linux-x86"],charges:[taxCharge,feeCharge]}]};
-  const create={$typeName:"crm.sales.v2.CreateQuoteRequest",quoteId,dealId,draft,precondition:key()};
+  const create={$typeName:"crm.sales.v2.CreateQuoteRequest" as const,quoteId,dealId,draft,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,viewer,create)).status,403);
   const made=await fixtureRpc(dispatch,rpc.createQuote,admin,create);
   assert.equal(made.status,200);
@@ -177,14 +177,14 @@ export async function verifySalesQuotes(f:Fixture) {
   const draftV2={...draft,lines:[{...draft.lines[0],configurationVersionId:configurationVersion2,
     selectedOptionIds:["cpu-arm","os-macos"],selectedBundleIds:[],
     charges:[
-      {...taxCharge,chargeId:"tax-v2-"+randomUUID(),amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:9n,currencyCode:"USD"},
+      {...taxCharge,chargeId:"tax-v2-"+randomUUID(),amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:9n,currencyCode:"USD"},
         sourceReference:"tax-policy-v2",sourceVersion:2n,evidenceRef:"tax-evidence-v2"},
       {...feeCharge,chargeId:"fee-v2-"+randomUUID()}
     ]
   }]};
   const races=await Promise.all([
-    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{$typeName:"crm.sales.v2.ReviseQuoteRequest",quoteId,draft:draftV2,precondition:pre(4n)}),
-    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{$typeName:"crm.sales.v2.ReviseQuoteRequest",quoteId,draft:draftV2,precondition:pre(4n)})
+    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{$typeName:"crm.sales.v2.ReviseQuoteRequest" as const,quoteId,draft:draftV2,precondition:pre(4n)}),
+    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{$typeName:"crm.sales.v2.ReviseQuoteRequest" as const,quoteId,draft:draftV2,precondition:pre(4n)})
   ]);
   assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
   const old=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n});
