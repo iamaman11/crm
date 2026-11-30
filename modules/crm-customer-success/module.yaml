@@ -64,6 +64,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.ListOnboardingMilestones
+    - id: customer_success.plan.history.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListSuccessPlanHistory
     - id: customer_success.health.refresh
       version: 2.0.0
       binding:

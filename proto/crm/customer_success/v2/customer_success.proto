@@ -206,16 +206,15 @@ message RenewalReadiness {
 message CreateSuccessPlanRequest {
   string plan_id = 1;
   string account_id = 2;
-  int64 account_version = 3;
-  string name = 4;
-  string desired_outcome = 5;
-  string owner_identity = 6;
-  optional int32 renewal_date_epoch_days = 7;
-  RenewalStage renewal_stage = 8;
-  RenewalRisk renewal_risk = 9;
-  repeated string renewal_blockers = 10;
-  optional string renewal_next_action = 11;
-  crm.core.v2.MutationPrecondition precondition = 12;
+  string name = 3;
+  string desired_outcome = 4;
+  string owner_identity = 5;
+  optional int32 renewal_date_epoch_days = 6;
+  RenewalStage renewal_stage = 7;
+  RenewalRisk renewal_risk = 8;
+  repeated string renewal_blockers = 9;
+  optional string renewal_next_action = 10;
+  crm.core.v2.MutationPrecondition precondition = 11;
 }
 message CreateSuccessPlanResponse {
   SuccessPlan plan = 1;
@@ -225,17 +224,16 @@ message CreateSuccessPlanResponse {
 message UpdateSuccessPlanRequest {
   string plan_id = 1;
   int64 expected_version = 2;
-  int64 current_account_version = 3;
-  string name = 4;
-  string desired_outcome = 5;
-  string owner_identity = 6;
-  SuccessPlanStatus status = 7;
-  optional int32 renewal_date_epoch_days = 8;
-  RenewalStage renewal_stage = 9;
-  RenewalRisk renewal_risk = 10;
-  repeated string renewal_blockers = 11;
-  optional string renewal_next_action = 12;
-  crm.core.v2.MutationPrecondition precondition = 13;
+  string name = 3;
+  string desired_outcome = 4;
+  string owner_identity = 5;
+  SuccessPlanStatus status = 6;
+  optional int32 renewal_date_epoch_days = 7;
+  RenewalStage renewal_stage = 8;
+  RenewalRisk renewal_risk = 9;
+  repeated string renewal_blockers = 10;
+  optional string renewal_next_action = 11;
+  crm.core.v2.MutationPrecondition precondition = 12;
 }
 message UpdateSuccessPlanResponse {
   SuccessPlan plan = 1;
@@ -298,6 +296,26 @@ message ListOnboardingMilestonesResponse {
   repeated OnboardingMilestone milestones = 1;
   crm.core.v2.PageInfo page_info = 2;
   bool can_write = 3;
+}
+
+message CustomerSuccessHistoryEntry {
+  string aggregate_kind = 1;
+  string aggregate_id = 2;
+  string plan_id = 3;
+  int64 version = 4;
+  string action = 5;
+  optional SuccessPlan plan = 6;
+  optional OnboardingMilestone milestone = 7;
+  string actor = 8;
+  google.protobuf.Timestamp occurred_at = 9;
+}
+message ListSuccessPlanHistoryRequest {
+  string plan_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListSuccessPlanHistoryResponse {
+  repeated CustomerSuccessHistoryEntry events = 1;
+  crm.core.v2.PageInfo page_info = 2;
 }
 
 message RefreshHealthRequest {
@@ -364,6 +382,9 @@ service CustomerSuccessService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ListOnboardingMilestones(ListOnboardingMilestonesRequest) returns (ListOnboardingMilestonesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSuccessPlanHistory(ListSuccessPlanHistoryRequest) returns (ListSuccessPlanHistoryResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc RefreshHealth(RefreshHealthRequest) returns (RefreshHealthResponse) {
