@@ -261,6 +261,15 @@ message GetSuccessPlanResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
+message GetOnboardingMilestoneRequest {
+  string milestone_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetOnboardingMilestoneResponse {
+  OnboardingMilestone milestone = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
 message ListSuccessPlansRequest {
   crm.core.v2.PageRequest page = 1;
   optional string account_id = 2;
@@ -342,6 +351,15 @@ message RefreshHealthResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message GetHealthSnapshotRequest {
+  string snapshot_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetHealthSnapshotResponse {
+  HealthSnapshot snapshot = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
 message ListHealthSnapshotsRequest {
   string account_id = 1;
   optional string plan_id = 2;
@@ -381,6 +399,15 @@ message ListAccountTasksResponse {
   repeated crm.activities.v2.Task tasks = 1;
   crm.core.v2.PageInfo page_info = 2;
 }
+message GetAccountTaskRequest {
+  string plan_id = 1;
+  string task_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetAccountTaskResponse {
+  crm.activities.v2.Task task = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
 message UpdateFollowUpTaskRequest {
   string plan_id = 1;
   string task_id = 2;
@@ -405,6 +432,9 @@ service CustomerSuccessService {
   rpc GetSuccessPlan(GetSuccessPlanRequest) returns (GetSuccessPlanResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  rpc GetOnboardingMilestone(GetOnboardingMilestoneRequest) returns (GetOnboardingMilestoneResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc ListSuccessPlans(ListSuccessPlansRequest) returns (ListSuccessPlansResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
@@ -423,6 +453,9 @@ service CustomerSuccessService {
   rpc RefreshHealth(RefreshHealthRequest) returns (RefreshHealthResponse) {
     option idempotency_level = IDEMPOTENT;
   }
+  rpc GetHealthSnapshot(GetHealthSnapshotRequest) returns (GetHealthSnapshotResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc ListHealthSnapshots(ListHealthSnapshotsRequest) returns (ListHealthSnapshotsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
@@ -434,6 +467,9 @@ service CustomerSuccessService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ListAccountTasks(ListAccountTasksRequest) returns (ListAccountTasksResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetAccountTask(GetAccountTaskRequest) returns (GetAccountTaskResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc UpdateFollowUpTask(UpdateFollowUpTaskRequest) returns (UpdateFollowUpTaskResponse) {
