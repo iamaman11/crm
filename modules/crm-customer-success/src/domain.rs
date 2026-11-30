@@ -1219,6 +1219,20 @@ mod tests {
         assert_eq!(first.reason_codes, second.reason_codes);
         assert_eq!(first.score, Some(first.factors.iter().map(|factor| factor.contribution).sum()));
         assert!(first.factors.iter().all(|factor| factor.maximum > 0 && factor.contribution <= factor.maximum));
+        assert_eq!(
+            first.factors.iter().map(|factor| u16::from(factor.maximum)).sum::<u16>(),
+            100,
+            "the versioned rubric must account for exactly 100 points",
+        );
+        let source_owners: std::collections::BTreeSet<_> =
+            first.sources.iter().map(|source| source.owner.as_str()).collect();
+        assert_eq!(
+            source_owners,
+            ["crm.customer-accounts", "crm.customer360", "crm.sales", "crm.support"]
+                .into_iter()
+                .collect(),
+            "health may only use the four providers accepted by #526",
+        );
         assert!(first.sources.iter().any(|source| source.owner == "crm.support"));
         assert!(first.sources.iter().any(|source| source.owner == "crm.sales"));
     }
