@@ -182,18 +182,24 @@ export async function verifyBrowserServiceSla({page,sql,tenantA,caseId,checkpoin
   await page.getByRole("button",{name:"Новый календарь",exact:true}).click();
   await page.getByLabel("ID календаря",{exact:true}).fill(calendarId);
   await mutate(page.getByRole("button",{name:"Сохранить версию календаря",exact:true}),s.saveBusinessCalendar);
+  checkpoint("service-sla-browser-calendar");
   for(const priority of [CasePriority.HIGH,CasePriority.URGENT]){
     await page.getByRole("button",{name:"Новая политика SLA",exact:true}).click();
-    await page.getByLabel("Очередь",{exact:true}).last().selectOption(queueId);
-    await page.getByLabel("Приоритет",{exact:true}).last().selectOption(String(priority));
-    await page.getByLabel("Календарь и версия",{exact:true}).selectOption({label:calendarId+" · 1 · Europe/Warsaw"});
-    await mutate(page.getByRole("button",{name:"Сохранить версию политики",exact:true}),s.saveSlaPolicy);
+    const policyForm=page.locator("form").filter({has:page.getByRole("button",{name:"Сохранить версию политики",exact:true})});
+    await expect(policyForm).toBeVisible();
+    await policyForm.getByLabel("Очередь",{exact:true}).selectOption(queueId);
+    await policyForm.getByLabel("Приоритет",{exact:true}).selectOption(String(priority));
+    await policyForm.getByLabel("Календарь и версия",{exact:true}).selectOption({label:calendarId+" · 1 · Europe/Warsaw"});
+    await mutate(policyForm.getByRole("button",{name:"Сохранить версию политики",exact:true}),s.saveSlaPolicy);
+    checkpoint("service-sla-browser-policy-"+priority);
   }
   const panel=page.getByRole("region",{name:"SLA обращения"});
   const command=async(label:string,reason:string,method:Parameters<typeof fixtureRpcPath>[0])=>{
     await panel.getByRole("button",{name:label,exact:true}).click();
-    await page.getByLabel("Причина",{exact:true}).fill(reason);
-    await mutate(page.getByRole("button",{name:"Подтвердить",exact:true}),method);
+    const commandForm=panel.locator("form").filter({has:page.getByRole("button",{name:"Подтвердить",exact:true})});
+    await commandForm.getByLabel("Причина",{exact:true}).fill(reason);
+    await mutate(commandForm.getByRole("button",{name:"Подтвердить",exact:true}),method);
+    checkpoint("service-sla-browser-"+method.name);
   };
   await command("Назначить SLA","Browser attach",s.attachCaseSla);
   await command("Приостановить SLA","Browser pause",s.pauseCaseSla);
