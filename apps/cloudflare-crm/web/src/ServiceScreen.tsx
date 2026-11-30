@@ -737,7 +737,7 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
     }}>
       <FormGrid>
         <SelectField name="kind" label="Действие участника"><option value="join">Добавить</option><option value="leave">Исключить</option><option value="escalate">Эскалировать</option></SelectField>
-        <SelectField name="participantIdentity" label="Участник" required><option value="">Выберите сотрудника</option>
+        <SelectField name="participantIdentity" label="Участник сотрудничества" required><option value="">Выберите сотрудника</option>
           {members.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
         </SelectField>
         <SelectField name="teamId" label="Команда участника" required><option value="">Выберите команду</option>{teams.map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}</SelectField>

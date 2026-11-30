@@ -136,7 +136,7 @@ END;
 CREATE TABLE crm_support_feedback_responses (
  tenant TEXT NOT NULL, survey_id TEXT NOT NULL, survey_version INTEGER NOT NULL,
  case_id TEXT NOT NULL, case_version INTEGER NOT NULL,
- respondent_key TEXT NOT NULL CHECK(length(trim(respondent_key)) BETWEEN 1 AND 200),
+ respondent_key TEXT NOT NULL CHECK(respondent_key=trim(respondent_key) AND length(respondent_key) BETWEEN 1 AND 200),
  score INTEGER NOT NULL, comment TEXT NOT NULL CHECK(length(comment)<=4000),
  consent_evidence TEXT NOT NULL CHECK(length(trim(consent_evidence)) BETWEEN 1 AND 4000),
  actor TEXT NOT NULL, occurred_at INTEGER NOT NULL,

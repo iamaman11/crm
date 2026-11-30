@@ -697,8 +697,13 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
         crm_support::required_text(&input.consent_evidence, 4000)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
-        crm_support::required_text(&input.respondent_key, 200)
+        let respondent_key = crm_support::required_text(&input.respondent_key, 200)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
+        if respondent_key != input.respondent_key {
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_RESPONDENT_KEY_INVALID",
+            ));
+        }
         if input.comment.len() > 4000 {
             return Err(ConnectError::invalid_argument("SUPPORT_FEEDBACK_COMMENT_INVALID"));
         }
@@ -778,7 +783,20 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_SUGGESTION_NOT_FOUND"))?;
         if row.version != version - 1 {
-            return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted, "SUPPORT_SUGGESTION_VERSION_CONFLICT"));
+            if let Some((record, receipt)) = self
+                .replay::<owner::KnowledgeSuggestionEvent>(operation, &ctx, &fingerprint)
+                .await?
+            {
+                return RpcResponse::ok(wire::RecordKnowledgeOutcomeResponse {
+                    record: knowledge_suggestion_event_wire(record).into(),
+                    receipt: receipt.into(),
+                    ..Default::default()
+                });
+            }
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "SUPPORT_SUGGESTION_VERSION_CONFLICT",
+            ));
         }
         crm_support::depth::validate_outcome(outcome(&row.outcome)?, outcome(&input.outcome)?)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;

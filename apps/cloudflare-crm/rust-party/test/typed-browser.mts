@@ -3692,7 +3692,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    browserServiceCase=await verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
      navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
    await verifyBrowserServiceSla({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
-   await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
+   // The writer's Knowledge/Service fixtures are native-only, not published tenants.
+   if(features.includes("native-ci"))await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
    // The primary navigation also has an "Обращения" link. Assert the owner
    // card's link in main content, not the unfiltered navigation destination.
@@ -3742,7 +3743,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(browserServiceCase,"Service Cases Admin browser scenario must create a persisted case");
    await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
    await verifyBrowserServiceSlaViewer(deniedPage,base,browserServiceCase.caseId);
-   await verifyBrowserServiceDepthViewer(deniedPage,base,browserServiceCase.caseId);
+   if(features.includes("native-ci"))await verifyBrowserServiceDepthViewer(deniedPage,base,browserServiceCase.caseId);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
    // Viewer can read the same persisted plan/health but gets no mutation controls.
    const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);

@@ -3,6 +3,8 @@ import {randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Page,Locator,Response} from "playwright";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {TaskPriority,TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,CaseDepthService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {KnowledgeService,ArticleRevisionStatus} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
@@ -30,10 +32,15 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   await fixtureRpc(dispatch,m.createTeam,admin,{teamId,name:"Depth "+suffix,roster:{memberEmails:[identity]},precondition:pre()});
   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,displayName:"Depth "+suffix,kind:PartyKind.ORGANIZATION,precondition:pre()});
   await fixtureRpc(dispatch,c.createQueue,admin,{queueId,teamId,name:"Depth "+suffix,precondition:pre()});
+  const accountId=randomUUID(),taskId=randomUUID(),otherAccountId=randomUUID(),otherTaskId=randomUUID();
+  for(const [id,task] of [[accountId,taskId],[otherAccountId,otherTaskId]] as const){
+    await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:id,primaryPartyId:partyId,name:"Depth "+id,precondition:pre()});
+    await fixtureRpc(dispatch,TaskService.method.createTask,admin,{taskId:task,accountId:id,subject:"Depth next action "+task,priority:TaskPriority.NORMAL,precondition:pre()});
+  }
   const caseId=randomUUID(),parent=randomUUID(),major=randomUUID();
   for(const id of [caseId,parent,major]){
     assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
-      caseId:id,partyId,queueId,subject,description:"Depth fixture",priority:CasePriority.NORMAL,precondition:pre(),
+      caseId:id,partyId,accountId,queueId,subject,description:"Depth fixture",priority:CasePriority.NORMAL,precondition:pre(),
     })).body.case?.version,1n);
   }
   const link={caseId,relatedCaseId:parent,kind:"parent",caseVersion:1n,relatedCaseVersion:1n,active:true,reason:"Parent reason",precondition:pre()};
@@ -63,8 +70,11 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   const joined=(await fixtureRpc(dispatch,d.changeCaseSwarm,admin,join)).body;
   assert.equal(joined.record?.version,1n);
   assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,join)).body.receipt?.replayed,true);
-  const escalated={...join,kind:"escalate",reason:"Escalate to expert",nextAction:"Check next step",precondition:pre(1n)};
-  assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,escalated)).body.record?.kind,"escalate");
+  const escalated={...join,kind:"escalate",reason:"Escalate to expert",nextAction:"Check next step",taskId,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...escalated,taskId:otherTaskId,precondition:pre(1n)})).status,403);
+  const escalation=(await fixtureRpc(dispatch,d.changeCaseSwarm,admin,escalated)).body.record;
+  assert.equal(escalation?.kind,"escalate");assert.equal(escalation?.taskId,taskId);
+  assert.equal((await fixtureRpc(dispatch,TaskService.method.getTask,admin,{taskId})).body.task?.version,1n);
   assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,{...join,kind:"leave",reason:"Done",precondition:pre(2n)})).body.record?.version,3n);
   assert.deepEqual((await fixtureRpc(dispatch,d.listCaseSwarmEvents,viewer,{caseId})).body.records.map(e=>e.kind),["join","escalate","leave"]);
   assert.equal((await fixtureRpcError(dispatch,d.listCaseSwarmEvents,tenantB,{caseId})).status,404);
@@ -154,7 +164,7 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
   await mutate(panel.getByRole("button",{name:"Сохранить связь",exact:true}),d.setCaseRelationship);
   await expect(panel.getByText(/Browser depth relationship/).first()).toBeVisible();
   const team=String((await sql("SELECT team_id FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.team_id);
-  await panel.getByLabel("Участник",{exact:true}).selectOption(adminIdentity);
+  await panel.getByLabel("Участник сотрудничества",{exact:true}).selectOption(adminIdentity);
   await panel.getByLabel("Команда участника",{exact:true}).selectOption(team);
   await panel.getByLabel("Причина участия или эскалации",{exact:true}).fill("Browser depth expert");
   await mutate(panel.getByRole("button",{name:"Сохранить участие",exact:true}),d.changeCaseSwarm);
