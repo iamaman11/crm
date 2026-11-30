@@ -36,6 +36,8 @@ mod contact_points;
 #[cfg(feature = "native")]
 mod customer_data_operations;
 #[cfg(feature = "native")]
+mod customer_data_operations_jobs;
+#[cfg(feature = "native")]
 mod customer_enrichment;
 #[cfg(feature = "native")]
 mod customer_privacy;
@@ -584,6 +586,83 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         RpcPolicy {
             permission: RpcPermission::Write,
         },
+    ),
+
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsSourceService/CreatePartyImportSourceArtifact",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsSourceService/AppendPartyImportSourceChunk",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsSourceService/FinalizePartyImportSourceArtifact",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsSourceService/CreatePartyImportJobFromSourceArtifact",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsSourceService/ValidatePartyImportSourceBatch",
+        RpcPolicy { permission: RpcPermission::AdminRead },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/CreatePartyImportJob",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ValidatePartyImportRows",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/FinalizePartyImportValidation",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/StartPartyImportExecution",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/CancelPartyImportJob",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetPartyImportJob",
+        RpcPolicy { permission: RpcPermission::AdminRead },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListPartyImportJobs",
+        RpcPolicy { permission: RpcPermission::AdminRead },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListPartyImportRows",
+        RpcPolicy { permission: RpcPermission::AdminRead },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataExportService/CreatePartyExportJob",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataExportService/StartPartyExportExecution",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataExportService/CancelPartyExportJob",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataExportService/GetPartyExportJob",
+        RpcPolicy { permission: RpcPermission::AdminRead },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataExportService/ListPartyExportJobs",
+        RpcPolicy { permission: RpcPermission::AdminRead },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataExportService/GetPartyExportArtifactChunk",
+        RpcPolicy { permission: RpcPermission::AdminRead },
     ),
     (
         "/crm.customer_enrichment.v2.EnrichmentConfigurationService/PublishProviderProfile",

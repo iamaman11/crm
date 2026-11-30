@@ -3,7 +3,7 @@
 //! Domain rules and storage belong exclusively to existing crm-sales and D1.
 use super::{
     access, access_members, access_teams, accounts, activity_automation, activity_tasks, consents,
-    contact_points, data_quality, identity_resolution, parties, party_relationships, sales_deals,
+    contact_points, customer_data_operations_jobs, data_quality, identity_resolution, parties, party_relationships, sales_deals,
     sales_performance, sales_pipelines, sales_routing, sales_territories, sales_views,
 };
 use axum::Router;
@@ -78,6 +78,8 @@ use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
 mod data_operations_handlers;
 use data_operations_handlers::PartyCsvV2Service;
+mod data_operations_jobs_handlers;
+use data_operations_jobs_handlers::CustomerDataOperationsJobsV2Service;
 use proto::crm::customer_data_operations::v2 as csv_wire;
 mod enrichment_handlers;
 use enrichment_handlers::EnrichmentV2Service;
@@ -1700,6 +1702,70 @@ quality_v3_service_adapter!(
     }
 );
 
+macro_rules! data_operations_jobs_service_adapter {
+    ($adapter:ident, $service:ident, {$($method:ident, $request:ident, $response:ident;)+}) => {
+        #[derive(Clone)]
+        struct $adapter(Arc<data_operations_jobs_handlers::CustomerDataOperationsJobsV2Service>);
+        impl OwnedService for $adapter {
+            const OWNER: &'static str = crm_customer_data_operations::MODULE_ID;
+        }
+        impl csv_wire::$service for $adapter {
+            $(
+                #[worker::send]
+                async fn $method(
+                    &self,
+                    ctx: RequestContext,
+                    req: ServiceRequest<'_, csv_wire::$request>,
+                ) -> ServiceResult<csv_wire::$response> {
+                    <data_operations_jobs_handlers::CustomerDataOperationsJobsV2Service as csv_wire::$service>::$method(
+                        &self.0, ctx, req
+                    ).await
+                }
+            )+
+        }
+    };
+}
+
+data_operations_jobs_service_adapter!(
+    CustomerDataOperationsSourceV2Service,
+    CustomerDataOperationsSourceService,
+    {
+        create_party_import_source_artifact, CreatePartyImportSourceArtifactRequest, CreatePartyImportSourceArtifactResponse;
+        append_party_import_source_chunk, AppendPartyImportSourceChunkRequest, AppendPartyImportSourceChunkResponse;
+        finalize_party_import_source_artifact, FinalizePartyImportSourceArtifactRequest, FinalizePartyImportSourceArtifactResponse;
+        create_party_import_job_from_source_artifact, CreatePartyImportJobFromSourceArtifactRequest, CreatePartyImportJobFromSourceArtifactResponse;
+        validate_party_import_source_batch, ValidatePartyImportSourceBatchRequest, ValidatePartyImportSourceBatchResponse;
+    }
+);
+
+data_operations_jobs_service_adapter!(
+    CustomerDataOperationsV2Service,
+    CustomerDataOperationsService,
+    {
+        create_party_import_job, CreatePartyImportJobRequest, CreatePartyImportJobResponse;
+        validate_party_import_rows, ValidatePartyImportRowsRequest, ValidatePartyImportRowsResponse;
+        finalize_party_import_validation, FinalizePartyImportValidationRequest, FinalizePartyImportValidationResponse;
+        start_party_import_execution, StartPartyImportExecutionRequest, StartPartyImportExecutionResponse;
+        cancel_party_import_job, CancelPartyImportJobRequest, CancelPartyImportJobResponse;
+        get_party_import_job, GetPartyImportJobRequest, GetPartyImportJobResponse;
+        list_party_import_jobs, ListPartyImportJobsRequest, ListPartyImportJobsResponse;
+        list_party_import_rows, ListPartyImportRowsRequest, ListPartyImportRowsResponse;
+    }
+);
+
+data_operations_jobs_service_adapter!(
+    CustomerDataExportV2Service,
+    CustomerDataExportService,
+    {
+        create_party_export_job, CreatePartyExportJobRequest, CreatePartyExportJobResponse;
+        start_party_export_execution, StartPartyExportExecutionRequest, StartPartyExportExecutionResponse;
+        cancel_party_export_job, CancelPartyExportJobRequest, CancelPartyExportJobResponse;
+        get_party_export_job, GetPartyExportJobRequest, GetPartyExportJobResponse;
+        list_party_export_jobs, ListPartyExportJobsRequest, ListPartyExportJobsResponse;
+        get_party_export_artifact_chunk, GetPartyExportArtifactChunkRequest, GetPartyExportArtifactChunkResponse;
+    }
+);
+
 quality_v3_service_adapter!(
     DataQualityFindingV3Service,
     DataQualityFindingService,
@@ -1736,6 +1802,11 @@ pub(super) fn router(
             request_id.to_owned(),
         ),
     );
+    let data_operations_jobs = Arc::new(CustomerDataOperationsJobsV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    });
     ServiceRegistry {
         router: ConnectRouter::new(),
         owners,
@@ -1813,6 +1884,9 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
+    .add_service(Arc::new(CustomerDataOperationsSourceV2Service(Arc::clone(&data_operations_jobs))))
+    .add_service(Arc::new(CustomerDataOperationsV2Service(Arc::clone(&data_operations_jobs))))
+    .add_service(Arc::new(CustomerDataExportV2Service(Arc::clone(&data_operations_jobs))))
     .add_service(Arc::new(EnrichmentV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
