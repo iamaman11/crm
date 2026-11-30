@@ -199,8 +199,8 @@ impl Order {
             .map(|v| required(v, 180, "ORDERS_CUSTOMER_REFERENCE_INVALID"))
             .transpose()?;
         let next_reference = reference.or_else(|| self.customer_reference.clone());
-        let next_delivery = requested_delivery_at_unix_nanos
-            .or(self.requested_delivery_at_unix_nanos);
+        let next_delivery =
+            requested_delivery_at_unix_nanos.or(self.requested_delivery_at_unix_nanos);
         if next_reference == self.customer_reference
             && next_delivery == self.requested_delivery_at_unix_nanos
         {
@@ -535,7 +535,14 @@ mod tests {
         assert_eq!(order.version, 2);
         assert_eq!(order.customer_reference.as_deref(), Some("PO-1"));
         order
-            .change(2, "Delivery date updated", None, Some(800), "admin@example.test", 800)
+            .change(
+                2,
+                "Delivery date updated",
+                None,
+                Some(800),
+                "admin@example.test",
+                800,
+            )
             .unwrap();
         assert_eq!(order.customer_reference.as_deref(), Some("PO-1"));
         assert_eq!(order.requested_delivery_at_unix_nanos, Some(800));
