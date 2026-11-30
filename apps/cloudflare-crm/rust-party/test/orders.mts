@@ -198,7 +198,7 @@ async function verifyOrdersBrowser(f:Fixture){
       assert.equal(outcome.status(),200);
       const outcomeRequestId=outcome.headers()["x-request-id"];
       assert.ok(outcomeRequestId);
-      await page.getByText("Исполнен",{exact:false}).waitFor();
+      await page.getByText("Исполнен · версия 5 · Quote",{exact:true}).waitFor();
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Источник: manual",{exact:false}).waitFor();
       await page.getByText("Оператор: native-a@example.test",{exact:false}).waitFor();
@@ -209,7 +209,7 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       await reloadList;
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText("Исполнен",{exact:false}).waitFor();
+      await page.getByText("Исполнен · версия 5 · Quote",{exact:true}).waitFor();
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
     }finally{await adminContext.close();}
@@ -228,7 +228,7 @@ async function verifyOrdersBrowser(f:Fixture){
       assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
         "Viewer must not see the Order creation action");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText("Исполнен",{exact:false}).waitFor();
+      await page.getByText("Исполнен · версия 5 · Quote",{exact:true}).waitFor();
       assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);
     }finally{await viewerContext.close();}
