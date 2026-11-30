@@ -141,7 +141,7 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_data_operations.v2.CustomerDataExportService.ListPartyExportJobs
-    - id: customer_data.export.party.artifact.chunk.get
+    - id: customer_data.export.party.chunk.get
       version: 2.0.0
       binding:
         kind: protobuf_rpc
