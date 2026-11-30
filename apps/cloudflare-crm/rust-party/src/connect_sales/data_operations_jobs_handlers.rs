@@ -247,6 +247,15 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
+    fn encode_hex(bytes: &[u8]) -> String {
+        let mut output = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            write!(&mut output, "{byte:02x}").expect("writing to String cannot fail");
+        }
+        output
+    }
+
     fn decode_hex(value: &str) -> std::result::Result<Vec<u8>, ConnectError> {
         if value.len() % 2 != 0 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(ConnectError::internal("CUSTOMER_DATA_EXPORT_DIGEST_INVALID"));
@@ -277,7 +286,7 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
         if input.expected_sha256.len() != 32 {
             return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SOURCE_SHA256_INVALID"));
         }
-        let sha = hex::encode(&input.expected_sha256);
+        let sha = Self::encode_hex(&input.expected_sha256);
         let (artifact, replayed, original) = owner::create_source_artifact(
             &self.d1()?, &self.actor, input.expected_size_bytes, &sha, &key, &self.request_id,
         ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -300,7 +309,7 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
         if input.chunk_sha256.len() != 32 {
             return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SOURCE_CHUNK_SHA256_INVALID"));
         }
-        let sha = hex::encode(&input.chunk_sha256);
+        let sha = Self::encode_hex(&input.chunk_sha256);
         let (artifact, replayed, original) = owner::append_source_chunk(
             &self.d1()?, &self.actor, &input.artifact_id, input.chunk_index, &sha,
             &input.chunk_bytes, &key, &self.request_id,
@@ -505,7 +514,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let input = req.to_owned_message();
         let (job, artifact_id, source_id) = owner::get_import_job_details(&self.d1()?, &self.actor.tenant, &input.import_job_id)
             .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-            .ok_or_else(|| ConnectError::not_found("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND"))?;
+            .ok_or_else(|| ConnectError::new(connectrpc::ErrorCode::NotFound, "CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND"))?;
         RpcResponse::ok(csv_wire::GetPartyImportJobResponse {
             import_job: Some(Self::import_job_view(&job, &artifact_id, &source_id)).into(),
             ..Default::default()
@@ -633,7 +642,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         let input = req.to_owned_message();
         let job = owner::get_export_job(&self.d1()?, &self.actor.tenant, &input.export_job_id)
             .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-            .ok_or_else(||ConnectError::not_found("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND"))?;
+            .ok_or_else(||ConnectError::new(connectrpc::ErrorCode::NotFound, "CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND"))?;
         let chunks = owner::export_artifact_chunk_count(&self.d1()?, &self.actor.tenant, &input.export_job_id)
             .await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::GetPartyExportJobResponse {
@@ -679,7 +688,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         let chunk = owner::get_export_artifact_chunk(
             &self.d1()?, &self.actor.tenant, &input.export_job_id, input.chunk_index,
         ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-            .ok_or_else(||ConnectError::not_found("CUSTOMER_DATA_EXPORT_ARTIFACT_CHUNK_NOT_FOUND"))?;
+            .ok_or_else(||ConnectError::new(connectrpc::ErrorCode::NotFound, "CUSTOMER_DATA_EXPORT_ARTIFACT_CHUNK_NOT_FOUND"))?;
         RpcResponse::ok(csv_wire::GetPartyExportArtifactChunkResponse {
             artifact_id: chunk.artifact_id,
             chunk_index: chunk.chunk_index,
