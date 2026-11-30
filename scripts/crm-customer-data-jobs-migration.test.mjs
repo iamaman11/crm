@@ -43,7 +43,7 @@ function seedExistingParty(database){
   database.prepare(
     "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?)"
   ).run("tenant-upgrade","party-before-0049",'{"display_name":"Preserved"}',1,
-    "upgrade-party-create","a".repeat(64),"upgrade-party-request","migration-test@example.test");
+    "upgrade-party-create","a".repeat(64),"upgrade-party-request","migration-test@example.test","Preserved");
 }
 function snapshotExistingParty(database){
   return {
@@ -78,7 +78,9 @@ function verifyBoundedImmutableSourceArtifact(database){
   assert.equal(progress?.received_size_bytes,3);
   assert.equal(progress?.next_chunk_index,2);
   assert.equal(progress?.finalized,0);
-  assert.throws(()=>insertChunk.run("tenant-upgrade","artifact-valid",2,"b".repeat(64),"00".repeat(16385),16385),
+  insertArtifact.run("tenant-upgrade","artifact-large-chunk",16385,"c".repeat(64),
+    "migration-test@example.test","artifact-large-chunk-create");
+  assert.throws(()=>insertChunk.run("tenant-upgrade","artifact-large-chunk",1,"d".repeat(64),"00".repeat(16385),16385),
     /CHECK constraint failed/i);
   database.prepare(
     "UPDATE crm_customer_data_source_artifacts SET finalized=1 WHERE tenant=? AND id=?"
