@@ -49,8 +49,12 @@ impl CustomerSuccessV2Service {
         }
     }
 
+    fn role_can_write(role: &str) -> bool {
+        role == "admin"
+    }
+
     fn is_admin(&self) -> bool {
-        self.actor.role == "admin"
+        Self::role_can_write(&self.actor.role)
     }
 
     fn require_admin(&self) -> std::result::Result<(), ConnectError> {
@@ -1512,7 +1516,12 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
-        let (offset, size) = Self::page(input.page.as_option())?;
+        let size = input.page.as_option().map_or(25, |page| {
+            if page.page_size == 0 { 25 } else { page.page_size as usize }
+        });
+        if size == 0 || size > 100 {
+            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_PAGE_SIZE_INVALID"));
+        }
         let page_token = input.page.as_option().map_or_else(String::new, |page| page.page_token.clone());
         let service = self.task_service();
         let message = task_wire::ListTasksRequest {
@@ -1666,3 +1675,14 @@ impl CustomerSuccessV2Service {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_role_is_read_only() {
+        assert!(!CustomerSuccessV2Service::role_can_write("viewer"));
+        assert!(CustomerSuccessV2Service::role_can_write("admin"));
+    }
+}
