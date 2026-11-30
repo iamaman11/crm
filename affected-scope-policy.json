@@ -68,7 +68,8 @@
         "apps/cloudflare-crm/test/**",
         "apps/cloudflare-crm/e2e/**",
         "apps/cloudflare-crm/scripts/deploy.mts",
-        "apps/cloudflare-crm/wrangler.jsonc"
+        "apps/cloudflare-crm/wrangler.jsonc",
+        "modules/crm-customer-success/**"
       ],
       "required_workflows": [
         "Cloudflare CRM Spike CI"
