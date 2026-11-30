@@ -251,6 +251,7 @@ message QuoteLineRevisionChange {
   repeated QuoteChargeSnapshot after_charges = 6;
   // Absent when the line currencies differ or the delta exceeds int64.
   crm.core.v2.ExactMoney charge_delta = 7;
+  uint32 line_index = 8;
 }
 message CompareQuoteRevisionsResponse {
   Quote before = 1;
