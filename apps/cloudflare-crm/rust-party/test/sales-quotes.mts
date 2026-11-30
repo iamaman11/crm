@@ -148,6 +148,24 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleId})).body.quote?.status,QuoteStatus.SUBMITTED);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
   await verifyBrowser(f,quoteId);
+
+  // A second independently accepted Quote exercises the cancellation path in Orders.
+  const cancellationQuoteId="quote-order-cancel-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
+    quoteId:cancellationQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
+    expiresAt:draft.expiresAt,precondition:key()
+  });
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:cancellationQuoteId,precondition:pre(1n)});
+  const cancellationApproval=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
+    quoteId:cancellationQuoteId,precondition:pre(2n)
+  });
+  assert.equal(cancellationApproval.body.quote?.status,QuoteStatus.APPROVED);
+  const cancellationAcceptance=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:cancellationQuoteId,source:"email",evidenceRef:"orders-cancel-evidence-"+randomUUID(),
+    occurredAt:ts(Date.now()),precondition:pre(3n)
+  });
+  assert.equal(cancellationAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
+  return {acceptedQuoteId:quoteId,unacceptedQuoteId:quoteId,cancellationQuoteId};
 }
 
 async function verifyBrowser(f:Fixture,quoteId:string) {
