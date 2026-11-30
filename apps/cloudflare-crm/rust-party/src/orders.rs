@@ -5,7 +5,8 @@ use crate::{
     bind,
     d1_write::{self, Confirmation, Receipt, WriteResult, rejected},
     diagnostics::{MutationFailure, ReceiptUncertainty},
-    sales_quotes,
+    accounts::AccountIdentity,
+    sales_quotes::AcceptedQuoteCapability,
 };
 use crm_module_sdk::ErrorCategory;
 use crm_orders::{AcceptedQuoteSnapshot, Order, OrderStatus};
@@ -248,6 +249,8 @@ pub(super) async fn create(
     order_id: &str,
     quote_id: &str,
     revision: i64,
+    accepted_quote: Option<AcceptedQuoteCapability>,
+    account_identity: Option<AccountIdentity>,
     now: i64,
 ) -> WriteResult<Saved> {
     if !can_mutate(ctx.actor) {
@@ -268,75 +271,46 @@ pub(super) async fn create(
     if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
         return replay(receipt, &digest);
     }
-    let db = ctx.db;
-    let event = sales_quotes::get(db, &ctx.actor.tenant, quote_id, Some(revision))
-        .await
-        .map_err(read_failed)?
-        .ok_or_else(|| rejected("ORDERS_QUOTE_NOT_FOUND", ErrorCategory::NotFound))?;
-    let (history, _) = sales_quotes::history(db, &ctx.actor.tenant, quote_id, event.version - 1, 1)
-        .await
-        .map_err(read_failed)?;
-    if !history.iter().any(|entry| {
-        entry.version == event.version
-            && entry.revision == revision
-            && entry.action == "accept"
-            && entry.status == QuoteStatus::Accepted
-            && entry.request_id == event.request_id
-    }) {
-        return Err(rejected(
-            "ORDERS_QUOTE_ACCEPTANCE_HISTORY_MISSING",
-            ErrorCategory::Conflict,
-        ));
+    let accepted_quote = accepted_quote.ok_or_else(|| {
+        rejected("ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED", ErrorCategory::Conflict)
+    })?;
+    if accepted_quote.quote.quote_id != quote_id || accepted_quote.quote.revision != revision {
+        return Err(conflict("ORDERS_QUOTE_REVISION_MISMATCH"));
     }
-    if event.status != QuoteStatus::Accepted
-        || event.action != "accept"
-        || event.acceptance_evidence.is_none()
-    {
-        return Err(rejected(
-            "ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",
-            ErrorCategory::Conflict,
-        ));
-    }
-    let quote = event.revision_snapshot().map_err(|_| decode_failed())?;
-    let acceptance: QuoteAcceptance =
-        serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))
-            .map_err(|_| decode_failed())?;
-    if acceptance.recorded_by != event.actor {
-        return Err(rejected(
-            "ORDERS_ACCEPTANCE_ACTOR_MISMATCH",
-            ErrorCategory::Authorization,
-        ));
-    }
-    if let Some(account_id) = quote
+    let quote_account_id = accepted_quote
+        .quote
         .calculation
         .lines
         .first()
-        .and_then(|line| line.price.customer_account_id.as_deref())
-    {
-        let account = crate::accounts::load(db, &ctx.actor.tenant, account_id)
-            .await
-            .map_err(read_failed)?
-            .ok_or_else(|| rejected("ORDERS_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound))?;
-        if account.account_id().as_str() != account_id {
-            return Err(rejected(
-                "ORDERS_ACCOUNT_IDENTITY_MISMATCH",
-                ErrorCategory::Conflict,
-            ));
+        .and_then(|line| line.price.customer_account_id.as_deref());
+    let account_id = match (quote_account_id, account_identity) {
+        (None, None) => None,
+        (Some(expected), Some(identity))
+            if identity.account_id == expected && identity.version > 0 =>
+        {
+            if identity.status != crm_customer_accounts::AccountStatus::Active {
+                return Err(conflict("ORDERS_ACCOUNT_INACTIVE"));
+            }
+            Some(expected.to_owned())
         }
-    }
-    let accepted_event_at = event
-        .occurred_at
-        .parse::<i64>()
-        .map_err(|_| decode_failed())?;
+        (Some(_), None) => {
+            return Err(rejected("ORDERS_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound));
+        }
+        (Some(_), Some(_)) => return Err(conflict("ORDERS_ACCOUNT_IDENTITY_MISMATCH")),
+        (None, Some(_)) => return Err(conflict("ORDERS_ACCOUNT_UNEXPECTED")),
+    };
     let accepted = AcceptedQuoteSnapshot {
-        quote,
-        status: event.status,
-        accepted_event_version: event.version,
-        accepted_event_at_unix_nanos: accepted_event_at,
-        accepted_request_id: event.request_id,
-        acceptance,
+        quote: accepted_quote.quote,
+        status: QuoteStatus::Accepted,
+        accepted_event_version: accepted_quote.accepted_event_version,
+        accepted_event_at_unix_nanos: accepted_quote.accepted_event_at_unix_nanos,
+        accepted_request_id: accepted_quote.accepted_request_id,
+        acceptance: accepted_quote.acceptance,
     };
     let order = Order::create(order_id, accepted, &ctx.actor.identity, now).map_err(domain)?;
+    if order.account_id != account_id {
+        return Err(conflict("ORDERS_ACCOUNT_IDENTITY_MISMATCH"));
+    }
     append(ctx, &order, 0, "create", &digest).await
 }
 

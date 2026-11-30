@@ -112,6 +112,22 @@ pub(super) struct Saved {
     pub replayed: bool,
 }
 
+/// Typed result of Sales GetQuote + ListQuoteHistory capabilities. Consumers
+/// receive the exact customer-accepted revision and its evidence, not D1 rows.
+pub(super) struct AcceptedQuoteCapability {
+    pub quote: QuoteRevision,
+    pub accepted_event_version: i64,
+    pub accepted_event_at_unix_nanos: i64,
+    pub accepted_request_id: String,
+    pub acceptance: QuoteAcceptance,
+}
+
+pub(super) enum AcceptedQuoteLookup {
+    NotFound,
+    NotAccepted,
+    Accepted(AcceptedQuoteCapability),
+}
+
 fn text(s: &str) -> JsValue {
     JsValue::from_str(s)
 }
@@ -295,6 +311,67 @@ pub(super) async fn history(
         None
     };
     Ok((events, next))
+}
+
+/// Consume the Sales GetQuote and ListQuoteHistory capabilities as one typed
+/// read. The exact immutable history event must prove customer acceptance.
+pub(super) async fn accepted_revision(
+    db: &D1Database,
+    tenant: &str,
+    quote_id: &str,
+    revision: i64,
+) -> Result<AcceptedQuoteLookup> {
+    let Some(event) = get(db, tenant, quote_id, Some(revision)).await? else {
+        return Ok(AcceptedQuoteLookup::NotFound);
+    };
+    if event.status != QuoteStatus::Accepted
+        || event.action != "accept"
+        || event.acceptance_evidence.is_none()
+        || event.version < 1
+    {
+        return Ok(AcceptedQuoteLookup::NotAccepted);
+    }
+    let (history, _) = history(db, tenant, quote_id, event.version - 1, 1).await?;
+    if !history.iter().any(|entry| {
+        entry.version == event.version
+            && entry.revision == revision
+            && entry.action == "accept"
+            && entry.status == QuoteStatus::Accepted
+            && entry.request_id == event.request_id
+    }) {
+        return Ok(AcceptedQuoteLookup::NotAccepted);
+    }
+    let quote = event.revision_snapshot()?;
+    let acceptance: QuoteAcceptance =
+        serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))
+            .map_err(|_| worker::Error::RustError("SALES_QUOTE_ACCEPTANCE_EVIDENCE_INVALID".into()))?;
+    if acceptance.recorded_by != event.actor {
+        return Err(worker::Error::RustError(
+            "SALES_QUOTE_ACCEPTANCE_ACTOR_MISMATCH".into(),
+        ));
+    }
+    let accepted_event_at_unix_nanos = event
+        .occurred_at
+        .parse::<i64>()
+        .map_err(|_| worker::Error::RustError("SALES_QUOTE_ACCEPTANCE_TIME_INVALID".into()))?;
+    if accepted_event_at_unix_nanos <= 0
+        || acceptance.occurred_at_unix_nanos <= 0
+        || acceptance.occurred_at_unix_nanos > accepted_event_at_unix_nanos
+        || event.request_id.trim().is_empty()
+    {
+        return Err(worker::Error::RustError(
+            "SALES_QUOTE_ACCEPTANCE_SNAPSHOT_INVALID".into(),
+        ));
+    }
+    quote.calculation.verify()
+        .map_err(|error| worker::Error::RustError(error.code.to_owned()))?;
+    Ok(AcceptedQuoteLookup::Accepted(AcceptedQuoteCapability {
+        quote,
+        accepted_event_version: event.version,
+        accepted_event_at_unix_nanos,
+        accepted_request_id: event.request_id,
+        acceptance,
+    }))
 }
 
 async fn price_draft(

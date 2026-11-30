@@ -1,6 +1,6 @@
 //! Binary Connect projection for the independent Orders owner.
 use super::*;
-use crate::{diagnostics, now_nanos, orders as owner};
+use crate::{accounts, diagnostics, now_nanos, orders as owner, sales_quotes};
 use crm_orders::{OperationKind, OperationOutcome, OperationStatus, Order, OrderStatus};
 use crm_sales::quotes::QuoteCalculation;
 use proto::crm::orders::v2 as wire;
@@ -287,11 +287,39 @@ impl wire::OrderService for OrdersV2Service {
         id(&input.quote_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let db = self.db()?;
+        let accepted_quote = match sales_quotes::accepted_revision(
+            &db,
+            &self.actor.tenant,
+            &input.quote_id,
+            input.accepted_revision,
+        )
+        .await
+        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+        {
+            sales_quotes::AcceptedQuoteLookup::NotFound => {
+                return Err(ConnectError::not_found("ORDERS_QUOTE_NOT_FOUND"));
+            }
+            sales_quotes::AcceptedQuoteLookup::NotAccepted => None,
+            sales_quotes::AcceptedQuoteLookup::Accepted(value) => Some(value),
+        };
+        let account_identity = if let Some(account_id) = accepted_quote
+            .as_ref()
+            .and_then(|quote| quote.quote.calculation.lines.first())
+            .and_then(|line| line.price.customer_account_id.as_deref())
+        {
+            accounts::identity(&db, &self.actor.tenant, account_id)
+                .await
+                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+        } else {
+            None
+        };
         let value = owner::create(
             &self.context(&db, &key),
             &input.order_id,
             &input.quote_id,
             input.accepted_revision,
+            accepted_quote,
+            account_identity,
             now_nanos(),
         )
         .await

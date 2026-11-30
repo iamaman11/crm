@@ -40,6 +40,14 @@ pub(super) enum AccountStatusInput {
 struct Stored {
     state: String,
 }
+
+/// Minimal, typed projection of the Account Get capability for dependent
+/// modules. It deliberately contains no storage row or D1 handle.
+pub(super) struct AccountIdentity {
+    pub account_id: String,
+    pub version: i64,
+    pub status: AccountStatus,
+}
 #[derive(Deserialize)]
 struct Row {
     id: String,
@@ -68,6 +76,21 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .await?
     .map(|row| decoded(&row.state))
     .transpose()
+}
+
+/// Typed implementation of accounts.account.get for dependent modules.
+pub(super) async fn identity(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<AccountIdentity>> {
+    load(db, tenant, id).await.map(|account| {
+        account.map(|value| AccountIdentity {
+            account_id: value.account_id().as_str().to_owned(),
+            version: value.version(),
+            status: value.status(),
+        })
+    })
 }
 /// Resolve display names from the original Account state for a bounded read page.
 /// The caller provides only IDs from an already authorized tenant-scoped page.
