@@ -75,11 +75,11 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{
     configurationId,versionId:configurationVersion1
   })).status,404);
-  const taxCharge={chargeId:"tax-"+randomUUID(),label:"Tax",kind:QuoteChargeKind.TAX,
+  const taxCharge={$typeName:"crm.sales.v2.QuoteChargeInput",chargeId:"tax-"+randomUUID(),label:"Tax",kind:QuoteChargeKind.TAX,
     amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:8n,currencyCode:"USD"},
     sourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,sourceReference:"tax-policy-v1",sourceVersion:1n,
     evidenceRef:"tax-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
-  const feeCharge={chargeId:"fee-"+randomUUID(),label:"Fee",kind:QuoteChargeKind.FEE,
+  const feeCharge={$typeName:"crm.sales.v2.QuoteChargeInput",chargeId:"fee-"+randomUUID(),label:"Fee",kind:QuoteChargeKind.FEE,
     amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:2n,currencyCode:"USD"},
     sourceKind:QuoteChargeSourceKind.SOURCE_BACKED_RESULT,sourceReference:"fee-source-v1",sourceVersion:1n,
     evidenceRef:"fee-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
