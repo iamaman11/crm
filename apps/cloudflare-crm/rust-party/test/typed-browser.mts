@@ -705,7 +705,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      while(node&&chain.length<8){
        const style=getComputedStyle(node),rect=node.getBoundingClientRect();
        chain.push({tag:node.tagName,className:typeof node.className==="string"?node.className:"",
-         hidden:node.hidden,ariaHidden:node.getAttribute("aria-hidden")??"",
+         hidden:node.hasAttribute("hidden"),ariaHidden:node.getAttribute("aria-hidden")??"",
          display:style.display,visibility:style.visibility,opacity:style.opacity,
          width:Math.round(rect.width),height:Math.round(rect.height)});
        node=node.parentElement;
