@@ -409,6 +409,7 @@ export function DataScreen() {
           try{setDurableBytes(new Uint8Array(await file.arrayBuffer()));}
           catch(error){setDurableFileError(api.describeError(error));}
         }}/>
+      {durableFileName&&<p>Выбран файл: {durableFileName}</p>}
       <p>Лимит исходного файла — 256 КиБ, части передаются по 16 КиБ. Используется выбранный выше зарегистрированный источник и профиль CSV v1: party_id, kind, display_name.</p>
       {durableFileError&&<FeedbackPanel tone="danger" title={durableFileError}/>}
       <Button disabled={!durableBytes||!sourceId||durableBusy||!!durableAction}
