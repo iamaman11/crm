@@ -541,6 +541,19 @@ export async function verifyCustomerSuccess({
   };
   const playbook=await fixtureRpc(dispatch,cs.saveRiskPlaybook,admin,playbookInput);
   assert.equal(playbook.body.playbook?.approvedBy,"native-a@example.test");
+  const playbookListInput={accountId:customerSuccessAccountId};
+  const adminPlaybooks=await fixtureRpc(dispatch,cs.listRiskPlaybooks,admin,playbookListInput);
+  const viewerPlaybooks=await fixtureRpc(dispatch,cs.listRiskPlaybooks,viewer,playbookListInput);
+  assert.equal(adminPlaybooks.body.canWrite,true);
+  assert.equal(viewerPlaybooks.body.canWrite,false);
+  assert.deepEqual(adminPlaybooks.body.playbooks,viewerPlaybooks.body.playbooks);
+  assert.equal(viewerPlaybooks.body.playbooks.length,1);
+  assert.deepEqual(viewerPlaybooks.body.playbooks[0],playbook.body.playbook);
+  assert.equal(viewerPlaybooks.body.playbooks[0]?.playbookId,playbookId);
+  assert.equal(viewerPlaybooks.body.playbooks[0]?.version,1n);
+  assert.equal(viewerPlaybooks.body.playbooks[0]?.scoreAtOrBelow,100);
+  assert.equal(viewerPlaybooks.body.playbooks[0]?.accountId,customerSuccessAccountId);
+  assert.equal(viewerPlaybooks.body.playbooks[0]?.accountVersion,1n);
   assert.equal((await fixtureRpcError(dispatch,cs.saveRiskPlaybook,viewer,playbookInput)).status,403);
   assert.equal((await fixtureRpcError(dispatch,cs.listRiskPlaybooks,tenantB,{accountId:customerSuccessAccountId})).status,404);
   const evaluationInput={
