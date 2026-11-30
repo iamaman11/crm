@@ -21,6 +21,96 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: customer_data.import.party.source.create
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsSourceService.CreatePartyImportSourceArtifact
+    - id: customer_data.import.party.source.chunk.append
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsSourceService.AppendPartyImportSourceChunk
+    - id: customer_data.import.party.source.finalize
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsSourceService.FinalizePartyImportSourceArtifact
+    - id: customer_data.import.party.source.job.create
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsSourceService.CreatePartyImportJobFromSourceArtifact
+    - id: customer_data.import.party.source.rows.validate
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsSourceService.ValidatePartyImportSourceBatch
+    - id: customer_data.import.party.create
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.CreatePartyImportJob
+    - id: customer_data.import.party.rows.validate
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.ValidatePartyImportRows
+    - id: customer_data.import.party.validation.finalize
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.FinalizePartyImportValidation
+    - id: customer_data.import.party.execution.start
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.StartPartyImportExecution
+    - id: customer_data.import.party.cancel
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.CancelPartyImportJob
+    - id: customer_data.import.party.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.GetPartyImportJob
+    - id: customer_data.import.party.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.ListPartyImportJobs
+    - id: customer_data.import.party.rows.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataOperationsService.ListPartyImportRows
+    - id: customer_data.export.party.create
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataExportService.CreatePartyExportJob
+    - id: customer_data.export.party.execution.start
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataExportService.StartPartyExportExecution
+    - id: customer_data.export.party.cancel
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataExportService.CancelPartyExportJob
+    - id: customer_data.export.party.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataExportService.GetPartyExportJob
+    - id: customer_data.export.party.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v1.CustomerDataExportService.ListPartyExportJobs
     - id: customer_data.privacy.scope.contribute
       version: 1.0.0
       binding:
@@ -141,12 +231,117 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_data_operations.v2.CustomerDataExportService.ListPartyExportJobs
-    - id: customer_data.export.party.chunk.get
+    - id: customer_data.export.party.artifact.chunk.get
       version: 2.0.0
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_data_operations.v2.CustomerDataExportService.GetPartyExportArtifactChunk
-  events: []
+  events:
+    - id: customer_data.import.party.source.created
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportSourceArtifactCreatedEvent
+    - id: customer_data.import.party.source.chunk_appended
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportSourceChunkAppendedEvent
+    - id: customer_data.import.party.source.finalized
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportSourceArtifactFinalizedEvent
+    - id: customer_data.import.party.created
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportJobCreatedEvent
+    - id: customer_data.import.party.row_validated
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportRowValidatedEvent
+    - id: customer_data.import.party.validation_progressed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportValidationProgressedEvent
+    - id: customer_data.import.party.validation_completed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportValidationCompletedEvent
+    - id: customer_data.import.party.execution_started
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportExecutionStartedEvent
+    - id: customer_data.import.party.row_succeeded
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportRowSucceededEvent
+    - id: customer_data.import.party.row_failed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportRowFailedEvent
+    - id: customer_data.import.party.checkpoint_advanced
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportCheckpointAdvancedEvent
+    - id: customer_data.import.party.completed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportCompletedEvent
+    - id: customer_data.import.party.cancelled
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyImportCancelledEvent
+    - id: customer_data.export.party.created
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportJobCreatedEvent
+    - id: customer_data.export.party.execution_started
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportExecutionStartedEvent
+    - id: customer_data.export.party.selection_progressed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportSelectionProgressedEvent
+    - id: customer_data.export.party.selection_completed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportSelectionCompletedEvent
+    - id: customer_data.export.party.execution_staged
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportExecutionStagedEvent
+    - id: customer_data.export.party.execution_progressed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportExecutionProgressedEvent
+    - id: customer_data.export.party.completed
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportCompletedEvent
+    - id: customer_data.export.party.cancelled
+      version: 1.0.0
+      binding:
+        kind: protobuf_message
+        message: crm.customer_data_operations.v1.PartyExportCancelledEvent
   objects:
     - customer_data.import_job
     - customer_data.import_row
@@ -182,6 +377,9 @@ storage:
     - crm.customer-data-operations.import_job
     - crm.customer-data-operations.import_row
     - crm.customer-data-operations.import_source_artifact
+    - crm.customer-data-operations.import_source_artifact_chunk
+    - crm.customer-data-operations.export_artifact_chunk
+    - crm.customer-data-operations.operation_receipt
     - crm.customer-data-operations.export_job
     - crm.customer-data-operations.export_selection_boundary
     - crm.customer-data-operations.export_selection_progress
