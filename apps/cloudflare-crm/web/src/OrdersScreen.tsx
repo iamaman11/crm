@@ -1,0 +1,158 @@
+import {useCallback,useState} from "react";
+import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
+import {
+  MemberRole,OrderOperationKind,OrderOperationOutcome,OrderOperationStatus,OrderStatus
+} from "@ultimate-crm/client/cloudflare";
+import type {Order} from "@ultimate-crm/client/cloudflare";
+import {api,dateText,newId,timestamp} from "./api";
+import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
+
+function statusLabel(status:OrderStatus):string {
+  switch(status){
+    case OrderStatus.CONFIRMED:return "Подтверждён";
+    case OrderStatus.FULFILLMENT_PENDING:return "Ожидает подтверждения исполнения";
+    case OrderStatus.FULFILLED:return "Исполнен";
+    case OrderStatus.CANCELLATION_PENDING:return "Ожидает подтверждения отмены";
+    case OrderStatus.CANCELLED:return "Отменён";
+    default:return "Неизвестный статус";
+  }
+}
+function operationLabel(kind:OrderOperationKind):string {
+  return kind===OrderOperationKind.FULFILLMENT?"Исполнение":"Отмена";
+}
+export function OrdersScreen() {
+  const list=useQuery(useCallback(async(signal:AbortSignal)=>
+    api.orders.listOrders({page:{pageSize:50,pageToken:""}},{signal}),[]));
+  const membership=useQuery(useCallback(async(signal:AbortSignal)=>
+    (await api.members.getMyMembership({},{signal})).member,[]));
+  const canWrite=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
+  const [selected,setSelected]=useState<Order>();
+  const [orderId,setOrderId]=useState<string>(newId);
+  const [quoteId,setQuoteId]=useState("");
+  const [quoteRevision,setQuoteRevision]=useState("1");
+  const [changeReason,setChangeReason]=useState("");
+  const [customerReference,setCustomerReference]=useState("");
+  const [deliveryAt,setDeliveryAt]=useState("");
+  const [cancelReason,setCancelReason]=useState("");
+  const [fulfillmentReference,setFulfillmentReference]=useState("");
+  const [cancellationReference,setCancellationReference]=useState("");
+  const mutation=useMutation({
+    storageKey:"crm.orders.pending.v1",
+    lookup:async({resourceId,key},signal)=>
+      (await api.orders.getOrder({orderId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:async()=>{
+      await list.reload();
+      if(selected)setSelected((await api.orders.getOrder({orderId:selected.orderId})).order);
+    }
+  });
+  const busy=mutation.busy||mutation.pending;
+  const open=async(id:string)=>{
+    try{setSelected((await api.orders.getOrder({orderId:id})).order);mutation.changed();}
+    catch(error){await mutation.reportError(error);}
+  };
+  const pendingFulfillment=selected?[...selected.operations].reverse().find(op=>
+    op.kind===OrderOperationKind.FULFILLMENT&&op.status===OrderOperationStatus.REQUESTED):undefined;
+  const pendingCancellation=selected?[...selected.operations].reverse().find(op=>
+    op.kind===OrderOperationKind.CANCELLATION&&op.status===OrderOperationStatus.REQUESTED):undefined;
+  const refreshSelected=async()=>{
+    await list.reload();
+    if(selected)setSelected((await api.orders.getOrder({orderId:selected.orderId})).order);
+  };
+  return <>
+    <PageHeader title="Заказы" description="Заказ создаётся только из принятой клиентом редакции Quote. Исполнение и отмена сверяются по явным подтверждениям."/>
+    {canWrite&&<Card title="Создать заказ из принятого предложения">
+      <FormGrid>
+        <TextField label="Order ID" value={orderId} onChange={e=>setOrderId(e.target.value)}/>
+        <TextField label="Quote ID" value={quoteId} onChange={e=>setQuoteId(e.target.value)}/>
+        <TextField label="Принятая редакция Quote" value={quoteRevision} onChange={e=>setQuoteRevision(e.target.value)}/>
+      </FormGrid>
+      <Button disabled={busy||!orderId.trim()||!quoteId.trim()||!/^\d+$/.test(quoteRevision)||BigInt(quoteRevision)<1n}
+        onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.createOrder,{
+          orderId,quoteId,acceptedRevision:BigInt(quoteRevision),
+          precondition:{idempotencyKey:mutation.key}
+        },orderId),async()=>{setQuoteId("");setQuoteRevision("1");})}>
+        Создать из принятого Quote
+      </Button>
+    </Card>}
+    <QueryNotice query={list}/>
+    {list.data?.orders.map(order=><Card key={order.orderId} title={order.orderId}>
+      <p>{statusLabel(order.status)} · версия {order.version.toString()} · Quote {order.quoteId} / редакция {order.quoteRevision.toString()}</p>
+      <p>Клиент: {order.accountId||"—"} · Сумма: {order.quoteCalculation?.netAmount?.minorUnits.toString()??"—"} {order.quoteCalculation?.currencyCode??""}</p>
+      <Button variant="secondary" disabled={busy} onClick={()=>void open(order.orderId)}>Открыть заказ</Button>
+    </Card>)}
+    {selected&&<Card title={"Заказ "+selected.orderId}>
+      <p>{statusLabel(selected.status)} · версия {selected.version.toString()}</p>
+      <p>Клиент: {selected.accountId||"—"} · Сделка: {selected.dealId}</p>
+      <p>Принятый Quote: {selected.quoteId}, редакция {selected.quoteRevision.toString()}, событие принятия v{selected.quoteAcceptedEventVersion.toString()}</p>
+      <p>Доказательство: {selected.quoteAcceptance?.source} / {selected.quoteAcceptance?.evidenceRef} · {selected.quoteAcceptance?.recordedBy}</p>
+      <p>Создан: {dateText(selected.createdAt)} · Обновлён: {dateText(selected.updatedAt)}</p>
+      <h3>Снимок состава и цен</h3>
+      {selected.quoteCalculation?.lines.map((line,index)=><p key={index}>
+        {line.itemName} · {line.quantity} · {line.netAmount?.minorUnits.toString()} {line.netAmount?.currencyCode}
+        · Catalog {line.catalogItemVersionId} · Price Book {line.priceBookVersionId}
+      </p>)}
+      <p>Итого: {selected.quoteCalculation?.netAmount?.minorUnits.toString()} {selected.quoteCalculation?.currencyCode}</p>
+      {selected.operations.map(op=><p key={op.operationId}>
+        {operationLabel(op.kind)} {op.operationId}: {String(op.status)} · {op.outcomeReference||"ожидает подтверждения"}
+      </p>)}
+      {canWrite&&selected.status===OrderStatus.CONFIRMED&&<>
+        <h3>Изменить заказ</h3>
+        <FormGrid>
+          <TextField label="Причина изменения" value={changeReason} onChange={e=>setChangeReason(e.target.value)}/>
+          <TextField label="Номер заказа клиента" value={customerReference} onChange={e=>setCustomerReference(e.target.value)}/>
+          <TextField label="Запрошенная дата исполнения" value={deliveryAt} onChange={e=>setDeliveryAt(e.target.value)} placeholder="ISO 8601"/>
+        </FormGrid>
+        <Button disabled={busy||!changeReason.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.changeOrder,{
+          orderId:selected.orderId,reason:changeReason,
+          ...(customerReference.trim()?{customerReference:customerReference.trim()}:{}),
+          ...(deliveryAt.trim()?{requestedDeliveryAt:timestamp(deliveryAt)}:{}),
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),async()=>{setChangeReason("");await refreshSelected();})}>Сохранить изменение</Button>
+        {" "}<Button variant="secondary" disabled={busy} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.requestFulfillment,{
+          orderId:selected.orderId,operationId:newId(),
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),refreshSelected)}>Запросить исполнение</Button>
+        <h3>Запросить отмену</h3>
+        <TextField label="Причина отмены" value={cancelReason} onChange={e=>setCancelReason(e.target.value)}/>
+        <Button variant="secondary" disabled={busy||!cancelReason.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.requestCancellation,{
+          orderId:selected.orderId,operationId:newId(),reason:cancelReason,
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),async()=>{setCancelReason("");await refreshSelected();})}>Запросить отмену</Button>
+      </>}
+      {canWrite&&pendingFulfillment&&<>
+        <h3>Ручное подтверждение исполнения</h3>
+        <TextField label="Ссылка на подтверждение склада / исполнителя" value={fulfillmentReference} onChange={e=>setFulfillmentReference(e.target.value)}/>
+        <Button disabled={busy||!fulfillmentReference.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.recordFulfillmentOutcome,{
+          orderId:selected.orderId,operationId:pendingFulfillment.operationId,
+          outcome:OrderOperationOutcome.ACCEPTED,source:"manual",sourceReference:fulfillmentReference,
+          occurredAt:timestamp(new Date().toISOString()),
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),async()=>{setFulfillmentReference("");await refreshSelected();})}>Подтвердить исполнение</Button>
+        {" "}<Button variant="secondary" disabled={busy||!fulfillmentReference.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.recordFulfillmentOutcome,{
+          orderId:selected.orderId,operationId:pendingFulfillment.operationId,
+          outcome:OrderOperationOutcome.REJECTED,source:"manual",sourceReference:fulfillmentReference,
+          occurredAt:timestamp(new Date().toISOString()),
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),refreshSelected)}>Отклонить исполнение</Button>
+      </>}
+      {canWrite&&pendingCancellation&&<>
+        <h3>Ручное подтверждение отмены</h3>
+        <TextField label="Ссылка на подтверждение отмены" value={cancellationReference} onChange={e=>setCancellationReference(e.target.value)}/>
+        <Button disabled={busy||!cancellationReference.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.recordCancellationOutcome,{
+          orderId:selected.orderId,operationId:pendingCancellation.operationId,
+          outcome:OrderOperationOutcome.ACCEPTED,source:"manual",sourceReference:cancellationReference,
+          occurredAt:timestamp(new Date().toISOString()),
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),async()=>{setCancellationReference("");await refreshSelected();})}>Подтвердить отмену</Button>
+        {" "}<Button variant="secondary" disabled={busy||!cancellationReference.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.recordCancellationOutcome,{
+          orderId:selected.orderId,operationId:pendingCancellation.operationId,
+          outcome:OrderOperationOutcome.REJECTED,source:"manual",sourceReference:cancellationReference,
+          occurredAt:timestamp(new Date().toISOString()),
+          precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+        },selected.orderId),refreshSelected)}>Отклонить отмену</Button>
+      </>}
+      <Button variant="secondary" disabled={busy} onClick={()=>void open(selected.orderId)}>Обновить заказ</Button>
+    </Card>}
+    <MutationNotice state={mutation}/>
+  </>;
+}
