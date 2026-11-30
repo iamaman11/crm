@@ -53,6 +53,8 @@ mod diagnostics;
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
+#[cfg(feature = "native")]
+mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
@@ -71,8 +73,6 @@ mod sales_performance;
 mod sales_pipelines;
 #[cfg(feature = "native")]
 mod sales_quotes;
-#[cfg(feature = "native")]
-mod orders;
 mod sales_routing;
 #[cfg(feature = "native")]
 mod sales_territories;

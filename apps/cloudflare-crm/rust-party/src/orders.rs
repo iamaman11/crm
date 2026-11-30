@@ -1,90 +1,219 @@
 //! Independent Orders D1 owner. Sales Quote is read only and consumed through
 //! its typed accepted-revision snapshot; no Sales/Accounts table is written here.
 use crate::{
-    access::Actor, bind, d1_write::{self, Confirmation, Receipt, WriteResult, rejected},
-    diagnostics::{MutationFailure, ReceiptUncertainty}, sales_quotes,
+    access::Actor,
+    bind,
+    d1_write::{self, Confirmation, Receipt, WriteResult, rejected},
+    diagnostics::{MutationFailure, ReceiptUncertainty},
+    sales_quotes,
 };
+use crm_module_sdk::ErrorCategory;
 use crm_orders::{AcceptedQuoteSnapshot, Order, OrderStatus};
 use crm_sales::quotes::{QuoteAcceptance, QuoteStatus};
-use crm_module_sdk::ErrorCategory;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
-const UNCONFIRMED:&str="ORDERS_COMMIT_UNCONFIRMED";
-pub(super) struct Context<'a>{pub db:&'a D1Database,pub actor:&'a Actor,pub key:&'a str,pub request_id:&'a str}
-pub(super) struct Saved{pub order:Order,pub replayed:bool,pub original_request_id:Option<String>}
-#[derive(Deserialize)]struct SnapshotRow{snapshot:String}
-#[derive(Deserialize)]pub(super) struct EventRow{pub version:i64,pub action:String,pub actor:String,pub request_id:String,pub occurred_at_unix_nanos:String,pub snapshot:String}
-#[derive(Deserialize)]struct EvidenceRow{version:i64,original_request_id:String}
+const UNCONFIRMED: &str = "ORDERS_COMMIT_UNCONFIRMED";
+pub(super) struct Context<'a> {
+    pub db: &'a D1Database,
+    pub actor: &'a Actor,
+    pub key: &'a str,
+    pub request_id: &'a str,
+}
+pub(super) struct Saved {
+    pub order: Order,
+    pub replayed: bool,
+    pub original_request_id: Option<String>,
+}
+#[derive(Deserialize)]
+struct SnapshotRow {
+    snapshot: String,
+}
+#[derive(Deserialize)]
+pub(super) struct EventRow {
+    pub version: i64,
+    pub action: String,
+    pub actor: String,
+    pub request_id: String,
+    pub occurred_at_unix_nanos: String,
+    pub snapshot: String,
+}
+#[derive(Deserialize)]
+struct EvidenceRow {
+    version: i64,
+    original_request_id: String,
+}
 
-fn text(value:&str)->JsValue{JsValue::from_str(value)}
-fn number(value:i64)->JsValue{text(&value.to_string())}
-fn invalid(code:&'static str)->MutationFailure{rejected(code,ErrorCategory::InvalidArgument)}
-fn conflict(code:&'static str)->MutationFailure{rejected(code,ErrorCategory::Conflict)}
-fn domain(error:crm_module_sdk::SdkError)->MutationFailure{MutationFailure::Rejected(Box::new(error))}
-fn read_failed(_:worker::Error)->MutationFailure{MutationFailure::CommitUnconfirmed{code:UNCONFIRMED,reason:ReceiptUncertainty::ReadFailed}}
-fn decode_failed()->MutationFailure{MutationFailure::CommitUnconfirmed{code:UNCONFIRMED,reason:ReceiptUncertainty::DecodeFailed}}
-fn encode<T:Serialize>(value:&T)->Result<String>{serde_json::to_string(value).map_err(|e|worker::Error::RustError(e.to_string()))}
-fn digest<T:Serialize>(ctx:&Context<'_>,order_id:&str,expected:i64,action:&str,input:&T)->WriteResult<String>{
-    let bytes=serde_json::to_vec(&(ctx.actor.identity.as_str(),order_id,expected,action,input)).map_err(|_|decode_failed())?;
-    Ok(format!("{:x}",Sha256::digest(bytes)))
+fn text(value: &str) -> JsValue {
+    JsValue::from_str(value)
 }
-fn valid_id(value:&str)->bool{
-    value==value.trim()&&!value.contains('/')&&crm_module_sdk::RecordId::try_new(value.to_owned()).is_ok()
+fn number(value: i64) -> JsValue {
+    text(&value.to_string())
 }
-pub(super) fn can_mutate(actor:&Actor)->bool{actor.role=="admin"}
+fn invalid(code: &'static str) -> MutationFailure {
+    rejected(code, ErrorCategory::InvalidArgument)
+}
+fn conflict(code: &'static str) -> MutationFailure {
+    rejected(code, ErrorCategory::Conflict)
+}
+fn domain(error: crm_module_sdk::SdkError) -> MutationFailure {
+    MutationFailure::Rejected(Box::new(error))
+}
+fn read_failed(_: worker::Error) -> MutationFailure {
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason: ReceiptUncertainty::ReadFailed,
+    }
+}
+fn decode_failed() -> MutationFailure {
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason: ReceiptUncertainty::DecodeFailed,
+    }
+}
+fn encode<T: Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|e| worker::Error::RustError(e.to_string()))
+}
+fn digest<T: Serialize>(
+    ctx: &Context<'_>,
+    order_id: &str,
+    expected: i64,
+    action: &str,
+    input: &T,
+) -> WriteResult<String> {
+    let bytes = serde_json::to_vec(&(
+        ctx.actor.identity.as_str(),
+        order_id,
+        expected,
+        action,
+        input,
+    ))
+    .map_err(|_| decode_failed())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+fn valid_id(value: &str) -> bool {
+    value == value.trim()
+        && !value.contains('/')
+        && crm_module_sdk::RecordId::try_new(value.to_owned()).is_ok()
+}
+pub(super) fn can_mutate(actor: &Actor) -> bool {
+    actor.role == "admin"
+}
 
-async fn prior(ctx:&Context<'_>)->Result<Option<Receipt>>{
-    bind(ctx.db,"SELECT digest,state,original_request_id FROM crm_order_receipts WHERE tenant=? AND key=?",
-        &[text(&ctx.actor.tenant),text(ctx.key)])?.first(None).await
+async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
+    bind(
+        ctx.db,
+        "SELECT digest,state,original_request_id FROM crm_order_receipts WHERE tenant=? AND key=?",
+        &[text(&ctx.actor.tenant), text(ctx.key)],
+    )?
+    .first(None)
+    .await
 }
-fn replay(receipt:Receipt,expected_digest:&str)->WriteResult<Saved>{
-    if receipt.digest!=expected_digest{return Err(conflict("ORDERS_IDEMPOTENCY_CONFLICT"));}
-    let order:Order=serde_json::from_str(&receipt.state).map_err(|_|decode_failed())?;
-    Ok(Saved{order,replayed:true,original_request_id:receipt.original_request_id})
+fn replay(receipt: Receipt, expected_digest: &str) -> WriteResult<Saved> {
+    if receipt.digest != expected_digest {
+        return Err(conflict("ORDERS_IDEMPOTENCY_CONFLICT"));
+    }
+    let order: Order = serde_json::from_str(&receipt.state).map_err(|_| decode_failed())?;
+    Ok(Saved {
+        order,
+        replayed: true,
+        original_request_id: receipt.original_request_id,
+    })
 }
-async fn load(db:&D1Database,tenant:&str,order_id:&str)->Result<Option<Order>>{
-    let row=bind(db,"SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id=?",
-        &[text(tenant),text(order_id)])?.first::<SnapshotRow>(None).await?;
-    row.map(|r|serde_json::from_str(&r.snapshot).map_err(|e|worker::Error::RustError(e.to_string()))).transpose()
+async fn load(db: &D1Database, tenant: &str, order_id: &str) -> Result<Option<Order>> {
+    let row = bind(
+        db,
+        "SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id=?",
+        &[text(tenant), text(order_id)],
+    )?
+    .first::<SnapshotRow>(None)
+    .await?;
+    row.map(|r| {
+        serde_json::from_str(&r.snapshot).map_err(|e| worker::Error::RustError(e.to_string()))
+    })
+    .transpose()
 }
-pub(super) async fn get(db:&D1Database,tenant:&str,order_id:&str)->Result<Option<Order>>{
-    load(db,tenant,order_id).await
+pub(super) async fn get(db: &D1Database, tenant: &str, order_id: &str) -> Result<Option<Order>> {
+    load(db, tenant, order_id).await
 }
-pub(super) async fn evidence(db:&D1Database,tenant:&str,order_id:&str,key:&str)->Result<Option<(i64,String)>>{
+pub(super) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    order_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
     bind(db,"SELECT version,original_request_id FROM crm_order_receipts WHERE tenant=? AND order_id=? AND key=?",
         &[text(tenant),text(order_id),text(key)])?.first::<EvidenceRow>(None).await
         .map(|r|r.map(|v|(v.version,v.original_request_id)))
 }
-pub(super) async fn list(db:&D1Database,tenant:&str,cursor:&str,size:usize,status:Option<OrderStatus>)->Result<(Vec<Order>,Option<String>)>{
-    let mut rows=if let Some(status)=status{
+pub(super) async fn list(
+    db: &D1Database,
+    tenant: &str,
+    cursor: &str,
+    size: usize,
+    status: Option<OrderStatus>,
+) -> Result<(Vec<Order>, Option<String>)> {
+    let mut rows = if let Some(status) = status {
         bind(db,"SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id>? AND status=? ORDER BY order_id LIMIT ?",
             &[text(tenant),text(cursor),text(status_name(status)),number((size+1) as i64)])?.all().await?.results::<SnapshotRow>()?
-    }else{
+    } else {
         bind(db,"SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id>? ORDER BY order_id LIMIT ?",
             &[text(tenant),text(cursor),number((size+1) as i64)])?.all().await?.results::<SnapshotRow>()?
     };
-    let next=if rows.len()>size{rows.pop();rows.last().and_then(|r|serde_json::from_str::<Order>(&r.snapshot).ok()).map(|o|o.order_id)}else{None};
-    let orders=rows.into_iter().map(|r|serde_json::from_str(&r.snapshot).map_err(|e|worker::Error::RustError(e.to_string()))).collect::<Result<Vec<Order>>>()?;
-    Ok((orders,next))
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last()
+            .and_then(|r| serde_json::from_str::<Order>(&r.snapshot).ok())
+            .map(|o| o.order_id)
+    } else {
+        None
+    };
+    let orders = rows
+        .into_iter()
+        .map(|r| {
+            serde_json::from_str(&r.snapshot).map_err(|e| worker::Error::RustError(e.to_string()))
+        })
+        .collect::<Result<Vec<Order>>>()?;
+    Ok((orders, next))
 }
-pub(super) async fn history(db:&D1Database,tenant:&str,order_id:&str,cursor:i64,size:usize)->Result<(Vec<EventRow>,Option<String>)>{
+pub(super) async fn history(
+    db: &D1Database,
+    tenant: &str,
+    order_id: &str,
+    cursor: i64,
+    size: usize,
+) -> Result<(Vec<EventRow>, Option<String>)> {
     let mut rows=bind(db,"SELECT version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,snapshot FROM crm_order_events WHERE tenant=? AND order_id=? AND version>? ORDER BY version LIMIT ?",
         &[text(tenant),text(order_id),number(cursor),number((size+1) as i64)])?.all().await?.results::<EventRow>()?;
-    let next=if rows.len()>size{rows.pop();rows.last().map(|r|r.version.to_string())}else{None};
-    Ok((rows,next))
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.version.to_string())
+    } else {
+        None
+    };
+    Ok((rows, next))
 }
-fn status_name(status:OrderStatus)->&'static str{match status{
-    OrderStatus::Confirmed=>"confirmed",OrderStatus::FulfillmentPending=>"fulfillment_pending",
-    OrderStatus::Fulfilled=>"fulfilled",OrderStatus::CancellationPending=>"cancellation_pending",
-    OrderStatus::Cancelled=>"cancelled",
-}}
+fn status_name(status: OrderStatus) -> &'static str {
+    match status {
+        OrderStatus::Confirmed => "confirmed",
+        OrderStatus::FulfillmentPending => "fulfillment_pending",
+        OrderStatus::Fulfilled => "fulfilled",
+        OrderStatus::CancellationPending => "cancellation_pending",
+        OrderStatus::Cancelled => "cancelled",
+    }
+}
 
-async fn append(ctx:&Context<'_>,order:&Order,expected:i64,action:&str,digest:&str)->WriteResult<Saved>{
-    let quote_snapshot=encode(&order.quote).map_err(|_|decode_failed())?;
-    let snapshot=encode(order).map_err(|_|decode_failed())?;
+async fn append(
+    ctx: &Context<'_>,
+    order: &Order,
+    expected: i64,
+    action: &str,
+    digest: &str,
+) -> WriteResult<Saved> {
+    let quote_snapshot = encode(&order.quote).map_err(|_| decode_failed())?;
+    let snapshot = encode(order).map_err(|_| decode_failed())?;
     let write=bind(ctx.db,
         "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=? AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?)",
         &[text(&ctx.actor.tenant),text(&order.order_id),number(order.version),text(action),text(&ctx.actor.identity),
@@ -92,59 +221,138 @@ async fn append(ctx:&Context<'_>,order:&Order,expected:i64,action:&str,digest:&s
           number(order.quote.quote.revision),order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL),text(&quote_snapshot),text(&snapshot),text(ctx.key),text(digest),
           text(&ctx.actor.tenant),text(&order.order_id),number(expected),text(&ctx.actor.tenant),text(ctx.key)])?
         .run().await;
-    match d1_write::confirm(write,prior(ctx),"ORDERS_VERSION_CONFLICT",UNCONFIRMED).await?{
-        Confirmation::Replayed(receipt)=>replay(receipt,digest),
-        Confirmation::Applied=>{
-            let saved=load(ctx.db,&ctx.actor.tenant,&order.order_id).await.map_err(read_failed)?
-                .ok_or_else(||MutationFailure::CommitUnconfirmed{code:UNCONFIRMED,reason:ReceiptUncertainty::NotFound})?;
-            Ok(Saved{order:saved,replayed:false,original_request_id:None})
+    match d1_write::confirm(write, prior(ctx), "ORDERS_VERSION_CONFLICT", UNCONFIRMED).await? {
+        Confirmation::Replayed(receipt) => replay(receipt, digest),
+        Confirmation::Applied => {
+            let saved = load(ctx.db, &ctx.actor.tenant, &order.order_id)
+                .await
+                .map_err(read_failed)?
+                .ok_or_else(|| MutationFailure::CommitUnconfirmed {
+                    code: UNCONFIRMED,
+                    reason: ReceiptUncertainty::NotFound,
+                })?;
+            Ok(Saved {
+                order: saved,
+                replayed: false,
+                original_request_id: None,
+            })
         }
     }
 }
 
-pub(super) async fn create(ctx:&Context<'_>,order_id:&str,quote_id:&str,revision:i64,now:i64)->WriteResult<Saved>{
-    if !can_mutate(ctx.actor){return Err(rejected("ORDERS_MUTATION_DENIED",ErrorCategory::Authorization));}
-    if !valid_id(order_id)||!valid_id(quote_id)||revision<1||!(8..=120).contains(&ctx.key.len()){
+pub(super) async fn create(
+    ctx: &Context<'_>,
+    order_id: &str,
+    quote_id: &str,
+    revision: i64,
+    now: i64,
+) -> WriteResult<Saved> {
+    if !can_mutate(ctx.actor) {
+        return Err(rejected(
+            "ORDERS_MUTATION_DENIED",
+            ErrorCategory::Authorization,
+        ));
+    }
+    if !valid_id(order_id)
+        || !valid_id(quote_id)
+        || revision < 1
+        || !(8..=120).contains(&ctx.key.len())
+    {
         return Err(invalid("ORDERS_CREATE_INVALID"));
     }
-    let input=(quote_id,revision);
-    let digest=digest(ctx,order_id,0,"create",&input)?;
-    if let Some(receipt)=prior(ctx).await.map_err(read_failed)?{return replay(receipt,&digest);}
-    let db=ctx.db;
-    let event=sales_quotes::get(db,&ctx.actor.tenant,quote_id,Some(revision)).await.map_err(read_failed)?
-        .ok_or_else(||rejected("ORDERS_QUOTE_NOT_FOUND",ErrorCategory::NotFound))?;
-    if event.status!=QuoteStatus::Accepted||event.action!="accept"||event.acceptance_evidence.is_none(){
-        return Err(rejected("ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",ErrorCategory::Conflict));
+    let input = (quote_id, revision);
+    let digest = digest(ctx, order_id, 0, "create", &input)?;
+    if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
+        return replay(receipt, &digest);
     }
-    let quote=event.revision_snapshot().map_err(|_|decode_failed())?;
-    let acceptance:QuoteAcceptance=serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))
-        .map_err(|_|decode_failed())?;
+    let db = ctx.db;
+    let event = sales_quotes::get(db, &ctx.actor.tenant, quote_id, Some(revision))
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("ORDERS_QUOTE_NOT_FOUND", ErrorCategory::NotFound))?;
+    if event.status != QuoteStatus::Accepted
+        || event.action != "accept"
+        || event.acceptance_evidence.is_none()
+    {
+        return Err(rejected(
+            "ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",
+            ErrorCategory::Conflict,
+        ));
+    }
+    let quote = event.revision_snapshot().map_err(|_| decode_failed())?;
+    let acceptance: QuoteAcceptance =
+        serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))
+            .map_err(|_| decode_failed())?;
     if acceptance.recorded_by != event.actor {
-        return Err(rejected("ORDERS_ACCEPTANCE_ACTOR_MISMATCH",ErrorCategory::Authorization));
+        return Err(rejected(
+            "ORDERS_ACCEPTANCE_ACTOR_MISMATCH",
+            ErrorCategory::Authorization,
+        ));
     }
-    if let Some(account_id)=quote.calculation.lines.first().and_then(|line|line.price.customer_account_id.as_deref()) {
-        let account=crate::accounts::load(db,&ctx.actor.tenant,account_id).await.map_err(read_failed)?
-            .ok_or_else(||rejected("ORDERS_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound))?;
-        if account.account_id().as_str()!=account_id {
-            return Err(rejected("ORDERS_ACCOUNT_IDENTITY_MISMATCH",ErrorCategory::Conflict));
+    if let Some(account_id) = quote
+        .calculation
+        .lines
+        .first()
+        .and_then(|line| line.price.customer_account_id.as_deref())
+    {
+        let account = crate::accounts::load(db, &ctx.actor.tenant, account_id)
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| rejected("ORDERS_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound))?;
+        if account.account_id().as_str() != account_id {
+            return Err(rejected(
+                "ORDERS_ACCOUNT_IDENTITY_MISMATCH",
+                ErrorCategory::Conflict,
+            ));
         }
     }
-    let accepted_event_at=event.occurred_at.parse::<i64>().map_err(|_|decode_failed())?;
-    let accepted=AcceptedQuoteSnapshot{quote,status:event.status,accepted_event_version:event.version,
-        accepted_event_at_unix_nanos:accepted_event_at,accepted_request_id:event.request_id,acceptance};
-    let order=Order::create(order_id,accepted,&ctx.actor.identity,now).map_err(domain)?;
-    append(ctx,&order,0,"create",&digest).await
+    let accepted_event_at = event
+        .occurred_at
+        .parse::<i64>()
+        .map_err(|_| decode_failed())?;
+    let accepted = AcceptedQuoteSnapshot {
+        quote,
+        status: event.status,
+        accepted_event_version: event.version,
+        accepted_event_at_unix_nanos: accepted_event_at,
+        accepted_request_id: event.request_id,
+        acceptance,
+    };
+    let order = Order::create(order_id, accepted, &ctx.actor.identity, now).map_err(domain)?;
+    append(ctx, &order, 0, "create", &digest).await
 }
 
-pub(super) async fn mutate<T:Serialize,F>(ctx:&Context<'_>,order_id:&str,expected:i64,action:&str,input:&T,apply:F)->WriteResult<Saved>
-where F:FnOnce(&mut Order)->Result<(),crm_module_sdk::SdkError>{
-    if !can_mutate(ctx.actor){return Err(rejected("ORDERS_MUTATION_DENIED",ErrorCategory::Authorization));}
-    if !valid_id(order_id)||!(8..=120).contains(&ctx.key.len())||expected<1{return Err(invalid("ORDERS_MUTATION_INVALID"));}
-    let digest=digest(ctx,order_id,expected,action,input)?;
-    if let Some(receipt)=prior(ctx).await.map_err(read_failed)?{return replay(receipt,&digest);}
-    let mut order=load(ctx.db,&ctx.actor.tenant,order_id).await.map_err(read_failed)?
-        .ok_or_else(||rejected("ORDERS_NOT_FOUND",ErrorCategory::NotFound))?;
-    if order.version!=expected{return Err(conflict("ORDERS_VERSION_CONFLICT"));}
+pub(super) async fn mutate<T: Serialize, F>(
+    ctx: &Context<'_>,
+    order_id: &str,
+    expected: i64,
+    action: &str,
+    input: &T,
+    apply: F,
+) -> WriteResult<Saved>
+where
+    F: FnOnce(&mut Order) -> Result<(), crm_module_sdk::SdkError>,
+{
+    if !can_mutate(ctx.actor) {
+        return Err(rejected(
+            "ORDERS_MUTATION_DENIED",
+            ErrorCategory::Authorization,
+        ));
+    }
+    if !valid_id(order_id) || !(8..=120).contains(&ctx.key.len()) || expected < 1 {
+        return Err(invalid("ORDERS_MUTATION_INVALID"));
+    }
+    let digest = digest(ctx, order_id, expected, action, input)?;
+    if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
+        return replay(receipt, &digest);
+    }
+    let mut order = load(ctx.db, &ctx.actor.tenant, order_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("ORDERS_NOT_FOUND", ErrorCategory::NotFound))?;
+    if order.version != expected {
+        return Err(conflict("ORDERS_VERSION_CONFLICT"));
+    }
     apply(&mut order).map_err(domain)?;
-    append(ctx,&order,expected,action,&digest).await
+    append(ctx, &order, expected, action, &digest).await
 }
