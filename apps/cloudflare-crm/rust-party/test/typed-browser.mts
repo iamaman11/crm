@@ -672,7 +672,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await reloadDocument();
    await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
    await expect(page.getByText(successMilestoneTitle,{exact:true})).toBeVisible();
-   await expect(page.getByText(completionEvidence,{exact:true})).toBeVisible();
+   await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
    await page.getByLabel("Задача",{exact:true}).fill("Browser CS follow-up "+runId);
