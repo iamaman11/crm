@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
+import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture = {
+  dispatch:RpcDispatch;
+  sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; base:string; sourceSha:string;
+};
+const key=()=>({idempotencyKey:"quote-"+randomUUID()});
+const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
+const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
+
+// reviewer MUST be a second signed human Admin in the same fixture tenant.
+// No production identity, permission changes or remote D1.
+export async function verifySalesQuotes(f:Fixture) {
+  const {dispatch,sql,admin,reviewer,viewer,tenantB,dealId}=f;
+  assert.notEqual(admin,reviewer);
+  const catalog=CatalogService.method,rpc=QuoteService.method;
+  const itemId="quote-item-"+randomUUID(),itemVersion="quote-iv-"+randomUUID();
+  const bookId="quote-book-"+randomUUID(),bookVersion="quote-bv-"+randomUUID();
+  const item={itemId,versionId:itemVersion,kind:CatalogItemKind.PRODUCT,
+    sku:"QUOTE-"+randomUUID(),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE};
+  assert.equal((await fixtureRpc(dispatch,catalog.createCatalogItem,admin,{...item,precondition:key()})).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:itemVersion,precondition:pre(1n)})).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,name:"Quote fixture",precondition:key()})).status,200);
+  const entryId="quote-entry-"+randomUUID();
+  assert.equal((await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
+    priceEntryId:entryId,priceBookId:bookId,priceBookVersionId:bookVersion,
+    catalogItemId:itemId,catalogItemVersionId:itemVersion,unitAmount:{minorUnits:5n,currencyCode:"USD"},
+    quantityMin:"1",effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,precondition:pre(1n)})).status,200);
+  const quoteId="quote-"+randomUUID();
+  const draft={priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
+    lines:[{catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000}]};
+  const create={quoteId,dealId,draft,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,viewer,create)).status,403);
+  const made=await fixtureRpc(dispatch,rpc.createQuote,admin,create);
+  assert.equal(made.status,200);
+  const calc=made.body.quote?.calculation;
+  assert.equal(calc?.grossAmount?.minorUnits,5n);
+  assert.equal(calc?.discountAmount?.minorUnits,1n);
+  assert.equal(calc?.netAmount?.minorUnits,4n);
+  assert.equal(calc?.currencyPrecision,2);
+  assert.equal(calc?.reviewRequired,true);
+  assert.equal(calc?.lines[0]?.priceEntryId,entryId);
+  assert.equal(calc?.lines[0]?.catalogItemVersionId,itemVersion);
+  assert.equal(calc?.lines[0]?.priceBookVersionId,bookVersion);
+  assert.equal((await fixtureRpc(dispatch,rpc.createQuote,admin,create)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,admin,{...create,draft:{...draft,lines:[{...draft.lines[0],discountBps:0}]}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getQuote,tenantB,{quoteId})).status,404);
+  const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
+  assert.equal(read.body.canMutate,false);
+  assert.equal(read.body.quote?.actions?.revise,false);
+  const submit=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId,precondition:pre(1n)});
+  assert.equal(submit.body.quote?.status,QuoteStatus.SUBMITTED);
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,admin,{quoteId,precondition:pre(2n)})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId,precondition:pre(2n)})).status,403);
+  const approved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId,precondition:pre(2n)});
+  assert.equal(approved.body.quote?.status,QuoteStatus.APPROVED);
+  assert.equal(approved.body.quote?.acceptance,undefined);
+  const acceptance={quoteId,source:"email",evidenceRef:"message-"+randomUUID(),occurredAt:ts(Date.now()),precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,evidenceRef:""})).status,400);
+  const accepted=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance);
+  assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
+  assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance)).body.receipt?.replayed,true);
+  const races=await Promise.all([
+    fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId,draft,precondition:pre(4n)}),
+    fixtureRpc(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft,precondition:pre(4n)})
+  ]);
+  assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
+  const old=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n});
+  assert.equal(old.body.quote?.status,QuoteStatus.ACCEPTED);
+  assert.deepEqual(old.body.quote?.calculation,calc);
+  const compare=await fixtureRpc(dispatch,rpc.compareQuoteRevisions,viewer,{quoteId,beforeRevision:1n,afterRevision:2n});
+  assert.equal(compare.body.before?.revision,1n);
+  assert.equal(compare.body.after?.revision,2n);
+  assert.equal(compare.body.netDelta?.minorUnits,0n);
+  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:"quote-copy-"+randomUUID(),sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  assert.equal(clone.body.quote?.status,QuoteStatus.DRAFT);
+  assert.deepEqual(clone.body.quote?.calculation,calc);
+  assert.equal(clone.body.quote?.sourceRevision,1n);
+  const rows=await sql("SELECT version,status,snapshot FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
+  assert.deepEqual(rows.map(x=>x.status),["draft","submitted","approved","accepted","draft"]);
+  assert.equal(rows[0]?.snapshot,rows[3]?.snapshot);
+  const audit=await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",quoteId);
+  assert.equal(Number(audit[0]?.n),5);
+  const history=await fixtureRpc(dispatch,rpc.listQuoteHistory,viewer,{quoteId,page:{pageSize:20}});
+  assert.equal(history.body.events.length,5);
+  await verifyBrowser(f,quoteId);
+}
+
+async function verifyBrowser(f:Fixture,quoteId:string) {
+  const browser=await chromium.launch({headless:true});
+  try {
+    for (const [token,writable] of [[f.admin,true],[f.viewer,false]] as const) {
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
+      try {
+        const page=await context.newPage();
+        const list=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/ListQuotes")&&r.request().method()==="POST");
+        await page.goto(f.base+"/#sales/"+encodeURIComponent(f.dealId));
+        const response=await list;
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+        const section=page.getByRole("region",{name:"Коммерческие предложения"});
+        await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
+        await section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await section.getByRole("heading",{name:"История предложения",exact:true}).waitFor();
+        assert.equal(await section.getByRole("button",{name:"Создать предложение",exact:true}).count(),writable?1:0);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+}
