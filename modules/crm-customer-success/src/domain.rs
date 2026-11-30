@@ -759,14 +759,15 @@ pub fn calculate_health(
             reasons.insert("INPUT_CUSTOMER360_ACCOUNT_ID_MISMATCH".to_owned());
         }
         if overview.account_version <= 0 {
-            return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+            reasons.insert("INPUT_CUSTOMER360_ACCOUNT_MISSING".to_owned());
+        } else {
+            sources.push(HealthSourceVersion {
+                owner: "crm.customer360".to_owned(),
+                resource_id: overview.account_id.clone(),
+                version: overview.account_version,
+                observed_at_unix_nanos: inputs.captured_at_unix_nanos,
+            });
         }
-        sources.push(HealthSourceVersion {
-            owner: "crm.customer360".to_owned(),
-            resource_id: overview.account_id.clone(),
-            version: overview.account_version,
-            observed_at_unix_nanos: inputs.captured_at_unix_nanos,
-        });
         if !overview.primary_party_present || overview.contact_point_count == 0 {
             reasons.insert("CUSTOMER_CONTACT_COVERAGE_LOW".to_owned());
         }
@@ -854,7 +855,11 @@ pub fn calculate_health(
 
     if let (Some(cases), Some(events)) = (support_cases, support_events) {
         let event_case_ids: BTreeSet<&str> = events.iter().map(|event| event.case_id.as_str()).collect();
-        if cases.iter().any(|case| !event_case_ids.contains(case.case_id.as_str())) {
+        if cases
+            .iter()
+            .filter(|case| case.status != SupportCaseStatus::Resolved)
+            .any(|case| !event_case_ids.contains(case.case_id.as_str()))
+        {
             reasons.insert("INPUT_SUPPORT_EVENT_MISSING".to_owned());
         }
     }
@@ -1134,8 +1139,15 @@ pub fn evaluate_renewal_readiness(
         if score < 60 {
             reasons.insert("RENEWAL_HEALTH_AT_RISK".to_owned());
             RenewalReadinessStatus::AtRisk
-        } else if score < 80 || plan.renewal_stage == RenewalStage::Planning {
-            reasons.insert("RENEWAL_REVIEW_REQUIRED".to_owned());
+        } else if score < 80
+            || plan.renewal_stage == RenewalStage::Planning
+            || plan.renewal_risk == RenewalRisk::Medium
+        {
+            reasons.insert(if plan.renewal_risk == RenewalRisk::Medium {
+                "RENEWAL_MEDIUM_RISK".to_owned()
+            } else {
+                "RENEWAL_REVIEW_REQUIRED".to_owned()
+            });
             RenewalReadinessStatus::NeedsAttention
         } else {
             reasons.insert("RENEWAL_READY_FROM_EXPLICIT_PLAN".to_owned());
