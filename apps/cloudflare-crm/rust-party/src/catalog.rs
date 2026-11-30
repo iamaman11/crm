@@ -518,7 +518,7 @@ fn configuration_from_row(
         .map_err(|_| worker::Error::RustError("CATALOG_CONFIGURATION_SNAPSHOT_CORRUPT".into()))?;
     value
         .validate_definition()
-        .map_err(|error| worker::Error::RustError(error.code.into()))?;
+        .map_err(|error| worker::Error::RustError(error.code))?;
     Ok(value)
 }
 
