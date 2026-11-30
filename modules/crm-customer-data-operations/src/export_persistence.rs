@@ -13,7 +13,7 @@ pub const EXPORT_JOB_STATE_SCHEMA_VERSION: &str = "1.0.0";
 pub const EXPORT_JOB_STATE_MAXIMUM_BYTES: u64 = 256 * 1024;
 pub const EXPORT_JOB_STATE_RETENTION_POLICY_ID: &str = "crm.customer_data.export_job";
 
-const EXPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.export_job.state/v1:job_id,specification[scope[kind_filter,maximum_resources],profile[fields,retention_policy_id],specification_version_id],status,selection[manifest_sha256,selected_resources],checkpoint_manifest_position,execution_attempts,last_execution_error_code,artifact[artifact_id,content_sha256,size_bytes,retention_policy_id],reconciliation[selected_resources,emitted_rows,excluded_not_visible,excluded_version_changed,excluded_unavailable,redacted_fields],created_at_unix_nanos,updated_at_unix_nanos,version";
+const EXPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.export_job.state/v1:job_id,specification[scope[kind_filter,maximum_resources],profile[fields,retention_policy_id],specification_version_id],status,selection[manifest_sha256,selected_resources],checkpoint_manifest_position,execution_attempts,last_execution_error_code,artifact[file_id,content_sha256,size_bytes,retention_policy_id],reconciliation[selected_resources,emitted_rows,excluded_not_visible,excluded_version_changed,excluded_unavailable,redacted_fields],created_at_unix_nanos,updated_at_unix_nanos,version";
 
 pub fn export_job_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(EXPORT_JOB_STATE_DESCRIPTOR).into()
@@ -118,6 +118,7 @@ struct PartyExportSelectionStateV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartyExportArtifactStateV1 {
+    #[serde(rename = "file_id")]
     artifact_id: String,
     content_sha256: String,
     size_bytes: u64,
