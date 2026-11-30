@@ -690,6 +690,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName,{timeout:10000});
    const milestoneListResponse=await milestoneListRead;
    assert.equal(milestoneListResponse.status(),200);
+   // The milestone history is loaded asynchronously after the milestone list.
+   // Wait for its latest event before asserting uniqueness in the onboarding card;
+   // otherwise the global page can temporarily contain only one matching row.
+   await expect(page.getByText(/Контрольная точка · update · версия 3/))
+     .toBeVisible({timeout:10000});
    const milestoneListPayload=await milestoneListResponse.body();
    const ownerReturnedMilestone=milestoneListPayload.includes(Buffer.from(successMilestoneTitle));
    const ownerReturnedEvidence=milestoneListPayload.includes(Buffer.from(completionEvidence));
@@ -700,7 +705,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      "reloaded ListOnboardingMilestones response must include the persisted milestone title");
    assert.ok(ownerReturnedEvidence,
      "reloaded ListOnboardingMilestones response must include the persisted Activities evidence");
-   const milestoneRow=page.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
+   const onboardingSection=page.locator("section").filter({
+     has:page.getByRole("heading",{name:"Онбординг и контрольные этапы",exact:true}),
+   });
+   const milestoneRow=onboardingSection.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
    await expect(milestoneRow).toHaveCount(1,{timeout:10000});
    const milestoneVisibility=await milestoneRow.evaluate(element=>{
      const chain:Array<{tag:string;className:string;hidden:boolean;inert:boolean;ariaHidden:string;
