@@ -72,6 +72,8 @@ mod sales_territories;
 mod sales_views;
 #[cfg(feature = "native")]
 mod support_cases;
+#[cfg(feature = "native")]
+mod support_sla;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -159,6 +161,10 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_support_cases",
         "crm_support_receipts",
         "crm_support_case_events",
+        "crm_support_calendar_versions",
+        "crm_support_sla_policy_versions",
+        "crm_support_case_sla_events",
+        "crm_support_sla_receipts",
         "crm_party_import_receipts",
         "crm_party_import_sources",
         "crm_party_import_source_receipts",
@@ -745,6 +751,78 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.support.v2.CaseService/ListCaseEvents",
         RpcPolicy {
             permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/SaveBusinessCalendar",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/GetBusinessCalendar",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ListBusinessCalendars",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/SaveSlaPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/GetSlaPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ListSlaPolicies",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/GetCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ListCaseSlaEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/AttachCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/PauseCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ResumeCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/EscalateCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
         },
     ),
     (

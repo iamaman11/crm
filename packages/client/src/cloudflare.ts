@@ -22,7 +22,7 @@ import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
 import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
 import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
-import { CaseService } from "../gen/crm/support/v2/case_pb";
+import { CaseService, SlaService } from "../gen/crm/support/v2/case_pb";
 
 export type { Party } from "../gen/crm/parties/v3/party_pb";
 export type { Account } from "../gen/crm/accounts/v2/account_pb";
@@ -101,6 +101,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     catalog: createClient(CatalogService, transport),
     overview: createClient(Customer360Service, transport),
     support: createClient(CaseService, transport),
+    supportSla: createClient(SlaService, transport),
     knowledge: createClient(KnowledgeService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
     decodeError: decodeCrmError,
