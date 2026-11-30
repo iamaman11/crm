@@ -1,7 +1,7 @@
 use crm_customer_data_operations::{
     CreateImportJob, ImportJob, ImportJobId, ImportParserProfile, PartialExecutionPolicy,
-    PartyImportMapping, SourceArtifactId, SourceDescriptor, SourceSystemId, decode_import_job_state,
-    encode_import_job_state,
+    PartyImportMapping, SourceArtifactId, SourceDescriptor, SourceSystemId,
+    decode_import_job_state, encode_import_job_state,
 };
 
 #[test]
