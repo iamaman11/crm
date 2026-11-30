@@ -692,10 +692,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(milestoneListResponse.status(),200);
    const milestoneListPayload=await milestoneListResponse.body();
    const ownerReturnedMilestone=milestoneListPayload.includes(Buffer.from(successMilestoneTitle));
+   const ownerReturnedEvidence=milestoneListPayload.includes(Buffer.from(completionEvidence));
    console.log(JSON.stringify({event:"crm.customer-success.reload-readback",
-     owner_http_status:milestoneListResponse.status(),owner_returned_milestone:ownerReturnedMilestone}));
+     owner_http_status:milestoneListResponse.status(),owner_returned_milestone:ownerReturnedMilestone,
+     owner_returned_evidence:ownerReturnedEvidence}));
    assert.ok(ownerReturnedMilestone,
      "reloaded ListOnboardingMilestones response must include the persisted milestone title");
+   assert.ok(ownerReturnedEvidence,
+     "reloaded ListOnboardingMilestones response must include the persisted Activities evidence");
    const milestoneRow=page.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
    await expect(milestoneRow).toHaveCount(1,{timeout:10000});
    const milestoneVisibility=await milestoneRow.evaluate(element=>{
@@ -705,16 +709,22 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      while(node&&chain.length<8){
        const style=getComputedStyle(node),rect=node.getBoundingClientRect();
        chain.push({tag:node.tagName,className:typeof node.className==="string"?node.className:"",
-         hidden:node.hasAttribute("hidden"),ariaHidden:node.getAttribute("aria-hidden")??"",
-         display:style.display,visibility:style.visibility,opacity:style.opacity,
+         hidden:node.hasAttribute("hidden"),inert:node.hasAttribute("inert"),
+         ariaHidden:node.getAttribute("aria-hidden")??"",display:style.display,
+         visibility:style.visibility,contentVisibility:style.contentVisibility,
+         opacity:style.opacity,transform:style.transform,clipPath:style.clipPath,
+         checkVisibility:node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}),
+         clientRects:node.getClientRects().length,
          width:Math.round(rect.width),height:Math.round(rect.height)});
        node=node.parentElement;
      }
      return chain;
    });
+   const milestoneLocatorState={count:await milestoneRow.count(),visible:await milestoneRow.isVisible()};
    console.log(JSON.stringify({event:"crm.customer-success.milestone-visibility",
-     page_errors:pageErrors.length,chain:milestoneVisibility}));
-   await expect(milestoneRow).toBeVisible({timeout:10000});
+     page_errors:pageErrors.length,locator:milestoneLocatorState,chain:milestoneVisibility}));
+   assert.equal(milestoneLocatorState.count,1,"reloaded milestone projection must remain unique");
+   assert.equal(milestoneLocatorState.visible,true,"reloaded milestone projection must be visible to Chromium");
    await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible({timeout:10000});
    await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
