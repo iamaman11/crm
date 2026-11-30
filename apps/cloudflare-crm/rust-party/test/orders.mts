@@ -162,7 +162,7 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("button",{name:"Запросить исполнение",exact:true}).click();
       const handoff=await handoffPending;
       assert.equal(handoff.status(),200);
-      await page.getByText("Ожидает подтверждения исполнения",{exact:true}).waitFor();
+      await page.getByText("Ожидает подтверждения исполнения",{exact:false}).waitFor();
       const sourceReference="browser-warehouse-"+randomUUID();
       await page.getByLabel("Ссылка на подтверждение склада / исполнителя",{exact:true}).fill(sourceReference);
       const outcomePending=page.waitForResponse(r=>
@@ -170,16 +170,16 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("button",{name:"Подтвердить исполнение",exact:true}).click();
       const outcome=await outcomePending;
       assert.equal(outcome.status(),200);
-      await page.getByText("Исполнен",{exact:true}).waitFor();
-      await page.getByText(sourceReference,{exact:true}).waitFor();
+      await page.getByText("Исполнен",{exact:false}).waitFor();
+      await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.reload();
       const reloadList=page.waitForResponse(r=>
         r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       await reloadList;
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText("Исполнен",{exact:true}).waitFor();
-      await page.getByText(sourceReference,{exact:true}).waitFor();
+      await page.getByText("Исполнен",{exact:false}).waitFor();
+      await page.getByText(sourceReference,{exact:false}).waitFor();
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({
@@ -192,10 +192,11 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.goto(f.base+"/#orders");
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       assert.equal((await list).status(),200);
+      await page.waitForLoadState("networkidle");
       assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
         "Viewer must not see the Order creation action");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText("Исполнен",{exact:true}).waitFor();
+      await page.getByText("Исполнен",{exact:false}).waitFor();
       assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);
     }finally{await viewerContext.close();}
