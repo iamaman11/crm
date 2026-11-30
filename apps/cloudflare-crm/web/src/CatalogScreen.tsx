@@ -33,6 +33,11 @@ function exactMoney(value:bigint|undefined,currency:string|undefined) {
   return value===undefined?"—":value.toString()+" "+(currency??"")+" minor units";
 }
 
+function sortConfigurationVersions(values:CatalogConfiguration[]) {
+  return [...values].sort((a,b)=>a.configurationId.localeCompare(b.configurationId)
+    ||(a.versionNumber===b.versionNumber?0:a.versionNumber>b.versionNumber?-1:1));
+}
+
 export function CatalogScreen() {
   const [items,setItems]=useState<CatalogItem[]>([]);
   const [books,setBooks]=useState<PriceBook[]>([]);
@@ -132,9 +137,11 @@ export function CatalogScreen() {
       itemId:selectedItemId,page:{pageSize:100,pageToken:""}
     }).then(page=>{
       if(!active)return;
-      setConfigurations(page.configurations);
-      setSelectedConfigVersionId(current=>page.configurations.some(value=>value.versionId===current)
-        ?current:page.configurations[0]?.versionId??"");
+      setConfigurations(sortConfigurationVersions(page.configurations));
+      setSelectedConfigVersionId(current=>{
+        const sorted=sortConfigurationVersions(page.configurations);
+        return sorted.some(value=>value.versionId===current)?current:sorted[0]?.versionId??"";
+      });
       setConfigurationValidation(null);
     }).catch(cause=>{if(active)setError(errorText(cause));});
     return ()=>{active=false;};
@@ -259,7 +266,7 @@ export function CatalogScreen() {
       const page=await api.catalog.listCatalogConfigurations({
         itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}
       });
-      setConfigurations(page.configurations);
+      setConfigurations(sortConfigurationVersions(page.configurations));
       setSelectedConfigVersionId(value.versionId);
     } catch(cause) {setError(errorText(cause));}
   }
@@ -282,7 +289,7 @@ export function CatalogScreen() {
       const page=await api.catalog.listCatalogConfigurations({
         itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}
       });
-      setConfigurations(page.configurations);
+      setConfigurations(sortConfigurationVersions(page.configurations));
       setSelectedConfigVersionId(value.versionId);
       setNotice("Создана новая неизменяемая версия конфигурации.");
     } catch(cause) {setError(errorText(cause));}
@@ -300,7 +307,7 @@ export function CatalogScreen() {
       const page=await api.catalog.listCatalogConfigurations({
         itemId:selectedConfiguration.itemId,page:{pageSize:100,pageToken:""}
       });
-      setConfigurations(page.configurations);
+      setConfigurations(sortConfigurationVersions(page.configurations));
       setNotice("Точная версия конфигурации опубликована и доступна для Quote.");
     } catch(cause) {setError(errorText(cause));}
   }

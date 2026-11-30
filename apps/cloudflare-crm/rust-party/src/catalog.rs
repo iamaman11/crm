@@ -765,14 +765,14 @@ pub(crate) async fn list_configurations(
 ) -> worker::Result<(Vec<CatalogConfigurationVersion>, Option<String>)> {
     let rows = bind(
         db,
-        "SELECT e.snapshot FROM crm_catalog_configuration_events e WHERE e.tenant=? AND e.item_id=? AND e.configuration_id>? AND e.version_number=(SELECT MAX(c.version_number) FROM crm_catalog_configuration_events c WHERE c.tenant=e.tenant AND c.configuration_id=e.configuration_id AND c.action='create') AND e.action=CASE WHEN EXISTS(SELECT 1 FROM crm_catalog_configuration_events p WHERE p.tenant=e.tenant AND p.configuration_id=e.configuration_id AND p.version_number=e.version_number AND p.action='publish') THEN 'publish' ELSE 'create' END ORDER BY e.configuration_id LIMIT ?",
+        "SELECT e.snapshot FROM crm_catalog_configuration_events e WHERE e.tenant=? AND e.item_id=? AND e.version_id>? AND e.action=CASE WHEN EXISTS(SELECT 1 FROM crm_catalog_configuration_events p WHERE p.tenant=e.tenant AND p.configuration_id=e.configuration_id AND p.version_number=e.version_number AND p.action='publish') THEN 'publish' ELSE 'create' END ORDER BY e.version_id LIMIT ?",
         &[JsValue::from_str(tenant),JsValue::from_str(item_id),JsValue::from_str(after),JsValue::from_f64((size+1) as f64)],
     )?.all().await?.results::<ConfigurationEventRow>()?;
     let has_more = rows.len() > size;
     let next = if has_more {
         rows.get(size - 1)
             .and_then(|row| serde_json::from_str::<CatalogConfigurationVersion>(&row.snapshot).ok())
-            .map(|value| value.configuration_id)
+            .map(|value| value.version_id)
     } else {
         None
     };

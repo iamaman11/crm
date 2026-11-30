@@ -1163,11 +1163,13 @@ function QuotePanel({dealId}:{dealId:string}) {
            if(l.configurationVersionId&&!configuration)throw Error("Обновите список конфигураций выбранной позиции.");
            const optionIds=l.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
            const bundleIds=l.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
+           if(!configuration&&(optionIds.length||bundleIds.length))
+             throw Error("Выберите опубликованную конфигурацию перед указанием опций.");
            const charges:QuoteChargeInput[]=[];
            const addCharge=(amount:string,kind:QuoteChargeKind,label:string)=>{
              if(!amount.trim())return;
              if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Начисление должно быть целым числом minor units.");
-             if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion))
+             if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion)||BigInt(l.chargeSourceVersion)<1n)
                throw Error("Для налога или сбора обязательны источник, версия и доказательство.");
              charges.push({
                chargeId:newId(),label,kind,amount:create(ExactMoneySchema,{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()}),
