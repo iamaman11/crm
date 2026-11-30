@@ -553,6 +553,13 @@ pub(super) async fn finalize_source_artifact(
     let Some(artifact) = source_artifact(db, &actor.tenant, artifact_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
     };
+    if artifact.received_size_bytes != artifact.expected_size_bytes
+        || artifact.next_chunk_index <= 1
+    {
+        return Ok(Err(precondition(
+            "CUSTOMER_DATA_SOURCE_ARTIFACT_INCOMPLETE",
+        )));
+    }
     let bytes = source_bytes(db, &actor.tenant, artifact_id, false).await?;
     if bytes.len() as u64 != artifact.expected_size_bytes
         || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex

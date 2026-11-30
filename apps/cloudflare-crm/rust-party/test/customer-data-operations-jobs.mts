@@ -189,6 +189,25 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   assert.equal(digestMismatch.body.code,"aborted","a wrong whole-artifact SHA-256 must not finalize");
 
+  // A partial upload is a client precondition failure, not an internal Worker error.
+  const partialBytes=new TextEncoder().encode("partial-source");
+  const expectedCompleteBytes=new TextEncoder().encode("partial-source-complete");
+  const incompleteCreated=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportSourceArtifact,admin,{
+    expectedSizeBytes:BigInt(expectedCompleteBytes.length),expectedSha256:sha256(expectedCompleteBytes),
+    precondition:{idempotencyKey:"durable-jobs-incomplete-create"},
+  });
+  const incompleteId=incompleteCreated.body.sourceArtifact?.artifactId;
+  assert.ok(incompleteId);
+  await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,{
+    artifactId:incompleteId,chunkIndex:1,chunkSha256:sha256(partialBytes),chunkBytes:partialBytes,
+    precondition:{idempotencyKey:"durable-jobs-incomplete-chunk"},
+  });
+  const incompleteFinalize=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.finalizePartyImportSourceArtifact,admin,{
+    artifactId:incompleteId,precondition:{idempotencyKey:"durable-jobs-incomplete-finalize"},
+  });
+  assert.equal(incompleteFinalize.body.code,"failed_precondition",
+    "an incomplete source artifact must not fail as an internal error");
+
   // Malformed UTF-8 is rejected by the Rust parser before it can become an import job.
   const malformedArtifact=await uploadArtifact(dispatch,admin,Uint8Array.of(0xff,0xfe,0x0a),"durable-jobs-malformed");
   const malformedBatch=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
