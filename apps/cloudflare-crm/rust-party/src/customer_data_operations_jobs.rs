@@ -930,7 +930,6 @@ pub(super) async fn validate_import_rows(
         key,
         request_id,
     } = input;
-{
     if !source_key(key) || start_row == 0 || max_rows == 0 || max_rows > MAX_IMPORT_VALIDATION_BATCH
     {
         return Ok(Err(invalid(
