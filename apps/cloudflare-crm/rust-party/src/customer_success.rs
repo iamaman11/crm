@@ -82,7 +82,7 @@ fn valid_id(value: &str) -> bool {
     value == value.trim() && !value.contains('/') && RecordId::try_new(value).is_ok()
 }
 
-fn digest<T: Serialize>(
+pub(crate) fn command_digest<T: Serialize>(
     ctx: &Context<'_>,
     operation: &str,
     resource_id: &str,
@@ -188,17 +188,24 @@ struct StateRow {
     state: String,
 }
 
+pub(crate) async fn replay_plan(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    plan_id: &str,
+) -> WriteResult<Option<Saved<SuccessPlan>>> {
+    existing(ctx, fingerprint, "plan", plan_id).await
+}
+
 pub(crate) async fn save_plan(
     ctx: &Context<'_>,
     plan: &SuccessPlan,
     create: bool,
+    fingerprint: &str,
 ) -> Result<WriteResult<Saved<SuccessPlan>>> {
     if !valid_id(&plan.plan_id) || !valid_id(&plan.account_id) {
         return Ok(Err(invalid("CUSTOMER_SUCCESS_PLAN_ID_INVALID")));
     }
-    let operation = if create { "plan.create" } else { "plan.update" };
-    let fingerprint = digest(ctx, operation, &plan.plan_id, plan)?;
-    match existing(ctx, &fingerprint, "plan", &plan.plan_id).await {
+    match existing(ctx, fingerprint, "plan", &plan.plan_id).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
         Err(error) => return Ok(Err(error)),
@@ -267,7 +274,7 @@ pub(crate) async fn save_plan(
         .run()
         .await
     };
-    Ok(finish(ctx, &fingerprint, "plan", &plan.plan_id, write).await)
+    Ok(finish(ctx, fingerprint, "plan", &plan.plan_id, write).await)
 }
 
 pub(crate) async fn list_plans(
@@ -320,17 +327,24 @@ pub(crate) async fn get_milestone(
         .transpose()
 }
 
+pub(crate) async fn replay_milestone(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    milestone_id: &str,
+) -> WriteResult<Option<Saved<OnboardingMilestone>>> {
+    existing(ctx, fingerprint, "milestone", milestone_id).await
+}
+
 pub(crate) async fn save_milestone(
     ctx: &Context<'_>,
     milestone: &OnboardingMilestone,
     create: bool,
+    fingerprint: &str,
 ) -> Result<WriteResult<Saved<OnboardingMilestone>>> {
     if !valid_id(&milestone.milestone_id) || !valid_id(&milestone.plan_id) {
         return Ok(Err(invalid("CUSTOMER_SUCCESS_MILESTONE_ID_INVALID")));
     }
-    let operation = if create { "milestone.create" } else { "milestone.update" };
-    let fingerprint = digest(ctx, operation, &milestone.milestone_id, milestone)?;
-    match existing(ctx, &fingerprint, "milestone", &milestone.milestone_id).await {
+    match existing(ctx, fingerprint, "milestone", &milestone.milestone_id).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
         Err(error) => return Ok(Err(error)),
@@ -383,7 +397,7 @@ pub(crate) async fn save_milestone(
     };
     Ok(finish(
         ctx,
-        &fingerprint,
+        fingerprint,
         "milestone",
         &milestone.milestone_id,
         write,
@@ -419,6 +433,14 @@ pub(crate) async fn list_milestones(
     Ok((milestones, next))
 }
 
+pub(crate) async fn replay_health_snapshot(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    snapshot_id: &str,
+) -> WriteResult<Option<Saved<HealthSnapshot>>> {
+    existing(ctx, fingerprint, "health_snapshot", snapshot_id).await
+}
+
 pub(crate) async fn save_health_snapshot(
     ctx: &Context<'_>,
     snapshot: &HealthSnapshot,
@@ -430,7 +452,7 @@ pub(crate) async fn save_health_snapshot(
     // The digest binds the explicit refresh command, not mutable upstream
     // facts. A retry therefore returns the original immutable snapshot even
     // if Account, Support or Sales changed after the first commit.
-    let fingerprint = digest(ctx, "health.refresh", &snapshot.snapshot_id, command_identity)?;
+    let fingerprint = command_digest(ctx, "health.refresh", &snapshot.snapshot_id, command_identity)?;
     match existing(ctx, &fingerprint, "health_snapshot", &snapshot.snapshot_id).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
@@ -527,7 +549,7 @@ pub(crate) async fn latest_health(
 ) -> Result<Option<HealthSnapshot>> {
     let row = bind(
         db,
-        "SELECT state FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND (? IS NULL OR plan_id=?) ORDER BY created_at DESC,id DESC LIMIT 1",
+        "SELECT state FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND (? IS NULL OR plan_id=? OR plan_id IS NULL) ORDER BY created_at DESC,id DESC LIMIT 1",
         &[text(tenant), text(account_id), optional(plan_id), optional(plan_id)],
     )?
     .first::<StateRow>(None)
