@@ -370,8 +370,8 @@ impl CatalogConfigurationVersion {
             }
         }
 
-        for id in selected.iter().filter(|id| options.contains_key(**id)) {
-            let (_, option) = options[id];
+        for id in selected.iter() {
+            let Some((_, option)) = options.get(id) else { continue; };
             for required in &option.required_option_ids {
                 if !selected.contains(required.as_str()) {
                     conflicts.push(ConfigurationConflict {
@@ -412,8 +412,8 @@ impl CatalogConfigurationVersion {
         }
 
         let mut compatibility = BTreeMap::<&str, (&str, &str)>::new();
-        for id in selected.iter().filter(|id| options.contains_key(**id)) {
-            let (_, option) = options[id];
+        for id in selected.iter() {
+            let Some((_, option)) = options.get(id) else { continue; };
             if let (Some(key), Some(value)) = (
                 option.compatibility_key.as_deref(),
                 option.compatibility_value.as_deref(),
@@ -468,9 +468,10 @@ impl CatalogConfigurationVersion {
 
         let valid = conflicts.is_empty();
         let snapshot = valid.then(|| {
+            let selected_ref = &selected;
             let mut selected_options: Vec<SelectedConfigurationOption> = self.option_groups.iter()
-                .flat_map(|group| group.options.iter().filter_map(move |option| {
-                    selected.contains(option.option_id.as_str()).then(|| SelectedConfigurationOption {
+                .flat_map(|group| group.options.iter().filter_map(|option| {
+                    selected_ref.contains(option.option_id.as_str()).then(|| SelectedConfigurationOption {
                         group_id: group.group_id.clone(),
                         group_label: group.label.clone(),
                         option_id: option.option_id.clone(),
@@ -496,5 +497,142 @@ impl CatalogConfigurationVersion {
             }
         });
         ConfigurationValidation { valid, conflicts, snapshot }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn published_configuration() -> CatalogConfigurationVersion {
+        let mut value = CatalogConfigurationVersion::new(
+            "config-workstation".into(),
+            "config-v1".into(),
+            1,
+            "item-workstation".into(),
+            "item-v1".into(),
+            "Computers".into(),
+            "Workstations".into(),
+            vec![
+                ConfigurationOptionGroup {
+                    group_id: "group-cpu".into(),
+                    label: "Processor".into(),
+                    minimum_selections: 1,
+                    maximum_selections: 1,
+                    options: vec![
+                        ConfigurationOption {
+                            option_id: "cpu-x86".into(),
+                            label: "x86".into(),
+                            required_option_ids: vec![],
+                            incompatible_option_ids: vec![],
+                            compatibility_key: Some("architecture".into()),
+                            compatibility_value: Some("x86".into()),
+                        },
+                        ConfigurationOption {
+                            option_id: "cpu-arm".into(),
+                            label: "ARM".into(),
+                            required_option_ids: vec!["os-macos".into()],
+                            incompatible_option_ids: vec![],
+                            compatibility_key: Some("architecture".into()),
+                            compatibility_value: Some("arm".into()),
+                        },
+                    ],
+                },
+                ConfigurationOptionGroup {
+                    group_id: "group-os".into(),
+                    label: "Operating system".into(),
+                    minimum_selections: 1,
+                    maximum_selections: 1,
+                    options: vec![
+                        ConfigurationOption {
+                            option_id: "os-linux".into(),
+                            label: "Linux".into(),
+                            required_option_ids: vec![],
+                            incompatible_option_ids: vec![],
+                            compatibility_key: Some("platform".into()),
+                            compatibility_value: Some("unix".into()),
+                        },
+                        ConfigurationOption {
+                            option_id: "os-macos".into(),
+                            label: "macOS".into(),
+                            required_option_ids: vec![],
+                            incompatible_option_ids: vec![],
+                            compatibility_key: Some("platform".into()),
+                            compatibility_value: Some("unix".into()),
+                        },
+                    ],
+                },
+            ],
+            vec![ConfigurationBundle {
+                bundle_id: "bundle-linux-x86".into(),
+                label: "Linux x86 bundle".into(),
+                option_ids: vec!["cpu-x86".into(), "os-linux".into()],
+            }],
+            vec![ConfigurationRule {
+                rule_id: "rule-arm-macos".into(),
+                kind: ConfigurationRuleKind::Requires,
+                when_option_id: "cpu-arm".into(),
+                target_option_id: "os-macos".into(),
+                explanation: "ARM workstations require macOS.".into(),
+            }],
+            10,
+        ).unwrap();
+        value.published_at_unix_nanos = Some(20);
+        value
+    }
+
+    #[test]
+    fn validates_dependencies_bundles_and_returns_a_version_pinned_snapshot() {
+        let config = published_configuration();
+        let valid = config.validate_selection(
+            &["cpu-x86".into(), "os-linux".into()],
+            &["bundle-linux-x86".into()],
+        );
+        assert!(valid.valid);
+        assert!(valid.conflicts.is_empty());
+        let snapshot = valid.snapshot.unwrap();
+        assert_eq!(snapshot.configuration_version_id, "config-v1");
+        assert_eq!(snapshot.item_version_id, "item-v1");
+        assert_eq!(snapshot.selected_option_ids, vec!["cpu-x86", "os-linux"]);
+        assert_eq!(snapshot.selected_bundle_ids, vec!["bundle-linux-x86"]);
+    }
+
+    #[test]
+    fn returns_actionable_dependency_group_and_bundle_conflicts() {
+        let config = published_configuration();
+        let invalid = config.validate_selection(
+            &["cpu-arm".into(), "os-linux".into()],
+            &["bundle-linux-x86".into()],
+        );
+        assert!(!invalid.valid);
+        assert!(invalid.snapshot.is_none());
+        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_DEPENDENCY_MISSING"));
+        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_BUNDLE_INCOMPLETE"));
+    }
+
+    #[test]
+    fn rejects_unknown_duplicate_and_unpublished_selection() {
+        let mut config = published_configuration();
+        config.published_at_unix_nanos = None;
+        let invalid = config.validate_selection(
+            &["cpu-x86".into(), "cpu-x86".into(), "unknown".into()],
+            &[],
+        );
+        assert!(!invalid.valid);
+        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_NOT_PUBLISHED"));
+        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_OPTION_DUPLICATE"));
+        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_OPTION_UNKNOWN"));
+        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_SELECTION_REQUIRED"));
+    }
+
+    #[test]
+    fn definition_rejects_dangling_dependencies_and_duplicate_options() {
+        let mut config = published_configuration();
+        config.option_groups[0].options[0].required_option_ids.push("missing".into());
+        assert_eq!(config.validate_definition().unwrap_err().code, "CATALOG_CONFIGURATION_OPTION_REFERENCE_INVALID");
+        config.option_groups[0].options[0].required_option_ids.clear();
+        config.option_groups[1].options[0].option_id = "cpu-x86".into();
+        assert_eq!(config.validate_definition().unwrap_err().code, "CATALOG_CONFIGURATION_OPTION_INVALID");
     }
 }
