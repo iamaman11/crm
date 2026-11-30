@@ -1,10 +1,10 @@
-import {useCallback,useEffect,useMemo,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {
   HealthBand,HealthSnapshotStatus,OnboardingMilestoneCommand,OnboardingMilestoneStatus,
   OnboardingStatus,RenewalReadinessStatus,RenewalRisk,RenewalStage,SuccessPlanStatus,TaskPriority,TaskStatus
 } from "@ultimate-crm/client/cloudflare";
 import type {
-  HealthSnapshot,OnboardingMilestone,SuccessPlan,Task,CustomerSuccessHistoryEntry
+  HealthSnapshot,Task,CustomerSuccessHistoryEntry
 } from "@ultimate-crm/client/cloudflare";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,dateText,newId,timestamp} from "./api";
@@ -21,9 +21,10 @@ function epochDay(value:string):number|undefined {
 function epochDayText(value:number|undefined):string {
   return value===undefined?"":new Date(value*86_400_000).toISOString().slice(0,10);
 }
-function dateInput(value:string):string {
+function timestampInput(value?:{seconds:bigint|number,nanos:number}):string {
   if(!value)return "";
-  const date=new Date(value);
+  const date=new Date(Number(value.seconds)*1000+value.nanos/1_000_000);
+  if(!Number.isFinite(date.getTime()))return "";
   const pad=(part:number)=>String(part).padStart(2,"0");
   return date.getFullYear()+"-"+pad(date.getMonth()+1)+"-"+pad(date.getDate())+
     "T"+pad(date.getHours())+":"+pad(date.getMinutes());
@@ -260,9 +261,12 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
   const taskMutation=useMutation({
     storageKey:"crm.customer-success.task.pending.v1",
     lookup:async({resourceId,key},signal)=>{
-      if(!selectedPlanId)return undefined;
+      const separator=resourceId.indexOf("|");
+      if(separator<1)return undefined;
+      const planId=resourceId.slice(0,separator);
+      const taskId=resourceId.slice(separator+1);
       return (await api.customerSuccess.getAccountTask({
-        planId:selectedPlanId,taskId:resourceId,receiptIdempotencyKey:key
+        planId,taskId,receiptIdempotencyKey:key
       },{signal})).confirmedMutation;
     },
     refresh:async()=>{await tasksQuery.reload();},
@@ -359,7 +363,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       precondition:{idempotencyKey:taskMutation.key},
     };
     void taskMutation.runIntent(
-      ()=>prepareMutation(api.customerSuccess.createFollowUpTask,request,taskId),
+      ()=>prepareMutation(api.customerSuccess.createFollowUpTask,request,selectedPlanId+"|"+taskId),
       async()=>{setTaskSubject("");setTaskDescription("");await tasksQuery.reload();}
     );
   };
@@ -373,7 +377,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       precondition:{idempotencyKey:taskMutation.key,expectedVersion:selectedTask.version},
     };
     void taskMutation.runIntent(
-      ()=>prepareMutation(api.customerSuccess.updateFollowUpTask,request,selectedTask.taskId),
+      ()=>prepareMutation(api.customerSuccess.updateFollowUpTask,request,selectedPlanId+"|"+selectedTask.taskId),
       async()=>{await tasksQuery.reload();}
     );
   };
@@ -381,7 +385,6 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
   const selectPlan=(id:string)=>{setSelectedPlanId(id);setSelectedTaskId("");setSelectedMilestoneId("");};
   const factors=latestHealth?.factors??[];
   const blockers=readiness?.blockers??[];
-  const healthComplete=latestHealth?.status===HealthSnapshotStatus.COMPLETE;
 
   return <>
     <PageHeader title="Успех клиента"
@@ -536,7 +539,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
         <QueryNotice query={tasksQuery}/>
         {tasks.map(task=><div key={task.taskId} className="crm-record-row">
           <label><input type="radio" name="customer-success-task" checked={selectedTaskId===task.taskId}
-            onChange={()=>{setSelectedTaskId(task.taskId);setTaskSubject(task.subject);setTaskDescription(task.description);setTaskPriority(task.priority);setTaskDue(dateInput(task.dueAt?dateText(task.dueAt):""));}}/>{" "}
+            onChange={()=>{setSelectedTaskId(task.taskId);setTaskSubject(task.subject);setTaskDescription(task.description);setTaskPriority(task.priority);setTaskDue(timestampInput(task.dueAt));}}/>{" "}
             <strong>{task.subject}</strong>{" · "}{taskStatusLabel(task.status)}{" · "}{taskPriorityLabel(task.priority)}
           </label>
           <p>{task.description}</p>
