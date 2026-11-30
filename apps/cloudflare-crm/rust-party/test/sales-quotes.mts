@@ -82,7 +82,8 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(compare.body.before?.revision,1n);
   assert.equal(compare.body.after?.revision,2n);
   assert.equal(compare.body.netDelta?.minorUnits,0n);
-  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:"quote-copy-"+randomUUID(),sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  const cloneId="quote-copy-"+randomUUID();
+  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:cloneId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
   assert.equal(clone.body.quote?.status,QuoteStatus.DRAFT);
   assert.deepEqual(clone.body.quote?.calculation,calc);
   assert.equal(clone.body.quote?.sourceRevision,1n);
@@ -93,6 +94,14 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(Number(audit[0]?.n),5);
   const history=await fixtureRpc(dispatch,rpc.listQuoteHistory,viewer,{quoteId,page:{pageSize:20}});
   assert.equal(history.body.events.length,5);
+  assert.equal((await fixtureRpc(dispatch,rpc.listQuotes,viewer,{dealId})).body.quotes.some(q=>q.quoteId===quoteId),true);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:cloneId,precondition:pre(1n)});
+  assert.equal((await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:cloneId,reason:"Fixture rejection",precondition:pre(2n)})).body.quote?.status,QuoteStatus.REJECTED);
+  const expiringId="quote-expiring-"+randomUUID();
+  const expires=Date.now()+3000;
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:ts(expires),precondition:key()});
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
+  assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
   await verifyBrowser(f,quoteId);
 }
 

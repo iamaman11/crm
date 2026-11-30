@@ -21,6 +21,7 @@ import { PrivacyCaseService } from "../gen/crm/customer_privacy/v2/case_pb";
 import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb";
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
 import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
+import { QuoteService } from "../gen/crm/sales/v2/quote_pb";
 import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
 import { CaseService } from "../gen/crm/support/v2/case_pb";
 
@@ -49,6 +50,8 @@ export { SalesOverlayRole, SalesDispatchMode, SalesCapacityOverflow, SalesRoutin
 export type { SalesRoutingRule, SalesRoutingRuleConfiguration, SalesRoutingCriteria, SalesRoutingDecision, PreviewSalesRoutingRequest, PreviewSalesRoutingResponse } from "../gen/crm/sales/v2/deal_pb";
 export type { SalesPipeline, SalesDealView } from "../gen/crm/sales/v2/deal_pb";
 export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb";
+export type { Quote } from "../gen/crm/sales/v2/quote_pb";
+export { QuoteStatus } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice } from "../gen/crm/catalog/v2/catalog_pb";
 export type { Case, SupportQueue } from "../gen/crm/support/v2/case_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
@@ -99,6 +102,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     enrichment: createClient(EnrichmentConfigurationService, transport),
     csv: createClient(PartyCsvService, transport),
     catalog: createClient(CatalogService, transport),
+    quotes: createClient(QuoteService, transport),
     overview: createClient(Customer360Service, transport),
     support: createClient(CaseService, transport),
     knowledge: createClient(KnowledgeService, transport),
