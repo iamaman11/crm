@@ -44,7 +44,10 @@ CREATE TRIGGER crm_order_record_insert_guard BEFORE INSERT ON crm_order_records
 WHEN NOT EXISTS(
   SELECT 1 FROM crm_order_events e
    WHERE e.tenant=NEW.tenant AND e.order_id=NEW.order_id AND e.version=NEW.version
-     AND e.status=NEW.status
+     AND json_extract(e.snapshot,'$.status')=NEW.status
+     AND e.quote_id=NEW.quote_id AND e.quote_revision=NEW.quote_revision
+     AND e.account_id IS NEW.account_id AND e.quote_snapshot=NEW.quote_snapshot
+     AND e.snapshot=NEW.snapshot
 ) BEGIN
   SELECT RAISE(ABORT,'ORDERS_RECORD_INSERT_REQUIRES_EVENT');
 END;
