@@ -1,14 +1,13 @@
 use crm_customer_data_operations::{
     CreateImportJob, ImportJob, ImportJobId, ImportParserProfile, PartialExecutionPolicy,
-    PartyImportMapping, SourceDescriptor, SourceSystemId, decode_import_job_state,
+    PartyImportMapping, SourceArtifactId, SourceDescriptor, SourceSystemId, decode_import_job_state,
     encode_import_job_state,
 };
-use crm_module_sdk::FileId;
 
 #[test]
 fn bound_source_artifact_identity_survives_strict_import_job_persistence() {
     let source = SourceDescriptor::try_new_bound(
-        FileId::try_new("source-artifact-001").unwrap(),
+        SourceArtifactId::try_new("source-artifact-001").unwrap(),
         "customers.csv",
         "11".repeat(32),
         2,
