@@ -35,7 +35,11 @@ fn required_text(value: &str, max: usize, code: &'static str) -> Result<String, 
     Ok(value.to_owned())
 }
 
-fn optional_text(value: Option<String>, max: usize, code: &'static str) -> Result<Option<String>, SdkError> {
+fn optional_text(
+    value: Option<String>,
+    max: usize,
+    code: &'static str,
+) -> Result<Option<String>, SdkError> {
     value
         .map(|value| {
             let value = value.trim();
@@ -188,7 +192,11 @@ impl SuccessPlan {
         if command.account_version <= 0 {
             return Err(invalid("CUSTOMER_SUCCESS_ACCOUNT_VERSION_INVALID"));
         }
-        let name = required_text(&command.name, MAX_NAME, "CUSTOMER_SUCCESS_PLAN_NAME_INVALID")?;
+        let name = required_text(
+            &command.name,
+            MAX_NAME,
+            "CUSTOMER_SUCCESS_PLAN_NAME_INVALID",
+        )?;
         let desired_outcome = required_text(
             &command.desired_outcome,
             MAX_OUTCOME,
@@ -206,8 +214,10 @@ impl SuccessPlan {
             command.renewal_blockers,
             command.renewal_next_action,
         )?;
-        let occurred_at_unix_nanos =
-            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        let occurred_at_unix_nanos = checked_time(
+            command.occurred_at_unix_nanos,
+            "CUSTOMER_SUCCESS_TIME_INVALID",
+        )?;
 
         Ok(Self {
             plan_id,
@@ -240,12 +250,18 @@ impl SuccessPlan {
             return Err(conflict("CUSTOMER_SUCCESS_PLAN_VERSION_CONFLICT"));
         }
         self.ensure_account_version(command.current_account_version)?;
-        let occurred_at =
-            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        let occurred_at = checked_time(
+            command.occurred_at_unix_nanos,
+            "CUSTOMER_SUCCESS_TIME_INVALID",
+        )?;
         if occurred_at < self.updated_at_unix_nanos {
             return Err(conflict("CUSTOMER_SUCCESS_TIME_REGRESSION"));
         }
-        let name = required_text(&command.name, MAX_NAME, "CUSTOMER_SUCCESS_PLAN_NAME_INVALID")?;
+        let name = required_text(
+            &command.name,
+            MAX_NAME,
+            "CUSTOMER_SUCCESS_PLAN_NAME_INVALID",
+        )?;
         let desired_outcome = required_text(
             &command.desired_outcome,
             MAX_OUTCOME,
@@ -395,7 +411,11 @@ impl OnboardingMilestone {
             "CUSTOMER_SUCCESS_MILESTONE_ID_INVALID",
         )?;
         let plan_id = checked_id(&command.plan_id, "CUSTOMER_SUCCESS_PLAN_ID_INVALID")?;
-        let title = required_text(&command.title, MAX_NAME, "CUSTOMER_SUCCESS_MILESTONE_TITLE_INVALID")?;
+        let title = required_text(
+            &command.title,
+            MAX_NAME,
+            "CUSTOMER_SUCCESS_MILESTONE_TITLE_INVALID",
+        )?;
         let owner_identity = required_text(
             &command.owner_identity,
             MAX_OWNER,
@@ -405,8 +425,10 @@ impl OnboardingMilestone {
             .due_at_unix_nanos
             .map(|value| checked_time(value, "CUSTOMER_SUCCESS_MILESTONE_DUE_INVALID"))
             .transpose()?;
-        let occurred_at =
-            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        let occurred_at = checked_time(
+            command.occurred_at_unix_nanos,
+            "CUSTOMER_SUCCESS_TIME_INVALID",
+        )?;
         Ok(Self {
             milestone_id,
             plan_id,
@@ -426,11 +448,16 @@ impl OnboardingMilestone {
         if self.version <= 0 || command.expected_version != self.version {
             return Err(conflict("CUSTOMER_SUCCESS_MILESTONE_VERSION_CONFLICT"));
         }
-        if matches!(self.status, MilestoneStatus::Completed | MilestoneStatus::Cancelled) {
+        if matches!(
+            self.status,
+            MilestoneStatus::Completed | MilestoneStatus::Cancelled
+        ) {
             return Err(conflict("CUSTOMER_SUCCESS_MILESTONE_TERMINAL"));
         }
-        let occurred_at =
-            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        let occurred_at = checked_time(
+            command.occurred_at_unix_nanos,
+            "CUSTOMER_SUCCESS_TIME_INVALID",
+        )?;
         if occurred_at < self.updated_at_unix_nanos {
             return Err(conflict("CUSTOMER_SUCCESS_TIME_REGRESSION"));
         }
@@ -465,7 +492,10 @@ impl OnboardingMilestone {
                         "CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED",
                     )?);
                 }
-                (MilestoneStatus::NotStarted | MilestoneStatus::InProgress, MilestoneCommand::Block { reason }) => {
+                (
+                    MilestoneStatus::NotStarted | MilestoneStatus::InProgress,
+                    MilestoneCommand::Block { reason },
+                ) => {
                     next_status = MilestoneStatus::Blocked;
                     next_reason = Some(required_text(
                         &reason,
@@ -482,7 +512,12 @@ impl OnboardingMilestone {
                     )?);
                     next_reason = None;
                 }
-                (MilestoneStatus::NotStarted | MilestoneStatus::InProgress | MilestoneStatus::Blocked, MilestoneCommand::Cancel { reason }) => {
+                (
+                    MilestoneStatus::NotStarted
+                    | MilestoneStatus::InProgress
+                    | MilestoneStatus::Blocked,
+                    MilestoneCommand::Cancel { reason },
+                ) => {
                     next_status = MilestoneStatus::Cancelled;
                     next_reason = Some(required_text(
                         &reason,
@@ -519,11 +554,26 @@ impl OnboardingMilestone {
 
 pub fn summarize_onboarding(milestones: &[OnboardingMilestone]) -> OnboardingSummary {
     let total = milestones.len() as u32;
-    let not_started = milestones.iter().filter(|item| item.status == MilestoneStatus::NotStarted).count() as u32;
-    let in_progress = milestones.iter().filter(|item| item.status == MilestoneStatus::InProgress).count() as u32;
-    let blocked = milestones.iter().filter(|item| item.status == MilestoneStatus::Blocked).count() as u32;
-    let completed = milestones.iter().filter(|item| item.status == MilestoneStatus::Completed).count() as u32;
-    let cancelled = milestones.iter().filter(|item| item.status == MilestoneStatus::Cancelled).count() as u32;
+    let not_started = milestones
+        .iter()
+        .filter(|item| item.status == MilestoneStatus::NotStarted)
+        .count() as u32;
+    let in_progress = milestones
+        .iter()
+        .filter(|item| item.status == MilestoneStatus::InProgress)
+        .count() as u32;
+    let blocked = milestones
+        .iter()
+        .filter(|item| item.status == MilestoneStatus::Blocked)
+        .count() as u32;
+    let completed = milestones
+        .iter()
+        .filter(|item| item.status == MilestoneStatus::Completed)
+        .count() as u32;
+    let cancelled = milestones
+        .iter()
+        .filter(|item| item.status == MilestoneStatus::Cancelled)
+        .count() as u32;
     let status = if total == 0 || not_started == total {
         OnboardingStatus::NotStarted
     } else if completed == total {
@@ -537,7 +587,12 @@ pub fn summarize_onboarding(milestones: &[OnboardingMilestone]) -> OnboardingSum
     };
     let next_due_at_unix_nanos = milestones
         .iter()
-        .filter(|item| !matches!(item.status, MilestoneStatus::Completed | MilestoneStatus::Cancelled))
+        .filter(|item| {
+            !matches!(
+                item.status,
+                MilestoneStatus::Completed | MilestoneStatus::Cancelled
+            )
+        })
         .filter_map(|item| item.due_at_unix_nanos)
         .min();
     OnboardingSummary {
@@ -548,7 +603,11 @@ pub fn summarize_onboarding(milestones: &[OnboardingMilestone]) -> OnboardingSum
         blocked_milestones: blocked,
         completed_milestones: completed,
         cancelled_milestones: cancelled,
-        completion_percent: if total == 0 { 0 } else { ((completed * 100) / total) as u8 },
+        completion_percent: if total == 0 {
+            0
+        } else {
+            ((completed * 100) / total) as u8
+        },
         next_due_at_unix_nanos,
     }
 }
@@ -719,23 +778,32 @@ pub fn calculate_health(
     )?;
     if let Some(cases) = inputs.support_cases.as_mut() {
         cases.sort_by(|left, right| left.case_id.cmp(&right.case_id));
-        if cases.windows(2).any(|pair| pair[0].case_id == pair[1].case_id) {
+        if cases
+            .windows(2)
+            .any(|pair| pair[0].case_id == pair[1].case_id)
+        {
             return Err(invalid("CUSTOMER_SUCCESS_SUPPORT_CASE_DUPLICATE"));
         }
     }
     if let Some(events) = inputs.support_events.as_mut() {
         events.sort_by(|left, right| {
-            left.case_id.cmp(&right.case_id).then(left.version.cmp(&right.version))
+            left.case_id
+                .cmp(&right.case_id)
+                .then(left.version.cmp(&right.version))
         });
-        if events.windows(2).any(|pair| {
-            pair[0].case_id == pair[1].case_id && pair[0].version == pair[1].version
-        }) {
+        if events
+            .windows(2)
+            .any(|pair| pair[0].case_id == pair[1].case_id && pair[0].version == pair[1].version)
+        {
             return Err(invalid("CUSTOMER_SUCCESS_SUPPORT_EVENT_DUPLICATE"));
         }
     }
     if let Some(deals) = inputs.sales_deals.as_mut() {
         deals.sort_by(|left, right| left.deal_id.cmp(&right.deal_id));
-        if deals.windows(2).any(|pair| pair[0].deal_id == pair[1].deal_id) {
+        if deals
+            .windows(2)
+            .any(|pair| pair[0].deal_id == pair[1].deal_id)
+        {
             return Err(invalid("CUSTOMER_SUCCESS_SALES_DEAL_DUPLICATE"));
         }
     }
@@ -888,7 +956,8 @@ pub fn calculate_health(
     }
 
     if let (Some(cases), Some(events)) = (support_cases, support_events) {
-        let event_case_ids: BTreeSet<&str> = events.iter().map(|event| event.case_id.as_str()).collect();
+        let event_case_ids: BTreeSet<&str> =
+            events.iter().map(|event| event.case_id.as_str()).collect();
         if cases
             .iter()
             .filter(|case| case.status != SupportCaseStatus::Resolved)
@@ -994,8 +1063,7 @@ pub fn calculate_health(
         reasons.insert("INPUT_SALES_TRUNCATED".to_owned());
     }
     if let (Some(account), Some(overview)) = (account, customer360) {
-        if account.account_id != overview.account_id
-            || account.version != overview.account_version
+        if account.account_id != overview.account_id || account.version != overview.account_version
         {
             reasons.insert("INPUT_ACCOUNT_VERSION_MISMATCH".to_owned());
         }
@@ -1010,11 +1078,12 @@ pub fn calculate_health(
     sources.dedup();
     factors.sort_by(|left, right| left.key.cmp(&right.key));
 
-    let complete = reasons
-        .iter()
-        .all(|reason| !reason.starts_with("INPUT_"));
+    let complete = reasons.iter().all(|reason| !reason.starts_with("INPUT_"));
     let (status, score, band) = if complete {
-        let total: u16 = factors.iter().map(|factor| u16::from(factor.contribution)).sum();
+        let total: u16 = factors
+            .iter()
+            .map(|factor| u16::from(factor.contribution))
+            .sum();
         let score = total.min(100) as u8;
         let band = if score >= 80 {
             HealthBand::Healthy
@@ -1025,7 +1094,11 @@ pub fn calculate_health(
         };
         (HealthSnapshotStatus::Complete, Some(score), band)
     } else {
-        (HealthSnapshotStatus::InsufficientData, None, HealthBand::Unknown)
+        (
+            HealthSnapshotStatus::InsufficientData,
+            None,
+            HealthBand::Unknown,
+        )
     };
 
     Ok(HealthSnapshot {
@@ -1095,7 +1168,10 @@ pub fn evaluate_renewal_readiness(
     {
         reasons.insert("RENEWAL_INPUTS_INCOMPLETE".to_owned());
         RenewalReadinessStatus::NotReady
-    } else if plan.renewal_date_epoch_days.is_some_and(|day| day <= as_of_epoch_day) {
+    } else if plan
+        .renewal_date_epoch_days
+        .is_some_and(|day| day <= as_of_epoch_day)
+    {
         reasons.insert("RENEWAL_DATE_REACHED".to_owned());
         RenewalReadinessStatus::Overdue
     } else if plan.renewal_risk == RenewalRisk::High
@@ -1110,7 +1186,9 @@ pub fn evaluate_renewal_readiness(
         reasons.insert("RENEWAL_HEALTH_DATA_INSUFFICIENT".to_owned());
         RenewalReadinessStatus::InsufficientData
     } else {
-        let score = health.and_then(|snapshot| snapshot.score).unwrap_or_default();
+        let score = health
+            .and_then(|snapshot| snapshot.score)
+            .unwrap_or_default();
         if score < 60 {
             reasons.insert("RENEWAL_HEALTH_AT_RISK".to_owned());
             RenewalReadinessStatus::AtRisk
@@ -1211,56 +1289,133 @@ mod tests {
 
     #[test]
     fn health_score_is_deterministic_and_factors_explain_the_total() {
-        let first = calculate_health("snapshot-a", "account-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
-        let second = calculate_health("snapshot-b", "account-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let first = calculate_health(
+            "snapshot-a",
+            "account-a",
+            Some("plan-a"),
+            crate::HEALTH_RUBRIC_V1,
+            complete_inputs(),
+        )
+        .unwrap();
+        let second = calculate_health(
+            "snapshot-b",
+            "account-a",
+            Some("plan-a"),
+            crate::HEALTH_RUBRIC_V1,
+            complete_inputs(),
+        )
+        .unwrap();
         assert_eq!(first.score, second.score);
         assert_eq!(first.band, second.band);
         assert_eq!(first.factors, second.factors);
         assert_eq!(first.reason_codes, second.reason_codes);
-        assert_eq!(first.score, Some(first.factors.iter().map(|factor| factor.contribution).sum()));
-        assert!(first.factors.iter().all(|factor| factor.maximum > 0 && factor.contribution <= factor.maximum));
         assert_eq!(
-            first.factors.iter().map(|factor| u16::from(factor.maximum)).sum::<u16>(),
+            first.score,
+            Some(first.factors.iter().map(|factor| factor.contribution).sum())
+        );
+        assert!(
+            first
+                .factors
+                .iter()
+                .all(|factor| factor.maximum > 0 && factor.contribution <= factor.maximum)
+        );
+        assert_eq!(
+            first
+                .factors
+                .iter()
+                .map(|factor| u16::from(factor.maximum))
+                .sum::<u16>(),
             100,
             "the versioned rubric must account for exactly 100 points",
         );
-        let source_owners: std::collections::BTreeSet<_> =
-            first.sources.iter().map(|source| source.owner.as_str()).collect();
+        let source_owners: std::collections::BTreeSet<_> = first
+            .sources
+            .iter()
+            .map(|source| source.owner.as_str())
+            .collect();
         assert_eq!(
             source_owners,
-            ["crm.customer-accounts", "crm.customer360", "crm.sales", "crm.support"]
-                .into_iter()
-                .collect(),
+            [
+                "crm.customer-accounts",
+                "crm.customer360",
+                "crm.sales",
+                "crm.support"
+            ]
+            .into_iter()
+            .collect(),
             "health may only use the four providers accepted by #526",
         );
-        assert!(first.sources.iter().any(|source| source.owner == "crm.support"));
-        assert!(first.sources.iter().any(|source| source.owner == "crm.sales"));
+        assert!(
+            first
+                .sources
+                .iter()
+                .any(|source| source.owner == "crm.support")
+        );
+        assert!(
+            first
+                .sources
+                .iter()
+                .any(|source| source.owner == "crm.sales")
+        );
     }
 
     #[test]
     fn missing_or_truncated_inputs_fail_closed_without_a_score() {
         let mut inputs = complete_inputs();
         inputs.sales_deals = None;
-        let missing = calculate_health("snapshot-a", "account-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        let missing = calculate_health(
+            "snapshot-a",
+            "account-a",
+            None,
+            crate::HEALTH_RUBRIC_V1,
+            inputs,
+        )
+        .unwrap();
         assert_eq!(missing.status, HealthSnapshotStatus::InsufficientData);
         assert_eq!(missing.score, None);
         assert_eq!(missing.band, HealthBand::Unknown);
-        assert!(missing.reason_codes.contains(&"INPUT_MISSING_SALES".to_owned()));
+        assert!(
+            missing
+                .reason_codes
+                .contains(&"INPUT_MISSING_SALES".to_owned())
+        );
 
         let mut inputs = complete_inputs();
         inputs.support_complete = false;
-        let truncated = calculate_health("snapshot-b", "account-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        let truncated = calculate_health(
+            "snapshot-b",
+            "account-a",
+            None,
+            crate::HEALTH_RUBRIC_V1,
+            inputs,
+        )
+        .unwrap();
         assert_eq!(truncated.status, HealthSnapshotStatus::InsufficientData);
-        assert!(truncated.reason_codes.contains(&"INPUT_SUPPORT_TRUNCATED".to_owned()));
+        assert!(
+            truncated
+                .reason_codes
+                .contains(&"INPUT_SUPPORT_TRUNCATED".to_owned())
+        );
     }
 
     #[test]
     fn account_and_customer360_versions_must_match() {
         let mut inputs = complete_inputs();
         inputs.customer360.as_mut().unwrap().account_version = 2;
-        let snapshot = calculate_health("snapshot-a", "account-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        let snapshot = calculate_health(
+            "snapshot-a",
+            "account-a",
+            None,
+            crate::HEALTH_RUBRIC_V1,
+            inputs,
+        )
+        .unwrap();
         assert_eq!(snapshot.status, HealthSnapshotStatus::InsufficientData);
-        assert!(snapshot.reason_codes.contains(&"INPUT_ACCOUNT_VERSION_MISMATCH".to_owned()));
+        assert!(
+            snapshot
+                .reason_codes
+                .contains(&"INPUT_ACCOUNT_VERSION_MISMATCH".to_owned())
+        );
     }
 
     #[test]
@@ -1284,20 +1439,24 @@ mod tests {
         value.apply_update(update).unwrap();
         assert_eq!(value.version, 2);
         assert_eq!(value.status, PlanStatus::Active);
-        assert!(value.apply_update(UpdateSuccessPlan {
-            expected_version: 1,
-            current_account_version: 3,
-            name: "Changed".into(),
-            desired_outcome: "Activate the customer".into(),
-            owner_identity: "owner@example.test".into(),
-            status: PlanStatus::Active,
-            renewal_date_epoch_days: Some(20_000),
-            renewal_stage: RenewalStage::Review,
-            renewal_risk: RenewalRisk::None,
-            renewal_blockers: vec![],
-            renewal_next_action: Some("Confirm outcomes".into()),
-            occurred_at_unix_nanos: 102,
-        }).is_err());
+        assert!(
+            value
+                .apply_update(UpdateSuccessPlan {
+                    expected_version: 1,
+                    current_account_version: 3,
+                    name: "Changed".into(),
+                    desired_outcome: "Activate the customer".into(),
+                    owner_identity: "owner@example.test".into(),
+                    status: PlanStatus::Active,
+                    renewal_date_epoch_days: Some(20_000),
+                    renewal_stage: RenewalStage::Review,
+                    renewal_risk: RenewalRisk::None,
+                    renewal_blockers: vec![],
+                    renewal_next_action: Some("Confirm outcomes".into()),
+                    occurred_at_unix_nanos: 102,
+                })
+                .is_err()
+        );
     }
 
     #[test]
@@ -1310,7 +1469,8 @@ mod tests {
                 owner_identity: "owner@example.test".into(),
                 due_at_unix_nanos: Some(900),
                 occurred_at_unix_nanos: 100,
-            }).unwrap(),
+            })
+            .unwrap(),
             OnboardingMilestone::create(CreateOnboardingMilestone {
                 milestone_id: "milestone-b".into(),
                 plan_id: "plan-a".into(),
@@ -1318,7 +1478,8 @@ mod tests {
                 owner_identity: "owner@example.test".into(),
                 due_at_unix_nanos: Some(800),
                 occurred_at_unix_nanos: 100,
-            }).unwrap(),
+            })
+            .unwrap(),
         ];
         let first = summarize_onboarding(&milestones);
         milestones.reverse();
@@ -1338,47 +1499,67 @@ mod tests {
             owner_identity: "owner@example.test".into(),
             due_at_unix_nanos: Some(500),
             occurred_at_unix_nanos: 100,
-        }).unwrap();
+        })
+        .unwrap();
         let failed = milestone.apply_update(UpdateOnboardingMilestone {
             expected_version: 1,
             title: "Kickoff".into(),
             owner_identity: "owner@example.test".into(),
             due_at_unix_nanos: Some(500),
-            command: Some(MilestoneCommand::Complete { evidence: " ".into() }),
+            command: Some(MilestoneCommand::Complete {
+                evidence: " ".into(),
+            }),
             occurred_at_unix_nanos: 101,
         });
         assert!(failed.is_err());
-        milestone.apply_update(UpdateOnboardingMilestone {
-            expected_version: 1,
-            title: "Kickoff".into(),
-            owner_identity: "owner@example.test".into(),
-            due_at_unix_nanos: Some(500),
-            command: Some(MilestoneCommand::Start),
-            occurred_at_unix_nanos: 101,
-        }).unwrap();
-        milestone.apply_update(UpdateOnboardingMilestone {
-            expected_version: 2,
-            title: "Kickoff".into(),
-            owner_identity: "owner@example.test".into(),
-            due_at_unix_nanos: Some(500),
-            command: Some(MilestoneCommand::Complete { evidence: "Training completed".into() }),
-            occurred_at_unix_nanos: 102,
-        }).unwrap();
+        milestone
+            .apply_update(UpdateOnboardingMilestone {
+                expected_version: 1,
+                title: "Kickoff".into(),
+                owner_identity: "owner@example.test".into(),
+                due_at_unix_nanos: Some(500),
+                command: Some(MilestoneCommand::Start),
+                occurred_at_unix_nanos: 101,
+            })
+            .unwrap();
+        milestone
+            .apply_update(UpdateOnboardingMilestone {
+                expected_version: 2,
+                title: "Kickoff".into(),
+                owner_identity: "owner@example.test".into(),
+                due_at_unix_nanos: Some(500),
+                command: Some(MilestoneCommand::Complete {
+                    evidence: "Training completed".into(),
+                }),
+                occurred_at_unix_nanos: 102,
+            })
+            .unwrap();
         assert_eq!(milestone.status, MilestoneStatus::Completed);
-        assert!(milestone.apply_update(UpdateOnboardingMilestone {
-            expected_version: 3,
-            title: "Kickoff".into(),
-            owner_identity: "owner@example.test".into(),
-            due_at_unix_nanos: Some(500),
-            command: Some(MilestoneCommand::Start),
-            occurred_at_unix_nanos: 103,
-        }).is_err());
+        assert!(
+            milestone
+                .apply_update(UpdateOnboardingMilestone {
+                    expected_version: 3,
+                    title: "Kickoff".into(),
+                    owner_identity: "owner@example.test".into(),
+                    due_at_unix_nanos: Some(500),
+                    command: Some(MilestoneCommand::Start),
+                    occurred_at_unix_nanos: 103,
+                })
+                .is_err()
+        );
     }
 
     #[test]
     fn renewal_readiness_requires_explicit_plan_inputs_and_health() {
         let value = plan();
-        let health = calculate_health("snapshot-a", "account-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let health = calculate_health(
+            "snapshot-a",
+            "account-a",
+            Some("plan-a"),
+            crate::HEALTH_RUBRIC_V1,
+            complete_inputs(),
+        )
+        .unwrap();
         let readiness = evaluate_renewal_readiness(&value, Some(&health), 19_000);
         assert_eq!(readiness.status, RenewalReadinessStatus::Ready);
         let incomplete = SuccessPlan {
@@ -1396,6 +1577,8 @@ mod tests {
 
     #[test]
     fn unsupported_rubric_is_rejected() {
-        assert!(calculate_health("snapshot-a", "account-a", None, "future", complete_inputs()).is_err());
+        assert!(
+            calculate_health("snapshot-a", "account-a", None, "future", complete_inputs()).is_err()
+        );
     }
 }

@@ -2,7 +2,7 @@
 //! deliberately kept in the Worker adapter; this module has no SQL client.
 
 use crm_module_sdk::{ErrorCategory, SdkError};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
