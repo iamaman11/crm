@@ -123,7 +123,12 @@ pub(super) async fn list<T: DepthRecord>(
     let mut rows = bind(
         db,
         T::LIST,
-        &[text(tenant), text(scope), number((size + 1) as i64), number(offset)],
+        &[
+            text(tenant),
+            text(scope),
+            number((size + 1) as i64),
+            number(offset),
+        ],
     )?
     .all()
     .await?

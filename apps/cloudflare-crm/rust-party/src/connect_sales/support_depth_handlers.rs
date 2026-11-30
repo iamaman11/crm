@@ -60,7 +60,9 @@ impl CaseDepthV2Service {
         create_only: bool,
     ) -> Checked<(String, i64, String)> {
         if !self.admin() {
-            return Err(ConnectError::permission_denied("SUPPORT_DEPTH_WRITE_FORBIDDEN"));
+            return Err(ConnectError::permission_denied(
+                "SUPPORT_DEPTH_WRITE_FORBIDDEN",
+            ));
         }
         let create = create_only || pre.is_some_and(|p| p.expected_version.is_none());
         let (key, expected) = wire_precondition(pre, create)?;
@@ -191,7 +193,9 @@ impl CaseDepthV2Service {
             .as_option()
             .ok_or_else(|| ConnectError::not_found("SUPPORT_TASK_NOT_FOUND"))?;
         if case.account_id.as_deref() != Some(task.account_id.as_str()) {
-            return Err(ConnectError::permission_denied("SUPPORT_TASK_ACCOUNT_MISMATCH"));
+            return Err(ConnectError::permission_denied(
+                "SUPPORT_TASK_ACCOUNT_MISMATCH",
+            ));
         }
         Ok(())
     }
@@ -231,7 +235,9 @@ fn survey_kind(value: &str) -> Checked<SurveyKind> {
         "csat" => Ok(SurveyKind::Csat),
         "nps" => Ok(SurveyKind::Nps),
         "ces" => Ok(SurveyKind::Ces),
-        _ => Err(ConnectError::invalid_argument("SUPPORT_SURVEY_KIND_INVALID")),
+        _ => Err(ConnectError::invalid_argument(
+            "SUPPORT_SURVEY_KIND_INVALID",
+        )),
     }
 }
 
@@ -241,8 +247,7 @@ fn query_for(case: &support_cases::Case, raw: &str) -> Checked<String> {
     } else {
         raw
     };
-    crm_support::required_text(query, 240)
-        .map_err(|e| ConnectError::invalid_argument(e.code))
+    crm_support::required_text(query, 240).map_err(|e| ConnectError::invalid_argument(e.code))
 }
 
 fn case_relationship_wire(row: owner::CaseRelationship) -> wire::CaseRelationship {
@@ -343,20 +348,15 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         checked_id(&input.resource_id)?;
         let key = receipt_key(Some(&input.receipt_idempotency_key))?
             .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_RECEIPT_KEY_REQUIRED"))?;
-        let evidence = owner::evidence(
-            &self.d1()?,
-            &self.actor.tenant,
-            &input.resource_id,
-            key,
-        )
-        .await
-        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
-        .map(|row| core_v2::MutationCommitEvidence {
-            request_id: self.request_id.clone(),
-            resource_version: row.version,
-            original_request_id: row.original_request_id,
-            ..Default::default()
-        });
+        let evidence = owner::evidence(&self.d1()?, &self.actor.tenant, &input.resource_id, key)
+            .await
+            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+            .map(|row| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: row.version,
+                original_request_id: row.original_request_id,
+                ..Default::default()
+            });
         RpcResponse::ok(wire::GetCaseDepthReceiptResponse {
             confirmed_mutation: evidence.into(),
             ..Default::default()
@@ -391,8 +391,13 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .await?;
         crm_support::depth::validate_relationship(&input.case_id, &input.related_case_id)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
-        if !matches!(input.kind.as_str(), "parent" | "duplicate" | "major_incident") {
-            return Err(ConnectError::invalid_argument("SUPPORT_RELATIONSHIP_KIND_INVALID"));
+        if !matches!(
+            input.kind.as_str(),
+            "parent" | "duplicate" | "major_incident"
+        ) {
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_RELATIONSHIP_KIND_INVALID",
+            ));
         }
         crm_support::required_text(&input.reason, 4000)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
@@ -400,7 +405,7 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             case_id: input.case_id,
             related_case_id: input.related_case_id,
             kind: input.kind,
-            version: version,
+            version,
             case_version: input.case_version,
             related_case_version: input.related_case_version,
             active: i64::from(input.active),
@@ -482,7 +487,9 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         crm_support::required_text(&input.reason, 4000)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
         if input.next_action.len() > 4000 {
-            return Err(ConnectError::invalid_argument("SUPPORT_NEXT_ACTION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_NEXT_ACTION_INVALID",
+            ));
         }
         if input.kind == "escalate" {
             crm_support::required_text(&input.next_action, 4000)
@@ -490,7 +497,7 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         }
         let row = owner::CaseSwarmEvent {
             case_id: input.case_id,
-            version: version,
+            version,
             case_version: input.case_version,
             kind: input.kind,
             participant_identity: input.participant_identity,
@@ -573,7 +580,8 @@ impl wire::CaseDepthService for CaseDepthV2Service {
                     page_size: 100,
                     page_token: input.search_page_token.clone(),
                     ..Default::default()
-                }.into(),
+                }
+                .into(),
                 ..Default::default()
             })
             .await?;
@@ -581,25 +589,28 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .revisions
             .into_iter()
             .find(|r| {
-            r.article_id == input.article_id && r.revision_id == input.revision_id
-                && r.locale == input.locale
-                && r.status == knowledge_wire::ArticleRevisionStatus::ARTICLE_REVISION_STATUS_PUBLISHED
+                r.article_id == input.article_id
+                    && r.revision_id == input.revision_id
+                    && r.locale == input.locale
+                    && r.status
+                        == knowledge_wire::ArticleRevisionStatus::ARTICLE_REVISION_STATUS_PUBLISHED
             })
             .ok_or_else(|| ConnectError::not_found("SUPPORT_PUBLISHED_SUGGESTION_NOT_FOUND"))?;
         let title = revision
             .content
             .as_option()
             .ok_or_else(|| ConnectError::internal("SUPPORT_KNOWLEDGE_CONTENT_MISSING"))?
-            .title.clone();
+            .title
+            .clone();
         let row = owner::KnowledgeSuggestionEvent {
             case_id: input.case_id,
             suggestion_id: input.suggestion_id,
-            version: version,
+            version,
             case_version: input.case_version,
             article_id: input.article_id,
             revision_id: input.revision_id,
             locale: input.locale,
-            title: title,
+            title,
             outcome: "suggested".to_owned(),
             actor: String::new(),
             occurred_at: 0,
@@ -634,7 +645,10 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         .await
         .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListKnowledgeSuggestionEventsResponse {
-            records: records.into_iter().map(knowledge_suggestion_event_wire).collect(),
+            records: records
+                .into_iter()
+                .map(knowledge_suggestion_event_wire)
+                .collect(),
             page_info: page_info(next).into(),
             can_write: self.admin(),
             ..Default::default()
@@ -669,7 +683,7 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
         let row = owner::FeedbackSurvey {
             survey_id: input.survey_id,
-            version: version,
+            version,
             kind: input.kind,
             question: input.question,
             active: i64::from(input.active),
@@ -695,15 +709,10 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         let db = self.d1()?;
         let (cursor, size) = page(input.page.as_option())?;
         let offset = page_offset(cursor)?;
-        let (records, next) = owner::list::<owner::FeedbackSurvey>(
-            &db,
-            &self.actor.tenant,
-            "",
-            offset,
-            size,
-        )
-        .await
-        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+        let (records, next) =
+            owner::list::<owner::FeedbackSurvey>(&db, &self.actor.tenant, "", offset, size)
+                .await
+                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListFeedbackSurveysResponse {
             records: records.into_iter().map(feedback_survey_wire).collect(),
             page_info: page_info(next).into(),
@@ -742,7 +751,9 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_SURVEY_NOT_FOUND"))?;
         if survey.version != input.survey_version || survey.active != 1 {
-            return Err(ConnectError::failed_precondition("SUPPORT_SURVEY_NOT_CURRENT"));
+            return Err(ConnectError::failed_precondition(
+                "SUPPORT_SURVEY_NOT_CURRENT",
+            ));
         }
         crm_support::depth::validate_score(survey_kind(&survey.kind)?, input.score)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
@@ -756,7 +767,9 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             ));
         }
         if input.comment.len() > 4000 {
-            return Err(ConnectError::invalid_argument("SUPPORT_FEEDBACK_COMMENT_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_FEEDBACK_COMMENT_INVALID",
+            ));
         }
         let row = owner::CaseFeedback {
             survey_id: input.survey_id,
@@ -830,7 +843,9 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             });
         }
         if version <= 1 {
-            return Err(ConnectError::invalid_argument("SUPPORT_SUGGESTION_VERSION_REQUIRED"));
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_SUGGESTION_VERSION_REQUIRED",
+            ));
         }
         self.check_case_version(&db, &input.case_id, input.case_version)
             .await?;

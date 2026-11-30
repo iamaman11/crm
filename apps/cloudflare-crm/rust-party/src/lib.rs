@@ -79,9 +79,9 @@ mod sales_views;
 #[cfg(feature = "native")]
 mod support_cases;
 #[cfg(feature = "native")]
-mod support_sla;
-#[cfg(feature = "native")]
 mod support_depth;
+#[cfg(feature = "native")]
+mod support_sla;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
