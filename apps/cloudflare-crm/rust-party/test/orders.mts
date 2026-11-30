@@ -203,9 +203,9 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByText("Источник: manual",{exact:false}).waitFor();
       await page.getByText("Оператор: native-a@example.test",{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
-      await page.reload();
       const reloadList=page.waitForResponse(r=>
         r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.reload();
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       await reloadList;
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
