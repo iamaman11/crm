@@ -95,10 +95,73 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.ListCaseEvents
+    - id: support.save.business.calendar
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.SaveBusinessCalendar
+    - id: support.get.business.calendar
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.GetBusinessCalendar
+    - id: support.list.business.calendars
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.ListBusinessCalendars
+    - id: support.save.sla.policy
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.SaveSlaPolicy
+    - id: support.get.sla.policy
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.GetSlaPolicy
+    - id: support.list.sla.policies
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.ListSlaPolicies
+    - id: support.get.case.sla
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.GetCaseSla
+    - id: support.list.case.sla.events
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.ListCaseSlaEvents
+    - id: support.attach.case.sla
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.AttachCaseSla
+    - id: support.pause.case.sla
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.PauseCaseSla
+    - id: support.resume.case.sla
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.ResumeCaseSla
+    - id: support.escalate.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SlaService.EscalateCase
   events: []
   objects:
     - support.case
     - support.queue
+    - support.business_calendar
+    - support.sla_policy
+    - support.case_sla
   ui_extensions: []
 consumes:
   capabilities: []
@@ -107,6 +170,9 @@ storage:
   record_types:
     - support.case
     - support.queue
+    - support.business_calendar
+    - support.sla_policy
+    - support.case_sla
   private_state_namespaces:
     - crm.support
 security:
@@ -123,3 +189,6 @@ lifecycle:
   retained_record_types:
     - support.case
     - support.queue
+    - support.business_calendar
+    - support.sla_policy
+    - support.case_sla
