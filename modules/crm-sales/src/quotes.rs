@@ -723,7 +723,8 @@ mod tests {
                     charge("fee-1", QuoteChargeKind::Fee, 2),
                 ],
             )],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(calculation.gross_minor, "100");
         assert_eq!(calculation.discount_minor, "10");
         assert_eq!(calculation.charges_minor, "10");
@@ -740,27 +741,32 @@ mod tests {
     fn charge_math_rejects_missing_evidence_wrong_currency_rounding_and_duplicates() {
         let mut missing_evidence = charge("tax-1", QuoteChargeKind::Tax, 8);
         missing_evidence.evidence_ref.clear();
-        assert!(QuoteLine::calculate_with_charges(
-            price("USD", 100), 0, vec![missing_evidence]
-        ).is_err());
+        assert!(
+            QuoteLine::calculate_with_charges(price("USD", 100), 0, vec![missing_evidence])
+                .is_err()
+        );
 
         let mut wrong_currency = charge("tax-2", QuoteChargeKind::Tax, 8);
         wrong_currency.currency_code = "EUR".into();
-        assert!(QuoteLine::calculate_with_charges(
-            price("USD", 100), 0, vec![wrong_currency]
-        ).is_err());
+        assert!(
+            QuoteLine::calculate_with_charges(price("USD", 100), 0, vec![wrong_currency]).is_err()
+        );
 
         let mut wrong_rounding = charge("fee-2", QuoteChargeKind::Fee, 2);
         wrong_rounding.rounding_policy = "HALF_UP_RATE_V1".into();
-        assert!(QuoteLine::calculate_with_charges(
-            price("USD", 100), 0, vec![wrong_rounding]
-        ).is_err());
+        assert!(
+            QuoteLine::calculate_with_charges(price("USD", 100), 0, vec![wrong_rounding]).is_err()
+        );
 
         let duplicate = charge("tax-3", QuoteChargeKind::Tax, 8);
         assert_eq!(
             QuoteLine::calculate_with_charges(
-                price("USD", 100), 0, vec![duplicate.clone(), duplicate]
-            ).unwrap_err().code,
+                price("USD", 100),
+                0,
+                vec![duplicate.clone(), duplicate]
+            )
+            .unwrap_err()
+            .code,
             "SALES_QUOTE_CHARGE_DUPLICATE"
         );
     }
@@ -786,11 +792,14 @@ mod tests {
             }],
         });
         assert!(snapshot.exact_total().is_ok());
-        snapshot.configuration.as_mut().unwrap().catalog_item_version_id = "item-v2".into();
+        snapshot
+            .configuration
+            .as_mut()
+            .unwrap()
+            .catalog_item_version_id = "item-v2".into();
         assert_eq!(
             snapshot.exact_total().unwrap_err().code,
             "SALES_QUOTE_CONFIGURATION_SNAPSHOT_INVALID"
         );
     }
-
 }

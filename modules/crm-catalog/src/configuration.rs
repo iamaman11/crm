@@ -448,7 +448,9 @@ impl CatalogConfigurationVersion {
 
         let mut compatibility = BTreeMap::<&str, (&str, &str)>::new();
         for id in selected.iter() {
-            let Some((_, option)) = options.get(id) else { continue; };
+            let Some((_, option)) = options.get(id) else {
+                continue;
+            };
             if let (Some(key), Some(value)) = (
                 option.compatibility_key.as_deref(),
                 option.compatibility_value.as_deref(),
@@ -532,7 +534,7 @@ impl CatalogConfigurationVersion {
                     })
                 })
                 .collect();
-            selected_options.sort_by(|a,b| a.option_id.cmp(&b.option_id));
+            selected_options.sort_by(|a, b| a.option_id.cmp(&b.option_id));
             let mut option_ids: Vec<String> = selected_option_ids.to_vec();
             option_ids.sort();
             let mut bundle_ids: Vec<String> = selected_bundle_ids.to_vec();
