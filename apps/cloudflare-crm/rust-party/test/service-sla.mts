@@ -40,12 +40,26 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(savedCalendar.calendar?.version,1n);
   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,calendar)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,s.getBusinessCalendar,tenantB,{calendarId})).status,404);
+  const calendarRead=(await fixtureRpc(dispatch,s.getBusinessCalendar,viewer,{calendarId,receiptIdempotencyKey:calendar.precondition.idempotencyKey})).body;
+  assert.equal(calendarRead.calendar?.version,1n);
+  assert.equal(calendarRead.confirmedMutation?.originalRequestId,savedCalendar.receipt?.requestId);
+  assert.ok((await fixtureRpc(dispatch,s.listBusinessCalendars,viewer,{page:{pageSize:100}})).body.calendars.some(c=>c.calendarId===calendarId));
+  const legacyCaseId=randomUUID();
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{caseId:legacyCaseId,partyId,subject:"SLA legacy "+legacyCaseId,description:"",priority:CasePriority.NORMAL,queueId,precondition:pre()})).status,200);
+  assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:legacyCaseId})).body.snapshot,undefined);
   const normal={policyId:randomUUID(),active:true,queueId,priority:CasePriority.NORMAL,calendarId,calendarVersion:1n,firstResponseSeconds:3600n,resolutionSeconds:7200n,precondition:pre()};
   const urgent={...normal,policyId:randomUUID(),priority:CasePriority.URGENT,firstResponseSeconds:1800n,precondition:pre()};
   const destination={...urgent,policyId:randomUUID(),queueId:nextQueue,precondition:pre()};
   for(const policy of [normal,urgent,destination]){
     assert.equal((await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy)).body.policy?.version,1n);
   }
+  assert.equal((await fixtureRpc(dispatch,s.getSlaPolicy,viewer,{policyId:normal.policyId})).body.policy?.version,1n);
+  assert.ok((await fixtureRpc(dispatch,s.listSlaPolicies,viewer,{page:{pageSize:100}})).body.policies.some(p=>p.policyId===normal.policyId));
+  const attach={caseId:legacyCaseId,expectedCaseVersion:1n,reason:"Apply current policy to legacy case",precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,s.attachCaseSla,viewer,attach)).status,403);
+  const attached=(await fixtureRpc(dispatch,s.attachCaseSla,admin,attach)).body;
+  assert.equal(attached.snapshot?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,s.attachCaseSla,admin,attach)).body.receipt?.replayed,true);
   const caseId=randomUUID();
   const create={caseId,partyId,subject:"SLA "+caseId,description:"",priority:CasePriority.NORMAL,queueId,precondition:pre()};
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,create)).body.case?.version,1n);

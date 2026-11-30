@@ -299,7 +299,7 @@ impl SupportSlaV2Service {
         expected_case: i64,
         command: owner::SlaCommand,
         reason: &str,
-    ) -> Checked<wire::MutateCaseSlaResponse> {
+    ) -> Checked<(wire::CaseSlaSnapshot, core_v2::MutationReceipt)> {
         self.writable()?;
         checked_id(id)?;
         let (key, ver) = wire_precondition(pre, matches!(command, owner::SlaCommand::Attach))?;
@@ -325,11 +325,7 @@ impl SupportSlaV2Service {
         )?;
         let receipt = self.receipt(operation, &saved, saved.record.version);
         let at = saved.record.evaluated_at;
-        Ok(wire::MutateCaseSlaResponse {
-            snapshot: snapshot_wire(saved.record, at)?.into(),
-            receipt: receipt.into(),
-            ..Default::default()
-        })
+        Ok((snapshot_wire(saved.record, at)?, receipt))
     }
 }
 
@@ -603,10 +599,10 @@ impl wire::SlaService for SupportSlaV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::AttachCaseSlaRequest>,
-    ) -> ServiceResult<wire::MutateCaseSlaResponse> {
+    ) -> ServiceResult<wire::AttachCaseSlaResponse> {
         let input = req.to_owned_message();
-        RpcResponse::ok(
-            self.mutate(
+        let (snapshot, receipt) = self
+            .mutate(
                 "AttachCaseSla",
                 &input.case_id,
                 input.precondition.as_option(),
@@ -614,8 +610,12 @@ impl wire::SlaService for SupportSlaV2Service {
                 owner::SlaCommand::Attach,
                 &input.reason,
             )
-            .await?,
-        )
+            .await?;
+        RpcResponse::ok(wire::AttachCaseSlaResponse {
+            snapshot: snapshot.into(),
+            receipt: receipt.into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]
@@ -623,10 +623,10 @@ impl wire::SlaService for SupportSlaV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::PauseCaseSlaRequest>,
-    ) -> ServiceResult<wire::MutateCaseSlaResponse> {
+    ) -> ServiceResult<wire::PauseCaseSlaResponse> {
         let input = req.to_owned_message();
-        RpcResponse::ok(
-            self.mutate(
+        let (snapshot, receipt) = self
+            .mutate(
                 "PauseCaseSla",
                 &input.case_id,
                 input.precondition.as_option(),
@@ -634,8 +634,12 @@ impl wire::SlaService for SupportSlaV2Service {
                 owner::SlaCommand::Pause,
                 &input.reason,
             )
-            .await?,
-        )
+            .await?;
+        RpcResponse::ok(wire::PauseCaseSlaResponse {
+            snapshot: snapshot.into(),
+            receipt: receipt.into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]
@@ -643,10 +647,10 @@ impl wire::SlaService for SupportSlaV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::ResumeCaseSlaRequest>,
-    ) -> ServiceResult<wire::MutateCaseSlaResponse> {
+    ) -> ServiceResult<wire::ResumeCaseSlaResponse> {
         let input = req.to_owned_message();
-        RpcResponse::ok(
-            self.mutate(
+        let (snapshot, receipt) = self
+            .mutate(
                 "ResumeCaseSla",
                 &input.case_id,
                 input.precondition.as_option(),
@@ -654,8 +658,12 @@ impl wire::SlaService for SupportSlaV2Service {
                 owner::SlaCommand::Resume,
                 &input.reason,
             )
-            .await?,
-        )
+            .await?;
+        RpcResponse::ok(wire::ResumeCaseSlaResponse {
+            snapshot: snapshot.into(),
+            receipt: receipt.into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]

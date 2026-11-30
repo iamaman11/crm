@@ -473,7 +473,17 @@ message EscalateCaseRequest {
   optional string assignee_identity = 7;
 }
 
-message MutateCaseSlaResponse {
+message AttachCaseSlaResponse {
+  CaseSlaSnapshot snapshot = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message PauseCaseSlaResponse {
+  CaseSlaSnapshot snapshot = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ResumeCaseSlaResponse {
   CaseSlaSnapshot snapshot = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
@@ -509,13 +519,13 @@ service SlaService {
   rpc ListCaseSlaEvents(ListCaseSlaEventsRequest) returns (ListCaseSlaEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
-  rpc AttachCaseSla(AttachCaseSlaRequest) returns (MutateCaseSlaResponse) {
+  rpc AttachCaseSla(AttachCaseSlaRequest) returns (AttachCaseSlaResponse) {
     option idempotency_level = IDEMPOTENT;
   }
-  rpc PauseCaseSla(PauseCaseSlaRequest) returns (MutateCaseSlaResponse) {
+  rpc PauseCaseSla(PauseCaseSlaRequest) returns (PauseCaseSlaResponse) {
     option idempotency_level = IDEMPOTENT;
   }
-  rpc ResumeCaseSla(ResumeCaseSlaRequest) returns (MutateCaseSlaResponse) {
+  rpc ResumeCaseSla(ResumeCaseSlaRequest) returns (ResumeCaseSlaResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc EscalateCase(EscalateCaseRequest) returns (EscalateCaseResponse) {
