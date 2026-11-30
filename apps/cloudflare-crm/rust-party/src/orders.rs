@@ -270,6 +270,21 @@ pub(super) async fn create(
         .await
         .map_err(read_failed)?
         .ok_or_else(|| rejected("ORDERS_QUOTE_NOT_FOUND", ErrorCategory::NotFound))?;
+    let (history, _) = sales_quotes::history(db, &ctx.actor.tenant, quote_id, event.version - 1, 1)
+        .await
+        .map_err(read_failed)?;
+    if !history.iter().any(|entry| {
+        entry.version == event.version
+            && entry.revision == revision
+            && entry.action == "accept"
+            && entry.status == QuoteStatus::Accepted
+            && entry.request_id == event.request_id
+    }) {
+        return Err(rejected(
+            "ORDERS_QUOTE_ACCEPTANCE_HISTORY_MISSING",
+            ErrorCategory::Conflict,
+        ));
+    }
     if event.status != QuoteStatus::Accepted
         || event.action != "accept"
         || event.acceptance_evidence.is_none()
