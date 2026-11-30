@@ -28,8 +28,11 @@ fn required_time(value: Option<&Timestamp>) -> std::result::Result<i64, ConnectE
     )
 }
 
-fn parse_draft(draft: Option<&wire::QuoteDraft>) -> std::result::Result<owner::Draft, ConnectError> {
-    let draft = draft.ok_or_else(|| ConnectError::invalid_argument("SALES_QUOTE_DRAFT_REQUIRED"))?;
+fn parse_draft(
+    draft: Option<&wire::QuoteDraft>,
+) -> std::result::Result<owner::Draft, ConnectError> {
+    let draft =
+        draft.ok_or_else(|| ConnectError::invalid_argument("SALES_QUOTE_DRAFT_REQUIRED"))?;
     Ok(owner::Draft {
         book_id: draft.price_book_id.clone(),
         book_version_id: draft.price_book_version_id.clone(),
@@ -82,7 +85,9 @@ fn stored_time(value: &str) -> std::result::Result<Timestamp, ConnectError> {
         .map_err(|_| ConnectError::internal("SALES_QUOTE_TIME_CORRUPT"))
 }
 
-fn calculation(value: QuoteCalculation) -> std::result::Result<wire::QuoteCalculation, ConnectError> {
+fn calculation(
+    value: QuoteCalculation,
+) -> std::result::Result<wire::QuoteCalculation, ConnectError> {
     let currency = &value.currency_code;
     let lines = value
         .lines
@@ -179,20 +184,32 @@ fn quote_wire(
             approve: review,
             reject: review,
             accept: live && event.status == QuoteStatus::Approved,
-            expire: current && writable && !active
-                && matches!(event.status, QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved),
+            expire: current
+                && writable
+                && !active
+                && matches!(
+                    event.status,
+                    QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved
+                ),
             ..Default::default()
-        }).into(),
+        })
+        .into(),
         ..Default::default()
     })
 }
 
 fn page(input: Option<&core_v2::PageRequest>) -> std::result::Result<(&str, usize), ConnectError> {
-    let size = input.map(|p| p.page_size).filter(|size| *size > 0).unwrap_or(25);
+    let size = input
+        .map(|p| p.page_size)
+        .filter(|size| *size > 0)
+        .unwrap_or(25);
     if size > 100 {
         return Err(ConnectError::invalid_argument("page_size exceeds 100"));
     }
-    Ok((input.map(|p| p.page_token.as_str()).unwrap_or_default(), size as usize))
+    Ok((
+        input.map(|p| p.page_token.as_str()).unwrap_or_default(),
+        size as usize,
+    ))
 }
 
 fn page_info(next: Option<String>) -> core_v2::PageInfo {
@@ -204,7 +221,9 @@ fn page_info(next: Option<String>) -> core_v2::PageInfo {
 
 impl SalesQuoteV2Service {
     fn d1(&self) -> std::result::Result<D1Database, ConnectError> {
-        self.env.d1("DB").map_err(|_| ConnectError::internal("D1 unavailable"))
+        self.env
+            .d1("DB")
+            .map_err(|_| ConnectError::internal("D1 unavailable"))
     }
 
     fn read_error(&self, error: worker::Error) -> ConnectError {
@@ -218,7 +237,9 @@ impl SalesQuoteV2Service {
     ) -> std::result::Result<owner::Event, ConnectError> {
         id(quote_id)?;
         if revision.is_some_and(|value| value < 1) {
-            return Err(ConnectError::invalid_argument("SALES_QUOTE_REVISION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SALES_QUOTE_REVISION_INVALID",
+            ));
         }
         owner::get(&self.d1()?, &self.actor.tenant, quote_id, revision)
             .await
@@ -267,9 +288,18 @@ impl wire::QuoteService for SalesQuoteV2Service {
         req: ServiceRequest<'_, wire::CreateQuoteRequest>,
     ) -> ServiceResult<wire::CreateQuoteResponse> {
         let input = req.to_owned_message();
-        let command = owner::Command::Create { deal_id: input.deal_id.clone(), draft: parse_draft(input.draft.as_option())? };
+        let command = owner::Command::Create {
+            deal_id: input.deal_id.clone(),
+            draft: parse_draft(input.draft.as_option())?,
+        };
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), true, command, "CreateQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                true,
+                command,
+                "CreateQuote",
+            )
             .await?;
         RpcResponse::ok(wire::CreateQuoteResponse {
             quote: Some(quote).into(),
@@ -287,7 +317,13 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         let command = owner::Command::Revise(parse_draft(input.draft.as_option())?);
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), false, command, "ReviseQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                false,
+                command,
+                "ReviseQuote",
+            )
             .await?;
         RpcResponse::ok(wire::ReviseQuoteResponse {
             quote: Some(quote).into(),
@@ -303,9 +339,19 @@ impl wire::QuoteService for SalesQuoteV2Service {
         req: ServiceRequest<'_, wire::CloneQuoteRequest>,
     ) -> ServiceResult<wire::CloneQuoteResponse> {
         let input = req.to_owned_message();
-        let command = owner::Command::Clone { source_quote_id: input.source_quote_id.clone(), source_revision: input.source_revision, expires_at: required_time(input.expires_at.as_option())? };
+        let command = owner::Command::Clone {
+            source_quote_id: input.source_quote_id.clone(),
+            source_revision: input.source_revision,
+            expires_at: required_time(input.expires_at.as_option())?,
+        };
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), true, command, "CloneQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                true,
+                command,
+                "CloneQuote",
+            )
             .await?;
         RpcResponse::ok(wire::CloneQuoteResponse {
             quote: Some(quote).into(),
@@ -323,7 +369,13 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         let command = owner::Command::Submit;
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), false, command, "SubmitQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                false,
+                command,
+                "SubmitQuote",
+            )
             .await?;
         RpcResponse::ok(wire::SubmitQuoteResponse {
             quote: Some(quote).into(),
@@ -341,7 +393,13 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         let command = owner::Command::Approve;
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), false, command, "ApproveQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                false,
+                command,
+                "ApproveQuote",
+            )
             .await?;
         RpcResponse::ok(wire::ApproveQuoteResponse {
             quote: Some(quote).into(),
@@ -359,7 +417,13 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         let command = owner::Command::Reject(input.reason.clone());
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), false, command, "RejectQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                false,
+                command,
+                "RejectQuote",
+            )
             .await?;
         RpcResponse::ok(wire::RejectQuoteResponse {
             quote: Some(quote).into(),
@@ -375,9 +439,19 @@ impl wire::QuoteService for SalesQuoteV2Service {
         req: ServiceRequest<'_, wire::RecordCustomerAcceptanceRequest>,
     ) -> ServiceResult<wire::RecordCustomerAcceptanceResponse> {
         let input = req.to_owned_message();
-        let command = owner::Command::Accept { source: input.source.clone(), evidence_ref: input.evidence_ref.clone(), occurred_at: required_time(input.occurred_at.as_option())? };
+        let command = owner::Command::Accept {
+            source: input.source.clone(),
+            evidence_ref: input.evidence_ref.clone(),
+            occurred_at: required_time(input.occurred_at.as_option())?,
+        };
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), false, command, "RecordCustomerAcceptance")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                false,
+                command,
+                "RecordCustomerAcceptance",
+            )
             .await?;
         RpcResponse::ok(wire::RecordCustomerAcceptanceResponse {
             quote: Some(quote).into(),
@@ -395,7 +469,13 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         let command = owner::Command::Expire;
         let (quote, receipt) = self
-            .write(&input.quote_id, input.precondition.as_option(), false, command, "ExpireQuote")
+            .write(
+                &input.quote_id,
+                input.precondition.as_option(),
+                false,
+                command,
+                "ExpireQuote",
+            )
             .await?;
         RpcResponse::ok(wire::ExpireQuoteResponse {
             quote: Some(quote).into(),
@@ -420,12 +500,16 @@ impl wire::QuoteService for SalesQuoteV2Service {
         };
         RpcResponse::ok(wire::GetQuoteResponse {
             quote: Some(quote_wire(&event, &self.actor, input.revision.is_none())?).into(),
-            confirmed_mutation: evidence.map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                request_id: self.request_id.clone(),
-                resource_version: version,
-                original_request_id,
-                ..Default::default()
-            }).into(),
+            confirmed_mutation: evidence
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
+                .into(),
             can_mutate: owner::can_mutate(&self.actor),
             can_review: input.revision.is_none() && owner::can_review(&self.actor, &event),
             ..Default::default()
@@ -441,10 +525,18 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         id(&input.deal_id)?;
         let (cursor, size) = page(input.page.as_option())?;
-        let (events, next) = owner::list(&self.d1()?, &self.actor.tenant, &input.deal_id, cursor, size)
-            .await
-            .map_err(|error| self.read_error(error))?;
-        let quotes = events.iter().map(|event| quote_wire(event, &self.actor, true))
+        let (events, next) = owner::list(
+            &self.d1()?,
+            &self.actor.tenant,
+            &input.deal_id,
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|error| self.read_error(error))?;
+        let quotes = events
+            .iter()
+            .map(|event| quote_wire(event, &self.actor, true))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         RpcResponse::ok(wire::ListQuotesResponse {
             quotes,
@@ -463,23 +555,37 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         id(&input.quote_id)?;
         let (cursor, size) = page(input.page.as_option())?;
-        let cursor = if cursor.is_empty() { 0 } else {
-            cursor.parse::<i64>().ok().filter(|value| *value >= 0)
+        let cursor = if cursor.is_empty() {
+            0
+        } else {
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value >= 0)
                 .ok_or_else(|| ConnectError::invalid_argument("SALES_QUOTE_CURSOR_INVALID"))?
         };
-        let (events, next) = owner::history(&self.d1()?, &self.actor.tenant, &input.quote_id, cursor, size)
-            .await
-            .map_err(|error| self.read_error(error))?;
-        let events = events.iter().map(|event| {
-            Ok(wire::QuoteEvent {
-                quote: Some(quote_wire(event, &self.actor, false)?).into(),
-                action: event.action.clone(),
-                actor: event.actor.clone(),
-                occurred_at: Some(stored_time(&event.occurred_at)?).into(),
-                request_id: event.request_id.clone(),
-                ..Default::default()
+        let (events, next) = owner::history(
+            &self.d1()?,
+            &self.actor.tenant,
+            &input.quote_id,
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|error| self.read_error(error))?;
+        let events = events
+            .iter()
+            .map(|event| {
+                Ok(wire::QuoteEvent {
+                    quote: Some(quote_wire(event, &self.actor, false)?).into(),
+                    action: event.action.clone(),
+                    actor: event.actor.clone(),
+                    occurred_at: Some(stored_time(&event.occurred_at)?).into(),
+                    request_id: event.request_id.clone(),
+                    ..Default::default()
+                })
             })
-        }).collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         RpcResponse::ok(wire::ListQuoteHistoryResponse {
             events,
             page_info: Some(page_info(next)).into(),
@@ -494,12 +600,24 @@ impl wire::QuoteService for SalesQuoteV2Service {
         req: ServiceRequest<'_, wire::CompareQuoteRevisionsRequest>,
     ) -> ServiceResult<wire::CompareQuoteRevisionsResponse> {
         let input = req.to_owned_message();
-        let before = self.load(&input.quote_id, Some(input.before_revision)).await?;
-        let after = self.load(&input.quote_id, Some(input.after_revision)).await?;
-        let left = before.revision_snapshot().map_err(|error| self.read_error(error))?.calculation;
-        let right = after.revision_snapshot().map_err(|error| self.read_error(error))?.calculation;
+        let before = self
+            .load(&input.quote_id, Some(input.before_revision))
+            .await?;
+        let after = self
+            .load(&input.quote_id, Some(input.after_revision))
+            .await?;
+        let left = before
+            .revision_snapshot()
+            .map_err(|error| self.read_error(error))?
+            .calculation;
+        let right = after
+            .revision_snapshot()
+            .map_err(|error| self.read_error(error))?
+            .calculation;
         let currency_changed = left.currency_code != right.currency_code;
-        let net_delta = if currency_changed { None } else {
+        let net_delta = if currency_changed {
+            None
+        } else {
             let a = money(&left.net_minor, &left.currency_code)?.minor_units;
             let b = money(&right.net_minor, &right.currency_code)?.minor_units;
             b.checked_sub(a).map(|minor_units| core_v2::ExactMoney {

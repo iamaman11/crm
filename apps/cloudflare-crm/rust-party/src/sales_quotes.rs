@@ -1,6 +1,7 @@
 //! Quote owner adapter: signed context, typed Catalog reads, D1 append-only CAS.
 use super::{
-    access::Actor, bind, catalog,
+    access::Actor,
+    bind, catalog,
     d1_write::{self, Confirmation, WriteResult, rejected},
     diagnostics::{MutationFailure, ReceiptUncertainty},
     now_nanos, sales_deals,
@@ -217,11 +218,15 @@ pub(super) async fn get(
 ) -> Result<Option<Event>> {
     let (sql, values) = match revision {
         Some(rev) => (
-            format!("SELECT {FIELDS} FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND revision=? ORDER BY version DESC LIMIT 1"),
+            format!(
+                "SELECT {FIELDS} FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND revision=? ORDER BY version DESC LIMIT 1"
+            ),
             vec![text(tenant), text(quote_id), number(rev)],
         ),
         None => (
-            format!("SELECT {FIELDS} FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version DESC LIMIT 1"),
+            format!(
+                "SELECT {FIELDS} FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version DESC LIMIT 1"
+            ),
             vec![text(tenant), text(quote_id)],
         ),
     };
@@ -405,11 +410,7 @@ async fn price_draft(
 
 /// Only new transitions validate eligibility against current typed Catalog
 /// reads. Never replace the old snapshot or do this during a receipt replay.
-async fn require_fresh(
-    ctx: &Context<'_>,
-    revision: &QuoteRevision,
-    now: i64,
-) -> WriteResult<()> {
+async fn require_fresh(ctx: &Context<'_>, revision: &QuoteRevision, now: i64) -> WriteResult<()> {
     let tenant = &ctx.actor.tenant;
     let deal = sales_deals::load(ctx.db, tenant, &revision.deal_id)
         .await
@@ -529,7 +530,12 @@ async fn prepare(
             let event = get(ctx.db, tenant, &source_quote_id, Some(source_revision))
                 .await
                 .map_err(read_failed)?
-                .ok_or_else(|| rejected("SALES_QUOTE_CLONE_SOURCE_NOT_FOUND", ErrorCategory::NotFound))?;
+                .ok_or_else(|| {
+                    rejected(
+                        "SALES_QUOTE_CLONE_SOURCE_NOT_FOUND",
+                        ErrorCategory::NotFound,
+                    )
+                })?;
             let old = event.revision_snapshot().map_err(read_failed)?;
             source = Some((source_quote_id, source_revision));
             (
@@ -615,7 +621,10 @@ async fn prepare(
                 }
                 Command::Expire
                     if now >= revision.expires_at_unix_nanos
-                        && matches!(prior, QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved) =>
+                        && matches!(
+                            prior,
+                            QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved
+                        ) =>
                 {
                     ("expire", QuoteStatus::Expired)
                 }
@@ -650,7 +659,10 @@ pub(super) async fn mutate(
     command: Command,
 ) -> WriteResult<Saved> {
     if !can_mutate(ctx.actor) {
-        return Err(rejected("SALES_QUOTE_MUTATION_DENIED", ErrorCategory::Authorization));
+        return Err(rejected(
+            "SALES_QUOTE_MUTATION_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
     if !id(quote_id) || !(8..=120).contains(&ctx.key.len()) {
         return Err(invalid("SALES_QUOTE_REQUEST_INVALID"));
@@ -709,7 +721,14 @@ pub(super) async fn mutate(
     )
     .map_err(read_failed)?;
     let write = statement.run().await;
-    match d1_write::confirm(write, prior(ctx), "SALES_QUOTE_VERSION_CONFLICT", UNCONFIRMED).await? {
+    match d1_write::confirm(
+        write,
+        prior(ctx),
+        "SALES_QUOTE_VERSION_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await?
+    {
         Confirmation::Replayed(event) => replay(event, &digest),
         Confirmation::Applied => {
             let event = prior(ctx)
