@@ -784,3 +784,221 @@ pub(crate) async fn list_review_versions<T: DeserializeOwned>(
         .collect::<Result<Vec<_>>>()?;
     Ok((records, next))
 }
+
+pub(crate) async fn get_risk_playbook(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    playbook_id: &str,
+    version: i64,
+) -> Result<Option<crm_customer_success::RiskPlaybook>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_review_versions WHERE tenant=? AND account_id=? AND kind='risk_playbook' AND id=? AND version=?",
+        &[text(tenant), text(account_id), text(playbook_id), number(version)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
+}
+
+pub(crate) async fn previous_complete_health(
+    db: &D1Database,
+    tenant: &str,
+    snapshot: &HealthSnapshot,
+) -> Result<Option<HealthSnapshot>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_health_snapshots WHERE tenant=?1 AND account_id=?2 AND status='complete' AND (created_at<CAST(?3 AS INTEGER) OR (created_at=CAST(?3 AS INTEGER) AND id<?4)) ORDER BY created_at DESC,id DESC LIMIT 1",
+        &[
+            text(tenant),
+            text(&snapshot.account_id),
+            number(snapshot.created_at_unix_nanos),
+            text(&snapshot.snapshot_id),
+        ],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RiskRow {
+    pub state: String,
+    pub task_version: Option<i64>,
+    pub request_id: String,
+    pub actor: String,
+    pub idem_key: String,
+    pub idem_digest: String,
+}
+
+impl RiskRow {
+    pub(crate) fn evaluation(&self) -> Result<crm_customer_success::RiskEvaluation> {
+        serde_json::from_str(&self.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    }
+}
+
+pub(crate) async fn risk_by_key(ctx: &Context<'_>) -> Result<Option<RiskRow>> {
+    bind(
+        ctx.db,
+        "SELECT state,task_version,request_id,actor,idem_key,idem_digest FROM crm_customer_success_risk_evaluations WHERE tenant=? AND idem_key=?",
+        &[text(ctx.tenant), text(ctx.key)],
+    )?
+    .first(None)
+    .await
+}
+
+pub(crate) async fn risk_by_snapshot(
+    db: &D1Database,
+    tenant: &str,
+    playbook_id: &str,
+    version: i64,
+    snapshot_id: &str,
+) -> Result<Option<RiskRow>> {
+    bind(
+        db,
+        "SELECT state,task_version,request_id,actor,idem_key,idem_digest FROM crm_customer_success_risk_evaluations WHERE tenant=? AND playbook_id=? AND playbook_version=? AND snapshot_id=?",
+        &[
+            text(tenant),
+            text(playbook_id),
+            number(version),
+            text(snapshot_id),
+        ],
+    )?
+    .first(None)
+    .await
+}
+
+pub(crate) async fn reserve_risk(
+    ctx: &Context<'_>,
+    evaluation: &crm_customer_success::RiskEvaluation,
+    fingerprint: &str,
+) -> Result<WriteResult<RiskRow>> {
+    let state = encode(evaluation)?;
+    let decision = match evaluation.decision {
+        crm_customer_success::RiskDecision::InsufficientData => "insufficient_data",
+        crm_customer_success::RiskDecision::BelowThreshold => "below_threshold",
+        crm_customer_success::RiskDecision::AlreadyAtRisk => "already_at_risk",
+        crm_customer_success::RiskDecision::ThresholdCrossed => "threshold_crossed",
+    };
+    let write = bind(
+        ctx.db,
+        "INSERT INTO crm_customer_success_risk_evaluations(tenant,account_id,playbook_id,playbook_version,snapshot_id,previous_snapshot_id,decision,task_id,state,idem_key,idem_digest,request_id,actor,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,playbook_id,playbook_version,snapshot_id) DO NOTHING",
+        &[
+            text(ctx.tenant),
+            text(&evaluation.account_id),
+            text(&evaluation.playbook_id),
+            number(evaluation.playbook_version),
+            text(&evaluation.snapshot_id),
+            optional(evaluation.previous_snapshot_id.as_deref()),
+            text(decision),
+            optional(evaluation.task_id.as_deref()),
+            text(&state),
+            text(ctx.key),
+            text(fingerprint),
+            text(ctx.request_id),
+            text(ctx.actor),
+            number(crate::now_nanos()),
+        ],
+    )?
+    .run()
+    .await;
+    let lookup = || {
+        risk_by_snapshot(
+            ctx.db,
+            ctx.tenant,
+            &evaluation.playbook_id,
+            evaluation.playbook_version,
+            &evaluation.snapshot_id,
+        )
+    };
+    let result = match d1_write::confirm(
+        write,
+        lookup(),
+        "CUSTOMER_SUCCESS_RISK_RESERVATION_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await
+    {
+        Ok(Confirmation::Applied) => match lookup().await {
+            Ok(Some(row)) => Ok(row),
+            Ok(None) => Err(uncertain(ReceiptUncertainty::NotFound)),
+            Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+        },
+        Ok(Confirmation::Replayed(row)) => Ok(row),
+        Err(error) => Err(error),
+    };
+    Ok(result)
+}
+
+pub(crate) async fn confirm_risk_task(
+    ctx: &Context<'_>,
+    evaluation: &crm_customer_success::RiskEvaluation,
+    task_version: i64,
+) -> Result<Option<RiskRow>> {
+    let write = bind(
+        ctx.db,
+        "UPDATE crm_customer_success_risk_evaluations SET task_version=?1 WHERE tenant=?2 AND playbook_id=?3 AND playbook_version=?4 AND snapshot_id=?5 AND task_id=?6 AND task_version IS NULL",
+        &[
+            number(task_version),
+            text(ctx.tenant),
+            text(&evaluation.playbook_id),
+            number(evaluation.playbook_version),
+            text(&evaluation.snapshot_id),
+            optional(evaluation.task_id.as_deref()),
+        ],
+    )?
+    .run()
+    .await;
+    let row = risk_by_snapshot(
+        ctx.db,
+        ctx.tenant,
+        &evaluation.playbook_id,
+        evaluation.playbook_version,
+        &evaluation.snapshot_id,
+    )
+    .await?;
+    if row.as_ref().is_some_and(|row| row.task_version == Some(task_version)) {
+        return Ok(row);
+    }
+    write?;
+    Ok(None)
+}
+
+pub(crate) async fn list_risk_evaluations(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<RiskRow>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT state,task_version,request_id,actor,idem_key,idem_digest FROM crm_customer_success_risk_evaluations WHERE tenant=? AND account_id=? ORDER BY occurred_at DESC,playbook_id,playbook_version DESC,snapshot_id LIMIT ? OFFSET ?",
+        &[
+            text(tenant),
+            text(account_id),
+            number((size + 1) as i64),
+            number(offset),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<RiskRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    Ok((rows, next))
+}

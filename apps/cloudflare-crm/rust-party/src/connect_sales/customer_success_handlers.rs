@@ -893,6 +893,26 @@ impl CustomerSuccessV2Service {
 #[allow(refining_impl_trait)]
 impl wire::CustomerSuccessService for CustomerSuccessV2Service {
     #[worker::send]
+    async fn evaluate_risk_playbook(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::EvaluateRiskPlaybookRequest>,
+    ) -> ServiceResult<wire::EvaluateRiskPlaybookResponse> {
+        self.evaluate_risk_playbook_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn list_risk_evaluations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListRiskEvaluationsRequest>,
+    ) -> ServiceResult<wire::ListRiskEvaluationsResponse> {
+        self.list_risk_evaluations_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
     async fn save_stakeholder_map(
         &self,
         _ctx: RequestContext,

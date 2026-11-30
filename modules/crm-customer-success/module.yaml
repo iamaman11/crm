@@ -146,6 +146,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.ListRiskPlaybooks
+    - id: customer_success.risk_playbook.evaluate
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.EvaluateRiskPlaybook
+    - id: customer_success.risk_evaluation.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListRiskEvaluations
   events: []
   objects:
     - customer_success.success_plan
@@ -154,6 +164,7 @@ provides:
     - customer_success.stakeholder_map
     - customer_success.customer_review
     - customer_success.risk_playbook
+    - customer_success.risk_evaluation
   ui_extensions: []
 consumes:
   capabilities:
@@ -192,6 +203,7 @@ storage:
     - customer_success.stakeholder_map
     - customer_success.customer_review
     - customer_success.risk_playbook
+    - customer_success.risk_evaluation
   private_state_namespaces:
     - crm.customer-success
 security:
@@ -213,3 +225,4 @@ lifecycle:
     - customer_success.stakeholder_map
     - customer_success.customer_review
     - customer_success.risk_playbook
+    - customer_success.risk_evaluation

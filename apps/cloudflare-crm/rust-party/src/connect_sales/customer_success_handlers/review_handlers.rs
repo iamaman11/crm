@@ -604,4 +604,299 @@ impl CustomerSuccessV2Service {
             ..Default::default()
         })
     }
+
+    fn evaluation_to_wire(
+        row: &owner::RiskRow,
+    ) -> std::result::Result<wire::RiskEvaluation, ConnectError> {
+        let value = row
+            .evaluation()
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_DECODE_FAILED"))?;
+        let decision = match value.decision {
+            review_domain::RiskDecision::InsufficientData => {
+                wire::RiskDecision::RISK_DECISION_INSUFFICIENT_DATA
+            }
+            review_domain::RiskDecision::BelowThreshold => {
+                wire::RiskDecision::RISK_DECISION_BELOW_THRESHOLD
+            }
+            review_domain::RiskDecision::AlreadyAtRisk => {
+                wire::RiskDecision::RISK_DECISION_ALREADY_AT_RISK
+            }
+            review_domain::RiskDecision::ThresholdCrossed => {
+                wire::RiskDecision::RISK_DECISION_THRESHOLD_CROSSED
+            }
+        };
+        Ok(wire::RiskEvaluation {
+            account_id: value.account_id,
+            playbook_id: value.playbook_id,
+            playbook_version: value.playbook_version,
+            snapshot_id: value.snapshot_id,
+            previous_snapshot_id: value.previous_snapshot_id,
+            snapshot_score: value.snapshot_score.map(u32::from),
+            score_at_or_below: u32::from(value.score_at_or_below),
+            decision: decision.into(),
+            factors: value
+                .factors
+                .into_iter()
+                .map(|factor| wire::HealthFactor {
+                    key: factor.key,
+                    source_owner: factor.source_owner,
+                    contribution: u32::from(factor.contribution),
+                    maximum: u32::from(factor.maximum),
+                    explanation: factor.explanation,
+                    reason_code: factor.reason_code,
+                    ..Default::default()
+                })
+                .collect(),
+            reason_codes: value.reason_codes,
+            task_id: value.task_id,
+            task_version: row.task_version,
+            ..Default::default()
+        })
+    }
+
+    async fn risk_task_receipt(
+        &self,
+        task_id: &str,
+        account_id: &str,
+    ) -> std::result::Result<i64, ConnectError> {
+        let service = self.task_service();
+        let message = task_wire::GetTaskRequest {
+            task_id: task_id.to_owned(),
+            receipt_idempotency_key: Some(task_id.to_owned()),
+            ..Default::default()
+        };
+        let response = typed_call!(message, task_wire::GetTaskRequest, |request| {
+            task_wire::TaskService::get_task(
+                &service,
+                RequestContext::new(Default::default()),
+                request,
+            )
+        })?;
+        let task = response
+            .body
+            .task
+            .as_option()
+            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_TASK_NOT_FOUND"))?;
+        if task.account_id != account_id {
+            return Err(ConnectError::permission_denied(
+                "CUSTOMER_SUCCESS_TASK_ACCOUNT_MISMATCH",
+            ));
+        }
+        let receipt = response
+            .body
+            .confirmed_mutation
+            .as_option()
+            .filter(|receipt| receipt.resource_version == 1)
+            .ok_or_else(|| {
+                ConnectError::failed_precondition("CUSTOMER_SUCCESS_RISK_TASK_RECEIPT_REQUIRED")
+            })?;
+        Ok(receipt.resource_version)
+    }
+
+    async fn create_risk_task(
+        &self,
+        row: &owner::RiskRow,
+        evaluation: &review_domain::RiskEvaluation,
+        playbook: &review_domain::RiskPlaybook,
+        task_id: &str,
+    ) -> std::result::Result<i64, ConnectError> {
+        if let Ok(version) = self.risk_task_receipt(task_id, &evaluation.account_id).await {
+            return Ok(version);
+        }
+        let service = self.task_service();
+        let message = task_wire::CreateTaskRequest {
+            task_id: task_id.to_owned(),
+            account_id: evaluation.account_id.clone(),
+            subject: playbook.action_subject.clone(),
+            description: Some(playbook.action_description.clone()),
+            assignee_email: Some(row.actor.clone()),
+            priority: task_wire::TaskPriority::TASK_PRIORITY_HIGH.into(),
+            precondition: Some(core_v2::MutationPrecondition {
+                idempotency_key: task_id.to_owned(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        };
+        let result = typed_call!(message, task_wire::CreateTaskRequest, |request| {
+            task_wire::TaskService::create_task(
+                &service,
+                RequestContext::new(Default::default()),
+                request,
+            )
+        });
+        match result {
+            Ok(response) => {
+                let receipt = response
+                    .body
+                    .receipt
+                    .as_option()
+                    .filter(|receipt| receipt.resource_version == 1)
+                    .ok_or_else(|| {
+                        ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_TASK_UNCONFIRMED")
+                    })?;
+                let task = response.body.task.as_option().ok_or_else(|| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_TASK_UNCONFIRMED")
+                })?;
+                if task.task_id != task_id || task.account_id != evaluation.account_id {
+                    return Err(ConnectError::permission_denied(
+                        "CUSTOMER_SUCCESS_TASK_ACCOUNT_MISMATCH",
+                    ));
+                }
+                Ok(receipt.resource_version)
+            }
+            Err(error) => self
+                .risk_task_receipt(task_id, &evaluation.account_id)
+                .await
+                .map_err(|_| error),
+        }
+    }
+
+    pub(super) async fn evaluate_risk_playbook_impl(
+        &self,
+        input: wire::EvaluateRiskPlaybookRequest,
+    ) -> ServiceResult<wire::EvaluateRiskPlaybookResponse> {
+        self.require_admin()?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        if input.playbook_version <= 0 {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_PLAYBOOK_VERSION_INVALID",
+            ));
+        }
+        let db = self.d1()?;
+        let ctx = self.context(&db, &key);
+        let fingerprint = owner::command_digest(
+            &ctx,
+            "risk.evaluate",
+            &input.playbook_id,
+            &(&input.account_id, input.playbook_version, &input.snapshot_id),
+        )
+        .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        let keyed = owner::risk_by_key(&ctx)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?;
+        if keyed.as_ref().is_some_and(|row| row.idem_digest != fingerprint) {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT",
+            ));
+        }
+        let playbook = owner::get_risk_playbook(
+            &db,
+            &self.actor.tenant,
+            &input.account_id,
+            &input.playbook_id,
+            input.playbook_version,
+        )
+        .await
+        .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAYBOOK_READ_FAILED"))?
+        .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAYBOOK_NOT_FOUND"))?;
+        self.get_account(&input.account_id).await?;
+        let existing = match keyed {
+            Some(row) => Some(row),
+            None => owner::risk_by_snapshot(
+                &db,
+                &self.actor.tenant,
+                &input.playbook_id,
+                input.playbook_version,
+                &input.snapshot_id,
+            )
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?,
+        };
+        let mut row = if let Some(row) = existing {
+            if row.idem_key == key && row.idem_digest != fingerprint {
+                return Err(ConnectError::new(
+                    connectrpc::error::ErrorCode::Aborted,
+                    "CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT",
+                ));
+            }
+            row
+        } else {
+            let snapshot = owner::get_health_snapshot(&db, &self.actor.tenant, &input.snapshot_id)
+                .await
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HEALTH_READ_FAILED"))?
+                .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_HEALTH_NOT_FOUND"))?;
+            let previous = owner::previous_complete_health(&db, &self.actor.tenant, &snapshot)
+                .await
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HEALTH_READ_FAILED"))?;
+            let evaluation = review_domain::evaluate_risk(
+                &self.actor.tenant,
+                &playbook,
+                &snapshot,
+                previous.as_ref(),
+            )
+            .map_err(Self::sdk_error)?;
+            owner::reserve_risk(&ctx, &evaluation, &fingerprint)
+                .await
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_WRITE_FAILED"))?
+                .map_err(|failure| {
+                    crate::d1_write::OwnerFailure::Write(failure)
+                        .connect("EvaluateRiskPlaybook", &self.request_id)
+                })?
+        };
+        let evaluation = row
+            .evaluation()
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_DECODE_FAILED"))?;
+        if evaluation.account_id != input.account_id
+            || evaluation.playbook_id != input.playbook_id
+            || evaluation.playbook_version != input.playbook_version
+            || evaluation.snapshot_id != input.snapshot_id
+        {
+            return Err(ConnectError::permission_denied(
+                "CUSTOMER_SUCCESS_RISK_CONTEXT_CONFLICT",
+            ));
+        }
+        if let Some(task_id) = &evaluation.task_id
+            && row.task_version.is_none()
+        {
+            let version = self
+                .create_risk_task(&row, &evaluation, &playbook, task_id)
+                .await?;
+            row = owner::confirm_risk_task(&ctx, &evaluation, version)
+                .await
+                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_TASK_UNCONFIRMED"))?
+                .ok_or_else(|| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RISK_TASK_UNCONFIRMED")
+                })?;
+        }
+        RpcResponse::ok(wire::EvaluateRiskPlaybookResponse {
+            evaluation: Some(Self::evaluation_to_wire(&row)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: row.request_id != self.request_id,
+                original_request_id: Some(row.request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    pub(super) async fn list_risk_evaluations_impl(
+        &self,
+        input: wire::ListRiskEvaluationsRequest,
+    ) -> ServiceResult<wire::ListRiskEvaluationsResponse> {
+        self.get_account(&input.account_id).await?;
+        let (offset, size) = Self::page(input.page.as_option())?;
+        let db = self.d1()?;
+        let (rows, next) = owner::list_risk_evaluations(
+            &db,
+            &self.actor.tenant,
+            &input.account_id,
+            offset,
+            size,
+        )
+        .await
+        .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RISK_READ_FAILED"))?;
+        RpcResponse::ok(wire::ListRiskEvaluationsResponse {
+            evaluations: rows
+                .iter()
+                .map(Self::evaluation_to_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(Self::page_info(next)).into(),
+            ..Default::default()
+        })
+    }
 }

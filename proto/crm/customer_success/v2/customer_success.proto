@@ -545,7 +545,57 @@ message ListRiskPlaybooksResponse {
   bool can_write = 3;
 }
 
+enum RiskDecision {
+  RISK_DECISION_UNSPECIFIED = 0;
+  RISK_DECISION_INSUFFICIENT_DATA = 1;
+  RISK_DECISION_BELOW_THRESHOLD = 2;
+  RISK_DECISION_ALREADY_AT_RISK = 3;
+  RISK_DECISION_THRESHOLD_CROSSED = 4;
+}
+
+message RiskEvaluation {
+  string account_id = 1;
+  string playbook_id = 2;
+  int64 playbook_version = 3;
+  string snapshot_id = 4;
+  optional string previous_snapshot_id = 5;
+  optional uint32 snapshot_score = 6;
+  uint32 score_at_or_below = 7;
+  RiskDecision decision = 8;
+  repeated HealthFactor factors = 9;
+  repeated string reason_codes = 10;
+  optional string task_id = 11;
+  optional int64 task_version = 12;
+}
+
+message EvaluateRiskPlaybookRequest {
+  string account_id = 1;
+  string playbook_id = 2;
+  int64 playbook_version = 3;
+  string snapshot_id = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message EvaluateRiskPlaybookResponse {
+  RiskEvaluation evaluation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListRiskEvaluationsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListRiskEvaluationsResponse {
+  repeated RiskEvaluation evaluations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service CustomerSuccessService {
+  // Explicit administrator operation; no scheduled or automatic delivery.
+  rpc EvaluateRiskPlaybook(EvaluateRiskPlaybookRequest) returns (EvaluateRiskPlaybookResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListRiskEvaluations(ListRiskEvaluationsRequest) returns (ListRiskEvaluationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SaveStakeholderMap(SaveStakeholderMapRequest) returns (SaveStakeholderMapResponse) {
     option idempotency_level = IDEMPOTENT;
   }
