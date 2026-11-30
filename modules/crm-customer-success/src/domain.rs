@@ -402,6 +402,9 @@ impl OnboardingMilestone {
         if self.version <= 0 || command.expected_version != self.version {
             return Err(conflict("CUSTOMER_SUCCESS_MILESTONE_VERSION_CONFLICT"));
         }
+        if matches!(self.status, MilestoneStatus::Completed | MilestoneStatus::Cancelled) {
+            return Err(conflict("CUSTOMER_SUCCESS_MILESTONE_TERMINAL"));
+        }
         let occurred_at =
             checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
         if occurred_at < self.updated_at_unix_nanos {
@@ -639,7 +642,7 @@ pub fn calculate_health(
     account_id: &str,
     plan_id: Option<&str>,
     rubric_version: &str,
-    inputs: HealthInputs,
+    mut inputs: HealthInputs,
 ) -> Result<HealthSnapshot, SdkError> {
     let snapshot_id = checked_id(snapshot_id, "CUSTOMER_SUCCESS_HEALTH_SNAPSHOT_ID_INVALID")?;
     let account_id = checked_id(account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
@@ -654,6 +657,28 @@ pub fn calculate_health(
         inputs.captured_at_unix_nanos,
         "CUSTOMER_SUCCESS_HEALTH_CAPTURE_TIME_INVALID",
     )?;
+    if let Some(cases) = inputs.support_cases.as_mut() {
+        cases.sort_by(|left, right| left.case_id.cmp(&right.case_id));
+        if cases.windows(2).any(|pair| pair[0].case_id == pair[1].case_id) {
+            return Err(invalid("CUSTOMER_SUCCESS_SUPPORT_CASE_DUPLICATE"));
+        }
+    }
+    if let Some(events) = inputs.support_events.as_mut() {
+        events.sort_by(|left, right| {
+            left.case_id.cmp(&right.case_id).then(left.version.cmp(&right.version))
+        });
+        if events.windows(2).any(|pair| {
+            pair[0].case_id == pair[1].case_id && pair[0].version == pair[1].version
+        }) {
+            return Err(invalid("CUSTOMER_SUCCESS_SUPPORT_EVENT_DUPLICATE"));
+        }
+    }
+    if let Some(deals) = inputs.sales_deals.as_mut() {
+        deals.sort_by(|left, right| left.deal_id.cmp(&right.deal_id));
+        if deals.windows(2).any(|pair| pair[0].deal_id == pair[1].deal_id) {
+            return Err(invalid("CUSTOMER_SUCCESS_SALES_DEAL_DUPLICATE"));
+        }
+    }
 
     let mut reasons = BTreeSet::new();
     let mut sources = Vec::new();
