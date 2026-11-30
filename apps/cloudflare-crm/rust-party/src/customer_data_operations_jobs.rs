@@ -1090,6 +1090,9 @@ pub(super) async fn start_export_execution(
     if job.version()!=expected_version{return Ok(Err(conflict("CUSTOMER_DATA_EXPORT_JOB_VERSION_CONFLICT")))}
     let mut statements=Vec::new();
     let mut expected_db_version=expected_version;
+    let mut selection_items=Vec::<PartyExportSelectionItem>::new();
+    let mut existing_chunks=Vec::<ExportChunkRecord>::new();
+    let mut new_chunks=Vec::<Vec<u8>>::new();
     if job.status()==PartyExportJobStatus::Created{
         job.start_or_resume(expected_db_version,now_nanos().max(job.updated_at_unix_nanos()+1)).map_err(sdk_error)?;
         let selecting_state=job.clone();
@@ -1126,6 +1129,7 @@ pub(super) async fn start_export_execution(
         let manifest=party_export_selection_manifest_sha256(job.job_id(),&selection).map_err(sdk_error)?;
         let summary=PartyExportSelectionSummary::try_new(manifest,selection.len() as u32,
             job.specification().scope().maximum_resources()).map_err(sdk_error)?;
+        selection_items=selection;
         job.complete_selection(job.version(),summary,occurred).map_err(sdk_error)?;
         let ready_state=job.clone();
         let ready_old=expected_db_version;
@@ -1138,6 +1142,7 @@ pub(super) async fn start_export_execution(
         statements.push(insert_export_job_state(db,&actor.tenant,job_id,executing_old,&executing_state,request_id).await?);
         let header=export_header(&job)?;
         let header_sha=hex(Sha256::digest(&header));
+        new_chunks.push(header.clone());
         statements.push(bind(db,
             "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,0,?,?,?)",
             &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_str(&header_sha),
@@ -1154,14 +1159,15 @@ pub(super) async fn start_export_execution(
     }
     let selection_count=job.selection().map_or(0,PartyExportSelectionSummary::selected_resources);
     let next_position=job.checkpoint_manifest_position().saturating_add(1);
-    let selection=export_selection_items(db,&actor.tenant,job_id).await?;
+    if selection_items.is_empty() && selection_count>0 {
+        selection_items=export_selection_items(db,&actor.tenant,job_id).await?;
+    }
+    existing_chunks=export_chunks(db,&actor.tenant,job_id).await?;
     if next_position<=selection_count{
         let mut occurred=now_nanos().max(job.updated_at_unix_nanos()+1);
-        let mut new_chunks=Vec::<Vec<u8>>::new();
-        let existing_chunks=export_chunks(db,&actor.tenant,job_id).await?;
         let mut next_chunk_index=u32::try_from(existing_chunks.iter().filter(|c|c.chunk_index>0).count()+1)
             .map_err(|_|worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_INDEX_INVALID".into()))?;
-        for item in selection.iter().filter(|item|item.manifest_position()>=next_position).take(20){
+        for item in selection_items.iter().filter(|item|item.manifest_position()>=next_position).take(20){
             let mut outcome=None;
             if let Some((party,current_version))=parties::stored_versioned(db,&actor.tenant,item.party_id().as_str()).await?{
                 if current_version!=item.party_resource_version(){
@@ -1216,15 +1222,14 @@ pub(super) async fn start_export_execution(
         let outcomes=export_outcomes(db,&actor.tenant,job_id).await?;
         let reconciliation=reconcile_durable_party_export_outcomes(job.job_id(),selection_count,&outcomes).map_err(sdk_error)?;
         let mut all_bytes=Vec::new();
-        let chunks=export_chunks(db,&actor.tenant,job_id).await?;
-        for chunk in &chunks{
+        for chunk in &existing_chunks{
             let bytes=unhex(&chunk.chunk_hex)?;
             if bytes.len()!=chunk.size_bytes as usize||hex(Sha256::digest(&bytes))!=chunk.chunk_sha256{
                 return Err(worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_INTEGRITY_FAILED".into()));
             }
             all_bytes.extend_from_slice(&bytes);
         }
-        for bytes in &new_chunks{let _=bytes;}
+        for bytes in &new_chunks{all_bytes.extend_from_slice(bytes);}
         if all_bytes.is_empty()||all_bytes.len()>MAX_SOURCE_BYTES{
             return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_INVALID")));
         }
