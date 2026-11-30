@@ -21,7 +21,6 @@ import { PrivacyCaseService } from "../gen/crm/customer_privacy/v2/case_pb";
 import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb";
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
 import { CustomerDataOperationsSourceService, CustomerDataOperationsService, CustomerDataExportService } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
-import { CustomerDataOperationsSourceService, CustomerDataOperationsService, CustomerDataExportService } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
 import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
 import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
 import { CaseService } from "../gen/crm/support/v2/case_pb";
@@ -102,9 +101,6 @@ export function createCloudflareCrmClient(baseUrl: string) {
     privacy: createClient(PrivacyCaseService, transport),
     enrichment: createClient(EnrichmentConfigurationService, transport),
     csv: createClient(PartyCsvService, transport),
-    dataOperationsSource: createClient(CustomerDataOperationsSourceService, transport),
-    dataOperations: createClient(CustomerDataOperationsService, transport),
-    dataExport: createClient(CustomerDataExportService, transport),
     dataOperationsSource: createClient(CustomerDataOperationsSourceService, transport),
     dataOperations: createClient(CustomerDataOperationsService, transport),
     dataExport: createClient(CustomerDataExportService, transport),
