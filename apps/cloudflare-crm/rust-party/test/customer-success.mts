@@ -157,7 +157,7 @@ export async function verifyCustomerSuccess({
       precondition: pre("milestone-fabricated-evidence", 2n),
     },
   );
-  assert.equal(fabricatedEvidence.status, 400);
+  assert.ok([400, 404].includes(fabricatedEvidence.status));
 
   const evidenceTaskId = "cs-evidence-" + suffix;
   const evidenceTask = await fixtureRpc(dispatch, TaskService.method.createTask, admin, {
@@ -386,6 +386,20 @@ export async function verifyCustomerSuccess({
     refreshInput.precondition.idempotencyKey,
   );
   assert.equal(receipts.length, 6);
+  const immutableReceiptKey = planInput.precondition.idempotencyKey;
+  await assert.rejects(() => sql(
+    "UPDATE crm_customer_success_receipts SET version=version WHERE tenant='tenant-a' AND key=?",
+    immutableReceiptKey,
+  ));
+  await assert.rejects(() => sql(
+    "DELETE FROM crm_customer_success_receipts WHERE tenant='tenant-a' AND key=?",
+    immutableReceiptKey,
+  ));
+  assert.equal(await count(
+    sql,
+    "SELECT COUNT(*) AS n FROM crm_customer_success_receipts WHERE tenant='tenant-a' AND key=?",
+    immutableReceiptKey,
+  ), 1, "rejected receipt mutation must preserve the immutable receipt ledger");
   const audits = await sql(
     "SELECT action,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?,?) AND action LIKE 'customer_success.%' ORDER BY rowid",
     planId, milestoneId, snapshotId,

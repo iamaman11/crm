@@ -665,6 +665,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      tenantA,successPlanId,successMilestoneId,tenantA,accountId,successPlanId,
    ))[0]).n);
    assert.equal(receiptCount,5,"plan, milestone and health commits must have receipts");
+   const successAuditRows=await sql(
+     "SELECT action,actor FROM crm_audit WHERE tenant_id=? AND action LIKE 'customer_success.%' AND subject_id IN (?,?,?)",
+     tenantA,successPlanId,successMilestoneId,String(snapshots[0]?.id),
+   );
+   assert.equal(successAuditRows.length,5,"each plan, milestone and health commit must be audited");
+   assert.ok(successAuditRows.every(row=>row.actor===adminIdentity),"Customer Success audit actor must be the authenticated operator");
    await page.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
    await page.getByRole("heading",{name:"История плана и контрольных этапов",exact:true}).waitFor();
