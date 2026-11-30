@@ -268,8 +268,20 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
   try {
     const catalogPage=await catalogContext.newPage();
     catalogPage.setDefaultTimeout(15000);
+    // Drain the initial page-load requests before registering the filtered
+    // search waiter; otherwise it can accidentally consume the initial list
+    // response and race the React state update from the search input.
+    const initialItems=catalogPage.waitForResponse(response=>
+      response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
+      &&response.request().method()==="POST");
+    const initialBooks=catalogPage.waitForResponse(response=>
+      response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")
+      &&response.request().method()==="POST");
     await catalogPage.goto(f.base+"/#catalog");
     await catalogPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor();
+    const [initialItemsResponse,initialBooksResponse]=await Promise.all([initialItems,initialBooks]);
+    assert.equal(initialItemsResponse.status(),200,"Initial Catalog list must load");
+    assert.equal(initialBooksResponse.status(),200,"Initial Price Book list must load");
     console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-loaded",source_sha:f.sourceSha}));
     // The catalog can contain more than one page of items. Search by the
     // unique fixture SKU before selecting the item so browser acceptance
@@ -282,6 +294,8 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
     assert.equal(filteredItemsResponse.status(),200,"Catalog fixture search must succeed");
     assert.equal(filteredItemsResponse.headers()["x-crm-source-sha"],f.sourceSha);
     const itemSelector=catalogPage.getByLabel("Товар для конфигурации",{exact:true});
+    await itemSelector.locator("option").filter({hasText:catalog.itemVersion})
+      .waitFor({state:"attached",timeout:15000});
     assert.ok(await itemSelector.locator("option").count()>0,
       "Catalog search must expose the exact fixture SKU: "+catalog.itemSku);
     await itemSelector.selectOption(catalog.itemId);

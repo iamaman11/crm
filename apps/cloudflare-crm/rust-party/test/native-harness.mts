@@ -351,6 +351,13 @@ try{
    result:"PASS",admin:true,viewer:true,unauthenticated_denied:true,
    legacy_mutations:0,verified_auth:true}));
 }catch(error){
+ console.error(JSON.stringify({
+   event:"crm.native-ci.scenario-failure",
+   source_sha:sourceSha,
+   error_name:error instanceof Error?error.name:"UnknownError",
+   error_message:error instanceof Error?error.message:String(error),
+   error_stack:error instanceof Error?error.stack:undefined
+ }));
  testHarness.debug();
  throw error;
 }finally{
