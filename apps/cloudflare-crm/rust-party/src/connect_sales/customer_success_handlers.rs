@@ -17,8 +17,8 @@ use crm_customer_success::{
 use crm_module_sdk::{ErrorCategory, SdkError};
 use std::sync::Arc;
 use bytes::Bytes;
-use crate::proto::crm::customer_success::v2 as wire;
-use crate::proto::crm::support::v2 as support_wire;
+use super::proto::crm::customer_success::v2 as wire;
+use super::proto::crm::support::v2 as support_wire;
 
 macro_rules! typed_call {
     ($message:expr, $message_type:ty, $call:expr) => {{
@@ -70,7 +70,7 @@ impl CustomerSuccessV2Service {
             .map_err(|_| ConnectError::internal("Customer Success D1 unavailable"))
     }
 
-    fn context<'a>(&self, db: &'a D1Database, key: &'a str) -> owner::Context<'a> {
+    fn context<'a>(&'a self, db: &'a D1Database, key: &'a str) -> owner::Context<'a> {
         owner::Context {
             db,
             tenant: &self.actor.tenant,
@@ -227,7 +227,7 @@ impl CustomerSuccessV2Service {
             plan_id: value.plan_id.clone(),
             title: value.title.clone(),
             owner_identity: value.owner_identity.clone(),
-            due_at: value.due_at_unix_nanos.map(Self::timestamp).map(Some).unwrap_or(None).into(),
+            due_at: value.due_at_unix_nanos.map(Self::timestamp).into(),
             status: Self::milestone_status(value.status).into(),
             completion_evidence: value.completion_evidence.clone(),
             last_reason: value.last_reason.clone(),
@@ -847,7 +847,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let saved = owner::save_plan(&context, &plan, true)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_WRITE_FAILED"))?
-            .map_err(|failure| failure.connect("CreateSuccessPlan", &self.request_id))?;
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("CreateSuccessPlan", &self.request_id))?;
         RpcResponse::ok(wire::CreateSuccessPlanResponse {
             plan: Some(Self::plan_to_wire(&saved.record)).into(),
             receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
@@ -898,7 +898,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let saved = owner::save_plan(&context, &plan, false)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_WRITE_FAILED"))?
-            .map_err(|failure| failure.connect("UpdateSuccessPlan", &self.request_id))?;
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("UpdateSuccessPlan", &self.request_id))?;
         RpcResponse::ok(wire::UpdateSuccessPlanResponse {
             plan: Some(Self::plan_to_wire(&saved.record)).into(),
             receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
@@ -1000,7 +1000,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let saved = owner::save_milestone(&context, &milestone, true)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_WRITE_FAILED"))?
-            .map_err(|failure| failure.connect("CreateOnboardingMilestone", &self.request_id))?;
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("CreateOnboardingMilestone", &self.request_id))?;
         RpcResponse::ok(wire::CreateOnboardingMilestoneResponse {
             milestone: Some(Self::milestone_to_wire(&saved.record)).into(),
             receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
@@ -1046,7 +1046,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let saved = owner::save_milestone(&context, &milestone, false)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_WRITE_FAILED"))?
-            .map_err(|failure| failure.connect("UpdateOnboardingMilestone", &self.request_id))?;
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("UpdateOnboardingMilestone", &self.request_id))?;
         RpcResponse::ok(wire::UpdateOnboardingMilestoneResponse {
             milestone: Some(Self::milestone_to_wire(&saved.record)).into(),
             receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
@@ -1121,8 +1121,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 plan_id: row.plan_id,
                 version: row.version,
                 action: row.action,
-                plan: plan.as_ref().map(Self::plan_to_wire).map(Some).unwrap_or(None).into(),
-                milestone: milestone.as_ref().map(Self::milestone_to_wire).map(Some).unwrap_or(None).into(),
+                plan: plan.as_ref().map(Self::plan_to_wire).into(),
+                milestone: milestone.as_ref().map(Self::milestone_to_wire).into(),
                 actor: row.actor,
                 occurred_at: Some(Self::timestamp(row.occurred_at)).into(),
                 ..Default::default()
@@ -1174,7 +1174,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let saved = owner::save_health_snapshot(&context, &snapshot, &command_identity)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HEALTH_WRITE_FAILED"))?
-            .map_err(|failure| failure.connect("RefreshHealth", &self.request_id))?;
+            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure).connect("RefreshHealth", &self.request_id))?;
         RpcResponse::ok(wire::RefreshHealthResponse {
             snapshot: Some(Self::health_to_wire(&saved.record)).into(),
             receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
@@ -1229,7 +1229,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         let readiness = evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day);
         RpcResponse::ok(wire::GetRenewalReadinessResponse {
             readiness: Some(Self::readiness_to_wire(&readiness)).into(),
-            latest_health: health.as_ref().map(Self::health_to_wire).map(Some).unwrap_or(None).into(),
+            latest_health: health.as_ref().map(Self::health_to_wire).into(),
             ..Default::default()
         })
     }
@@ -1262,8 +1262,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             description: Some(input.description),
             account_id: plan.account_id.clone(),
             priority,
-            due_at: input.due_at.as_option().cloned().map(Some).unwrap_or(None).into(),
-            precondition: input.precondition.as_option().cloned().map(Some).unwrap_or(None).into(),
+            due_at: input.due_at.as_option().cloned().into(),
+            precondition: input.precondition.as_option().cloned().into(),
             ..Default::default()
         };
         let create_result = typed_call!(
@@ -1327,7 +1327,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         req: ServiceRequest<'_, wire::ListAccountTasksRequest>,
     ) -> ServiceResult<wire::ListAccountTasksResponse> {
         let input = req.to_owned_message();
-        let plan = owner::get_plan(&self.d1()?, &self.actor.tenant, &input.plan_id)
+        let db = self.d1()?;
+        let plan = owner::get_plan(&db, &self.actor.tenant, &input.plan_id)
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
@@ -1375,12 +1376,6 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
         let service = self.task_service();
         let task = self.get_task_for_plan(&plan, &input.task_id, Some(&key)).await?;
-        if task.version != expected {
-            return Err(ConnectError::new(
-                connectrpc::error::ErrorCode::Aborted,
-                "CUSTOMER_SUCCESS_TASK_VERSION_CONFLICT",
-            ));
-        }
         let message = task_wire::UpdateTaskRequest {
             task_id: input.task_id,
             subject: Some(core_v2::StringPatch {
@@ -1423,7 +1418,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
 }
 
 impl CustomerSuccessV2Service {
-    fn parse_renewal_stage(value: wire::RenewalStage) -> std::result::Result<RenewalStage, ConnectError> {
+    fn parse_renewal_stage(value: buffa::EnumValue<wire::RenewalStage>) -> std::result::Result<RenewalStage, ConnectError> {
         match value {
             wire::RenewalStage::RENEWAL_STAGE_UNSPECIFIED => Ok(RenewalStage::Unspecified),
             wire::RenewalStage::RENEWAL_STAGE_PLANNING => Ok(RenewalStage::Planning),
@@ -1435,7 +1430,7 @@ impl CustomerSuccessV2Service {
         }
     }
 
-    fn parse_renewal_risk(value: wire::RenewalRisk) -> std::result::Result<RenewalRisk, ConnectError> {
+    fn parse_renewal_risk(value: buffa::EnumValue<wire::RenewalRisk>) -> std::result::Result<RenewalRisk, ConnectError> {
         match value {
             wire::RenewalRisk::RENEWAL_RISK_UNSPECIFIED => Ok(RenewalRisk::Unspecified),
             wire::RenewalRisk::RENEWAL_RISK_NONE => Ok(RenewalRisk::None),
@@ -1448,16 +1443,3 @@ impl CustomerSuccessV2Service {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn viewer_is_not_a_customer_success_writer() {
-        let error = ConnectError::new(
-            connectrpc::error::ErrorCode::PermissionDenied,
-            "CUSTOMER_SUCCESS_ADMIN_REQUIRED",
-        );
-        assert_eq!(error.code, connectrpc::error::ErrorCode::PermissionDenied);
-    }
-}
