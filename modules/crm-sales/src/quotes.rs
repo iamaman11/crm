@@ -1,0 +1,475 @@
+//! Deterministic, owner-side pricing of immutable Quote revisions.
+//! Catalog resolution is an external typed capability; this module never reads
+//! Catalog tables or looks up current prices when reproducing a revision.
+use crm_module_sdk::{ErrorCategory, SdkError};
+use serde::{Deserialize, Serialize};
+
+pub const QUOTE_QUANTITY_SCALE: i128 = 1_000_000;
+pub const QUOTE_DISCOUNT_SCALE: i128 = 10_000;
+pub const QUOTE_ROUNDING: &str = "HALF_UP_LINE_DISCOUNT_V1";
+
+fn invalid(code: &'static str) -> SdkError {
+    SdkError::new(code, ErrorCategory::InvalidArgument, false, "Invalid Quote input.")
+}
+
+fn conflict(code: &'static str) -> SdkError {
+    SdkError::new(code, ErrorCategory::Conflict, false, "Quote state conflict.")
+}
+
+/// Bounded, explicit ISO currency precision table. Unknown currencies fail
+/// closed; never silently assume two decimals. Versioned with calculation V1.
+pub fn quote_currency_precision(currency: &str) -> Result<u32, SdkError> {
+    match currency {
+        "JPY" | "KRW" | "VND" | "CLP" | "XAF" | "XOF" => Ok(0),
+        "BHD" | "KWD" | "JOD" | "OMR" | "TND" => Ok(3),
+        "USD" | "EUR" | "GBP" | "PLN" | "CHF" | "CAD" | "AUD" | "NZD" | "CNY"
+        | "HKD" | "SGD" | "INR" | "BRL" | "MXN" | "CZK" | "SEK" | "NOK" | "DKK"
+        | "UAH" | "AED" | "SAR" | "ILS" | "ZAR" | "RON" | "TRY" => Ok(2),
+        _ => Err(invalid("SALES_QUOTE_CURRENCY_UNSUPPORTED")),
+    }
+}
+
+fn present(value: &str) -> bool {
+    !value.trim().is_empty()
+}
+
+fn minor(value: &str) -> Result<i64, SdkError> {
+    let parsed = value
+        .parse::<i64>()
+        .map_err(|_| invalid("SALES_QUOTE_MONEY_INVALID"))?;
+    if parsed < 0 || parsed.to_string() != value {
+        return Err(invalid("SALES_QUOTE_MONEY_INVALID"));
+    }
+    Ok(parsed)
+}
+
+fn bounded(value: i128) -> Result<i64, SdkError> {
+    i64::try_from(value).map_err(|_| invalid("SALES_QUOTE_MONEY_OVERFLOW"))
+}
+
+/// This evidence must be constructed by the owner adapter from typed
+/// GetCatalogItem/GetPriceBook/ResolvePrice results, never from caller prices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotePriceSnapshot {
+    pub catalog_item_id: String,
+    pub catalog_item_version_id: String,
+    pub catalog_item_version_number: i64,
+    pub item_kind: String,
+    pub item_name: String,
+    pub unit: String,
+    pub price_book_id: String,
+    pub price_book_version_id: String,
+    pub price_book_version_number: i64,
+    pub price_entry_id: String,
+    pub currency_code: String,
+    pub quantity_micros: i64,
+    pub unit_minor: String,
+    pub resolved_total_minor: String,
+    pub effective_at_unix_nanos: i64,
+    pub effective_from_unix_nanos: i64,
+    pub effective_to_unix_nanos: Option<i64>,
+    pub customer_account_id: Option<String>,
+    pub segment_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub match_explanation: String,
+}
+
+impl QuotePriceSnapshot {
+    pub fn exact_total(&self) -> Result<i64, SdkError> {
+        quote_currency_precision(&self.currency_code)?;
+        if ![
+            &self.catalog_item_id,
+            &self.catalog_item_version_id,
+            &self.item_name,
+            &self.unit,
+            &self.price_book_id,
+            &self.price_book_version_id,
+            &self.price_entry_id,
+            &self.match_explanation,
+        ]
+        .iter()
+        .all(|value| present(value))
+            || !matches!(self.item_kind.as_str(), "product" | "service")
+            || self.catalog_item_version_number < 1
+            || self.price_book_version_number < 1
+            || self.quantity_micros < 1
+            || self.effective_from_unix_nanos < 0
+            || self.effective_at_unix_nanos < self.effective_from_unix_nanos
+            || self
+                .effective_to_unix_nanos
+                .is_some_and(|end| self.effective_at_unix_nanos >= end)
+        {
+            return Err(invalid("SALES_QUOTE_PRICE_SNAPSHOT_INVALID"));
+        }
+        let product = i128::from(minor(&self.unit_minor)?) * i128::from(self.quantity_micros);
+        // Catalog rejects fractional minor units; Quote must not reprice them.
+        if product % QUOTE_QUANTITY_SCALE != 0 {
+            return Err(invalid("SALES_QUOTE_PRICE_PRECISION"));
+        }
+        let gross = bounded(product / QUOTE_QUANTITY_SCALE)?;
+        if gross != minor(&self.resolved_total_minor)? {
+            return Err(conflict("SALES_QUOTE_PRICE_TOTAL_MISMATCH"));
+        }
+        Ok(gross)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteLine {
+    pub price: QuotePriceSnapshot,
+    pub discount_bps: u32,
+    pub discount_minor: String,
+    pub net_minor: String,
+}
+
+impl QuoteLine {
+    pub fn calculate(price: QuotePriceSnapshot, discount_bps: u32) -> Result<Self, SdkError> {
+        if discount_bps > 10_000 {
+            return Err(invalid("SALES_QUOTE_DISCOUNT_INVALID"));
+        }
+        let gross = price.exact_total()?;
+        let discount = bounded(
+            (i128::from(gross) * i128::from(discount_bps) + QUOTE_DISCOUNT_SCALE / 2)
+                / QUOTE_DISCOUNT_SCALE,
+        )?;
+        Ok(Self {
+            price,
+            discount_bps,
+            discount_minor: discount.to_string(),
+            net_minor: (gross - discount).to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteApprovalPolicy {
+    pub version: i64,
+    pub review_above_bps: u32,
+    pub maximum_discount_bps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteCalculation {
+    pub currency_code: String,
+    pub currency_precision: u32,
+    pub rounding: String,
+    pub taxes_included: bool,
+    pub policy: QuoteApprovalPolicy,
+    pub review_required: bool,
+    pub gross_minor: String,
+    pub discount_minor: String,
+    pub net_minor: String,
+    pub lines: Vec<QuoteLine>,
+}
+
+impl QuoteCalculation {
+    pub fn calculate(
+        policy: QuoteApprovalPolicy,
+        inputs: Vec<(QuotePriceSnapshot, u32)>,
+    ) -> Result<Self, SdkError> {
+        if policy.version < 1
+            || policy.maximum_discount_bps > 10_000
+            || policy.review_above_bps > policy.maximum_discount_bps
+            || inputs.is_empty()
+            || inputs.len() > 100
+        {
+            return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
+        }
+        let first = &inputs[0].0;
+        let currency_code = first.currency_code.clone();
+        let currency_precision = quote_currency_precision(&currency_code)?;
+        let book_id = first.price_book_id.clone();
+        let book_version = first.price_book_version_id.clone();
+        let book_number = first.price_book_version_number;
+        let effective_at = first.effective_at_unix_nanos;
+        let account = first.customer_account_id.clone();
+        let segment = first.segment_id.clone();
+        let channel = first.channel_id.clone();
+        let mut gross: i128 = 0;
+        let mut discount: i128 = 0;
+        let mut review_required = false;
+        let mut lines = Vec::with_capacity(inputs.len());
+        for (price, bps) in inputs {
+            if price.currency_code != currency_code
+                || price.price_book_id != book_id
+                || price.price_book_version_id != book_version
+                || price.price_book_version_number != book_number
+                || price.effective_at_unix_nanos != effective_at
+                || price.customer_account_id != account
+                || price.segment_id != segment
+                || price.channel_id != channel
+            {
+                return Err(invalid("SALES_QUOTE_MIXED_PRICING_CONTEXT"));
+            }
+            if bps > policy.maximum_discount_bps {
+                return Err(invalid("SALES_QUOTE_DISCOUNT_POLICY_LIMIT"));
+            }
+            let line = QuoteLine::calculate(price, bps)?;
+            gross += i128::from(minor(&line.price.resolved_total_minor)?);
+            discount += i128::from(minor(&line.discount_minor)?);
+            review_required |= bps > policy.review_above_bps;
+            lines.push(line);
+        }
+        Ok(Self {
+            currency_code,
+            currency_precision,
+            rounding: QUOTE_ROUNDING.into(),
+            taxes_included: false,
+            policy,
+            review_required,
+            gross_minor: bounded(gross)?.to_string(),
+            discount_minor: bounded(discount)?.to_string(),
+            net_minor: bounded(gross - discount)?.to_string(),
+            lines,
+        })
+    }
+
+    /// Reproduce a stored calculation using only its pinned snapshots.
+    pub fn verify(&self) -> Result<(), SdkError> {
+        let inputs = self
+            .lines
+            .iter()
+            .map(|line| (line.price.clone(), line.discount_bps))
+            .collect();
+        if Self::calculate(self.policy.clone(), inputs)? != *self {
+            return Err(conflict("SALES_QUOTE_CALCULATION_MISMATCH"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteStatus {
+    Draft,
+    Submitted,
+    Approved,
+    Rejected,
+    Accepted,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteAcceptance {
+    pub source: String,
+    pub evidence_ref: String,
+    pub occurred_at_unix_nanos: i64,
+    pub recorded_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteRevision {
+    pub quote_id: String,
+    pub deal_id: String,
+    pub revision: i64,
+    pub author: String,
+    pub expires_at_unix_nanos: i64,
+    pub calculation: QuoteCalculation,
+}
+
+impl QuoteRevision {
+    pub fn validate(&self, now: i64) -> Result<(), SdkError> {
+        if self.revision < 1
+            || !present(&self.quote_id)
+            || !present(&self.deal_id)
+            || !present(&self.author)
+            || now < 0
+            || self.expires_at_unix_nanos <= now
+        {
+            return Err(invalid("SALES_QUOTE_REVISION_INVALID"));
+        }
+        self.calculation.verify()
+    }
+
+    pub fn review(
+        &self,
+        status: QuoteStatus,
+        reviewer: &str,
+        human_admin: bool,
+        rejection_reason: Option<&str>,
+        now: i64,
+    ) -> Result<QuoteStatus, SdkError> {
+        if !human_admin
+            || !present(reviewer)
+            || reviewer.starts_with("service:")
+            || reviewer == self.author
+        {
+            return Err(SdkError::new(
+                "SALES_QUOTE_REVIEWER_DENIED",
+                ErrorCategory::PermissionDenied,
+                false,
+                "Independent human Admin required.",
+            ));
+        }
+        if status != QuoteStatus::Submitted || now >= self.expires_at_unix_nanos {
+            return Err(conflict("SALES_QUOTE_REVIEW_STATE_CONFLICT"));
+        }
+        self.calculation.verify()?;
+        match rejection_reason {
+            Some(reason) if present(reason) => Ok(QuoteStatus::Rejected),
+            Some(_) => Err(invalid("SALES_QUOTE_REJECTION_REASON_REQUIRED")),
+            None => Ok(QuoteStatus::Approved),
+        }
+    }
+
+    pub fn accept(
+        &self,
+        status: QuoteStatus,
+        evidence: &QuoteAcceptance,
+        actor: &str,
+        now: i64,
+    ) -> Result<QuoteStatus, SdkError> {
+        if status != QuoteStatus::Approved || now >= self.expires_at_unix_nanos {
+            return Err(conflict("SALES_QUOTE_ACCEPT_STATE_CONFLICT"));
+        }
+        if !present(&evidence.source)
+            || !present(&evidence.evidence_ref)
+            || !present(actor)
+            || evidence.recorded_by != actor
+            || evidence.occurred_at_unix_nanos <= 0
+            || evidence.occurred_at_unix_nanos > now
+        {
+            return Err(invalid("SALES_QUOTE_ACCEPTANCE_EVIDENCE_REQUIRED"));
+        }
+        self.calculation.verify()?;
+        Ok(QuoteStatus::Accepted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn price(currency: &str, amount: i64) -> QuotePriceSnapshot {
+        QuotePriceSnapshot {
+            catalog_item_id: "item".into(),
+            catalog_item_version_id: "item-v1".into(),
+            catalog_item_version_number: 1,
+            item_kind: "product".into(),
+            item_name: "Product".into(),
+            unit: "each".into(),
+            price_book_id: "book".into(),
+            price_book_version_id: "book-v1".into(),
+            price_book_version_number: 1,
+            price_entry_id: "entry".into(),
+            currency_code: currency.into(),
+            quantity_micros: 1_000_000,
+            unit_minor: amount.to_string(),
+            resolved_total_minor: amount.to_string(),
+            effective_at_unix_nanos: 10,
+            effective_from_unix_nanos: 1,
+            effective_to_unix_nanos: None,
+            customer_account_id: None,
+            segment_id: None,
+            channel_id: None,
+            match_explanation: "exact".into(),
+        }
+    }
+
+    fn policy() -> QuoteApprovalPolicy {
+        QuoteApprovalPolicy {
+            version: 1,
+            review_above_bps: 500,
+            maximum_discount_bps: 5_000,
+        }
+    }
+
+    #[test]
+    fn exact_money_and_rounding() {
+        for (currency, precision) in [("JPY", 0), ("EUR", 2), ("KWD", 3)] {
+            let calculation =
+                QuoteCalculation::calculate(policy(), vec![(price(currency, 5), 1_000)]).unwrap();
+            assert_eq!(calculation.currency_precision, precision);
+            assert_eq!(calculation.discount_minor, "1");
+            assert_eq!(calculation.net_minor, "4");
+            assert!(calculation.review_required);
+            calculation.verify().unwrap();
+        }
+        let mut fractional = price("USD", 1);
+        fractional.quantity_micros = 500_000;
+        assert!(fractional.exact_total().is_err());
+        assert!(
+            QuoteCalculation::calculate(policy(), vec![(price("USD", 1), 5_001)]).is_err()
+        );
+        assert!(
+            QuoteCalculation::calculate(
+                policy(),
+                vec![(price("USD", i64::MAX), 0), (price("USD", 1), 0)]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn version_and_calculation_evidence_are_checked() {
+        let mut other = price("USD", 100);
+        other.price_book_version_id = "book-v2".into();
+        assert!(
+            QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 0), (other, 0)])
+                .is_err()
+        );
+        let mut calculation =
+            QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 500)]).unwrap();
+        assert!(!calculation.review_required);
+        calculation.net_minor = "99".into();
+        assert!(calculation.verify().is_err());
+    }
+
+    #[test]
+    fn internal_approval_is_not_customer_acceptance() {
+        let revision = QuoteRevision {
+            quote_id: "quote".into(),
+            deal_id: "deal".into(),
+            revision: 1,
+            author: "author".into(),
+            expires_at_unix_nanos: 100,
+            calculation: QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 0)])
+                .unwrap(),
+        };
+        assert!(
+            revision
+                .review(QuoteStatus::Submitted, "author", true, None, 20)
+                .is_err()
+        );
+        assert!(
+            revision
+                .review(QuoteStatus::Submitted, "viewer", false, None, 20)
+                .is_err()
+        );
+        assert_eq!(
+            revision
+                .review(QuoteStatus::Submitted, "reviewer", true, None, 20)
+                .unwrap(),
+            QuoteStatus::Approved
+        );
+        let mut evidence = QuoteAcceptance {
+            source: "email".into(),
+            evidence_ref: String::new(),
+            occurred_at_unix_nanos: 20,
+            recorded_by: "reviewer".into(),
+        };
+        assert!(
+            revision
+                .accept(QuoteStatus::Approved, &evidence, "reviewer", 21)
+                .is_err()
+        );
+        evidence.evidence_ref = "immutable-message-id".into();
+        assert_eq!(
+            revision
+                .accept(QuoteStatus::Approved, &evidence, "reviewer", 21)
+                .unwrap(),
+            QuoteStatus::Accepted
+        );
+        assert!(
+            revision
+                .accept(QuoteStatus::Approved, &evidence, "reviewer", 100)
+                .is_err()
+        );
+    }
+}
