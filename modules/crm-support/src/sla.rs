@@ -7,7 +7,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CALCULATION_VERSION: &str = "business-seconds-v1/jiff-0.2.46";
+pub const CALCULATION_VERSION: &str = "business-seconds-v1/jiff-0.2.46/tzdb-0.1.10";
 const DAY: i64 = 86_400;
 const MAX_DAYS: usize = 3660;
 
