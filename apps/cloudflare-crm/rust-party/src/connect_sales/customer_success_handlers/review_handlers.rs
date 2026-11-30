@@ -22,7 +22,9 @@ impl CustomerSuccessV2Service {
             buffa::EnumValue::Known(wire::StakeholderRole::STAKEHOLDER_ROLE_FINANCE_CONTACT) => {
                 Ok(review_domain::StakeholderRole::FinanceContact)
             }
-            _ => Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_STAKEHOLDER_ROLE_INVALID")),
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_STAKEHOLDER_ROLE_INVALID",
+            )),
         }
     }
 
@@ -118,7 +120,9 @@ impl CustomerSuccessV2Service {
     ) -> std::result::Result<String, ConnectError> {
         let (key, previous) = wire_precondition(pre, version == 1)?;
         if previous.unwrap_or(0).checked_add(1) != Some(version) {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_REVIEW_VERSION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_REVIEW_VERSION_INVALID",
+            ));
         }
         Ok(key)
     }
@@ -145,7 +149,9 @@ impl CustomerSuccessV2Service {
         let overview = self
             .get_customer360(&account.account_id)
             .await?
-            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_ACCOUNT_OVERVIEW_NOT_FOUND"))?;
+            .ok_or_else(|| {
+                ConnectError::not_found("CUSTOMER_SUCCESS_ACCOUNT_OVERVIEW_NOT_FOUND")
+            })?;
         if overview.account.as_option().map(|value| value.version) != Some(account.version) {
             return Err(ConnectError::new(
                 connectrpc::error::ErrorCode::Aborted,
@@ -284,8 +290,9 @@ impl CustomerSuccessV2Service {
         record.validate().map_err(Self::sdk_error)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        let fingerprint = owner::command_digest(&ctx, "stakeholder_map.save", &record.account_id, &record)
-            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        let fingerprint =
+            owner::command_digest(&ctx, "stakeholder_map.save", &record.account_id, &record)
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         let prior = owner::replay_review::<review_domain::StakeholderMap>(
             &ctx,
             &fingerprint,
@@ -304,7 +311,8 @@ impl CustomerSuccessV2Service {
                 ..Default::default()
             });
         }
-        let account = self.review_account(&record.account_id, record.account_version)
+        let account = self
+            .review_account(&record.account_id, record.account_version)
             .await?;
         let parties = self.review_parties(&account).await?;
         for entry in &record.stakeholders {
@@ -384,7 +392,11 @@ impl CustomerSuccessV2Service {
             buffa::EnumValue::Known(
                 wire::CustomerReviewKind::CUSTOMER_REVIEW_KIND_BUSINESS_REVIEW,
             ) => review_domain::CustomerReviewKind::BusinessReview,
-            _ => return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_REVIEW_KIND_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_SUCCESS_REVIEW_KIND_INVALID",
+                ));
+            }
         };
         let record = review_domain::CustomerReview {
             review_id: input.review_id.clone(),
@@ -392,11 +404,9 @@ impl CustomerSuccessV2Service {
             account_version: input.account_version,
             version: input.version,
             kind,
-            scheduled_at_unix_nanos: Self::nanos(
-                input.scheduled_at.as_option().ok_or_else(|| {
-                    ConnectError::invalid_argument("CUSTOMER_SUCCESS_REVIEW_TIME_REQUIRED")
-                })?,
-            )?,
+            scheduled_at_unix_nanos: Self::nanos(input.scheduled_at.as_option().ok_or_else(
+                || ConnectError::invalid_argument("CUSTOMER_SUCCESS_REVIEW_TIME_REQUIRED"),
+            )?)?,
             participant_party_ids: input.participant_party_ids.clone(),
             agenda: input.agenda.clone(),
             outcomes: input.outcomes.clone(),
@@ -408,8 +418,9 @@ impl CustomerSuccessV2Service {
         record.validate().map_err(Self::sdk_error)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        let fingerprint = owner::command_digest(&ctx, "customer_review.save", &record.review_id, &record)
-            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        let fingerprint =
+            owner::command_digest(&ctx, "customer_review.save", &record.review_id, &record)
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         let prior = owner::replay_review::<review_domain::CustomerReview>(
             &ctx,
             &fingerprint,
@@ -428,7 +439,8 @@ impl CustomerSuccessV2Service {
                 ..Default::default()
             });
         }
-        let account = self.review_account(&record.account_id, record.account_version)
+        let account = self
+            .review_account(&record.account_id, record.account_version)
             .await?;
         let parties = self.review_parties(&account).await?;
         if record
@@ -519,8 +531,9 @@ impl CustomerSuccessV2Service {
         record.validate().map_err(Self::sdk_error)?;
         let db = self.d1()?;
         let ctx = self.context(&db, &key);
-        let fingerprint = owner::command_digest(&ctx, "risk_playbook.save", &record.playbook_id, &record)
-            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        let fingerprint =
+            owner::command_digest(&ctx, "risk_playbook.save", &record.playbook_id, &record)
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         let prior = owner::replay_review::<review_domain::RiskPlaybook>(
             &ctx,
             &fingerprint,

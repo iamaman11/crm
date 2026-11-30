@@ -907,7 +907,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::ListStakeholderMapsRequest>,
     ) -> ServiceResult<wire::ListStakeholderMapsResponse> {
-        self.list_stakeholder_maps_impl(req.to_owned_message()).await
+        self.list_stakeholder_maps_impl(req.to_owned_message())
+            .await
     }
 
     #[worker::send]
@@ -925,7 +926,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::ListCustomerReviewsRequest>,
     ) -> ServiceResult<wire::ListCustomerReviewsResponse> {
-        self.list_customer_reviews_impl(req.to_owned_message()).await
+        self.list_customer_reviews_impl(req.to_owned_message())
+            .await
     }
 
     #[worker::send]

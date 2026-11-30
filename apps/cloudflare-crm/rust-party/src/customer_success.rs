@@ -738,11 +738,9 @@ pub(crate) async fn save_review_version<T: Serialize + DeserializeOwned>(
     )
     .await
     {
-        Ok(Confirmation::Applied) => {
-            replay_review(ctx, fingerprint, record.kind, record.id)
-                .await
-                .and_then(|value| value.ok_or_else(|| uncertain(ReceiptUncertainty::NotFound)))
-        }
+        Ok(Confirmation::Applied) => replay_review(ctx, fingerprint, record.kind, record.id)
+            .await
+            .and_then(|value| value.ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))),
         Ok(Confirmation::Replayed(row)) => saved(row, fingerprint, record.kind, record.id, ctx),
         Err(error) => Err(error),
     };
