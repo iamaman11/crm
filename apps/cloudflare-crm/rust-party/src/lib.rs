@@ -1057,6 +1057,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.support.v2.CaseDepthService/GetCaseDepthReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.support.v2.CaseDepthService/SetCaseRelationship",
         RpcPolicy {
             permission: RpcPermission::Write,

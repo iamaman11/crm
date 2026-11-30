@@ -775,7 +775,19 @@ message GetDeflectionMetricsResponse {
   int64 case_needed = 3;
 }
 
+message GetCaseDepthReceiptRequest {
+  string resource_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetCaseDepthReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
 service CaseDepthService {
+  rpc GetCaseDepthReceipt(GetCaseDepthReceiptRequest) returns (GetCaseDepthReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SetCaseRelationship(SetCaseRelationshipRequest) returns (SetCaseRelationshipResponse) {
     option idempotency_level = IDEMPOTENT;
   }

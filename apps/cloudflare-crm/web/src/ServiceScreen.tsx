@@ -127,6 +127,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       {!queues.busy&&!catalog.queues.length&&<p>Нет очередей поддержки.</p>}
     </Card>
     <SlaConfiguration queues={catalog.queues} parentLocked={locked}/>
+    <FeedbackConfiguration parentLocked={locked}/>
     <Card title="Фильтры обращений">
       <FormGrid>
         <SelectField label="Очередь" value={queueFilter} onChange={e=>filter(setQueueFilter,e.target.value)}>
@@ -181,6 +182,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         </>}
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
           parentLocked={locked} refreshCase={refresh}/>
+        <CaseDepthPanel key={record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
         <h3>История обращения</h3>
         <ol>{detail.data?.history.events.map(e=><li key={e.version.toString()}>
           <strong>{eventLabels[e.kind]??e.kind}</strong>{" · "}{dateText(e.occurredAt)}{" · "}{e.actor}
@@ -583,5 +585,239 @@ function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
       <MutationNotice state={mutation}/>
     </RecordPanel>}
     {!editor&&<MutationNotice state={mutation}/>}
+  </section>;
+}
+
+type DepthPage<T>={records:T[];pageInfo?:{nextPageToken:string};canWrite:boolean};
+async function depthPages<T>(load:(pageToken:string)=>Promise<DepthPage<T>>) {
+  const records:T[]=[];const seen=new Set<string>();let next="",canWrite=false;
+  do {
+    const page=await load(next);records.push(...page.records);canWrite=page.canWrite;
+    next=page.pageInfo?.nextPageToken??"";
+    if(next&&seen.has(next))throw Error("Повторный курсор истории");
+    if(next)seen.add(next);
+  }while(next);
+  return {records,canWrite};
+}
+function latestDepth<T extends {version:bigint}>(rows:readonly T[],key:(row:T)=>string):T[] {
+  const current=new Map<string,T>();
+  for(const row of rows)if((current.get(key(row))?.version??0n)<row.version)current.set(key(row),row);
+  return [...current.values()];
+}
+const depthPre=(idempotencyKey:string,expectedVersion?:bigint)=>({
+  idempotencyKey,...(expectedVersion&&expectedVersion>0n?{expectedVersion}:{}),
+});
+const depthLookup=async({resourceId,key}:{resourceId:string;key:string},signal:AbortSignal)=>
+  (await api.supportDepth.getCaseDepthReceipt({resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation;
+const loadSurveys=(signal:AbortSignal)=>depthPages(pageToken=>
+  api.supportDepth.listFeedbackSurveys({page:{pageSize:100,pageToken}},{signal}));
+const surveyLabels:Readonly<Record<string,string>>={csat:"CSAT (1–5)",nps:"NPS (0–10)",ces:"CES (1–7)"};
+const relationLabels:Readonly<Record<string,string>>={parent:"Родительское обращение",duplicate:"Дубликат",major_incident:"Крупный инцидент"};
+const outcomeLabels:Readonly<Record<string,string>>={suggested:"Предложено",opened:"Открыто",helpful:"Полезно",solved:"Статья решила вопрос",case_needed:"Обращение всё ещё нужно"};
+
+function FeedbackConfiguration({parentLocked}:{parentLocked:boolean}) {
+  const surveys=useQuery(useCallback(loadSurveys,[]));
+  const metrics=useQuery(useCallback((signal:AbortSignal)=>api.supportDepth.getDeflectionMetrics({}, {signal}),[]));
+  const current=latestDepth(surveys.data?.records??[],s=>s.surveyId);
+  const [selected,setSelected]=useState("");
+  const record=current.find(s=>s.surveyId===selected);
+  const mutation=useMutation({storageKey:"crm.support.depth.survey.pending.v1",lookup:depthLookup,
+    refresh:async()=>{await surveys.reload();await metrics.reload();}});
+  const locked=parentLocked||mutation.busy||mutation.pending||surveys.stale;
+  return <Card title="Опросы и результативность базы знаний">
+    <QueryNotice query={surveys}/><QueryNotice query={metrics}/>
+    {metrics.data&&<p>Предложений: {metrics.data.suggested.toString()} · Решено статьёй: {metrics.data.solved.toString()} · Требуется обращение: {metrics.data.caseNeeded.toString()}</p>}
+    {current.map(s=><p key={s.surveyId}>{surveyLabels[s.kind]??s.kind} · {s.question} · версия {s.version.toString()} · {s.active?"Активен":"Неактивен"}</p>)}
+    {surveys.data?.canWrite&&!surveys.stale&&<>
+      <SelectField label="Опрос для изменения" value={selected} onChange={e=>{setSelected(e.target.value);mutation.changed();}}>
+        <option value="">Новый опрос</option>
+        {current.map(s=><option key={s.surveyId} value={s.surveyId}>{s.question}</option>)}
+      </SelectField>
+      <form key={selected} onChange={mutation.changed} onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);
+        void mutation.runIntent(()=>{
+          const surveyId=record?.surveyId??field(data,"surveyId");
+          return prepareMutation(api.supportDepth.saveFeedbackSurvey,{
+            surveyId,kind:record?.kind??field(data,"kind"),question:field(data,"question"),
+            active:field(data,"active")==="true",precondition:depthPre(mutation.key,record?.version),
+          },surveyId);
+        },async()=>{await surveys.reload();await metrics.reload();});
+      }}>
+        <FormGrid>
+          {!record&&<><TextField name="surveyId" label="ID опроса" defaultValue={newId()} required/>
+          <SelectField name="kind" label="Тип опроса">{Object.entries(surveyLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</SelectField></>}
+          <TextField name="question" label="Вопрос опроса" defaultValue={record?.question??""} required maxLength={4000}/>
+          <SelectField name="active" label="Активность опроса" defaultValue={String(record?.active??true)}><option value="true">Активен</option><option value="false">Неактивен</option></SelectField>
+        </FormGrid>
+        <Button type="submit" disabled={locked}>Сохранить версию опроса</Button>
+      </form>
+    </>}
+    <MutationNotice state={mutation}/>
+    <Button variant="secondary" disabled={metrics.busy||surveys.busy} onClick={()=>{void Promise.all([surveys.reload(),metrics.reload()]);}}>Обновить опросы и метрики</Button>
+  </Card>;
+}
+
+function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:Team[];members:Member[];parentLocked:boolean}) {
+  const caseId=record.caseId;
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    const page=(pageToken:string)=>({caseId,page:{pageSize:100,pageToken}});
+    const [relationships,swarm,suggestions,feedback,surveys]=await Promise.all([
+      depthPages(token=>api.supportDepth.listCaseRelationships(page(token),{signal})),
+      depthPages(token=>api.supportDepth.listCaseSwarmEvents(page(token),{signal})),
+      depthPages(token=>api.supportDepth.listKnowledgeSuggestionEvents(page(token),{signal})),
+      depthPages(token=>api.supportDepth.listCaseFeedback(page(token),{signal})),
+      loadSurveys(signal),
+    ]);
+    const cases:Case[]=[];const seen=new Set<string>();let next="";
+    do {
+      const result=await api.support.listCases({page:{pageSize:100,pageToken:next}},{signal});
+      cases.push(...result.cases);next=result.pageInfo?.nextPageToken??"";
+      if(next&&seen.has(next))throw Error("Повторный курсор обращений");
+      if(next)seen.add(next);
+    }while(next);
+    return {relationships,swarm,suggestions,feedback,surveys,cases};
+  },[caseId,record.version]));
+  const [search,setSearch]=useState({query:"",locale:"ru",pageToken:"",enabled:false});
+  const found=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!search.enabled)return undefined;
+    return api.supportDepth.searchCaseKnowledge({caseId,query:search.query,locale:search.locale,
+      page:{pageSize:25,pageToken:search.pageToken}},{signal});
+  },[caseId,search]));
+  const refresh=async()=>{await query.reload();};
+  const mutation=useMutation({storageKey:"crm.support.depth.case.pending.v1",lookup:depthLookup,refresh});
+  const locked=parentLocked||mutation.busy||mutation.pending||query.stale;
+  const canWrite=query.data?.relationships.canWrite===true&&!query.stale;
+  const rel=latestDepth(query.data?.relationships.records??[],e=>JSON.stringify([e.caseId,e.relatedCaseId,e.kind]));
+  const suggestions=latestDepth(query.data?.suggestions.records??[],e=>e.suggestionId);
+  const surveys=latestDepth(query.data?.surveys.records??[],e=>e.surveyId).filter(s=>s.active);
+  const swarm=query.data?.swarm.records??[];
+  const swarmVersion=swarm.reduce((version,e)=>e.version>version?e.version:version,0n);
+  const currentSwarm=latestDepth(swarm.filter(e=>e.kind!=="escalate"),e=>e.participantIdentity).filter(e=>e.kind==="join");
+  return <section aria-label="Связи, сотрудничество и обратная связь">
+    <QueryNotice query={query}/><MutationNotice state={mutation}/>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh()}>Обновить расширенную карточку</Button>
+    <h3>Связи обращений</h3>
+    {rel.filter(e=>e.active).map(e=><p key={e.requestId}>{relationLabels[e.kind]??e.kind} · <a href={"#service?caseId="+encodeURIComponent(e.caseId===caseId?e.relatedCaseId:e.caseId)}>{e.caseId===caseId?e.relatedCaseId:e.caseId}</a> · {e.reason}</p>)}
+    {canWrite&&<form onChange={mutation.changed} onSubmit={event=>{
+      event.preventDefault();const data=new FormData(event.currentTarget);
+      void mutation.runIntent(()=>{
+        const relatedCaseId=field(data,"relatedCaseId"),kind=field(data,"kind");
+        const related=query.data?.cases.find(c=>c.caseId===relatedCaseId);
+        if(!related)throw Error("Выберите обращение");
+        const old=rel.find(e=>e.caseId===caseId&&e.relatedCaseId===relatedCaseId&&e.kind===kind);
+        return prepareMutation(api.supportDepth.setCaseRelationship,{
+          caseId,relatedCaseId,kind,caseVersion:record.version,relatedCaseVersion:related.version,
+          active:field(data,"active")==="true",reason:field(data,"reason"),
+          precondition:depthPre(mutation.key,old?.version),
+        },caseId);
+      },refresh);
+    }}>
+      <FormGrid>
+        <SelectField name="relatedCaseId" label="Связанное обращение" required><option value="">Выберите обращение</option>
+          {query.data?.cases.filter(c=>c.caseId!==caseId).map(c=><option key={c.caseId} value={c.caseId}>{c.subject} · {c.caseId}</option>)}
+        </SelectField>
+        <SelectField name="kind" label="Вид связи">{Object.entries(relationLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</SelectField>
+        <SelectField name="active" label="Действие со связью"><option value="true">Связать</option><option value="false">Разорвать связь</option></SelectField>
+        <TextField name="reason" label="Причина связи" required maxLength={4000}/>
+      </FormGrid>
+      <Button type="submit" disabled={locked}>Сохранить связь</Button>
+    </form>}
+    <h4>История связей</h4>
+    <ol>{query.data?.relationships.records.map(e=><li key={e.requestId}>{e.caseId} → {e.relatedCaseId} · {e.kind} · {e.active?"Связано":"Разорвано"} · {e.reason} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
+    <h3>Участники и эскалации</h3>
+    {currentSwarm.map(e=><p key={e.participantIdentity}>{e.participantIdentity} · {e.role} · {teams.find(t=>t.teamId===e.teamId)?.name??e.teamId}</p>)}
+    {canWrite&&<form onChange={mutation.changed} onSubmit={event=>{
+      event.preventDefault();const data=new FormData(event.currentTarget);
+      void mutation.runIntent(()=>prepareMutation(api.supportDepth.changeCaseSwarm,{
+        caseId,caseVersion:record.version,kind:field(data,"kind"),participantIdentity:field(data,"participantIdentity"),
+        teamId:field(data,"teamId"),role:field(data,"role"),reason:field(data,"reason"),
+        nextAction:field(data,"nextAction"),taskId:optionalField(data,"taskId"),
+        precondition:depthPre(mutation.key,swarmVersion),
+      },caseId),refresh);
+    }}>
+      <FormGrid>
+        <SelectField name="kind" label="Действие участника"><option value="join">Добавить</option><option value="leave">Исключить</option><option value="escalate">Эскалировать</option></SelectField>
+        <SelectField name="participantIdentity" label="Участник" required><option value="">Выберите сотрудника</option>
+          {members.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+        </SelectField>
+        <SelectField name="teamId" label="Команда участника" required><option value="">Выберите команду</option>{teams.map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}</SelectField>
+        <SelectField name="role" label="Роль участника"><option value="lead">Координатор</option><option value="expert">Эксперт</option><option value="observer">Наблюдатель</option></SelectField>
+        <TextField name="reason" label="Причина участия или эскалации" required maxLength={4000}/>
+        <TextField name="nextAction" label="Следующее действие" maxLength={4000}/>
+        <TextField name="taskId" label="ID существующей задачи Activities"/>
+      </FormGrid>
+      <Button type="submit" disabled={locked}>Сохранить участие</Button>
+    </form>}
+    <h4>История участников</h4>
+    <ol>{swarm.map(e=><li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}{e.taskId&&<> · <a href={"#activities?taskId="+encodeURIComponent(e.taskId)}>{e.taskId}</a></>} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
+    <h3>Рекомендации базы знаний</h3>
+    <form onSubmit={event=>{
+      event.preventDefault();const data=new FormData(event.currentTarget);
+      setSearch({query:field(data,"query"),locale:field(data,"locale"),pageToken:"",enabled:true});
+    }}>
+      <FormGrid><TextField name="query" label="Поиск по контексту обращения" defaultValue={record.subject} maxLength={240}/>
+      <TextField name="locale" label="Язык статьи" defaultValue="ru" required/></FormGrid>
+      <Button type="submit" disabled={found.busy}>Найти статьи</Button>
+    </form>
+    <QueryNotice query={found}/>
+    {found.data?.revisions.map(r=><div key={r.revisionId}>
+      <strong>{r.content?.title}</strong><p>{r.content?.summary}</p><p>{r.locale} · ревизия {r.revisionId}</p>
+      <details><summary>Читать статью</summary><p>{r.content?.body}</p></details>
+      {canWrite&&<Button disabled={locked||found.stale||suggestions.some(s=>s.revisionId===r.revisionId&&s.locale===r.locale)} onClick={()=>{
+        mutation.changed();
+        void mutation.runIntent(()=>prepareMutation(api.supportDepth.recordKnowledgeSuggestion,{
+          caseId,caseVersion:record.version,suggestionId:newId(),articleId:r.articleId,
+          revisionId:r.revisionId,locale:r.locale,query:search.query,searchPageToken:search.pageToken,
+          precondition:depthPre(mutation.key),
+        },caseId),refresh);
+      }}>Записать рекомендацию</Button>}
+    </div>)}
+    <Paging next={found.data?.pageInfo?.nextPageToken??""} busy={found.busy}
+      onFirst={()=>setSearch(s=>({...s,pageToken:""}))}
+      onNext={()=>setSearch(s=>({...s,pageToken:found.data?.pageInfo?.nextPageToken??""}))}/>
+    {suggestions.map(s=><div key={s.suggestionId}><p>{s.title} · {s.revisionId} · {outcomeLabels[s.outcome]??s.outcome}</p>
+      {canWrite&&s.outcome!=="solved"&&s.outcome!=="case_needed"&&<form onChange={mutation.changed} onSubmit={event=>{
+        event.preventDefault();const data=new FormData(event.currentTarget);
+        void mutation.runIntent(()=>prepareMutation(api.supportDepth.recordKnowledgeOutcome,{
+          caseId,caseVersion:record.version,suggestionId:s.suggestionId,outcome:field(data,"outcome"),
+          precondition:depthPre(mutation.key,s.version),
+        },caseId),refresh);
+      }}>
+        <SelectField name="outcome" label={"Результат "+s.title}>
+          {s.outcome==="suggested"&&<option value="opened">Открыто</option>}
+          {s.outcome!=="helpful"&&<option value="helpful">Полезно</option>}
+          <option value="solved">Статья решила вопрос</option><option value="case_needed">Обращение всё ещё нужно</option>
+        </SelectField><Button type="submit" disabled={locked}>Сохранить результат статьи</Button>
+      </form>}
+    </div>)}
+    <h4>История рекомендаций</h4>
+    <ol>{query.data?.suggestions.records.map(s=><li key={s.requestId}>{s.title} · {outcomeLabels[s.outcome]??s.outcome} · {s.actor} · {dateText(s.occurredAt)}</li>)}</ol>
+    <h3>Обратная связь по обращению</h3>
+    {query.data?.feedback.records.map(f=><div key={f.requestId}>
+      <p>{f.surveyId} · версия {f.surveyVersion.toString()} · {f.respondentKey} · оценка {f.score}</p>
+      <p>{f.comment} · согласие: {f.consentEvidence} · {f.actor} · {dateText(f.occurredAt)}</p>
+    </div>)}
+    {canWrite&&<form onChange={mutation.changed} onSubmit={event=>{
+      event.preventDefault();const data=new FormData(event.currentTarget);
+      void mutation.runIntent(()=>{
+        const survey=surveys.find(s=>s.surveyId===field(data,"surveyId"));
+        if(!survey)throw Error("Выберите активный опрос");
+        const score=Number(field(data,"score"));
+        if(!Number.isInteger(score))throw Error("Введите целую оценку");
+        return prepareMutation(api.supportDepth.captureCaseFeedback,{
+          caseId,caseVersion:record.version,surveyId:survey.surveyId,surveyVersion:survey.version,
+          respondentKey:field(data,"respondentKey"),score,comment:field(data,"comment"),
+          consentEvidence:field(data,"consentEvidence"),precondition:depthPre(mutation.key),
+        },caseId);
+      },refresh);
+    }}>
+      <FormGrid>
+        <SelectField name="surveyId" label="Активный опрос" required><option value="">Выберите опрос</option>{surveys.map(s=><option key={s.surveyId} value={s.surveyId}>{surveyLabels[s.kind]} · {s.question}</option>)}</SelectField>
+        <TextField name="respondentKey" label="Ключ респондента" required maxLength={200}/>
+        <TextField name="score" label="Оценка ответа" type="number" required/>
+        <TextField name="comment" label="Комментарий ответа" maxLength={4000}/>
+        <TextField name="consentEvidence" label="Подтверждение согласия" required maxLength={4000}/>
+      </FormGrid><Button type="submit" disabled={locked||!surveys.length}>Записать обратную связь</Button>
+    </form>}
   </section>;
 }

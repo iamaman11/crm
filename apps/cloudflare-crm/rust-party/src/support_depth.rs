@@ -362,3 +362,19 @@ pub(super) async fn deflection(db: &D1Database, tenant: &str) -> Result<Deflecti
     .await?
     .unwrap_or_default())
 }
+
+#[derive(Deserialize)]
+pub(super) struct Evidence {
+    pub version: i64,
+    pub original_request_id: String,
+}
+
+pub(super) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    key: &str,
+) -> Result<Option<Evidence>> {
+    bind(db, "SELECT version,original_request_id FROM crm_support_depth_receipts WHERE tenant=? AND resource_id=? AND key=?",
+        &[text(tenant), text(id), text(key)])?.first(None).await
+}

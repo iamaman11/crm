@@ -224,6 +224,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseDepthService.GetDeflectionMetrics
+    - id: support.depth.get_case_depth_receipt
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseDepthService.GetCaseDepthReceipt
   events: []
   objects:
     - support.case

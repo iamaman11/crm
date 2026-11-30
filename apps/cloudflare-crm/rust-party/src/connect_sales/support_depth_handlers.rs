@@ -317,6 +317,37 @@ fn case_feedback_wire(row: owner::CaseFeedback) -> wire::CaseFeedback {
 
 impl wire::CaseDepthService for CaseDepthV2Service {
     #[worker::send]
+    async fn get_case_depth_receipt(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetCaseDepthReceiptRequest>,
+    ) -> ServiceResult<wire::GetCaseDepthReceiptResponse> {
+        let input = req.to_owned_message();
+        checked_id(&input.resource_id)?;
+        let key = receipt_key(Some(&input.receipt_idempotency_key))?
+            .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_RECEIPT_KEY_REQUIRED"))?;
+        let evidence = owner::evidence(
+            &self.d1()?,
+            &self.actor.tenant,
+            &input.resource_id,
+            key,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+        .map(|row| core_v2::MutationCommitEvidence {
+            request_id: self.request_id.clone(),
+            resource_version: row.version,
+            original_request_id: row.original_request_id,
+            ..Default::default()
+        });
+        RpcResponse::ok(wire::GetCaseDepthReceiptResponse {
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
+
+    #[worker::send]
     async fn set_case_relationship(
         &self,
         _ctx: RequestContext,
