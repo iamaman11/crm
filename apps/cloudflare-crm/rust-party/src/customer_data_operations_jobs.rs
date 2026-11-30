@@ -1320,3 +1320,39 @@ pub(super) async fn get_export_artifact_chunk(
         total_size_bytes:total,
     }))
 }
+
+#[derive(Deserialize)]
+struct ImportJobListRecord { artifact_id:String, source_id:String, state:String }
+pub(super) async fn get_import_job_details(
+    db:&D1Database,tenant:&str,id:&str,
+)->Result<Option<(ImportJob,String,String)>>{
+    let Some(record)=bind(db,
+      "SELECT artifact_id,source_id,state FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",
+      &[JsValue::from_str(tenant),JsValue::from_str(id)])?
+      .first::<ImportJobListRecord>(None).await? else{return Ok(None)};
+    let job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+    Ok(Some((job,record.artifact_id,record.source_id)))
+}
+pub(super) async fn list_import_job_details(
+    db:&D1Database,tenant:&str,status:Option<&str>,cursor:&str,page_size:u32,
+)->Result<Vec<(ImportJob,String,String)>>{
+    let rows=bind(db,
+      "SELECT artifact_id,source_id,state FROM crm_customer_data_import_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
+      &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
+        JsValue::from_str(cursor),JsValue::from_f64(page_size.clamp(1,100) as f64)])?
+      .all().await?.results::<ImportJobListRecord>()?;
+    rows.into_iter().map(|record|{
+        let job=decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+        Ok((job,record.artifact_id,record.source_id))
+    }).collect()
+}
+pub(super) async fn export_artifact_chunk_count(
+    db:&D1Database,tenant:&str,job_id:&str,
+)->Result<u32>{
+    #[derive(Deserialize)]
+    struct CountRow{count:i64}
+    let row=bind(db,"SELECT COUNT(*) AS count FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id)])?
+      .first::<CountRow>(None).await?;
+    row.map(|value|u32::try_from(value.count).unwrap_or(0)).ok_or_else(||worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_COUNT_MISSING".into()))
+}
