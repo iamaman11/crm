@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
 import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
@@ -1099,6 +1099,7 @@ function QuotePanel({dealId}:{dealId:string}) {
   const [expiry,setExpiry]=useState("");
   const [lines,setLines]=useState<QuoteLineDraft[]>([emptyQuoteLine()]);
   const [configurationsByItem,setConfigurationsByItem]=useState<Record<string,CatalogConfiguration[]>>({});
+  const [configurationValidations,setConfigurationValidations]=useState<Record<string,ConfigurationValidation>>({});
   const [segment,setSegment]=useState("");
   const [channel,setChannel]=useState("");
   const [reason,setReason]=useState("");
@@ -1139,6 +1140,7 @@ function QuotePanel({dealId}:{dealId:string}) {
   },[]);
   function selectQuote(id:string){
     setSelectedId(id);setHistoryCursor("");setBefore("");setAfter("");setCloneRevision("");setMode(null);
+    setConfigurationValidations({});
     mutation.changed();
   }
   function edit(next:"create"|"revise"){
@@ -1165,14 +1167,40 @@ function QuotePanel({dealId}:{dealId:string}) {
     }else{
       setBookVersion("");setCurrency("USD");setLines([emptyQuoteLine()]);setSegment("");setChannel("");
     }
+    setConfigurationValidations({});
     setExpiry("");setMode(next);mutation.changed();
   }
   function patchLine(index:number,patch:Partial<QuoteLineDraft>){
+    const current=lines[index];
     setLines(old=>old.map((line,i)=>i===index?{...line,...patch}:line));mutation.changed();
+    if(current&&(patch.itemVersion!==undefined||patch.configurationVersionId!==undefined
+      ||patch.selectedOptionIds!==undefined||patch.selectedBundleIds!==undefined)){
+      setConfigurationValidations(old=>{const next={...old};delete next[current.rowId];return next;});
+    }
     if(patch.itemVersion){
       const item=availableItems.find(value=>value.versionId===patch.itemVersion);
       if(item)void loadConfigurations(item.itemId);
     }
+  }
+  async function validateLineConfiguration(index:number){
+    const line=lines[index];
+    if(!line)return;
+    const item=availableItems.find(value=>value.versionId===line.itemVersion);
+    const configuration=(configurationsByItem[item?.itemId??""]??[])
+      .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt);
+    if(!configuration){mutation.reportError(Error("Выберите опубликованную конфигурацию."));return;}
+    try{
+      const result=await api.catalog.validateCatalogConfiguration({
+        configurationId:configuration.configurationId,versionId:configuration.versionId,
+        selection:{
+          optionIds:line.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean),
+          bundleIds:line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean)
+        }
+      });
+      if(!result.validation)throw Error("Сервис не вернул результат проверки конфигурации.");
+      setConfigurationValidations(old=>({...old,[line.rowId]:result.validation!}));
+      mutation.changed();
+    }catch(error){mutation.reportError(error);}
   }
   async function saveDraft(){
     if(!mode||!canWrite||blocked)return;
@@ -1191,6 +1219,8 @@ function QuotePanel({dealId}:{dealId:string}) {
              ?(configurationsByItem[item.itemId]??[]).find(value=>value.versionId===l.configurationVersionId)
              :undefined;
            if(l.configurationVersionId&&!configuration)throw Error("Обновите список конфигураций выбранной позиции.");
+           if(configuration&&!configurationValidations[l.rowId]?.valid)
+             throw Error("Сначала проверьте конфигурацию и устраните все конфликты.");
            const optionIds=l.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
            const bundleIds=l.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
            if(!configuration&&(optionIds.length||bundleIds.length))
@@ -1281,7 +1311,14 @@ function QuotePanel({dealId}:{dealId:string}) {
         <TextField label="Срок действия предложения" type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);mutation.changed();}} required/>
         <TextField label="Сегмент (необязательно)" value={segment} onChange={e=>{setSegment(e.target.value);mutation.changed();}}/>
         <TextField label="Канал (необязательно)" value={channel} onChange={e=>{setChannel(e.target.value);mutation.changed();}}/>
-        {lines.map((line,index)=><div key={line.rowId}>
+        {lines.map((line,index)=>{
+          const item=availableItems.find(value=>value.versionId===line.itemVersion);
+          const selectedConfiguration=(configurationsByItem[item?.itemId??""]??[])
+            .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt);
+          const selectedOptionIds=line.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
+          const selectedBundleIds=line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
+          const validation=configurationValidations[line.rowId];
+          return <div key={line.rowId}>
           <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} required>
             <option value="">Выберите товар или услугу</option>
             {availableItems.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.versionNumber.toString()} · {item.versionId}</option>)}
@@ -1292,11 +1329,66 @@ function QuotePanel({dealId}:{dealId:string}) {
             onChange={e=>patchLine(index,{configurationVersionId:e.target.value})}>
             <option value="">Без конфигурации</option>
             {(configurationsByItem[availableItems.find(item=>item.versionId===line.itemVersion)?.itemId??""]??[])
+              .filter(configuration=>configuration.publishedAt)
               .map(configuration=><option key={configuration.versionId} value={configuration.versionId}>
                 {configuration.configurationId} · v{configuration.versionNumber.toString()} · {configuration.publishedAt?"опубликована":"черновик"}
               </option>)}
           </SelectField>
-          <TextField label={"Выбранные option IDs "+(index+1)} value={line.selectedOptionIds}
+          {selectedConfiguration?.optionGroups.map(group=>{
+             const groupOptionIds=new Set(group.options.map(option=>option.optionId));
+             const selectedInGroup=selectedOptionIds.filter(optionId=>groupOptionIds.has(optionId));
+             const updateGroup=(optionId:string,checked:boolean)=>{
+               const other=selectedOptionIds.filter(value=>!groupOptionIds.has(value));
+               const next=group.maximumSelections===1
+                 ?(optionId?[...other,optionId]:other)
+                 :(checked?[...selectedOptionIds,optionId]:selectedOptionIds.filter(value=>value!==optionId));
+               patchLine(index,{selectedOptionIds:[...new Set(next)].join(",")});
+             };
+             return <div key={group.groupId}>
+               <p>{group.label} · выберите от {group.minimumSelections} до {group.maximumSelections}</p>
+               {group.maximumSelections===1
+                 ?<label>{group.label}
+                   <select aria-label={"Опции "+group.label+" "+(index+1)} value={selectedInGroup[0]??""}
+                     onChange={event=>updateGroup(event.target.value,true)}>
+                     <option value="">Не выбрано</option>
+                     {group.options.map(option=><option key={option.optionId} value={option.optionId}>{option.label}</option>)}
+                   </select>
+                 </label>
+                 :<div>{group.options.map(option=><label key={option.optionId}>
+                   <input type="checkbox" aria-label={"Опция "+option.label+" "+(index+1)}
+                     checked={selectedOptionIds.includes(option.optionId)}
+                     onChange={event=>updateGroup(option.optionId,event.target.checked)}/>
+                   {option.label}
+                 </label>)}</div>}
+               {group.options.filter(option=>selectedOptionIds.includes(option.optionId)).map(option=>
+                 <small key={option.optionId}>
+                   {option.requiredOptionIds.length>0&&"Требует: "+option.requiredOptionIds.join(", ")+". "}
+                   {option.incompatibleOptionIds.length>0&&"Несовместимо: "+option.incompatibleOptionIds.join(", ")}
+                 </small>
+               )}
+             </div>;
+           })}
+           {selectedConfiguration&&<div>
+             <p>Пакеты</p>
+             {selectedConfiguration.bundles.map(bundle=><label key={bundle.bundleId}>
+               <input type="checkbox" aria-label={"Bundle "+bundle.label+" "+(index+1)}
+                 checked={selectedBundleIds.includes(bundle.bundleId)}
+                 onChange={event=>{
+                   const next=event.target.checked?[...selectedBundleIds,bundle.bundleId]
+                     :selectedBundleIds.filter(value=>value!==bundle.bundleId);
+                   patchLine(index,{selectedBundleIds:[...new Set(next)].join(",")});
+                 }}/>
+               {bundle.label}
+             </label>)}
+           </div>}
+           <Button type="button" variant="secondary" disabled={!selectedConfiguration||blocked}
+             onClick={()=>void validateLineConfiguration(index)}>Проверить конфигурацию {index+1}</Button>
+           {validation&&<div>
+             <p>{validation.valid?"Конфигурация допустима":"Найдены конфликты"} · версия {validation.snapshot?.configurationVersionId??line.configurationVersionId}</p>
+             {!validation.valid&&validation.conflicts.map((conflict,conflictIndex)=>
+               <p key={conflict.code+":"+conflictIndex}>{conflict.code}: {conflict.explanation}</p>)}
+           </div>}
+           <TextField label={"Выбранные option IDs "+(index+1)} value={line.selectedOptionIds}
             onChange={e=>patchLine(index,{selectedOptionIds:e.target.value})}/>
           <TextField label={"Выбранные bundle IDs "+(index+1)} value={line.selectedBundleIds}
             onChange={e=>patchLine(index,{selectedBundleIds:e.target.value})}/>
@@ -1318,7 +1410,8 @@ function QuotePanel({dealId}:{dealId:string}) {
               onChange={e=>patchLine(index,{chargeEvidenceRef:e.target.value})}/>
           </>}
           {lines.length>1&&<Button type="button" variant="secondary" onClick={()=>{setLines(old=>old.filter((_,i)=>i!==index));mutation.changed();}}>Удалить строку</Button>}
-        </div>)}
+          </div>;
+        })}
       </FormGrid>
       <Button type="button" variant="secondary" onClick={()=>{setLines(old=>[...old,emptyQuoteLine()]);mutation.changed();}}>Добавить строку</Button>{" "}
       <Button type="submit">Сохранить предложение</Button>{" "}

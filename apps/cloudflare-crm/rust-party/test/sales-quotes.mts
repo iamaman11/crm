@@ -286,7 +286,8 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
     await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("");
     await validate("cpu-arm,os-linux");
     await catalogPage.getByText("Найдены конфликты",{exact:true}).waitFor();
-    await validate("cpu-arm,os-macos");
+    await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("bundle-linux-x86");
+    await validate("cpu-x86,os-linux");
     await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
     await catalogPage.getByText(catalog.configurationVersionId,{exact:false}).waitFor();
     await catalogPage.getByText(catalog.itemVersion,{exact:false}).waitFor();
@@ -322,8 +323,10 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
       await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
       await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);
-      await author.section.getByLabel("Выбранные option IDs 1",{exact:true}).fill("cpu-arm,os-macos");
-      await author.section.getByLabel("Выбранные bundle IDs 1",{exact:true}).fill("");
+      await author.section.getByLabel("Опции Processor 1",{exact:true}).selectOption("cpu-arm");
+      await author.section.getByLabel("Опции Operating system 1",{exact:true}).selectOption("os-macos");
+      await author.section.getByRole("button",{name:"Проверить конфигурацию 1",exact:true}).click();
+      await author.section.getByText("Конфигурация допустима",{exact:false}).waitFor();
       await author.section.getByLabel("Налог, minor units 1",{exact:true}).fill("9");
       await author.section.getByLabel("Сбор, minor units 1",{exact:true}).fill("2");
       await author.section.getByLabel("Источник / политика 1",{exact:true}).fill("tax-policy-v2");
