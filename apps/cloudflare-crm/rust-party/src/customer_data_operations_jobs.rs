@@ -2073,10 +2073,9 @@ pub(super) async fn start_export_execution(
         }
         // Preflight every row and the header before adding selection or chunk writes.
         for item in &selection {
-            let state = String::from_utf8(
-                encode_export_selection_item_state(item).map_err(sdk_error)?,
-            )
-            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+            let state =
+                String::from_utf8(encode_export_selection_item_state(item).map_err(sdk_error)?)
+                    .map_err(|e| worker::Error::RustError(e.to_string()))?;
             statements.push(bind(db,
                 "INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) VALUES(?,?,?,?,?,?)",
                 &[JsValue::from_str(&actor.tenant),JsValue::from_str(job_id),JsValue::from_f64(item.manifest_position() as f64),
