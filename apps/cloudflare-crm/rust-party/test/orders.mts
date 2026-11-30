@@ -69,7 +69,7 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpc(dispatch,rpc.requestFulfillment,admin,handoffInput)).body.receipt?.replayed,true,
     "fulfillment handoff is idempotent");
   const outcomeInput={orderId,operationId:fulfillmentId,outcome:OrderOperationOutcome.ACCEPTED,
-    source:"manual",sourceReference:"warehouse-receipt-"+randomUUID(),occurredAt:ts(Date.now()-1000),
+    source:"manual",sourceReference:"warehouse-receipt-"+randomUUID(),occurredAt:ts(Date.now()),
     precondition:pre(4n)};
   const fulfilled=await fixtureRpc(dispatch,rpc.recordFulfillmentOutcome,admin,outcomeInput);
   assert.equal(fulfilled.body.order?.status,OrderStatus.FULFILLED);
@@ -98,7 +98,7 @@ export async function verifyOrders(f:Fixture){
   const cancelOutcome=await fixtureRpc(dispatch,rpc.recordCancellationOutcome,admin,{
     orderId:cancelOrderId,operationId:cancelId,outcome:OrderOperationOutcome.ACCEPTED,
     source:"manual",sourceReference:"cancellation-confirmation-"+randomUUID(),
-    occurredAt:ts(Date.now()-1000),precondition:pre(2n)
+    occurredAt:ts(Date.now()),precondition:pre(2n)
   });
   assert.equal(cancelOutcome.body.order?.status,OrderStatus.CANCELLED);
   assert.equal(cancelOutcome.body.order?.cancellationReason,"Customer cancelled before dispatch");
