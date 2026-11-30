@@ -588,7 +588,7 @@ function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
   </section>;
 }
 
-type DepthPage<T>={records:T[];pageInfo?:{nextPageToken:string};canWrite:boolean};
+type DepthPage<T>={records:T[];pageInfo?:{nextPageToken:string}|undefined;canWrite:boolean};
 async function depthPages<T>(load:(pageToken:string)=>Promise<DepthPage<T>>) {
   const records:T[]=[];const seen=new Set<string>();let next="",canWrite=false;
   do {
@@ -749,7 +749,7 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
       <Button type="submit" disabled={locked}>Сохранить участие</Button>
     </form>}
     <h4>История участников</h4>
-    <ol>{swarm.map(e=><li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}{e.taskId&&<> · <a href={"#activities?taskId="+encodeURIComponent(e.taskId)}>{e.taskId}</a></>} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
+    <ol>{swarm.map(e=><li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}{e.taskId&&<> · <span>{e.taskId}</span></>} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
     <h3>Рекомендации базы знаний</h3>
     <form onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);

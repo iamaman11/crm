@@ -454,6 +454,9 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         }
         crm_support::required_text(&input.reason, 4000)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
+        if input.next_action.len() > 4000 {
+            return Err(ConnectError::invalid_argument("SUPPORT_NEXT_ACTION_INVALID"));
+        }
         if input.kind == "escalate" {
             crm_support::required_text(&input.next_action, 4000)
                 .map_err(|e| ConnectError::invalid_argument(e.code))?;
@@ -696,6 +699,9 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
         crm_support::required_text(&input.respondent_key, 200)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
+        if input.comment.len() > 4000 {
+            return Err(ConnectError::invalid_argument("SUPPORT_FEEDBACK_COMMENT_INVALID"));
+        }
         let row = owner::CaseFeedback {
             survey_id: input.survey_id,
             survey_version: input.survey_version,

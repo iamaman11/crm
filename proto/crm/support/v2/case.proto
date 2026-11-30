@@ -765,9 +765,7 @@ message SearchCaseKnowledgeResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-message GetDeflectionMetricsRequest {
-
-}
+message GetDeflectionMetricsRequest {}
 
 message GetDeflectionMetricsResponse {
   int64 suggested = 1;

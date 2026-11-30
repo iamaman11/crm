@@ -18,6 +18,7 @@ import {verifyBrowserMobile} from "./browser-mobile.mts";
 import {verifyBrowserAutomation} from "./browser-automation.mts";
 import {verifyBrowserServiceCases,verifyBrowserServiceCasesViewer} from "./service-cases.mts";
 import {verifyBrowserServiceSla,verifyBrowserServiceSlaViewer} from "./service-sla.mts";
+import {verifyBrowserServiceDepth,verifyBrowserServiceDepthViewer} from "./service-depth.mts";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -3691,6 +3692,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    browserServiceCase=await verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
      navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
    await verifyBrowserServiceSla({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
+   await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
    // The primary navigation also has an "Обращения" link. Assert the owner
    // card's link in main content, not the unfiltered navigation destination.
@@ -3740,6 +3742,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(browserServiceCase,"Service Cases Admin browser scenario must create a persisted case");
    await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
    await verifyBrowserServiceSlaViewer(deniedPage,base,browserServiceCase.caseId);
+   await verifyBrowserServiceDepthViewer(deniedPage,base,browserServiceCase.caseId);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
    // Viewer can read the same persisted plan/health but gets no mutation controls.
    const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
