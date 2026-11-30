@@ -8,7 +8,6 @@ use super::*;
 use crate::customer_success as owner;
 use buffa::Message;
 use buffa::view::HasMessageView;
-use prost::bytes::Bytes;
 use crm_customer_success::{
     AccountHealthFact, CreateOnboardingMilestone, CreateSuccessPlan, HealthInputs, HealthSnapshot,
     MilestoneCommand, OnboardingMilestone, RenewalRisk, RenewalStage, SalesDealHealthFact,
@@ -17,6 +16,7 @@ use crm_customer_success::{
     evaluate_renewal_readiness,
 };
 use crm_module_sdk::{ErrorCategory, SdkError};
+use prost::bytes::Bytes;
 use std::sync::Arc;
 
 macro_rules! typed_call {
