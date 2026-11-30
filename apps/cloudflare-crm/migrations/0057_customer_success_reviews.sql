@@ -147,3 +147,30 @@ END;
 CREATE TRIGGER crm_customer_success_risk_evaluation_no_delete
 BEFORE DELETE ON crm_customer_success_risk_evaluations
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_SUCCESS_RISK_EVALUATION_IMMUTABLE'); END;
+
+-- Idempotency keys are scoped to a tenant, including earlier Customer Success
+-- mutations. New append-only history must not shadow an existing receipt.
+CREATE TRIGGER crm_customer_success_review_key_guard
+BEFORE INSERT ON crm_customer_success_review_versions BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_customer_success_receipts
+  WHERE tenant=NEW.tenant AND key=NEW.idem_key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations
+  WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
+END;
+CREATE TRIGGER crm_customer_success_risk_key_guard
+BEFORE INSERT ON crm_customer_success_risk_evaluations BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_customer_success_receipts
+  WHERE tenant=NEW.tenant AND key=NEW.idem_key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_review_versions
+  WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
+END;
+CREATE TRIGGER crm_customer_success_legacy_receipt_key_guard
+BEFORE INSERT ON crm_customer_success_receipts BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_customer_success_review_versions
+  WHERE tenant=NEW.tenant AND idem_key=NEW.key)
+ OR EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations
+  WHERE tenant=NEW.tenant AND idem_key=NEW.key)
+ THEN RAISE(ABORT,'CUSTOMER_SUCCESS_IDEMPOTENCY_CONFLICT') END;
+END;

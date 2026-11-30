@@ -313,6 +313,94 @@ mod tests {
         assert!(review.validate().is_err());
     }
 
+    fn health(id: &str, score: Option<u8>, at: i64) -> HealthSnapshot {
+        HealthSnapshot {
+            snapshot_id: id.into(),
+            account_id: "account-1".into(),
+            plan_id: None,
+            rubric_version: crate::HEALTH_RUBRIC_V1.into(),
+            status: if score.is_some() {
+                HealthSnapshotStatus::Complete
+            } else {
+                HealthSnapshotStatus::InsufficientData
+            },
+            score,
+            band: crate::HealthBand::Unknown,
+            healthy_threshold: 75,
+            watch_threshold: 50,
+            factors: vec![],
+            reason_codes: vec!["health-source".into()],
+            sources: vec![],
+            inputs: crate::HealthInputs {
+                captured_at_unix_nanos: at,
+                account: None,
+                customer360: None,
+                support_cases: None,
+                support_events: None,
+                sales_deals: None,
+                support_complete: false,
+                support_events_complete: false,
+                sales_complete: false,
+            },
+            version: 1,
+            created_at_unix_nanos: at,
+        }
+    }
+
+    #[test]
+    fn risk_crossing_is_deterministic_and_recovers_before_next_alert() {
+        let mut playbook = RiskPlaybook {
+            playbook_id: "playbook-1".into(),
+            account_id: "account-1".into(),
+            account_version: 1,
+            version: 1,
+            title: "Risk recovery".into(),
+            score_at_or_below: 40,
+            action_subject: "Review risk".into(),
+            action_description: "Discuss remediation".into(),
+            approved_by: "owner@example.test".into(),
+        };
+        let good = health("good", Some(80), 1);
+        let low = health("low", Some(30), 2);
+        let still_low = health("still-low", Some(20), 3);
+        let unknown = health("unknown", None, 4);
+        let recovered = health("recovered", Some(80), 5);
+        let again = health("again", Some(30), 6);
+        let crossing = evaluate_risk("tenant-1", &playbook, &low, Some(&good)).unwrap();
+        assert_eq!(crossing.decision, RiskDecision::ThresholdCrossed);
+        assert!(crossing.task_id.is_some());
+        assert_eq!(
+            crossing,
+            evaluate_risk("tenant-1", &playbook, &low, Some(&good)).unwrap()
+        );
+        let repeat = evaluate_risk("tenant-1", &playbook, &still_low, Some(&low)).unwrap();
+        assert_eq!(repeat.decision, RiskDecision::AlreadyAtRisk);
+        assert!(repeat.task_id.is_none());
+        let insufficient =
+            evaluate_risk("tenant-1", &playbook, &unknown, Some(&still_low)).unwrap();
+        assert_eq!(insufficient.decision, RiskDecision::InsufficientData);
+        assert!(insufficient.task_id.is_none());
+        let reset =
+            evaluate_risk("tenant-1", &playbook, &recovered, Some(&still_low)).unwrap();
+        assert_eq!(reset.decision, RiskDecision::BelowThreshold);
+        let next = evaluate_risk("tenant-1", &playbook, &again, Some(&recovered)).unwrap();
+        assert_ne!(crossing.task_id, next.task_id);
+        assert!(evaluate_risk("tenant-1", &playbook, &low, Some(&again)).is_err());
+        assert_ne!(
+            crossing.task_id,
+            evaluate_risk("tenant-2", &playbook, &low, Some(&good))
+                .unwrap()
+                .task_id
+        );
+        playbook.version = 2;
+        assert_ne!(
+            crossing.task_id,
+            evaluate_risk("tenant-1", &playbook, &low, Some(&good))
+                .unwrap()
+                .task_id
+        );
+    }
+
     #[test]
     fn playbook_requires_approved_action_and_bounded_threshold() {
         let mut playbook = RiskPlaybook {
