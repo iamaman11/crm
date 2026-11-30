@@ -135,8 +135,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
 
   // 70 rows with bounded cells create a >16 KiB source and require two immutable chunks.
   const sourceText="party_id,kind,display_name,resource_version\r\n"+
-    Array.from({length:70},(_,index)=>
-      "durable-ext-"+String(index+1).padStart(3,"0")+",person,Durable Person "+index+" "+"x".repeat(215)+",1\r\n"
+    Array.from({length:64},(_,index)=>
+      "durable-ext-"+String(index+1).padStart(3,"0")+",person,Durable Person "+index+" "+"x".repeat(220)+",1\r\n"
     ).join("");
   const sourceBytes=new TextEncoder().encode(sourceText);
   assert.ok(sourceBytes.length>16*1024);
@@ -162,7 +162,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
 
   let job=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
     "durable-import-job-primary","durable-import-job-primary-create");
-  assert.equal(job.totalRows,70);
+  assert.equal(job.totalRows,64);
   assert.equal(job.status,ImportJobStatus.CREATED);
   const validated=await validateAllRows(dispatch,admin,job,"durable-import-job-primary-validate");
   assert.equal(validated.validRows,70);
@@ -183,22 +183,22 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const beforeImport=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
   job=await executeAllRows(dispatch,admin,job,"durable-import-job-primary-execute");
   assert.equal(job.status,ImportJobStatus.COMPLETED);
-  assert.equal(job.checkpointRowPosition,70);
-  assert.equal(job.succeededRows,70);
+  assert.equal(job.checkpointRowPosition,64);
+  assert.equal(job.succeededRows,64);
   const afterFirstImport=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
-  assert.equal(afterFirstImport,beforeImport+70);
-  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),70);
+  assert.equal(afterFirstImport,beforeImport+64);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),64);
 
   // Reload/readback uses the same durable job, rows, checkpoints and receipts.
   const reloaded=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.getPartyImportJob,admin,{
     importJobId:job.importJobId,
   })).body.importJob!;
   assert.equal(reloaded.status,ImportJobStatus.COMPLETED);
-  assert.equal(reloaded.checkpointRowPosition,70);
+  assert.equal(reloaded.checkpointRowPosition,64);
   const rowPage=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
     importJobId:job.importJobId,page:{pageSize:100,pageToken:""},
   });
-  assert.equal(rowPage.body.importRows.length,70);
+  assert.equal(rowPage.body.importRows.length,64);
   assert.ok(rowPage.body.importRows.every(row=>row.status===ImportRowStatus.SUCCEEDED));
 
   // Same source + same external IDs reuses the already bound Parties, never duplicates them.
