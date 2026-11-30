@@ -1008,16 +1008,55 @@ pub(super) async fn validate_import_rows(
             .external_row_key_column()
             .and_then(|column| columns.get(column))
             .cloned();
-        let external_digest = raw_external
-            .as_ref()
-            .and_then(|value| ExternalPartyIdentifierDigest::for_identifier(value.clone()).ok());
-        let mut row_key = raw_row_key.filter(|value| !value.trim().is_empty());
-        if let Some(value) = row_key.as_ref()
-            && !seen_row_keys.insert(value.clone())
-        {
-            row_key = None;
-        }
         let mut diagnostics = Vec::new();
+        let source_external_id_field = job
+            .mapping()
+            .source_external_id_column()
+            .unwrap_or("source_external_id");
+        let (valid_source_external_id, external_digest) = match raw_external.as_ref() {
+            Some(value) if value.trim().is_empty() => {
+                diagnostics.push(diagnostic(
+                    "IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID",
+                    source_external_id_field,
+                ));
+                (None, None)
+            }
+            Some(value) => match ExternalPartyIdentifierDigest::for_identifier(value.clone()) {
+                Ok(external_digest) => (Some(value.clone()), Some(external_digest)),
+                Err(error) => {
+                    diagnostics.push(diagnostic(&error.code, source_external_id_field));
+                    (None, None)
+                }
+            },
+            None => {
+                diagnostics.push(diagnostic(
+                    "IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID",
+                    source_external_id_field,
+                ));
+                (None, None)
+            }
+        };
+        let mut row_key = raw_row_key.filter(|value| !value.trim().is_empty());
+        if let Some(value) = row_key.as_ref() {
+            match RowIdentitySource::for_row(source_row.row_position, Some(value)) {
+                Ok(identity) => {
+                    if let Some(identity_key) = identity.external_key_sha256()
+                        && !seen_row_keys.insert(identity_key.to_owned())
+                    {
+                        row_key = None;
+                    }
+                }
+                Err(error) => {
+                    diagnostics.push(diagnostic(
+                        &error.code,
+                        job.mapping()
+                            .external_row_key_column()
+                            .unwrap_or("external_row_key"),
+                    ));
+                    row_key = None;
+                }
+            }
+        }
         let kind = kind_from_source(raw_kind);
         if kind.is_none() {
             diagnostics.push(diagnostic(
@@ -1038,17 +1077,6 @@ pub(super) async fn validate_import_rows(
             diagnostics.push(diagnostic(
                 "IMPORT_NAME_NONCANONICAL",
                 job.mapping().display_name_column(),
-            ));
-        }
-        if raw_external
-            .as_ref()
-            .is_none_or(|value| value.trim().is_empty())
-        {
-            diagnostics.push(diagnostic(
-                "IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID",
-                job.mapping()
-                    .source_external_id_column()
-                    .unwrap_or("source_external_id"),
             ));
         }
         let mut expected_party_version = None;
@@ -1075,7 +1103,7 @@ pub(super) async fn validate_import_rows(
             job_id: job.job_id().clone(),
             row_position: source_row.row_position,
             external_row_key: row_key.clone(),
-            source_external_id: raw_external.clone(),
+            source_external_id: valid_source_external_id.clone(),
             occurred_at_unix_nanos: occurred,
         })
         .map_err(sdk_error)?;
@@ -1085,7 +1113,7 @@ pub(super) async fn validate_import_rows(
                 job_id: job.job_id().clone(),
                 row_position: source_row.row_position,
                 external_row_key: None,
-                source_external_id: raw_external.clone(),
+                source_external_id: valid_source_external_id.clone(),
                 occurred_at_unix_nanos: occurred,
             })
             .map_err(sdk_error)?;
@@ -1189,7 +1217,7 @@ pub(super) async fn validate_import_rows(
             job_id: job.job_id().clone(),
             row_position: source_row.row_position,
             external_row_key: row_key,
-            source_external_id: raw_external,
+            source_external_id: valid_source_external_id,
             outcome,
             occurred_at_unix_nanos: occurred,
         })

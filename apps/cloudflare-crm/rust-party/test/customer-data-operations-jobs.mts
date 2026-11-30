@@ -77,10 +77,11 @@ async function uploadArtifact(dispatch:RpcDispatch,admin:string,bytes:Uint8Array
 
 async function createImportJob(
   dispatch:RpcDispatch,admin:string,artifactId:string,sourceId:string,sourceName:string,jobId:string,key:string,
+  selectedMapping=mapping,
 ){
   const result=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
     importJobId:jobId,artifactId,sourceId,sourceName,sourceSystemId:sourceId,
-    parserProfile,mapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    parserProfile,mapping:selectedMapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
     precondition:{idempotencyKey:key},
   });
   assert.ok(result.body.importJob);
@@ -159,6 +160,34 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     precondition:{idempotencyKey:"durable-jobs-unsupported-profile"},
   });
   assert.equal(unsupported.body.code,"invalid_argument");
+
+  // Invalid source identifiers and row keys become row diagnostics instead of aborting the batch.
+  // Row keys are compared after the same canonicalization used by the domain identity type.
+  const identityMapping={...mapping,externalRowKeyColumn:"external_row_key"};
+  const identityBytes=new TextEncoder().encode([
+    "party_id,kind,display_name,external_row_key",
+    " ,person,Missing source identifier,missing-key",
+    "x".repeat(513)+",person,Overlong source identifier,long-source-key",
+    "valid-ext-003,person,Overlong row key,"+"k".repeat(513),
+    "valid-ext-004,person,First duplicate key,shared-key",
+    "valid-ext-005,person,Second duplicate key, shared-key ",
+  ].join("\r\n")+"\r\n");
+  const identityArtifact=await uploadArtifact(dispatch,admin,identityBytes,"durable-jobs-invalid-identities");
+  let identityJob=await createImportJob(dispatch,admin,identityArtifact,sourceId,"Durable CSV Job Source",
+    "durable-import-job-invalid-identities","durable-import-job-invalid-identities-create",identityMapping);
+  identityJob=await validateAllRows(dispatch,admin,identityJob,"durable-import-job-invalid-identities-validate");
+  assert.equal(identityJob.validRows,2);
+  assert.equal(identityJob.invalidRows,3);
+  const identityPage=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:identityJob.importJobId,page:{pageSize:20,pageToken:""},
+  });
+  const identityRows=new Map(identityPage.body.importRows.map(row=>[row.rowPosition,row]));
+  assert.ok(identityRows.get(1)?.diagnostics.some(item=>item.code==="IMPORT_DUPLICATE_OR_EMPTY_SOURCE_ID"));
+  assert.ok(identityRows.get(2)?.diagnostics.some(item=>item.code==="CUSTOMER_DATA_EXTERNAL_PARTY_IDENTIFIER_INVALID"));
+  assert.ok(identityRows.get(3)?.diagnostics.some(item=>item.code==="CUSTOMER_DATA_EXTERNAL_ROW_KEY_INVALID"));
+  assert.equal(identityRows.get(4)?.status,ImportRowStatus.VALID);
+  assert.equal(identityRows.get(5)?.status,ImportRowStatus.VALID,
+    "canonical duplicate row keys must fall back to row position without aborting validation");
 
   let job=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
     "durable-import-job-primary","durable-import-job-primary-create");
