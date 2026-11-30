@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
+import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -1035,8 +1035,18 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   </>;
 }
 
-type QuoteLineDraft={rowId:string;itemVersion:string;quantity:string;discount:string};
-const emptyQuoteLine=():QuoteLineDraft=>({rowId:newId(),itemVersion:"",quantity:"1",discount:"0"});
+type QuoteLineDraft={
+  rowId:string;itemVersion:string;quantity:string;discount:string;
+  configurationVersionId:string;selectedOptionIds:string;selectedBundleIds:string;
+  taxMinor:string;feeMinor:string;chargeSourceKind:QuoteChargeSourceKind;
+  chargeSourceReference:string;chargeSourceVersion:string;chargeEvidenceRef:string;
+};
+const emptyQuoteLine=():QuoteLineDraft=>({
+  rowId:newId(),itemVersion:"",quantity:"1",discount:"0",
+  configurationVersionId:"",selectedOptionIds:"",selectedBundleIds:"",
+  taxMinor:"",feeMinor:"",chargeSourceKind:QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT,
+  chargeSourceReference:"governed-input",chargeSourceVersion:"1",chargeEvidenceRef:""
+});
 
 function quoteStatusLabel(status:QuoteStatus) {
   switch(status){
@@ -1145,7 +1155,34 @@ function QuotePanel({dealId}:{dealId:string}) {
           const item=availableItems.find(i=>i.versionId===l.itemVersion);
           if(!item)throw Error("Выберите опубликованную версию товара или услуги.");
           if(!/^\d{1,5}$/.test(l.discount))throw Error("Скидка должна быть целым числом bps.");
-          return {catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,discountBps:Number(l.discount)};
+          const configuration=l.configurationVersionId
+             ?(configurationsByItem[item.itemId]??[]).find(value=>value.versionId===l.configurationVersionId)
+             :undefined;
+           if(l.configurationVersionId&&!configuration)throw Error("Обновите список конфигураций выбранной позиции.");
+           const optionIds=l.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
+           const bundleIds=l.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
+           const charges:QuoteChargeInput[]=[];
+           const addCharge=(amount:string,kind:QuoteChargeKind,label:string)=>{
+             if(!amount.trim())return;
+             if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Начисление должно быть целым числом minor units.");
+             if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion))
+               throw Error("Для налога или сбора обязательны источник, версия и доказательство.");
+             charges.push({
+               chargeId:newId(),label,kind,amount:{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()},
+               sourceKind:l.chargeSourceKind,sourceReference:l.chargeSourceReference.trim(),
+               sourceVersion:BigInt(l.chargeSourceVersion),evidenceRef:l.chargeEvidenceRef.trim(),
+               roundingPolicy:"EXACT_MINOR_UNITS_V1"
+             });
+           };
+           addCharge(l.taxMinor,QuoteChargeKind.QUOTE_CHARGE_KIND_TAX,"Налог");
+           addCharge(l.feeMinor,QuoteChargeKind.QUOTE_CHARGE_KIND_FEE,"Сбор");
+           return {
+             catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,
+             discountBps:Number(l.discount),...(configuration?{
+               configurationId:configuration.configurationId,configurationVersionId:configuration.versionId,
+               selectedOptionIds:optionIds,selectedBundleIds:bundleIds
+             }:{}),charges
+           };
         })};
       if(mode==="create"){
         const quoteId=newId();
@@ -1216,6 +1253,35 @@ function QuotePanel({dealId}:{dealId:string}) {
           </SelectField>
           <TextField label={"Количество "+(index+1)} value={line.quantity} onChange={e=>patchLine(index,{quantity:e.target.value})} required/>
           <TextField label={"Скидка bps "+(index+1)} value={line.discount} onChange={e=>patchLine(index,{discount:e.target.value})} required/>
+          <SelectField label={"Конфигурация "+(index+1)} value={line.configurationVersionId}
+            onChange={e=>patchLine(index,{configurationVersionId:e.target.value})}>
+            <option value="">Без конфигурации</option>
+            {(configurationsByItem[availableItems.find(item=>item.versionId===line.itemVersion)?.itemId??""]??[])
+              .map(configuration=><option key={configuration.versionId} value={configuration.versionId}>
+                {configuration.configurationId} · v{configuration.versionNumber.toString()} · {configuration.publishedAt?"опубликована":"черновик"}
+              </option>)}
+          </SelectField>
+          <TextField label={"Выбранные option IDs "+(index+1)} value={line.selectedOptionIds}
+            onChange={e=>patchLine(index,{selectedOptionIds:e.target.value})}/>
+          <TextField label={"Выбранные bundle IDs "+(index+1)} value={line.selectedBundleIds}
+            onChange={e=>patchLine(index,{selectedBundleIds:e.target.value})}/>
+          <TextField label={"Налог, minor units "+(index+1)} value={line.taxMinor}
+            onChange={e=>patchLine(index,{taxMinor:e.target.value})}/>
+          <TextField label={"Сбор, minor units "+(index+1)} value={line.feeMinor}
+            onChange={e=>patchLine(index,{feeMinor:e.target.value})}/>
+          {(line.taxMinor||line.feeMinor)&&<>
+            <SelectField label={"Источник начисления "+(index+1)} value={line.chargeSourceKind}
+              onChange={e=>patchLine(index,{chargeSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
+              <option value={QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT}>Управляемый ввод</option>
+              <option value={QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT}>Результат с источником</option>
+            </SelectField>
+            <TextField label={"Источник / политика "+(index+1)} value={line.chargeSourceReference}
+              onChange={e=>patchLine(index,{chargeSourceReference:e.target.value})}/>
+            <TextField label={"Версия источника "+(index+1)} value={line.chargeSourceVersion}
+              onChange={e=>patchLine(index,{chargeSourceVersion:e.target.value})}/>
+            <TextField label={"Evidence ref "+(index+1)} value={line.chargeEvidenceRef}
+              onChange={e=>patchLine(index,{chargeEvidenceRef:e.target.value})}/>
+          </>}
           {lines.length>1&&<Button type="button" variant="secondary" onClick={()=>{setLines(old=>old.filter((_,i)=>i!==index));mutation.changed();}}>Удалить строку</Button>}
         </div>)}
       </FormGrid>
