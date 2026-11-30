@@ -179,8 +179,11 @@ pub(crate) async fn get_plan(
     )?
     .first::<StateRow>(None)
     .await?;
-    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
-        .transpose()
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
 }
 
 #[derive(Deserialize)]
@@ -226,7 +229,9 @@ pub(crate) async fn save_plan(
             crm_customer_success::PlanStatus::Completed => "completed",
             crm_customer_success::PlanStatus::Cancelled => "cancelled",
         }),
-        plan.renewal_date_epoch_days.map(|day| number(i64::from(day))).unwrap_or(JsValue::NULL),
+        plan.renewal_date_epoch_days
+            .map(|day| number(i64::from(day)))
+            .unwrap_or(JsValue::NULL),
         text(match plan.renewal_stage {
             crm_customer_success::RenewalStage::Unspecified => "unspecified",
             crm_customer_success::RenewalStage::Planning => "planning",
@@ -306,7 +311,10 @@ pub(crate) async fn list_plans(
     };
     let plans = rows
         .into_iter()
-        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok((plans, next))
 }
@@ -323,8 +331,11 @@ pub(crate) async fn get_milestone(
     )?
     .first::<StateRow>(None)
     .await?;
-    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
-        .transpose()
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
 }
 
 pub(crate) async fn replay_milestone(
@@ -348,9 +359,11 @@ pub(crate) async fn all_milestones(
     .all()
     .await?
     .results::<StateRow>()?;
-    rows
-        .into_iter()
-        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+    rows.into_iter()
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
         .collect()
 }
 
@@ -375,7 +388,10 @@ pub(crate) async fn save_milestone(
         text(&milestone.plan_id),
         text(&milestone.title),
         text(&milestone.owner_identity),
-        milestone.due_at_unix_nanos.map(number).unwrap_or(JsValue::NULL),
+        milestone
+            .due_at_unix_nanos
+            .map(number)
+            .unwrap_or(JsValue::NULL),
         text(match milestone.status {
             crm_customer_success::MilestoneStatus::NotStarted => "not_started",
             crm_customer_success::MilestoneStatus::InProgress => "in_progress",
@@ -447,7 +463,10 @@ pub(crate) async fn list_milestones(
     };
     let milestones = rows
         .into_iter()
-        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok((milestones, next))
 }
@@ -471,7 +490,12 @@ pub(crate) async fn save_health_snapshot(
     // The digest binds the explicit refresh command, not mutable upstream
     // facts. A retry therefore returns the original immutable snapshot even
     // if Account, Support or Sales changed after the first commit.
-    let fingerprint = command_digest(ctx, "health.refresh", &snapshot.snapshot_id, command_identity)?;
+    let fingerprint = command_digest(
+        ctx,
+        "health.refresh",
+        &snapshot.snapshot_id,
+        command_identity,
+    )?;
     match existing(ctx, &fingerprint, "health_snapshot", &snapshot.snapshot_id).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
@@ -489,7 +513,10 @@ pub(crate) async fn save_health_snapshot(
             crm_customer_success::HealthSnapshotStatus::Complete => "complete",
             crm_customer_success::HealthSnapshotStatus::InsufficientData => "insufficient_data",
         }),
-        snapshot.score.map(|score| number(i64::from(score))).unwrap_or(JsValue::NULL),
+        snapshot
+            .score
+            .map(|score| number(i64::from(score)))
+            .unwrap_or(JsValue::NULL),
         text(match snapshot.band {
             crm_customer_success::HealthBand::Healthy => "healthy",
             crm_customer_success::HealthBand::Watch => "watch",
@@ -555,7 +582,10 @@ pub(crate) async fn list_health_snapshots(
     };
     let snapshots = rows
         .into_iter()
-        .map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok((snapshots, next))
 }
@@ -572,8 +602,11 @@ pub(crate) async fn get_health_snapshot(
     )?
     .first::<StateRow>(None)
     .await?;
-    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
-        .transpose()
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
 }
 
 pub(crate) async fn latest_health(
@@ -589,8 +622,11 @@ pub(crate) async fn latest_health(
     )?
     .first::<StateRow>(None)
     .await?;
-    row.map(|row| serde_json::from_str(&row.state).map_err(|error| worker::Error::RustError(error.to_string())))
-        .transpose()
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
 }
 
 pub(crate) async fn list_plan_history(
