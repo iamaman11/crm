@@ -16,6 +16,7 @@ const MAX_SOURCE_BYTES: usize = 262_144;
 const MAX_SOURCE_CHUNK_BYTES: usize = 16_384;
 const MAX_SOURCE_CHUNKS: u32 = 16;
 const MAX_EXPORT_ARTIFACT_BYTES: usize = 262_144;
+const MAX_EXPORT_SELECTION: usize = 100;
 const MAX_IMPORT_VALIDATION_BATCH: u32 = 20;
 const MAX_IMPORT_EXECUTION_BATCH: usize = 20;
 
@@ -67,12 +68,6 @@ struct ImportRowRecord {
 #[derive(Deserialize)]
 struct ExistingRow {
     present: i64,
-}
-#[derive(Deserialize)]
-struct StoredPartyRow {
-    id: String,
-    state: String,
-    version: i64,
 }
 #[derive(Deserialize)]
 struct ReceiptResult {
@@ -2016,15 +2011,22 @@ pub(super) async fn start_export_execution(
             )
             .await?,
         );
-        let rows = bind(
+        let kind_filter = job.specification().scope().kind_filter().map(|kind| match kind {
+            PartyExportKindFilter::Person => DomainPartyKind::Person,
+            PartyExportKindFilter::Organization => DomainPartyKind::Organization,
+        });
+        let maximum_resources = (job.specification().scope().maximum_resources() as usize)
+            .min(MAX_EXPORT_SELECTION);
+        let (rows, _) = parties::list_page_typed(
             db,
-            "SELECT id,state,version FROM crm_party_records WHERE tenant=? ORDER BY id LIMIT 101",
-            &[JsValue::from_str(&actor.tenant)],
-        )?
-        .all()
-        .await?
-        .results::<StoredPartyRow>()?;
-        if rows.len() > 100 {
+            &actor.tenant,
+            "",
+            maximum_resources + 1,
+            kind_filter,
+            "",
+        )
+        .await?;
+        if rows.len() > maximum_resources {
             return Ok(Err(precondition(
                 "CUSTOMER_DATA_EXPORT_SCOPE_LIMIT_EXCEEDED",
             )));
@@ -2032,20 +2034,9 @@ pub(super) async fn start_export_execution(
         let mut selection = Vec::new();
         let mut projected_export_bytes = export_header(&job)?.len();
         let mut occurred = now_nanos().max(job.updated_at_unix_nanos() + 1);
-        for row in rows {
-            let party = crm_parties::decode_party_state(row.state.as_bytes()).map_err(sdk_error)?;
-            let matches = match job.specification().scope().kind_filter() {
-                None => true,
-                Some(PartyExportKindFilter::Person) => party.kind() == DomainPartyKind::Person,
-                Some(PartyExportKindFilter::Organization) => {
-                    party.kind() == DomainPartyKind::Organization
-                }
-            };
-            if !matches {
-                continue;
-            }
+        for party in rows {
             let projected_row =
-                canonical_party_export_csv_record(&export_row_cells(&job, &party, row.version))
+                canonical_party_export_csv_record(&export_row_cells(&job, &party, party.version()))
                     .map_err(sdk_error)?;
             if projected_row.len() > MAX_SOURCE_CHUNK_BYTES {
                 return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_ROW_TOO_LARGE")));
@@ -2062,8 +2053,8 @@ pub(super) async fn start_export_execution(
             let item = PartyExportSelectionItem::create(
                 job.job_id().clone(),
                 position,
-                SelectedPartyId::try_new(row.id.clone()).map_err(sdk_error)?,
-                row.version,
+                SelectedPartyId::try_new(party.party_id().as_str().to_owned()).map_err(sdk_error)?,
+                party.version(),
                 occurred,
             )
             .map_err(sdk_error)?;
