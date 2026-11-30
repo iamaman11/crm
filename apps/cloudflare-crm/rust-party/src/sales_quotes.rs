@@ -125,7 +125,7 @@ pub(super) struct AcceptedQuoteCapability {
 pub(super) enum AcceptedQuoteLookup {
     NotFound,
     NotAccepted,
-    Accepted(AcceptedQuoteCapability),
+    Accepted(Box<AcceptedQuoteCapability>),
 }
 
 fn text(s: &str) -> JsValue {
@@ -368,13 +368,13 @@ pub(super) async fn accepted_revision(
         .calculation
         .verify()
         .map_err(|error| worker::Error::RustError(error.code.to_owned()))?;
-    Ok(AcceptedQuoteLookup::Accepted(AcceptedQuoteCapability {
+    Ok(AcceptedQuoteLookup::Accepted(Box::new(AcceptedQuoteCapability {
         quote,
         accepted_event_version: event.version,
         accepted_event_at_unix_nanos,
         accepted_request_id: event.request_id,
         acceptance,
-    }))
+    })))
 }
 
 async fn price_draft(

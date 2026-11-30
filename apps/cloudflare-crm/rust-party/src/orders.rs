@@ -237,7 +237,7 @@ async fn append(
             let saved = load(ctx.db, &ctx.actor.tenant, &order.order_id)
                 .await
                 .map_err(read_failed)?
-                .ok_or_else(|| MutationFailure::CommitUnconfirmed {
+                .ok_or(MutationFailure::CommitUnconfirmed {
                     code: UNCONFIRMED,
                     reason: ReceiptUncertainty::NotFound,
                 })?;

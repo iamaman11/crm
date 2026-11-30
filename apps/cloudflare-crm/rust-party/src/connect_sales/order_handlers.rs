@@ -300,7 +300,7 @@ impl wire::OrderService for OrdersV2Service {
                 return Err(ConnectError::not_found("ORDERS_QUOTE_NOT_FOUND"));
             }
             sales_quotes::AcceptedQuoteLookup::NotAccepted => None,
-            sales_quotes::AcceptedQuoteLookup::Accepted(value) => Some(value),
+            sales_quotes::AcceptedQuoteLookup::Accepted(value) => Some(*value),
         };
         let account_identity = if let Some(account_id) = accepted_quote
             .as_ref()
