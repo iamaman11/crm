@@ -50,6 +50,9 @@ provides:
     - id: orders.order.history
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ListOrderHistory }
+    - id: orders.order.reconcile
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ReconcileOrder }
   events: []
   objects: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]
   ui_extensions:
