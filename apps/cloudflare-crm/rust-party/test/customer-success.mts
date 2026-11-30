@@ -222,8 +222,14 @@ export async function verifyCustomerSuccess({
     subject: "Follow up on onboarding outcome",
     description: "Created only by the explicit Customer Success task command",
     priority: TaskPriority.TASK_PRIORITY_NORMAL,
+    dueAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 86_400), nanos: 0 },
     precondition: pre("task-create"),
   };
+  assert.equal((await fixtureRpcError(dispatch, cs.createFollowUpTask, viewer, {
+    ...taskInput,
+    taskId: taskId + "-viewer",
+    precondition: pre("task-viewer-create"),
+  })).status, 403);
   const task = await fixtureRpc(dispatch, cs.createFollowUpTask, admin, taskInput);
   assert.equal(task.body.task?.taskId, taskId);
   assert.equal((await fixtureRpc(dispatch, cs.createFollowUpTask, admin, taskInput))
