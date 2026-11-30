@@ -1,6 +1,8 @@
 import {useCallback,useEffect,useRef,useState} from "react";
+import {create} from "@bufbuild/protobuf";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import {ExactMoneySchema} from "@ultimate-crm/client/cloudflare";
 import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
@@ -1044,7 +1046,7 @@ type QuoteLineDraft={
 const emptyQuoteLine=():QuoteLineDraft=>({
   rowId:newId(),itemVersion:"",quantity:"1",discount:"0",
   configurationVersionId:"",selectedOptionIds:"",selectedBundleIds:"",
-  taxMinor:"",feeMinor:"",chargeSourceKind:QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT,
+  taxMinor:"",feeMinor:"",chargeSourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,
   chargeSourceReference:"governed-input",chargeSourceVersion:"1",chargeEvidenceRef:""
 });
 
@@ -1168,14 +1170,14 @@ function QuotePanel({dealId}:{dealId:string}) {
              if(!l.chargeSourceReference.trim()||!l.chargeEvidenceRef.trim()||!/^\d+$/.test(l.chargeSourceVersion))
                throw Error("Для налога или сбора обязательны источник, версия и доказательство.");
              charges.push({
-               chargeId:newId(),label,kind,amount:{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()},
+               chargeId:newId(),label,kind,amount:create(ExactMoneySchema,{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()}),
                sourceKind:l.chargeSourceKind,sourceReference:l.chargeSourceReference.trim(),
                sourceVersion:BigInt(l.chargeSourceVersion),evidenceRef:l.chargeEvidenceRef.trim(),
                roundingPolicy:"EXACT_MINOR_UNITS_V1"
              });
            };
-           addCharge(l.taxMinor,QuoteChargeKind.QUOTE_CHARGE_KIND_TAX,"Налог");
-           addCharge(l.feeMinor,QuoteChargeKind.QUOTE_CHARGE_KIND_FEE,"Сбор");
+           addCharge(l.taxMinor,QuoteChargeKind.TAX,"Налог");
+           addCharge(l.feeMinor,QuoteChargeKind.FEE,"Сбор");
            return {
              catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,
              discountBps:Number(l.discount),...(configuration?{
@@ -1273,7 +1275,7 @@ function QuotePanel({dealId}:{dealId:string}) {
             <SelectField label={"Источник начисления "+(index+1)} value={line.chargeSourceKind}
               onChange={e=>patchLine(index,{chargeSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
               <option value={QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT}>Управляемый ввод</option>
-              <option value={QuoteChargeSourceKind.QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT}>Результат с источником</option>
+              <option value={QuoteChargeSourceKind.SOURCE_BACKED_RESULT}>Результат с источником</option>
             </SelectField>
             <TextField label={"Источник / политика "+(index+1)} value={line.chargeSourceReference}
               onChange={e=>patchLine(index,{chargeSourceReference:e.target.value})}/>
