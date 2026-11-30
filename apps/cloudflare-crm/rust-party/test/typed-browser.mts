@@ -703,8 +703,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const milestoneRow=page.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
    await expect(milestoneRow).toHaveCount(1,{timeout:10000});
    const milestoneVisibility=await milestoneRow.evaluate(element=>{
-     const chain:Array<{tag:string;className:string;hidden:boolean;ariaHidden:string;
-       display:string;visibility:string;opacity:string;width:number;height:number}>=[];
+     const chain:Array<{tag:string;className:string;hidden:boolean;inert:boolean;ariaHidden:string;
+       display:string;visibility:string;contentVisibility:string;opacity:string;transform:string;
+       clipPath:string;checkVisibility:boolean;clientRects:number;width:number;height:number}>=[];
      let node:HTMLElement|null=element as HTMLElement;
      while(node&&chain.length<8){
        const style=getComputedStyle(node),rect=node.getBoundingClientRect();
