@@ -681,7 +681,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Создать follow-up Task",exact:true}),CustomerSuccessService.method.createFollowUpTask);
    const tasksAfterExplicit=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    assert.equal(tasksAfterExplicit,tasksBeforeHealth+1,"only the explicit follow-up command may add one Activities Task");
-   checkpoint("Customer Success plan, onboarding, verified evidence, health, renewal and explicit Activities follow-up");   await navigate("contacts","Контакты");
+   checkpoint("Customer Success plan, onboarding, verified evidence, health, renewal and explicit Activities follow-up");
+   await navigate("contacts","Контакты");
    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
    await selectPagedPicker(page,"Участник",partyId);
    await page.getByLabel("Значение контакта",{exact:true}).fill("browser-"+runId+"@example.org");
