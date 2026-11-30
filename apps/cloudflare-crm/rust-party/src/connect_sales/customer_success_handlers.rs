@@ -541,6 +541,15 @@ impl CustomerSuccessV2Service {
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_ACCOUNTS_NOT_FOUND"))
     }
 
+    async fn ensure_plan_account_current(
+        &self,
+        plan: &SuccessPlan,
+    ) -> std::result::Result<(), ConnectError> {
+        let account = self.get_account(&plan.account_id).await?;
+        plan.ensure_account_version(account.version)
+            .map_err(Self::sdk_error)
+    }
+
     async fn get_customer360(
         &self,
         account_id: &str,
@@ -889,11 +898,6 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             });
         }
         let account = self.get_account(&account_id).await?;
-        if account.status != account_wire::AccountStatus::ACCOUNT_STATUS_ACTIVE {
-            return Err(ConnectError::failed_precondition(
-                "CUSTOMER_SUCCESS_ACCOUNT_INACTIVE",
-            ));
-        }
         let plan = SuccessPlan::create(CreateSuccessPlan {
             plan_id: input.plan_id,
             account_id,
@@ -1195,6 +1199,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        self.ensure_plan_account_current(&plan).await?;
         if !matches!(
             plan.status,
             crm_customer_success::PlanStatus::Draft | crm_customer_success::PlanStatus::Active
@@ -1316,6 +1321,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        self.ensure_plan_account_current(&plan).await?;
         if !matches!(
             plan.status,
             crm_customer_success::PlanStatus::Draft | crm_customer_success::PlanStatus::Active
@@ -1482,7 +1488,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 ..Default::default()
             });
         }
-        if let Some(plan_id) = plan_id {
+        let plan = if let Some(plan_id) = plan_id {
             let plan = owner::get_plan(&db, &self.actor.tenant, plan_id)
                 .await
                 .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
@@ -1492,9 +1498,17 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                     "CUSTOMER_SUCCESS_PLAN_ACCOUNT_MISMATCH",
                 ));
             }
-        }
+            Some(plan)
+        } else {
+            None
+        };
         let captured_at = crate::now_nanos();
         let inputs = self.health_inputs(&account_id, captured_at).await?;
+        if let Some(plan) = plan.as_ref() {
+            let account_version = inputs.account.as_ref().map_or(0, |fact| fact.version);
+            plan.ensure_account_version(account_version)
+                .map_err(Self::sdk_error)?;
+        }
         let snapshot = calculate_health(
             &input.snapshot_id,
             &account_id,
@@ -1599,6 +1613,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        let current_account = self.get_account(&plan.account_id).await?;
+        let account_version_stale = current_account.version != plan.account_version;
         let health = owner::latest_health(
             &db,
             &self.actor.tenant,
@@ -1609,7 +1625,15 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HEALTH_HISTORY_READ_FAILED"))?;
         let as_of_day = i32::try_from(crate::now_nanos().div_euclid(86_400_000_000_000))
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_CLOCK_OUT_OF_RANGE"))?;
-        let readiness = evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day);
+        let mut readiness = evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day);
+        if account_version_stale {
+            readiness.status = crm_customer_success::RenewalReadinessStatus::NotReady;
+            readiness
+                .reason_codes
+                .push("RENEWAL_PLAN_ACCOUNT_VERSION_STALE".to_owned());
+            readiness.reason_codes.sort();
+            readiness.reason_codes.dedup();
+        }
         RpcResponse::ok(wire::GetRenewalReadinessResponse {
             readiness: Some(Self::readiness_to_wire(&readiness)).into(),
             latest_health: health.as_ref().map(Self::health_to_wire).into(),
@@ -1636,6 +1660,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        self.ensure_plan_account_current(&plan).await?;
         let priority = input.priority;
         if priority == task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED {
             return Err(ConnectError::invalid_argument(
@@ -1820,6 +1845,7 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .await
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
+        self.ensure_plan_account_current(&plan).await?;
         let service = self.task_service();
         self.get_task_for_plan(&plan, &input.task_id, Some(&key))
             .await?;

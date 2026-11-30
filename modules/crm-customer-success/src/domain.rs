@@ -1142,7 +1142,13 @@ pub fn evaluate_renewal_readiness(
     as_of_epoch_day: i32,
 ) -> RenewalReadiness {
     let mut reasons = BTreeSet::new();
-    let status = if plan.renewal_stage == RenewalStage::NotRenewing {
+    let health_account_version = health
+        .and_then(|snapshot| snapshot.inputs.account.as_ref())
+        .map(|account| account.version);
+    let status = if health_account_version.is_some_and(|version| version != plan.account_version) {
+        reasons.insert("RENEWAL_PLAN_ACCOUNT_VERSION_STALE".to_owned());
+        RenewalReadinessStatus::NotReady
+    } else if plan.renewal_stage == RenewalStage::NotRenewing {
         reasons.insert("RENEWAL_MARKED_NOT_RENEWING".to_owned());
         RenewalReadinessStatus::NotRenewing
     } else if plan.renewal_stage == RenewalStage::Renewed {
@@ -1557,6 +1563,45 @@ mod tests {
             evaluate_renewal_readiness(&incomplete, Some(&health), 19_000).status,
             RenewalReadinessStatus::NotReady
         );
+    }
+
+    #[test]
+    fn inactive_account_is_scored_as_a_health_risk() {
+        let mut inputs = complete_inputs();
+        inputs.account.as_mut().unwrap().active = false;
+        let snapshot = calculate_health(
+            "snapshot-inactive",
+            "account-a",
+            None,
+            crate::HEALTH_RUBRIC_V1,
+            inputs,
+        )
+        .unwrap();
+        assert_eq!(snapshot.status, HealthSnapshotStatus::Complete);
+        assert!(snapshot.reason_codes.contains(&"ACCOUNT_INACTIVE".to_owned()));
+        assert!(snapshot.score.is_some_and(|score| score < snapshot.healthy_threshold));
+    }
+
+    #[test]
+    fn renewal_readiness_fails_closed_when_health_account_version_differs_from_plan_pin() {
+        let plan = plan();
+        let mut inputs = complete_inputs();
+        inputs.account.as_mut().unwrap().version = 4;
+        inputs.customer360.as_mut().unwrap().account_version = 4;
+        let health = calculate_health(
+            "snapshot-newer-account",
+            "account-a",
+            Some("plan-a"),
+            crate::HEALTH_RUBRIC_V1,
+            inputs,
+        )
+        .unwrap();
+        assert_eq!(health.status, HealthSnapshotStatus::Complete);
+        let readiness = evaluate_renewal_readiness(&plan, Some(&health), 19_000);
+        assert_eq!(readiness.status, RenewalReadinessStatus::NotReady);
+        assert!(readiness.reason_codes.contains(
+            &"RENEWAL_PLAN_ACCOUNT_VERSION_STALE".to_owned()
+        ));
     }
 
     #[test]
