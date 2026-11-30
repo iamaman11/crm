@@ -4,7 +4,7 @@ import {
   OnboardingStatus,RenewalReadinessStatus,RenewalRisk,RenewalStage,SuccessPlanStatus,TaskPriority,TaskStatus
 } from "@ultimate-crm/client/cloudflare";
 import type {
-  HealthSnapshot,Task,CustomerSuccessHistoryEntry
+  HealthSnapshot,CustomerSuccessHistoryEntry
 } from "@ultimate-crm/client/cloudflare";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,dateText,newId,timestamp} from "./api";
@@ -152,9 +152,10 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
   const canWrite=plansQuery.data?.canWrite===true;
 
   useEffect(()=>{
-    if(!plans.length){setSelectedPlanId("");return;}
+    const firstPlan=plans[0];
+    if(!firstPlan){setSelectedPlanId("");return;}
     if(!plans.some(plan=>plan.planId===selectedPlanId))
-      setSelectedPlanId(plans[0].planId);
+      setSelectedPlanId(firstPlan.planId);
   },[plans,selectedPlanId]);
 
   const planQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -187,9 +188,10 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
   const onboarding=milestonesQuery.data?.onboarding;
 
   useEffect(()=>{
-    if(!milestones.length){setSelectedMilestoneId("");return;}
+    const firstMilestone=milestones[0];
+    if(!firstMilestone){setSelectedMilestoneId("");return;}
     if(!milestones.some(item=>item.milestoneId===selectedMilestoneId))
-      setSelectedMilestoneId(milestones[0].milestoneId);
+      setSelectedMilestoneId(firstMilestone.milestoneId);
   },[milestones,selectedMilestoneId]);
 
   const healthQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
