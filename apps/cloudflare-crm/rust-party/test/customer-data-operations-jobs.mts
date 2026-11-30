@@ -137,12 +137,72 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   // 64 bounded rows create a >16 KiB source and require two immutable chunks.
   const sourceText="party_id,kind,display_name,resource_version\r\n"+
     Array.from({length:64},(_,index)=>
-      "durable-ext-"+String(index+1).padStart(3,"0")+","+(index===0?"organization":"person")+",Durable Party "+index+" "+"x".repeat(220)+",1\r\n"
+      "durable-ext-"+String(index+1).padStart(3,"0")+","+(index<21?"organization":"person")+",Durable Party "+index+" "+"x".repeat(220)+",1\r\n"
     ).join("");
   const sourceBytes=new TextEncoder().encode(sourceText);
   assert.ok(sourceBytes.length>16*1024);
   assert.ok(sourceBytes.length<=256*1024);
   const artifactId=await uploadArtifact(dispatch,admin,sourceBytes,"durable-jobs-source-a");
+
+  // Ordered chunks reject gaps; exact per-chunk replay and final size/hash remain deterministic.
+  const orderedBytes=new TextEncoder().encode("firstsecond");
+  const orderedCreated=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportSourceArtifact,admin,{
+    expectedSizeBytes:BigInt(orderedBytes.length),expectedSha256:sha256(orderedBytes),
+    precondition:{idempotencyKey:"durable-jobs-order-create"},
+  });
+  const orderedId=orderedCreated.body.sourceArtifact?.artifactId;
+  assert.ok(orderedId);
+  const firstChunk=orderedBytes.slice(0,5),secondChunk=orderedBytes.slice(5);
+  const outOfOrder=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,{
+    artifactId:orderedId,chunkIndex:2,chunkSha256:sha256(secondChunk),chunkBytes:secondChunk,
+    precondition:{idempotencyKey:"durable-jobs-order-gap"},
+  });
+  assert.equal(outOfOrder.body.code,"aborted","source chunks must be appended in order");
+  await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,{
+    artifactId:orderedId,chunkIndex:1,chunkSha256:sha256(firstChunk),chunkBytes:firstChunk,
+    precondition:{idempotencyKey:"durable-jobs-order-1"},
+  });
+  await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,{
+    artifactId:orderedId,chunkIndex:2,chunkSha256:sha256(secondChunk),chunkBytes:secondChunk,
+    precondition:{idempotencyKey:"durable-jobs-order-2"},
+  });
+  const orderedFinal=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.finalizePartyImportSourceArtifact,admin,{
+    artifactId:orderedId,precondition:{idempotencyKey:"durable-jobs-order-finalize"},
+  });
+  assert.equal(orderedFinal.body.sourceArtifact?.finalized,true);
+
+  // The declared whole-artifact digest is independently verified at finalization.
+  const mismatchBytes=new TextEncoder().encode("source-hash-mismatch");
+  const wrongDigest=sha256(mismatchBytes);wrongDigest[0]=(wrongDigest[0]??0)^0xff;
+  const mismatchCreated=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportSourceArtifact,admin,{
+    expectedSizeBytes:BigInt(mismatchBytes.length),expectedSha256:wrongDigest,
+    precondition:{idempotencyKey:"durable-jobs-mismatch-create"},
+  });
+  const mismatchId=mismatchCreated.body.sourceArtifact?.artifactId;
+  assert.ok(mismatchId);
+  await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,{
+    artifactId:mismatchId,chunkIndex:1,chunkSha256:sha256(mismatchBytes),chunkBytes:mismatchBytes,
+    precondition:{idempotencyKey:"durable-jobs-mismatch-chunk"},
+  });
+  const digestMismatch=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.finalizePartyImportSourceArtifact,admin,{
+    artifactId:mismatchId,precondition:{idempotencyKey:"durable-jobs-mismatch-finalize"},
+  });
+  assert.equal(digestMismatch.body.code,"aborted","a wrong whole-artifact SHA-256 must not finalize");
+
+  // Malformed UTF-8 is rejected by the Rust parser before it can become an import job.
+  const malformedArtifact=await uploadArtifact(dispatch,admin,Uint8Array.of(0xff,0xfe,0x0a),"durable-jobs-malformed");
+  const malformedBatch=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
+    artifactId:malformedArtifact,startRowPosition:1,maxRows:20,
+  });
+  assert.equal(malformedBatch.body.code,"invalid_argument");
+  const malformedJob=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
+    importJobId:"durable-import-job-malformed",artifactId:malformedArtifact,sourceId,
+    sourceName:"Malformed CSV",sourceSystemId:sourceId,parserProfile,mapping,
+    partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    precondition:{idempotencyKey:"durable-import-job-malformed"},
+  });
+  assert.equal(malformedJob.body.code,"invalid_argument");
+
   const sourceBatch=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
     artifactId,startRowPosition:1,maxRows:20,
   });
@@ -210,7 +270,17 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(stale.body.code,"aborted","stale job version must not execute a batch");
 
   const beforeImport=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
-  job=await executeAllRows(dispatch,admin,job,"durable-import-job-primary-execute");
+  const firstImportBatch=await fixtureRpc(dispatch,CustomerDataOperationsService.method.startPartyImportExecution,admin,{
+    importJobId:job.importJobId,expectedVersion:job.version,
+    precondition:{idempotencyKey:"durable-import-job-primary-execute-first"},
+  });
+  job=firstImportBatch.body.importJob!;
+  assert.equal(job.checkpointRowPosition,20,"one execution call must commit only one bounded batch");
+  const resumedImport=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.getPartyImportJob,admin,{
+    importJobId:job.importJobId,
+  })).body.importJob!;
+  assert.equal(resumedImport.checkpointRowPosition,20,"reload must preserve the import checkpoint");
+  job=await executeAllRows(dispatch,admin,resumedImport,"durable-import-job-primary-execute-resume");
   assert.equal(job.status,ImportJobStatus.COMPLETED);
   assert.equal(job.checkpointRowPosition,64);
   assert.equal(job.succeededRows,64);
@@ -267,6 +337,36 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     importJobId:conflictJob.importJobId,
   })).body.importJob?.status,ImportJobStatus.CANCELLED);
 
+  // Cancellation after a committed batch preserves its checkpoint and prevents further Party writes.
+  const cancelSourceText="party_id,kind,display_name,resource_version\\r\\n"+
+    Array.from({length:25},(_,index)=>"cancel-ext-"+String(index+1).padStart(3,"0")+",person,Cancel Party "+index+",1\\r\\n").join("");
+  const cancelArtifact=await uploadArtifact(dispatch,admin,new TextEncoder().encode(cancelSourceText),"durable-jobs-cancel-source");
+  let cancelJob=await createImportJob(dispatch,admin,cancelArtifact,sourceId,"Durable CSV Job Source",
+    "durable-import-job-partial-cancel","durable-import-job-partial-cancel-create");
+  cancelJob=await validateAllRows(dispatch,admin,cancelJob,"durable-import-job-partial-cancel-validate");
+  cancelJob=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.finalizePartyImportValidation,admin,{
+    importJobId:cancelJob.importJobId,expectedVersion:cancelJob.version,
+    precondition:{idempotencyKey:"durable-import-job-partial-cancel-finalize"},
+  })).body.importJob!;
+  const beforePartialCancel=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
+  cancelJob=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.startPartyImportExecution,admin,{
+    importJobId:cancelJob.importJobId,expectedVersion:cancelJob.version,
+    precondition:{idempotencyKey:"durable-import-job-partial-cancel-first"},
+  })).body.importJob!;
+  assert.equal(cancelJob.checkpointRowPosition,20);
+  cancelJob=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.cancelPartyImportJob,admin,{
+    importJobId:cancelJob.importJobId,expectedVersion:cancelJob.version,
+    precondition:{idempotencyKey:"durable-import-job-partial-cancel-cancel"},
+  })).body.importJob!;
+  assert.equal(cancelJob.status,ImportJobStatus.CANCELLED);
+  assert.equal(cancelJob.succeededRows,20);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),beforePartialCancel+20);
+  const cancelledResume=await fixtureRpcError(dispatch,CustomerDataOperationsService.method.startPartyImportExecution,admin,{
+    importJobId:cancelJob.importJobId,expectedVersion:cancelJob.version,
+    precondition:{idempotencyKey:"durable-import-job-partial-cancel-resume"},
+  });
+  assert.equal(cancelledResume.body.code,"failed_precondition");
+
   // A created export job snapshots selection, writes bounded immutable chunks, and is downloadable after reload.
   const exportCreated=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
     exportJobId:"durable-export-job-primary",kindFilter:PartyExportKind.ORGANIZATION,maximumResources:100,
@@ -274,10 +374,21 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   let exportJob=exportCreated.body.exportJob!;
   assert.equal(exportJob.status,PartyExportJobStatus.CREATED);
-  for(let attempt=0;exportJob.status!==PartyExportJobStatus.COMPLETED;attempt++){
+  const firstExportBatch=await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
+    exportJobId:exportJob.exportJobId,expectedVersion:exportJob.version,
+    precondition:{idempotencyKey:"durable-export-job-primary-start-first"},
+  });
+  exportJob=firstExportBatch.body.exportJob!;
+  assert.equal(exportJob.checkpointManifestPosition,20,"export execution must checkpoint one bounded batch");
+  const resumedExport=(await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,admin,{
+    exportJobId:exportJob.exportJobId,
+  })).body.exportJob!;
+  assert.equal(resumedExport.checkpointManifestPosition,20,"reload must preserve the export checkpoint");
+  exportJob=resumedExport;
+  for(let attempt=1;exportJob.status!==PartyExportJobStatus.COMPLETED;attempt++){
     const started=await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
       exportJobId:exportJob.exportJobId,expectedVersion:exportJob.version,
-      precondition:{idempotencyKey:"durable-export-job-primary-start-"+attempt},
+      precondition:{idempotencyKey:"durable-export-job-primary-resume-"+attempt},
     });
     exportJob=started.body.exportJob!;
     assert.ok(attempt<5,"bounded export execution must reach a terminal state");
@@ -324,18 +435,24 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(viewerRead.body.exportJob?.exportJobId,exportJob.exportJobId,
     "Viewer may read the same job projection as Admin");
   const cancelledExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
-    exportJobId:"durable-export-job-cancelled",kindFilter:PartyExportKind.ALL,maximumResources:100,
+    exportJobId:"durable-export-job-cancelled",kindFilter:PartyExportKind.ORGANIZATION,maximumResources:100,
     precondition:{idempotencyKey:"durable-export-job-cancelled-create"},
   });
+  let cancelledExportJob=cancelledExport.body.exportJob!;
+  cancelledExportJob=(await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
+    exportJobId:cancelledExportJob.exportJobId,expectedVersion:cancelledExportJob.version,
+    precondition:{idempotencyKey:"durable-export-job-cancelled-first-batch"},
+  })).body.exportJob!;
+  assert.equal(cancelledExportJob.checkpointManifestPosition,20);
   const viewerWrite=await fixtureRpcError(dispatch,CustomerDataExportService.method.cancelPartyExportJob,viewer,{
-    exportJobId:cancelledExport.body.exportJob!.exportJobId,
-    expectedVersion:cancelledExport.body.exportJob!.version,
+    exportJobId:cancelledExportJob.exportJobId,
+    expectedVersion:cancelledExportJob.version,
     precondition:{idempotencyKey:"durable-export-job-cancelled-viewer-cancel"},
   });
   assert.equal(viewerWrite.body.code,"permission_denied","Viewer must not mutate export jobs");
   const cancelled=await fixtureRpc(dispatch,CustomerDataExportService.method.cancelPartyExportJob,admin,{
-    exportJobId:cancelledExport.body.exportJob!.exportJobId,
-    expectedVersion:cancelledExport.body.exportJob!.version,
+    exportJobId:cancelledExportJob.exportJobId,
+    expectedVersion:cancelledExportJob.version,
     precondition:{idempotencyKey:"durable-export-job-cancelled-cancel"},
   });
   assert.equal(cancelled.body.exportJob?.status,PartyExportJobStatus.CANCELLED);
