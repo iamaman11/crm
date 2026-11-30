@@ -328,6 +328,108 @@ impl SlaSnapshot {
     }
 }
 
+impl SlaSnapshot {
+    /// Apply an all-or-nothing transition to unfinished clocks.
+    pub fn pause(&mut self, at: i64) -> Result<(), SlaError> {
+        let mut next = self.clone();
+        let mut changed = false;
+        for clock in [&mut next.first_response, &mut next.resolution] {
+            if clock.completed_at.is_none() {
+                clock.pause(&next.policy.calendar, at)?;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Err(SlaError::InvalidTransition);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    pub fn resume(&mut self, at: i64) -> Result<(), SlaError> {
+        let mut next = self.clone();
+        let mut changed = false;
+        for clock in [&mut next.first_response, &mut next.resolution] {
+            if clock.completed_at.is_none() {
+                clock.resume(&next.policy.calendar, at)?;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Err(SlaError::InvalidTransition);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// Manual Service's Start transition is the first-response milestone.
+    pub fn respond(&mut self, at: i64) -> Result<(), SlaError> {
+        self.first_response.complete(&self.policy.calendar, at)
+    }
+
+    pub fn resolve(&mut self, at: i64) -> Result<(), SlaError> {
+        let mut next = self.clone();
+        if next.first_response.completed_at.is_none() {
+            next.respond(at)?;
+        }
+        next.resolution.complete(&next.policy.calendar, at)?;
+        *self = next;
+        Ok(())
+    }
+
+    /// A reopened case keeps its completed first response and accrued
+    /// resolution time. The closed period never consumes business time.
+    pub fn reopen(&mut self, at: i64) -> Result<(), SlaError> {
+        let completed = self.resolution.completed_at.ok_or(SlaError::InvalidTransition)?;
+        if at < completed {
+            return Err(SlaError::InvalidTransition);
+        }
+        let target = self.policy.resolution_seconds;
+        let consumed = self.resolution.consumed_seconds;
+        if consumed < target {
+            self.resolution.deadline = self.policy.calendar.deadline(at, target - consumed)?;
+        } else if self.resolution.target_seconds != target {
+            self.resolution.deadline = at;
+        }
+        self.resolution.target_seconds = target;
+        self.resolution.completed_at = None;
+        self.resolution.running_since = Some(at);
+        Ok(())
+    }
+
+    /// A queue/priority change starts a new policy revision but does not erase
+    /// already consumed business time or completed milestones.
+    pub fn rebase(&mut self, policy: SlaPolicy, at: i64) -> Result<(), SlaError> {
+        policy.validate()?;
+        let mut next = self.clone();
+        for (clock, target) in [
+            (&mut next.first_response, policy.first_response_seconds),
+            (&mut next.resolution, policy.resolution_seconds),
+        ] {
+            if clock.completed_at.is_some() {
+                continue;
+            }
+            if let Some(start) = clock.running_since {
+                clock.consumed_seconds = clock.consumed_seconds
+                    .checked_add(self.policy.calendar.elapsed(start, at)?)
+                    .ok_or(SlaError::InvalidTime)?;
+                clock.running_since = Some(at);
+            } else if clock.paused_at.is_none_or(|paused| at < paused) {
+                return Err(SlaError::InvalidTransition);
+            }
+            if target > clock.consumed_seconds {
+                clock.deadline = policy.calendar.deadline(at, target - clock.consumed_seconds)?;
+            } else if clock.consumed_seconds < clock.target_seconds {
+                clock.deadline = at;
+            }
+            clock.target_seconds = target;
+        }
+        next.policy = policy;
+        *self = next;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +550,35 @@ mod tests {
             Ok(-1)
         );
         assert_eq!(revised.version, 2);
+    }
+
+    #[test]
+    fn rebase_and_reopen_preserve_consumed_time() {
+        let policy = SlaPolicy {
+            id: "standard".into(),
+            version: 1,
+            queue_id: "q".into(),
+            priority: super::super::Priority::Normal,
+            first_response_seconds: 3600,
+            resolution_seconds: 7200,
+            calendar: calendar(),
+        };
+        let at = ts("2026-04-07T07:00:00Z");
+        let mut snapshot = SlaSnapshot::start(policy.clone(), at).unwrap();
+        snapshot.respond(at + 900).unwrap();
+        let mut revised = policy;
+        revised.version = 2;
+        revised.resolution_seconds = 10_800;
+        snapshot.rebase(revised, at + 1800).unwrap();
+        assert_eq!(snapshot.resolution.consumed_seconds, 1800);
+        assert_eq!(snapshot.first_response.consumed_seconds, 900);
+        assert_eq!(snapshot.resolution.deadline, at + 10_800);
+        snapshot.resolve(at + 3600).unwrap();
+        let reopened = ts("2026-04-08T07:00:00Z");
+        snapshot.reopen(reopened).unwrap();
+        assert_eq!(snapshot.resolution.consumed_seconds, 3600);
+        assert_eq!(snapshot.resolution.deadline, reopened + 7200);
+        assert_eq!(snapshot.first_response.completed_at, Some(at + 900));
     }
 
     #[test]
