@@ -1,0 +1,1254 @@
+use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+const MAX_NAME: usize = 160;
+const MAX_OUTCOME: usize = 4_000;
+const MAX_OWNER: usize = 180;
+const MAX_EVIDENCE: usize = 4_000;
+const MAX_BLOCKERS: usize = 20;
+const MAX_BLOCKER: usize = 500;
+
+fn invalid(code: &'static str) -> SdkError {
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid Customer Success input.",
+    )
+}
+
+fn conflict(code: &'static str) -> SdkError {
+    SdkError::new(
+        code,
+        ErrorCategory::Conflict,
+        false,
+        "Customer Success state has changed.",
+    )
+}
+
+fn required_text(value: &str, max: usize, code: &'static str) -> Result<String, SdkError> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > max {
+        return Err(invalid(code));
+    }
+    Ok(value.to_owned())
+}
+
+fn optional_text(value: Option<String>, max: usize, code: &'static str) -> Result<Option<String>, SdkError> {
+    value
+        .map(|value| {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(invalid(code));
+            }
+            if value.len() > max {
+                return Err(invalid(code));
+            }
+            Ok(value.to_owned())
+        })
+        .transpose()
+}
+
+fn checked_id(value: &str, code: &'static str) -> Result<String, SdkError> {
+    if value != value.trim() || value.contains('/') {
+        return Err(invalid(code));
+    }
+    RecordId::try_new(value.to_owned())
+        .map(|id| id.as_str().to_owned())
+        .map_err(|_| invalid(code))
+}
+
+fn checked_time(value: i64, code: &'static str) -> Result<i64, SdkError> {
+    if value < 0 {
+        return Err(invalid(code));
+    }
+    Ok(value)
+}
+
+fn normalize_blockers(values: Vec<String>) -> Result<Vec<String>, SdkError> {
+    if values.len() > MAX_BLOCKERS {
+        return Err(invalid("CUSTOMER_SUCCESS_BLOCKERS_LIMIT"));
+    }
+    let mut blockers = values
+        .into_iter()
+        .map(|value| required_text(&value, MAX_BLOCKER, "CUSTOMER_SUCCESS_BLOCKER_INVALID"))
+        .collect::<Result<Vec<_>, _>>()?;
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn validate_renewal_inputs(
+    renewal_date_epoch_days: Option<i32>,
+    renewal_stage: RenewalStage,
+    renewal_risk: RenewalRisk,
+    blockers: Vec<String>,
+    next_action: Option<String>,
+) -> Result<(Vec<String>, Option<String>), SdkError> {
+    if renewal_date_epoch_days.is_some_and(|day| day < 0) {
+        return Err(invalid("CUSTOMER_SUCCESS_RENEWAL_DATE_INVALID"));
+    }
+    let blockers = normalize_blockers(blockers)?;
+    let next_action = optional_text(
+        next_action,
+        1_000,
+        "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_INVALID",
+    )?;
+    if (renewal_stage != RenewalStage::Unspecified
+        || renewal_risk != RenewalRisk::Unspecified
+        || !blockers.is_empty()
+        || next_action.is_some())
+        && renewal_date_epoch_days.is_none()
+    {
+        // The user may draft a renewal plan before entering a date, but the
+        // readiness projection will remain explicitly not-ready. No inferred
+        // contract date is ever substituted.
+    }
+    Ok((blockers, next_action))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Draft,
+    Active,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenewalStage {
+    Unspecified,
+    Planning,
+    Review,
+    Decision,
+    Renewed,
+    NotRenewing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenewalRisk {
+    Unspecified,
+    None,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuccessPlan {
+    pub plan_id: String,
+    pub account_id: String,
+    pub account_version: i64,
+    pub name: String,
+    pub desired_outcome: String,
+    pub owner_identity: String,
+    pub status: PlanStatus,
+    pub renewal_date_epoch_days: Option<i32>,
+    pub renewal_stage: RenewalStage,
+    pub renewal_risk: RenewalRisk,
+    pub renewal_blockers: Vec<String>,
+    pub renewal_next_action: Option<String>,
+    pub version: i64,
+    pub created_at_unix_nanos: i64,
+    pub updated_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateSuccessPlan {
+    pub plan_id: String,
+    pub account_id: String,
+    pub account_version: i64,
+    pub name: String,
+    pub desired_outcome: String,
+    pub owner_identity: String,
+    pub renewal_date_epoch_days: Option<i32>,
+    pub renewal_stage: RenewalStage,
+    pub renewal_risk: RenewalRisk,
+    pub renewal_blockers: Vec<String>,
+    pub renewal_next_action: Option<String>,
+    pub occurred_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateSuccessPlan {
+    pub expected_version: i64,
+    pub current_account_version: i64,
+    pub name: String,
+    pub desired_outcome: String,
+    pub owner_identity: String,
+    pub status: PlanStatus,
+    pub renewal_date_epoch_days: Option<i32>,
+    pub renewal_stage: RenewalStage,
+    pub renewal_risk: RenewalRisk,
+    pub renewal_blockers: Vec<String>,
+    pub renewal_next_action: Option<String>,
+    pub occurred_at_unix_nanos: i64,
+}
+
+impl SuccessPlan {
+    pub fn create(command: CreateSuccessPlan) -> Result<Self, SdkError> {
+        let plan_id = checked_id(&command.plan_id, "CUSTOMER_SUCCESS_PLAN_ID_INVALID")?;
+        let account_id = checked_id(&command.account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
+        if command.account_version <= 0 {
+            return Err(invalid("CUSTOMER_SUCCESS_ACCOUNT_VERSION_INVALID"));
+        }
+        let name = required_text(&command.name, MAX_NAME, "CUSTOMER_SUCCESS_PLAN_NAME_INVALID")?;
+        let desired_outcome = required_text(
+            &command.desired_outcome,
+            MAX_OUTCOME,
+            "CUSTOMER_SUCCESS_PLAN_OUTCOME_INVALID",
+        )?;
+        let owner_identity = required_text(
+            &command.owner_identity,
+            MAX_OWNER,
+            "CUSTOMER_SUCCESS_PLAN_OWNER_INVALID",
+        )?;
+        let (renewal_blockers, renewal_next_action) = validate_renewal_inputs(
+            command.renewal_date_epoch_days,
+            command.renewal_stage,
+            command.renewal_risk,
+            command.renewal_blockers,
+            command.renewal_next_action,
+        )?;
+        let occurred_at_unix_nanos =
+            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+
+        Ok(Self {
+            plan_id,
+            account_id,
+            account_version: command.account_version,
+            name,
+            desired_outcome,
+            owner_identity,
+            status: PlanStatus::Draft,
+            renewal_date_epoch_days: command.renewal_date_epoch_days,
+            renewal_stage: command.renewal_stage,
+            renewal_risk: command.renewal_risk,
+            renewal_blockers,
+            renewal_next_action,
+            version: 1,
+            created_at_unix_nanos: occurred_at_unix_nanos,
+            updated_at_unix_nanos: occurred_at_unix_nanos,
+        })
+    }
+
+    pub fn ensure_account_version(&self, current: i64) -> Result<(), SdkError> {
+        if current <= 0 || current != self.account_version {
+            return Err(conflict("CUSTOMER_SUCCESS_ACCOUNT_VERSION_STALE"));
+        }
+        Ok(())
+    }
+
+    pub fn apply_update(&mut self, command: UpdateSuccessPlan) -> Result<(), SdkError> {
+        if self.version <= 0 || command.expected_version != self.version {
+            return Err(conflict("CUSTOMER_SUCCESS_PLAN_VERSION_CONFLICT"));
+        }
+        self.ensure_account_version(command.current_account_version)?;
+        let occurred_at =
+            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        if occurred_at < self.updated_at_unix_nanos {
+            return Err(conflict("CUSTOMER_SUCCESS_TIME_REGRESSION"));
+        }
+        let name = required_text(&command.name, MAX_NAME, "CUSTOMER_SUCCESS_PLAN_NAME_INVALID")?;
+        let desired_outcome = required_text(
+            &command.desired_outcome,
+            MAX_OUTCOME,
+            "CUSTOMER_SUCCESS_PLAN_OUTCOME_INVALID",
+        )?;
+        let owner_identity = required_text(
+            &command.owner_identity,
+            MAX_OWNER,
+            "CUSTOMER_SUCCESS_PLAN_OWNER_INVALID",
+        )?;
+        let (renewal_blockers, renewal_next_action) = validate_renewal_inputs(
+            command.renewal_date_epoch_days,
+            command.renewal_stage,
+            command.renewal_risk,
+            command.renewal_blockers,
+            command.renewal_next_action,
+        )?;
+        if !plan_transition_allowed(self.status, command.status) {
+            return Err(conflict("CUSTOMER_SUCCESS_PLAN_TRANSITION_DENIED"));
+        }
+        let changed = self.name != name
+            || self.desired_outcome != desired_outcome
+            || self.owner_identity != owner_identity
+            || self.status != command.status
+            || self.renewal_date_epoch_days != command.renewal_date_epoch_days
+            || self.renewal_stage != command.renewal_stage
+            || self.renewal_risk != command.renewal_risk
+            || self.renewal_blockers != renewal_blockers
+            || self.renewal_next_action != renewal_next_action;
+        if !changed {
+            return Err(invalid("CUSTOMER_SUCCESS_PLAN_UPDATE_EMPTY"));
+        }
+        self.name = name;
+        self.desired_outcome = desired_outcome;
+        self.owner_identity = owner_identity;
+        self.status = command.status;
+        self.renewal_date_epoch_days = command.renewal_date_epoch_days;
+        self.renewal_stage = command.renewal_stage;
+        self.renewal_risk = command.renewal_risk;
+        self.renewal_blockers = renewal_blockers;
+        self.renewal_next_action = renewal_next_action;
+        self.updated_at_unix_nanos = occurred_at;
+        self.version = self
+            .version
+            .checked_add(1)
+            .ok_or_else(|| conflict("CUSTOMER_SUCCESS_PLAN_VERSION_EXHAUSTED"))?;
+        Ok(())
+    }
+}
+
+fn plan_transition_allowed(from: PlanStatus, to: PlanStatus) -> bool {
+    matches!(
+        (from, to),
+        (PlanStatus::Draft, PlanStatus::Draft)
+            | (PlanStatus::Draft, PlanStatus::Active)
+            | (PlanStatus::Draft, PlanStatus::Cancelled)
+            | (PlanStatus::Active, PlanStatus::Active)
+            | (PlanStatus::Active, PlanStatus::Completed)
+            | (PlanStatus::Active, PlanStatus::Cancelled)
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneStatus {
+    NotStarted,
+    InProgress,
+    Blocked,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneCommand {
+    Start,
+    Block { reason: String },
+    Complete { evidence: String },
+    Reopen { reason: String },
+    Cancel { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnboardingMilestone {
+    pub milestone_id: String,
+    pub plan_id: String,
+    pub title: String,
+    pub owner_identity: String,
+    pub due_at_unix_nanos: Option<i64>,
+    pub status: MilestoneStatus,
+    pub completion_evidence: Option<String>,
+    pub last_reason: Option<String>,
+    pub version: i64,
+    pub created_at_unix_nanos: i64,
+    pub updated_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateOnboardingMilestone {
+    pub milestone_id: String,
+    pub plan_id: String,
+    pub title: String,
+    pub owner_identity: String,
+    pub due_at_unix_nanos: Option<i64>,
+    pub occurred_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateOnboardingMilestone {
+    pub expected_version: i64,
+    pub title: String,
+    pub owner_identity: String,
+    pub due_at_unix_nanos: Option<i64>,
+    pub command: Option<MilestoneCommand>,
+    pub occurred_at_unix_nanos: i64,
+}
+
+impl OnboardingMilestone {
+    pub fn create(command: CreateOnboardingMilestone) -> Result<Self, SdkError> {
+        let milestone_id = checked_id(
+            &command.milestone_id,
+            "CUSTOMER_SUCCESS_MILESTONE_ID_INVALID",
+        )?;
+        let plan_id = checked_id(&command.plan_id, "CUSTOMER_SUCCESS_PLAN_ID_INVALID")?;
+        let title = required_text(&command.title, MAX_NAME, "CUSTOMER_SUCCESS_MILESTONE_TITLE_INVALID")?;
+        let owner_identity = required_text(
+            &command.owner_identity,
+            MAX_OWNER,
+            "CUSTOMER_SUCCESS_MILESTONE_OWNER_INVALID",
+        )?;
+        let due_at_unix_nanos = command
+            .due_at_unix_nanos
+            .map(|value| checked_time(value, "CUSTOMER_SUCCESS_MILESTONE_DUE_INVALID"))
+            .transpose()?;
+        let occurred_at =
+            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        Ok(Self {
+            milestone_id,
+            plan_id,
+            title,
+            owner_identity,
+            due_at_unix_nanos,
+            status: MilestoneStatus::NotStarted,
+            completion_evidence: None,
+            last_reason: None,
+            version: 1,
+            created_at_unix_nanos: occurred_at,
+            updated_at_unix_nanos: occurred_at,
+        })
+    }
+
+    pub fn apply_update(&mut self, command: UpdateOnboardingMilestone) -> Result<(), SdkError> {
+        if self.version <= 0 || command.expected_version != self.version {
+            return Err(conflict("CUSTOMER_SUCCESS_MILESTONE_VERSION_CONFLICT"));
+        }
+        let occurred_at =
+            checked_time(command.occurred_at_unix_nanos, "CUSTOMER_SUCCESS_TIME_INVALID")?;
+        if occurred_at < self.updated_at_unix_nanos {
+            return Err(conflict("CUSTOMER_SUCCESS_TIME_REGRESSION"));
+        }
+        let title = required_text(
+            &command.title,
+            MAX_NAME,
+            "CUSTOMER_SUCCESS_MILESTONE_TITLE_INVALID",
+        )?;
+        let owner_identity = required_text(
+            &command.owner_identity,
+            MAX_OWNER,
+            "CUSTOMER_SUCCESS_MILESTONE_OWNER_INVALID",
+        )?;
+        let due_at = command
+            .due_at_unix_nanos
+            .map(|value| checked_time(value, "CUSTOMER_SUCCESS_MILESTONE_DUE_INVALID"))
+            .transpose()?;
+        let mut next_status = self.status;
+        let mut next_evidence = self.completion_evidence.clone();
+        let mut next_reason = self.last_reason.clone();
+        if let Some(action) = command.command {
+            match (self.status, action) {
+                (MilestoneStatus::NotStarted, MilestoneCommand::Start)
+                | (MilestoneStatus::Blocked, MilestoneCommand::Reopen { .. }) => {
+                    next_status = MilestoneStatus::InProgress;
+                    if let MilestoneCommand::Reopen { reason } = action {
+                        next_reason = Some(required_text(
+                            &reason,
+                            MAX_EVIDENCE,
+                            "CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED",
+                        )?);
+                    }
+                }
+                (MilestoneStatus::NotStarted | MilestoneStatus::InProgress, MilestoneCommand::Block { reason }) => {
+                    next_status = MilestoneStatus::Blocked;
+                    next_reason = Some(required_text(
+                        &reason,
+                        MAX_EVIDENCE,
+                        "CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED",
+                    )?);
+                }
+                (MilestoneStatus::InProgress, MilestoneCommand::Complete { evidence }) => {
+                    next_status = MilestoneStatus::Completed;
+                    next_evidence = Some(required_text(
+                        &evidence,
+                        MAX_EVIDENCE,
+                        "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_REQUIRED",
+                    )?);
+                    next_reason = None;
+                }
+                (MilestoneStatus::NotStarted | MilestoneStatus::InProgress | MilestoneStatus::Blocked, MilestoneCommand::Cancel { reason }) => {
+                    next_status = MilestoneStatus::Cancelled;
+                    next_reason = Some(required_text(
+                        &reason,
+                        MAX_EVIDENCE,
+                        "CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED",
+                    )?);
+                }
+                _ => return Err(conflict("CUSTOMER_SUCCESS_MILESTONE_TRANSITION_DENIED")),
+            }
+        }
+        let changed = self.title != title
+            || self.owner_identity != owner_identity
+            || self.due_at_unix_nanos != due_at
+            || self.status != next_status
+            || self.completion_evidence != next_evidence
+            || self.last_reason != next_reason;
+        if !changed {
+            return Err(invalid("CUSTOMER_SUCCESS_MILESTONE_UPDATE_EMPTY"));
+        }
+        self.title = title;
+        self.owner_identity = owner_identity;
+        self.due_at_unix_nanos = due_at;
+        self.status = next_status;
+        self.completion_evidence = next_evidence;
+        self.last_reason = next_reason;
+        self.updated_at_unix_nanos = occurred_at;
+        self.version = self
+            .version
+            .checked_add(1)
+            .ok_or_else(|| conflict("CUSTOMER_SUCCESS_MILESTONE_VERSION_EXHAUSTED"))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportCaseStatus {
+    Open,
+    InProgress,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportCasePriority {
+    Low,
+    Normal,
+    High,
+    Urgent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SalesDealStatus {
+    Open,
+    Won,
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountHealthFact {
+    pub account_id: String,
+    pub version: i64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Customer360HealthFact {
+    pub account_id: String,
+    pub account_version: i64,
+    pub primary_party_present: bool,
+    pub contact_point_count: u32,
+    pub relationship_count: u32,
+    pub contact_points_truncated: bool,
+    pub relationships_truncated: bool,
+    pub deals_truncated: bool,
+    pub tasks_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportCaseHealthFact {
+    pub case_id: String,
+    pub version: i64,
+    pub status: SupportCaseStatus,
+    pub priority: SupportCasePriority,
+    pub updated_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportEventHealthFact {
+    pub case_id: String,
+    pub version: i64,
+    pub occurred_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SalesDealHealthFact {
+    pub deal_id: String,
+    pub version: i64,
+    pub status: SalesDealStatus,
+    pub updated_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthInputs {
+    pub captured_at_unix_nanos: i64,
+    pub account: Option<AccountHealthFact>,
+    pub customer360: Option<Customer360HealthFact>,
+    pub support_cases: Option<Vec<SupportCaseHealthFact>>,
+    pub support_events: Option<Vec<SupportEventHealthFact>>,
+    pub sales_deals: Option<Vec<SalesDealHealthFact>>,
+    pub support_complete: bool,
+    pub support_events_complete: bool,
+    pub sales_complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthSourceVersion {
+    pub owner: String,
+    pub resource_id: String,
+    pub version: i64,
+    pub observed_at_unix_nanos: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthFactor {
+    pub key: String,
+    pub source_owner: String,
+    pub contribution: u8,
+    pub maximum: u8,
+    pub explanation: String,
+    pub reason_code: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthSnapshotStatus {
+    Complete,
+    InsufficientData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthBand {
+    Healthy,
+    Watch,
+    AtRisk,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthSnapshot {
+    pub snapshot_id: String,
+    pub account_id: String,
+    pub plan_id: Option<String>,
+    pub rubric_version: String,
+    pub status: HealthSnapshotStatus,
+    pub score: Option<u8>,
+    pub band: HealthBand,
+    pub factors: Vec<HealthFactor>,
+    pub reason_codes: Vec<String>,
+    pub sources: Vec<HealthSourceVersion>,
+    pub inputs: HealthInputs,
+    pub version: i64,
+    pub created_at_unix_nanos: i64,
+}
+
+pub fn calculate_health(
+    snapshot_id: &str,
+    plan_id: Option<&str>,
+    rubric_version: &str,
+    inputs: HealthInputs,
+) -> Result<HealthSnapshot, SdkError> {
+    let snapshot_id = checked_id(snapshot_id, "CUSTOMER_SUCCESS_HEALTH_SNAPSHOT_ID_INVALID")?;
+    let plan_id = plan_id
+        .map(|id| checked_id(id, "CUSTOMER_SUCCESS_PLAN_ID_INVALID"))
+        .transpose()?;
+    if rubric_version != crate::HEALTH_RUBRIC_V1 {
+        return Err(invalid("CUSTOMER_SUCCESS_HEALTH_RUBRIC_UNSUPPORTED"));
+    }
+    checked_time(
+        inputs.captured_at_unix_nanos,
+        "CUSTOMER_SUCCESS_HEALTH_CAPTURE_TIME_INVALID",
+    )?;
+
+    let mut reasons = BTreeSet::new();
+    let mut sources = Vec::new();
+    let mut factors = Vec::new();
+
+    let account = inputs.account.as_ref();
+    let customer360 = inputs.customer360.as_ref();
+    let support_cases = inputs.support_cases.as_ref();
+    let support_events = inputs.support_events.as_ref();
+    let sales_deals = inputs.sales_deals.as_ref();
+
+    if let Some(account) = account {
+        checked_id(&account.account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
+        if account.version <= 0 {
+            return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+        }
+        sources.push(HealthSourceVersion {
+            owner: "crm.customer-accounts".to_owned(),
+            resource_id: account.account_id.clone(),
+            version: account.version,
+            observed_at_unix_nanos: inputs.captured_at_unix_nanos,
+        });
+        let contribution = if account.active { 30 } else { 0 };
+        if !account.active {
+            reasons.insert("ACCOUNT_INACTIVE".to_owned());
+        }
+        factors.push(HealthFactor {
+            key: "account_status".to_owned(),
+            source_owner: "crm.customer-accounts".to_owned(),
+            contribution,
+            maximum: 30,
+            explanation: if account.active {
+                "The canonical Account is active.".to_owned()
+            } else {
+                "The canonical Account is inactive; this is a critical health risk.".to_owned()
+            },
+            reason_code: if account.active {
+                "ACCOUNT_ACTIVE".to_owned()
+            } else {
+                "ACCOUNT_INACTIVE".to_owned()
+            },
+        });
+    } else {
+        reasons.insert("INPUT_MISSING_ACCOUNT".to_owned());
+    }
+
+    if let Some(overview) = customer360 {
+        checked_id(&overview.account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
+        if overview.account_version <= 0 {
+            return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+        }
+        sources.push(HealthSourceVersion {
+            owner: "crm.customer360".to_owned(),
+            resource_id: overview.account_id.clone(),
+            version: overview.account_version,
+            observed_at_unix_nanos: inputs.captured_at_unix_nanos,
+        });
+        if !overview.primary_party_present || overview.contact_point_count == 0 {
+            reasons.insert("CUSTOMER_CONTACT_COVERAGE_LOW".to_owned());
+        }
+        let complete = overview.primary_party_present && overview.contact_point_count > 0;
+        factors.push(HealthFactor {
+            key: "customer_coverage".to_owned(),
+            source_owner: "crm.customer360".to_owned(),
+            contribution: if complete { 15 } else { 0 },
+            maximum: 15,
+            explanation: if complete {
+                format!(
+                    "Customer360 has a primary Party and {} contact point(s).",
+                    overview.contact_point_count
+                )
+            } else {
+                "Customer360 has no primary Party or no contact points.".to_owned()
+            },
+            reason_code: if complete {
+                "CUSTOMER_CONTACT_COVERAGE_PRESENT".to_owned()
+            } else {
+                "CUSTOMER_CONTACT_COVERAGE_LOW".to_owned()
+            },
+        });
+        if overview.contact_points_truncated
+            || overview.relationships_truncated
+            || overview.deals_truncated
+            || overview.tasks_truncated
+        {
+            reasons.insert("INPUT_CUSTOMER360_TRUNCATED".to_owned());
+        }
+    } else {
+        reasons.insert("INPUT_MISSING_CUSTOMER360".to_owned());
+    }
+
+    if let Some(cases) = support_cases {
+        let mut ordered = cases.clone();
+        ordered.sort_by(|left, right| left.case_id.cmp(&right.case_id));
+        let mut penalty: u16 = 0;
+        let mut open_count = 0usize;
+        for case in &ordered {
+            checked_id(&case.case_id, "CUSTOMER_SUCCESS_SUPPORT_CASE_ID_INVALID")?;
+            if case.version <= 0 || case.updated_at_unix_nanos < 0 {
+                return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+            }
+            sources.push(HealthSourceVersion {
+                owner: "crm.support".to_owned(),
+                resource_id: case.case_id.clone(),
+                version: case.version,
+                observed_at_unix_nanos: case.updated_at_unix_nanos,
+            });
+            if case.status != SupportCaseStatus::Resolved {
+                open_count += 1;
+                penalty += match case.priority {
+                    SupportCasePriority::Low => 2,
+                    SupportCasePriority::Normal => 4,
+                    SupportCasePriority::High => 8,
+                    SupportCasePriority::Urgent => 12,
+                };
+                if case.priority == SupportCasePriority::Urgent {
+                    reasons.insert("SUPPORT_URGENT_CASE_OPEN".to_owned());
+                }
+            }
+        }
+        if open_count > 0 {
+            reasons.insert("SUPPORT_OPEN_CASES".to_owned());
+        }
+        let contribution = 30u16.saturating_sub(penalty.min(30)) as u8;
+        factors.push(HealthFactor {
+            key: "support_health".to_owned(),
+            source_owner: "crm.support".to_owned(),
+            contribution,
+            maximum: 30,
+            explanation: format!(
+                "{open_count} unresolved case(s); severity penalty {penalty} of 30."
+            ),
+            reason_code: if open_count == 0 {
+                "SUPPORT_NO_OPEN_CASES".to_owned()
+            } else {
+                "SUPPORT_OPEN_CASES".to_owned()
+            },
+        });
+    } else {
+        reasons.insert("INPUT_MISSING_SUPPORT".to_owned());
+    }
+
+    if let Some(events) = support_events {
+        let mut ordered = events.clone();
+        ordered.sort_by(|left, right| {
+            left.case_id
+                .cmp(&right.case_id)
+                .then(left.version.cmp(&right.version))
+        });
+        for event in &ordered {
+            checked_id(&event.case_id, "CUSTOMER_SUCCESS_SUPPORT_CASE_ID_INVALID")?;
+            if event.version <= 0 || event.occurred_at_unix_nanos < 0 {
+                return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+            }
+            sources.push(HealthSourceVersion {
+                owner: "crm.support".to_owned(),
+                resource_id: format!("{}:event:{}", event.case_id, event.version),
+                version: event.version,
+                observed_at_unix_nanos: event.occurred_at_unix_nanos,
+            });
+        }
+    } else {
+        reasons.insert("INPUT_MISSING_SUPPORT_EVENTS".to_owned());
+    }
+
+    if let Some(deals) = sales_deals {
+        let mut ordered = deals.clone();
+        ordered.sort_by(|left, right| left.deal_id.cmp(&right.deal_id));
+        let mut open_count = 0usize;
+        let mut won_count = 0usize;
+        let mut lost_count = 0usize;
+        for deal in &ordered {
+            checked_id(&deal.deal_id, "CUSTOMER_SUCCESS_SALES_DEAL_ID_INVALID")?;
+            if deal.version <= 0 || deal.updated_at_unix_nanos < 0 {
+                return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+            }
+            sources.push(HealthSourceVersion {
+                owner: "crm.sales".to_owned(),
+                resource_id: deal.deal_id.clone(),
+                version: deal.version,
+                observed_at_unix_nanos: deal.updated_at_unix_nanos,
+            });
+            match deal.status {
+                SalesDealStatus::Open => open_count += 1,
+                SalesDealStatus::Won => won_count += 1,
+                SalesDealStatus::Lost => lost_count += 1,
+            }
+        }
+        let (contribution, reason_code, explanation) = if open_count > 0 {
+            (
+                25,
+                "SALES_OPEN_DEALS",
+                format!("{open_count} open Sales deal(s) are in progress."),
+            )
+        } else if won_count > 0 {
+            (
+                20,
+                "SALES_WON_HISTORY",
+                format!("{won_count} won Sales deal(s); no open deal is present."),
+            )
+        } else if lost_count > 0 {
+            (
+                5,
+                "SALES_ONLY_LOST_DEALS",
+                format!("{lost_count} lost Sales deal(s); no open or won deal is present."),
+            )
+        } else {
+            (
+                12,
+                "SALES_NO_DEALS",
+                "No Sales deals are recorded for this Account.".to_owned(),
+            )
+        };
+        if open_count == 0 && won_count == 0 {
+            reasons.insert(reason_code.to_owned());
+        }
+        factors.push(HealthFactor {
+            key: "sales_relationship".to_owned(),
+            source_owner: "crm.sales".to_owned(),
+            contribution,
+            maximum: 25,
+            explanation,
+            reason_code: reason_code.to_owned(),
+        });
+    } else {
+        reasons.insert("INPUT_MISSING_SALES".to_owned());
+    }
+
+    if !inputs.support_complete {
+        reasons.insert("INPUT_SUPPORT_TRUNCATED".to_owned());
+    }
+    if !inputs.support_events_complete {
+        reasons.insert("INPUT_SUPPORT_EVENTS_TRUNCATED".to_owned());
+    }
+    if !inputs.sales_complete {
+        reasons.insert("INPUT_SALES_TRUNCATED".to_owned());
+    }
+    if let (Some(account), Some(overview)) = (account, customer360) {
+        if account.account_id != overview.account_id
+            || account.version != overview.account_version
+        {
+            reasons.insert("INPUT_ACCOUNT_VERSION_MISMATCH".to_owned());
+        }
+    }
+
+    sources.sort_by(|left, right| {
+        left.owner
+            .cmp(&right.owner)
+            .then(left.resource_id.cmp(&right.resource_id))
+            .then(left.version.cmp(&right.version))
+    });
+    sources.dedup();
+    factors.sort_by(|left, right| left.key.cmp(&right.key));
+
+    let complete = reasons
+        .iter()
+        .all(|reason| !reason.starts_with("INPUT_"));
+    let (status, score, band) = if complete {
+        let total: u16 = factors.iter().map(|factor| u16::from(factor.contribution)).sum();
+        let score = total.min(100) as u8;
+        let band = if score >= 80 {
+            HealthBand::Healthy
+        } else if score >= 60 {
+            HealthBand::Watch
+        } else {
+            HealthBand::AtRisk
+        };
+        (HealthSnapshotStatus::Complete, Some(score), band)
+    } else {
+        (HealthSnapshotStatus::InsufficientData, None, HealthBand::Unknown)
+    };
+
+    Ok(HealthSnapshot {
+        snapshot_id,
+        account_id: account
+            .map(|fact| fact.account_id.clone())
+            .or_else(|| customer360.map(|fact| fact.account_id.clone()))
+            .unwrap_or_default(),
+        plan_id,
+        rubric_version: rubric_version.to_owned(),
+        status,
+        score,
+        band,
+        factors,
+        reason_codes: reasons.into_iter().collect(),
+        sources,
+        inputs,
+        version: 1,
+        created_at_unix_nanos: account
+            .map(|_| 0)
+            .unwrap_or(0),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenewalReadinessStatus {
+    NotReady,
+    InsufficientData,
+    AtRisk,
+    NeedsAttention,
+    Ready,
+    Renewed,
+    NotRenewing,
+    Overdue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewalReadiness {
+    pub plan_id: String,
+    pub account_id: String,
+    pub status: RenewalReadinessStatus,
+    pub renewal_date_epoch_days: Option<i32>,
+    pub stage: RenewalStage,
+    pub risk: RenewalRisk,
+    pub blockers: Vec<String>,
+    pub next_action: Option<String>,
+    pub health_score: Option<u8>,
+    pub reason_codes: Vec<String>,
+    pub evaluated_at_epoch_day: i32,
+}
+
+pub fn evaluate_renewal_readiness(
+    plan: &SuccessPlan,
+    health: Option<&HealthSnapshot>,
+    as_of_epoch_day: i32,
+) -> RenewalReadiness {
+    let mut reasons = BTreeSet::new();
+    let status = if plan.renewal_stage == RenewalStage::NotRenewing {
+        reasons.insert("RENEWAL_MARKED_NOT_RENEWING".to_owned());
+        RenewalReadinessStatus::NotRenewing
+    } else if plan.renewal_stage == RenewalStage::Renewed {
+        reasons.insert("RENEWAL_MARKED_RENEWED".to_owned());
+        RenewalReadinessStatus::Renewed
+    } else if plan.renewal_date_epoch_days.is_none()
+        || plan.renewal_stage == RenewalStage::Unspecified
+        || plan.renewal_risk == RenewalRisk::Unspecified
+        || plan.renewal_next_action.is_none()
+    {
+        reasons.insert("RENEWAL_INPUTS_INCOMPLETE".to_owned());
+        RenewalReadinessStatus::NotReady
+    } else if plan.renewal_date_epoch_days.is_some_and(|day| day <= as_of_epoch_day) {
+        reasons.insert("RENEWAL_DATE_REACHED".to_owned());
+        RenewalReadinessStatus::Overdue
+    } else if plan.renewal_risk == RenewalRisk::High
+        || plan.renewal_risk == RenewalRisk::Critical
+        || !plan.renewal_blockers.is_empty()
+    {
+        reasons.insert("RENEWAL_EXPLICIT_RISK_OR_BLOCKERS".to_owned());
+        RenewalReadinessStatus::AtRisk
+    } else if !health.is_some_and(|snapshot| snapshot.status == HealthSnapshotStatus::Complete) {
+        reasons.insert("RENEWAL_HEALTH_DATA_INSUFFICIENT".to_owned());
+        RenewalReadinessStatus::InsufficientData
+    } else {
+        let score = health.and_then(|snapshot| snapshot.score).unwrap_or_default();
+        if score < 60 {
+            reasons.insert("RENEWAL_HEALTH_AT_RISK".to_owned());
+            RenewalReadinessStatus::AtRisk
+        } else if score < 80 || plan.renewal_stage == RenewalStage::Planning {
+            reasons.insert("RENEWAL_REVIEW_REQUIRED".to_owned());
+            RenewalReadinessStatus::NeedsAttention
+        } else {
+            reasons.insert("RENEWAL_READY_FROM_EXPLICIT_PLAN".to_owned());
+            RenewalReadinessStatus::Ready
+        }
+    };
+    RenewalReadiness {
+        plan_id: plan.plan_id.clone(),
+        account_id: plan.account_id.clone(),
+        status,
+        renewal_date_epoch_days: plan.renewal_date_epoch_days,
+        stage: plan.renewal_stage,
+        risk: plan.renewal_risk,
+        blockers: plan.renewal_blockers.clone(),
+        next_action: plan.renewal_next_action.clone(),
+        health_score: health.and_then(|snapshot| snapshot.score),
+        reason_codes: reasons.into_iter().collect(),
+        evaluated_at_epoch_day: as_of_epoch_day,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> SuccessPlan {
+        SuccessPlan::create(CreateSuccessPlan {
+            plan_id: "plan-a".into(),
+            account_id: "account-a".into(),
+            account_version: 3,
+            name: "  Onboarding  ".into(),
+            desired_outcome: "Activate the customer".into(),
+            owner_identity: "owner@example.test".into(),
+            renewal_date_epoch_days: Some(20_000),
+            renewal_stage: RenewalStage::Review,
+            renewal_risk: RenewalRisk::None,
+            renewal_blockers: vec![],
+            renewal_next_action: Some("Confirm outcomes".into()),
+            occurred_at_unix_nanos: 100,
+        })
+        .unwrap()
+    }
+
+    fn complete_inputs() -> HealthInputs {
+        HealthInputs {
+            captured_at_unix_nanos: 500,
+            account: Some(AccountHealthFact {
+                account_id: "account-a".into(),
+                version: 3,
+                active: true,
+            }),
+            customer360: Some(Customer360HealthFact {
+                account_id: "account-a".into(),
+                account_version: 3,
+                primary_party_present: true,
+                contact_point_count: 2,
+                relationship_count: 1,
+                contact_points_truncated: false,
+                relationships_truncated: false,
+                deals_truncated: false,
+                tasks_truncated: false,
+            }),
+            support_cases: Some(vec![SupportCaseHealthFact {
+                case_id: "case-a".into(),
+                version: 2,
+                status: SupportCaseStatus::Open,
+                priority: SupportCasePriority::Normal,
+                updated_at_unix_nanos: 450,
+            }]),
+            support_events: Some(vec![SupportEventHealthFact {
+                case_id: "case-a".into(),
+                version: 2,
+                occurred_at_unix_nanos: 450,
+            }]),
+            sales_deals: Some(vec![SalesDealHealthFact {
+                deal_id: "deal-a".into(),
+                version: 4,
+                status: SalesDealStatus::Open,
+                updated_at_unix_nanos: 420,
+            }]),
+            support_complete: true,
+            support_events_complete: true,
+            sales_complete: true,
+        }
+    }
+
+    #[test]
+    fn health_score_is_deterministic_and_factors_explain_the_total() {
+        let first = calculate_health("snapshot-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let second = calculate_health("snapshot-b", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        assert_eq!(first.score, second.score);
+        assert_eq!(first.band, second.band);
+        assert_eq!(first.factors, second.factors);
+        assert_eq!(first.reason_codes, second.reason_codes);
+        assert_eq!(first.score, Some(first.factors.iter().map(|factor| factor.contribution).sum()));
+        assert!(first.factors.iter().all(|factor| factor.maximum > 0 && factor.contribution <= factor.maximum));
+        assert!(first.sources.iter().any(|source| source.owner == "crm.support"));
+        assert!(first.sources.iter().any(|source| source.owner == "crm.sales"));
+    }
+
+    #[test]
+    fn missing_or_truncated_inputs_fail_closed_without_a_score() {
+        let mut inputs = complete_inputs();
+        inputs.sales_deals = None;
+        let missing = calculate_health("snapshot-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        assert_eq!(missing.status, HealthSnapshotStatus::InsufficientData);
+        assert_eq!(missing.score, None);
+        assert_eq!(missing.band, HealthBand::Unknown);
+        assert!(missing.reason_codes.contains(&"INPUT_MISSING_SALES".to_owned()));
+
+        let mut inputs = complete_inputs();
+        inputs.support_complete = false;
+        let truncated = calculate_health("snapshot-b", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        assert_eq!(truncated.status, HealthSnapshotStatus::InsufficientData);
+        assert!(truncated.reason_codes.contains(&"INPUT_SUPPORT_TRUNCATED".to_owned()));
+    }
+
+    #[test]
+    fn account_and_customer360_versions_must_match() {
+        let mut inputs = complete_inputs();
+        inputs.customer360.as_mut().unwrap().account_version = 2;
+        let snapshot = calculate_health("snapshot-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        assert_eq!(snapshot.status, HealthSnapshotStatus::InsufficientData);
+        assert!(snapshot.reason_codes.contains(&"INPUT_ACCOUNT_VERSION_MISMATCH".to_owned()));
+    }
+
+    #[test]
+    fn plan_is_versioned_and_pinned_to_the_original_account_version() {
+        let mut value = plan();
+        assert!(value.ensure_account_version(4).is_err());
+        let update = UpdateSuccessPlan {
+            expected_version: 1,
+            current_account_version: 3,
+            name: "Onboarding".into(),
+            desired_outcome: "Activate the customer".into(),
+            owner_identity: "owner@example.test".into(),
+            status: PlanStatus::Active,
+            renewal_date_epoch_days: Some(20_000),
+            renewal_stage: RenewalStage::Review,
+            renewal_risk: RenewalRisk::None,
+            renewal_blockers: vec![],
+            renewal_next_action: Some("Confirm outcomes".into()),
+            occurred_at_unix_nanos: 101,
+        };
+        value.apply_update(update).unwrap();
+        assert_eq!(value.version, 2);
+        assert_eq!(value.status, PlanStatus::Active);
+        assert!(value.apply_update(UpdateSuccessPlan {
+            expected_version: 1,
+            current_account_version: 3,
+            name: "Changed".into(),
+            desired_outcome: "Activate the customer".into(),
+            owner_identity: "owner@example.test".into(),
+            status: PlanStatus::Active,
+            renewal_date_epoch_days: Some(20_000),
+            renewal_stage: RenewalStage::Review,
+            renewal_risk: RenewalRisk::None,
+            renewal_blockers: vec![],
+            renewal_next_action: Some("Confirm outcomes".into()),
+            occurred_at_unix_nanos: 102,
+        }).is_err());
+    }
+
+    #[test]
+    fn milestone_completion_requires_evidence_and_completed_is_terminal() {
+        let mut milestone = OnboardingMilestone::create(CreateOnboardingMilestone {
+            milestone_id: "milestone-a".into(),
+            plan_id: "plan-a".into(),
+            title: "Kickoff".into(),
+            owner_identity: "owner@example.test".into(),
+            due_at_unix_nanos: Some(500),
+            occurred_at_unix_nanos: 100,
+        }).unwrap();
+        let failed = milestone.apply_update(UpdateOnboardingMilestone {
+            expected_version: 1,
+            title: "Kickoff".into(),
+            owner_identity: "owner@example.test".into(),
+            due_at_unix_nanos: Some(500),
+            command: Some(MilestoneCommand::Complete { evidence: " ".into() }),
+            occurred_at_unix_nanos: 101,
+        });
+        assert!(failed.is_err());
+        milestone.apply_update(UpdateOnboardingMilestone {
+            expected_version: 1,
+            title: "Kickoff".into(),
+            owner_identity: "owner@example.test".into(),
+            due_at_unix_nanos: Some(500),
+            command: Some(MilestoneCommand::Start),
+            occurred_at_unix_nanos: 101,
+        }).unwrap();
+        milestone.apply_update(UpdateOnboardingMilestone {
+            expected_version: 2,
+            title: "Kickoff".into(),
+            owner_identity: "owner@example.test".into(),
+            due_at_unix_nanos: Some(500),
+            command: Some(MilestoneCommand::Complete { evidence: "Training completed".into() }),
+            occurred_at_unix_nanos: 102,
+        }).unwrap();
+        assert_eq!(milestone.status, MilestoneStatus::Completed);
+        assert!(milestone.apply_update(UpdateOnboardingMilestone {
+            expected_version: 3,
+            title: "Kickoff".into(),
+            owner_identity: "owner@example.test".into(),
+            due_at_unix_nanos: Some(500),
+            command: Some(MilestoneCommand::Start),
+            occurred_at_unix_nanos: 103,
+        }).is_err());
+    }
+
+    #[test]
+    fn renewal_readiness_requires_explicit_plan_inputs_and_health() {
+        let value = plan();
+        let health = calculate_health("snapshot-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let readiness = evaluate_renewal_readiness(&value, Some(&health), 19_000);
+        assert_eq!(readiness.status, RenewalReadinessStatus::Ready);
+        let incomplete = SuccessPlan {
+            renewal_date_epoch_days: None,
+            renewal_stage: RenewalStage::Unspecified,
+            renewal_risk: RenewalRisk::Unspecified,
+            renewal_next_action: None,
+            ..value
+        };
+        assert_eq!(
+            evaluate_renewal_readiness(&incomplete, Some(&health), 19_000).status,
+            RenewalReadinessStatus::NotReady
+        );
+    }
+
+    #[test]
+    fn unsupported_rubric_is_rejected() {
+        assert!(calculate_health("snapshot-a", None, "future", complete_inputs()).is_err());
+    }
+}
