@@ -227,6 +227,9 @@ CREATE TABLE crm_customer_data_export_chunks (
  CHECK(length(chunk_hex)=size_bytes*2 AND chunk_hex NOT GLOB '*[^0-9a-f]*')
 );
 CREATE TRIGGER crm_customer_data_export_chunk_guard BEFORE INSERT ON crm_customer_data_export_chunks BEGIN
+ SELECT CASE WHEN NEW.chunk_index<>COALESCE((SELECT MAX(chunk_index)+1 FROM crm_customer_data_export_chunks
+  WHERE tenant=NEW.tenant AND job_id=NEW.job_id),0)
+  THEN RAISE(ABORT,'CUSTOMER_DATA_EXPORT_CHUNK_ORDER_CONFLICT') END;
  SELECT CASE WHEN COALESCE((SELECT SUM(size_bytes) FROM crm_customer_data_export_chunks
   WHERE tenant=NEW.tenant AND job_id=NEW.job_id),0)+NEW.size_bytes>262144
   THEN RAISE(ABORT,'CUSTOMER_DATA_EXPORT_ARTIFACT_SIZE_LIMIT') END;

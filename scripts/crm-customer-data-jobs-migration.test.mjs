@@ -111,6 +111,8 @@ function verifyBoundedImmutableSourceArtifact(database){
     "INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)"
   );
   const maximumChunkHex="00".repeat(16384);
+  assert.throws(()=>insertExportChunk.run("tenant-upgrade","export-cap-job",1,"f".repeat(64),"00",1),
+    /CUSTOMER_DATA_EXPORT_CHUNK_ORDER_CONFLICT/);
   for(let index=0;index<16;index++){
     insertExportChunk.run("tenant-upgrade","export-cap-job",index,"f".repeat(64),maximumChunkHex,16384);
   }
