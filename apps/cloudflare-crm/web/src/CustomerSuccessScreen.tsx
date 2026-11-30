@@ -512,7 +512,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
             <p>Support: {latestHealth.inputs?.supportCaseCount??0} cases / {latestHealth.inputs?.supportEventCount??0} events.</p>
             <p>Sales: {latestHealth.inputs?.salesDealCount??0} deals.</p>
             <p>Полнота: Support {latestHealth.inputs?.supportComplete?"OK":"неполно"}, Sales {latestHealth.inputs?.salesComplete?"OK":"неполно"}.</p>
-            <ul>{latestHealth.sources.map(source=><li key={source.owner+":"+source.resourceId}>{source.owner} · {source.resourceId} · v{source.version}</li>)}</ul>
+            <ul>{latestHealth.sources.map(source=><li key={source.owner+":"+source.resourceId}>{source.owner} · {source.resourceId} · v{source.version} · {dateText(source.observedAt)}</li>)}</ul>
           </details>
         </>:<p>Снимок здоровья ещё не рассчитан.</p>}
         {canWrite?<Button disabled={healthMutation.busy||healthMutation.pending} onClick={refreshHealth}>Обновить Health Score</Button>:null}
