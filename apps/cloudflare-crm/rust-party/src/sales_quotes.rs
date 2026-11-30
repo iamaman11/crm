@@ -9,8 +9,9 @@ use super::{
 use crm_catalog::{CatalogItemKind, ResolvePriceRequest, format_quantity, parse_quantity};
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use crm_sales::quotes::{
-    QuoteAcceptance, QuoteApprovalPolicy, QuoteCalculation, QuoteCharge, QuoteConfigurationOptionSnapshot,
-    QuoteConfigurationSnapshot, QuotePriceSnapshot, QuoteRevision, QuoteStatus,
+    QuoteAcceptance, QuoteApprovalPolicy, QuoteCalculation, QuoteCharge,
+    QuoteConfigurationOptionSnapshot, QuoteConfigurationSnapshot, QuotePriceSnapshot,
+    QuoteRevision, QuoteStatus,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -414,17 +415,23 @@ async fn price_draft(
                     category: snapshot.category,
                     selected_option_ids: snapshot.selected_option_ids,
                     selected_bundle_ids: snapshot.selected_bundle_ids,
-                    selected_options: snapshot.selected_options.into_iter().map(|option| {
-                        QuoteConfigurationOptionSnapshot {
+                    selected_options: snapshot
+                        .selected_options
+                        .into_iter()
+                        .map(|option| QuoteConfigurationOptionSnapshot {
                             group_id: option.group_id,
                             group_label: option.group_label,
                             option_id: option.option_id,
                             option_label: option.option_label,
-                        }
-                    }).collect(),
+                        })
+                        .collect(),
                 })
             }
-            (None, None) if line.selected_option_ids.is_empty() && line.selected_bundle_ids.is_empty() => None,
+            (None, None)
+                if line.selected_option_ids.is_empty() && line.selected_bundle_ids.is_empty() =>
+            {
+                None
+            }
             _ => return Err(invalid("SALES_QUOTE_CONFIGURATION_SELECTION_INVALID")),
         };
         inputs.push((

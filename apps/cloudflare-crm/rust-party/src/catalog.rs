@@ -434,8 +434,6 @@ fn entry_from_row(row: PriceEntryRow) -> worker::Result<PriceEntry> {
     .map_err(|error| worker::Error::RustError(error.code))
 }
 
-
-
 async fn configuration_prior(
     db: &D1Database,
     tenant: &str,
@@ -463,7 +461,9 @@ fn replay_configuration(
     if value.configuration_id != expected_id {
         return Err(conflict("IDEMPOTENCY_CONFLICT"));
     }
-    value.validate_definition().map_err(|error| rejected(error.code, error.category))?;
+    value
+        .validate_definition()
+        .map_err(|error| rejected(error.code, error.category))?;
     Ok(MutationOutcome {
         value,
         replayed: true,
@@ -511,10 +511,13 @@ fn configuration_sql_failure(error: worker::Error) -> MutationFailure {
     storage_failure(error)
 }
 
-fn configuration_from_row(row: ConfigurationEventRow) -> worker::Result<CatalogConfigurationVersion> {
+fn configuration_from_row(
+    row: ConfigurationEventRow,
+) -> worker::Result<CatalogConfigurationVersion> {
     let value: CatalogConfigurationVersion = serde_json::from_str(&row.snapshot)
         .map_err(|_| worker::Error::RustError("CATALOG_CONFIGURATION_SNAPSHOT_CORRUPT".into()))?;
-    value.validate_definition()
+    value
+        .validate_definition()
         .map_err(|error| worker::Error::RustError(error.code.into()))?;
     Ok(value)
 }
@@ -530,7 +533,8 @@ pub(crate) async fn create_configuration(
     if !(8..=120).contains(&key.len()) || expected_version < 0 {
         return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
-    configuration.validate_definition()
+    configuration
+        .validate_definition()
         .map_err(|error| rejected(error.code, error.category))?;
     if configuration.published_at_unix_nanos.is_some()
         || configuration.version_number != expected_version.saturating_add(1)
@@ -541,9 +545,11 @@ pub(crate) async fn create_configuration(
         "create_configuration",
         &configuration.configuration_id,
         &(&configuration, expected_version),
-    ).map_err(storage_failure)?;
+    )
+    .map_err(storage_failure)?;
     if let Some(receipt) = configuration_prior(db, &actor.tenant, key)
-        .await.map_err(storage_failure)?
+        .await
+        .map_err(storage_failure)?
     {
         return replay_configuration(receipt, &digest, &configuration.configuration_id);
     }
@@ -552,13 +558,17 @@ pub(crate) async fn create_configuration(
         &actor.tenant,
         &configuration.item_id,
         &configuration.item_version_id,
-    ).await.map_err(storage_failure)?
-        .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?;
+    )
+    .await
+    .map_err(storage_failure)?
+    .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?;
     if item.published_at_unix_nanos.is_none() {
         return Err(conflict("CATALOG_CONFIGURATION_ITEM_VERSION_NOT_PUBLISHED"));
     }
     if item.family != configuration.family || item.category != configuration.category {
-        return Err(invalid("CATALOG_CONFIGURATION_ITEM_CLASSIFICATION_MISMATCH"));
+        return Err(invalid(
+            "CATALOG_CONFIGURATION_ITEM_CLASSIFICATION_MISMATCH",
+        ));
     }
     let current = bind(
         db,
@@ -590,24 +600,34 @@ pub(crate) async fn create_configuration(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return reconcile_configuration_write_error(
-            db,&actor.tenant,key,&digest,&configuration.configuration_id,error
-        ).await,
+        Err(error) => {
+            return reconcile_configuration_write_error(
+                db,
+                &actor.tenant,
+                key,
+                &digest,
+                &configuration.configuration_id,
+                error,
+            )
+            .await;
+        }
     };
     match d1_write::confirm(
         write,
-        configuration_prior(db,&actor.tenant,key),
+        configuration_prior(db, &actor.tenant, key),
         "CATALOG_CONFIGURATION_VERSION_CONFLICT",
         "CATALOG_WRITE_UNCONFIRMED",
-    ).await? {
+    )
+    .await?
+    {
         Confirmation::Applied => Ok(MutationOutcome {
             value: configuration,
             replayed: false,
             original_request_id: Some(request_id.to_owned()),
         }),
-        Confirmation::Replayed(receipt) => replay_configuration(
-            receipt,&digest,&configuration.configuration_id
-        ),
+        Confirmation::Replayed(receipt) => {
+            replay_configuration(receipt, &digest, &configuration.configuration_id)
+        }
     }
 }
 
@@ -626,16 +646,20 @@ pub(crate) async fn publish_configuration(
     let digest = hash_input(
         "publish_configuration",
         configuration_id,
-        &(version_id,expected_version),
-    ).map_err(storage_failure)?;
-    if let Some(receipt) = configuration_prior(db,&actor.tenant,key)
-        .await.map_err(storage_failure)? {
-        return replay_configuration(receipt,&digest,configuration_id);
+        &(version_id, expected_version),
+    )
+    .map_err(storage_failure)?;
+    if let Some(receipt) = configuration_prior(db, &actor.tenant, key)
+        .await
+        .map_err(storage_failure)?
+    {
+        return replay_configuration(receipt, &digest, configuration_id);
     }
-    let mut configuration = get_configuration(
-        db,&actor.tenant,configuration_id,Some(version_id)
-    ).await.map_err(storage_failure)?
-        .ok_or_else(|| rejected("CATALOG_CONFIGURATION_NOT_FOUND",ErrorCategory::NotFound))?;
+    let mut configuration =
+        get_configuration(db, &actor.tenant, configuration_id, Some(version_id))
+            .await
+            .map_err(storage_failure)?
+            .ok_or_else(|| rejected("CATALOG_CONFIGURATION_NOT_FOUND", ErrorCategory::NotFound))?;
     if configuration.version_number != expected_version {
         return Err(conflict("CATALOG_CONFIGURATION_VERSION_CONFLICT"));
     }
@@ -643,8 +667,9 @@ pub(crate) async fn publish_configuration(
         return Err(conflict("CATALOG_CONFIGURATION_ALREADY_PUBLISHED"));
     }
     configuration.published_at_unix_nanos = Some(now_nanos());
-    configuration.validate_definition()
-        .map_err(|error| rejected(error.code,error.category))?;
+    configuration
+        .validate_definition()
+        .map_err(|error| rejected(error.code, error.category))?;
     let snapshot = encode(&configuration).map_err(storage_failure)?;
     let published_at = configuration.published_at_unix_nanos.unwrap_or_default();
     let write = bind(
@@ -668,22 +693,32 @@ pub(crate) async fn publish_configuration(
     ).map_err(storage_failure)?.run().await;
     let write = match write {
         Ok(result) => Ok(result),
-        Err(error) => return reconcile_configuration_write_error(
-            db,&actor.tenant,key,&digest,configuration_id,error
-        ).await,
+        Err(error) => {
+            return reconcile_configuration_write_error(
+                db,
+                &actor.tenant,
+                key,
+                &digest,
+                configuration_id,
+                error,
+            )
+            .await;
+        }
     };
     match d1_write::confirm(
         write,
-        configuration_prior(db,&actor.tenant,key),
+        configuration_prior(db, &actor.tenant, key),
         "CATALOG_CONFIGURATION_VERSION_CONFLICT",
         "CATALOG_WRITE_UNCONFIRMED",
-    ).await? {
+    )
+    .await?
+    {
         Confirmation::Applied => Ok(MutationOutcome {
             value: configuration,
             replayed: false,
             original_request_id: Some(request_id.to_owned()),
         }),
-        Confirmation::Replayed(receipt) => replay_configuration(receipt,&digest,configuration_id),
+        Confirmation::Replayed(receipt) => replay_configuration(receipt, &digest, configuration_id),
     }
 }
 
@@ -727,19 +762,26 @@ pub(crate) async fn list_configurations(
     item_id: &str,
     after: &str,
     size: usize,
-) -> worker::Result<(Vec<CatalogConfigurationVersion>,Option<String>)> {
+) -> worker::Result<(Vec<CatalogConfigurationVersion>, Option<String>)> {
     let rows = bind(
         db,
         "SELECT e.snapshot FROM crm_catalog_configuration_events e WHERE e.tenant=? AND e.item_id=? AND e.configuration_id>? AND e.version_number=(SELECT MAX(c.version_number) FROM crm_catalog_configuration_events c WHERE c.tenant=e.tenant AND c.configuration_id=e.configuration_id AND c.action='create') AND e.action=CASE WHEN EXISTS(SELECT 1 FROM crm_catalog_configuration_events p WHERE p.tenant=e.tenant AND p.configuration_id=e.configuration_id AND p.version_number=e.version_number AND p.action='publish') THEN 'publish' ELSE 'create' END ORDER BY e.configuration_id LIMIT ?",
         &[JsValue::from_str(tenant),JsValue::from_str(item_id),JsValue::from_str(after),JsValue::from_f64((size+1) as f64)],
     )?.all().await?.results::<ConfigurationEventRow>()?;
-    let has_more=rows.len()>size;
-    let next=if has_more {
-        rows.get(size-1).and_then(|row| serde_json::from_str::<CatalogConfigurationVersion>(&row.snapshot).ok())
-            .map(|value|value.configuration_id)
-    } else {None};
-    let values=rows.into_iter().take(size).map(configuration_from_row).collect::<worker::Result<Vec<_>>>()?;
-    Ok((values,next))
+    let has_more = rows.len() > size;
+    let next = if has_more {
+        rows.get(size - 1)
+            .and_then(|row| serde_json::from_str::<CatalogConfigurationVersion>(&row.snapshot).ok())
+            .map(|value| value.configuration_id)
+    } else {
+        None
+    };
+    let values = rows
+        .into_iter()
+        .take(size)
+        .map(configuration_from_row)
+        .collect::<worker::Result<Vec<_>>>()?;
+    Ok((values, next))
 }
 
 pub(crate) async fn validate_configuration(
@@ -750,9 +792,10 @@ pub(crate) async fn validate_configuration(
     selected_option_ids: &[String],
     selected_bundle_ids: &[String],
 ) -> worker::Result<ConfigurationValidation> {
-    let configuration=get_configuration(db,tenant,configuration_id,Some(version_id)).await?
-        .ok_or_else(||worker::Error::RustError("CATALOG_CONFIGURATION_NOT_FOUND".into()))?;
-    Ok(configuration.validate_selection(selected_option_ids,selected_bundle_ids))
+    let configuration = get_configuration(db, tenant, configuration_id, Some(version_id))
+        .await?
+        .ok_or_else(|| worker::Error::RustError("CATALOG_CONFIGURATION_NOT_FOUND".into()))?;
+    Ok(configuration.validate_selection(selected_option_ids, selected_bundle_ids))
 }
 
 pub(crate) async fn get_item_version(

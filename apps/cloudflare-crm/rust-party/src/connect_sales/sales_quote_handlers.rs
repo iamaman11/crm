@@ -31,23 +31,32 @@ fn required_time(value: Option<&Timestamp>) -> std::result::Result<i64, ConnectE
     )
 }
 
-
 fn parse_charge(value: &wire::QuoteChargeInput) -> std::result::Result<QuoteCharge, ConnectError> {
-    let amount = value.amount.as_option()
+    let amount = value
+        .amount
+        .as_option()
         .ok_or_else(|| ConnectError::invalid_argument("SALES_QUOTE_CHARGE_AMOUNT_REQUIRED"))?;
     let kind = if value.kind == wire::QuoteChargeKind::QUOTE_CHARGE_KIND_TAX {
         QuoteChargeKind::Tax
     } else if value.kind == wire::QuoteChargeKind::QUOTE_CHARGE_KIND_FEE {
         QuoteChargeKind::Fee
     } else {
-        return Err(ConnectError::invalid_argument("SALES_QUOTE_CHARGE_KIND_INVALID"));
+        return Err(ConnectError::invalid_argument(
+            "SALES_QUOTE_CHARGE_KIND_INVALID",
+        ));
     };
-    let source_kind = if value.source_kind == wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT {
+    let source_kind = if value.source_kind
+        == wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT
+    {
         QuoteChargeSourceKind::GovernedInput
-    } else if value.source_kind == wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT {
+    } else if value.source_kind
+        == wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT
+    {
         QuoteChargeSourceKind::SourceBackedResult
     } else {
-        return Err(ConnectError::invalid_argument("SALES_QUOTE_CHARGE_SOURCE_KIND_INVALID"));
+        return Err(ConnectError::invalid_argument(
+            "SALES_QUOTE_CHARGE_SOURCE_KIND_INVALID",
+        ));
     };
     Ok(QuoteCharge {
         charge_id: value.charge_id.clone(),
@@ -86,7 +95,11 @@ fn parse_draft(
                     configuration_version_id: line.configuration_version_id.clone(),
                     selected_option_ids: line.selected_option_ids.clone(),
                     selected_bundle_ids: line.selected_bundle_ids.clone(),
-                    charges: line.charges.iter().map(parse_charge).collect::<std::result::Result<Vec<_>,_>>()?,
+                    charges: line
+                        .charges
+                        .iter()
+                        .map(parse_charge)
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
@@ -127,7 +140,6 @@ fn stored_time(value: &str) -> std::result::Result<Timestamp, ConnectError> {
         .map_err(|_| ConnectError::internal("SALES_QUOTE_TIME_CORRUPT"))
 }
 
-
 fn configuration_wire(value: &QuoteConfigurationSnapshot) -> wire::QuoteConfigurationSnapshot {
     wire::QuoteConfigurationSnapshot {
         configuration_id: value.configuration_id.clone(),
@@ -139,30 +151,42 @@ fn configuration_wire(value: &QuoteConfigurationSnapshot) -> wire::QuoteConfigur
         category: value.category.clone(),
         selected_option_ids: value.selected_option_ids.clone(),
         selected_bundle_ids: value.selected_bundle_ids.clone(),
-        selected_options: value.selected_options.iter().map(|option| wire::QuoteConfigurationOptionSnapshot {
-            group_id: option.group_id.clone(),
-            group_label: option.group_label.clone(),
-            option_id: option.option_id.clone(),
-            option_label: option.option_label.clone(),
-            ..Default::default()
-        }).collect(),
+        selected_options: value
+            .selected_options
+            .iter()
+            .map(|option| wire::QuoteConfigurationOptionSnapshot {
+                group_id: option.group_id.clone(),
+                group_label: option.group_label.clone(),
+                option_id: option.option_id.clone(),
+                option_label: option.option_label.clone(),
+                ..Default::default()
+            })
+            .collect(),
         ..Default::default()
     }
 }
 
-fn charge_wire(value: &QuoteCharge) -> std::result::Result<wire::QuoteChargeSnapshot, ConnectError> {
+fn charge_wire(
+    value: &QuoteCharge,
+) -> std::result::Result<wire::QuoteChargeSnapshot, ConnectError> {
     Ok(wire::QuoteChargeSnapshot {
         charge_id: value.charge_id.clone(),
         label: value.label.clone(),
         kind: match value.kind {
             QuoteChargeKind::Tax => wire::QuoteChargeKind::QUOTE_CHARGE_KIND_TAX,
             QuoteChargeKind::Fee => wire::QuoteChargeKind::QUOTE_CHARGE_KIND_FEE,
-        }.into(),
-        amount: Some(money(&value.amount_minor,&value.currency_code)?).into(),
+        }
+        .into(),
+        amount: Some(money(&value.amount_minor, &value.currency_code)?).into(),
         source_kind: match value.source_kind {
-            QuoteChargeSourceKind::GovernedInput => wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT,
-            QuoteChargeSourceKind::SourceBackedResult => wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT,
-        }.into(),
+            QuoteChargeSourceKind::GovernedInput => {
+                wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT
+            }
+            QuoteChargeSourceKind::SourceBackedResult => {
+                wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT
+            }
+        }
+        .into(),
         source_reference: value.source_reference.clone(),
         source_version: value.source_version,
         evidence_ref: value.evidence_ref.clone(),
@@ -173,9 +197,11 @@ fn charge_wire(value: &QuoteCharge) -> std::result::Result<wire::QuoteChargeSnap
 
 fn charge_total(charges: &[QuoteCharge]) -> std::result::Result<i64, ConnectError> {
     let total = charges.iter().try_fold(0i128, |total, charge| {
-        let amount = charge.amount_minor.parse::<i64>()
+        let amount = charge
+            .amount_minor
+            .parse::<i64>()
             .map_err(|_| ConnectError::internal("SALES_QUOTE_CHARGE_SNAPSHOT_CORRUPT"))?;
-        Ok::<i128,ConnectError>(total + i128::from(amount))
+        Ok::<i128, ConnectError>(total + i128::from(amount))
     })?;
     i64::try_from(total).map_err(|_| ConnectError::internal("SALES_QUOTE_CHARGE_TOTAL_OVERFLOW"))
 }
@@ -200,22 +226,33 @@ fn line_revision_changes(
         let new_total = charge_total(new_charges)?;
         let currency = after.currency_code.as_str();
         let charge_delta = if before.currency_code == after.currency_code {
-            new_total.checked_sub(old_total).map(|minor_units| core_v2::ExactMoney {
-                minor_units,
-                currency_code: currency.into(),
-                ..Default::default()
-            })
+            new_total
+                .checked_sub(old_total)
+                .map(|minor_units| core_v2::ExactMoney {
+                    minor_units,
+                    currency_code: currency.into(),
+                    ..Default::default()
+                })
         } else {
             None
         };
         changes.push(wire::QuoteLineRevisionChange {
-            catalog_item_id: new.or(old).map(|line| line.price.catalog_item_id.clone()).unwrap_or_default(),
+            catalog_item_id: new
+                .or(old)
+                .map(|line| line.price.catalog_item_id.clone())
+                .unwrap_or_default(),
             line_index: index as u32,
             configuration_changed,
             before_configuration: old_configuration.map(configuration_wire).into(),
             after_configuration: new_configuration.map(configuration_wire).into(),
-            before_charges: old_charges.iter().map(charge_wire).collect::<std::result::Result<Vec<_>,_>>()?,
-            after_charges: new_charges.iter().map(charge_wire).collect::<std::result::Result<Vec<_>,_>>()?,
+            before_charges: old_charges
+                .iter()
+                .map(charge_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            after_charges: new_charges
+                .iter()
+                .map(charge_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
             charge_delta: charge_delta.into(),
             ..Default::default()
         });
@@ -233,13 +270,18 @@ fn calculation(
         .map(|line| {
             let p = line.price;
             let charge_amount = charge_total(&line.charges)?;
-            let total_amount = line.net_minor.parse::<i64>()
+            let total_amount = line
+                .net_minor
+                .parse::<i64>()
                 .map_err(|_| ConnectError::internal("SALES_QUOTE_MONEY_CORRUPT"))?
                 .checked_add(charge_amount)
                 .ok_or_else(|| ConnectError::internal("SALES_QUOTE_MONEY_OVERFLOW"))?;
             let configuration = p.configuration.as_ref().map(configuration_wire);
-            let charges = line.charges.iter().map(charge_wire)
-                .collect::<std::result::Result<Vec<_>,ConnectError>>()?;
+            let charges = line
+                .charges
+                .iter()
+                .map(charge_wire)
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
             Ok(wire::QuoteLineSnapshot {
                 catalog_item_id: p.catalog_item_id,
                 catalog_item_version_id: p.catalog_item_version_id,
@@ -266,8 +308,8 @@ fn calculation(
                 match_explanation: p.match_explanation,
                 configuration: configuration.into(),
                 charges,
-                charge_amount: Some(money(&charge_amount.to_string(),currency)?).into(),
-                total_amount: Some(money(&total_amount.to_string(),currency)?).into(),
+                charge_amount: Some(money(&charge_amount.to_string(), currency)?).into(),
+                total_amount: Some(money(&total_amount.to_string(), currency)?).into(),
                 ..Default::default()
             })
         })
@@ -767,7 +809,7 @@ impl wire::QuoteService for SalesQuoteV2Service {
             .revision_snapshot()
             .map_err(|error| self.read_error(error))?
             .calculation;
-        let line_changes = line_revision_changes(&left,&right)?;
+        let line_changes = line_revision_changes(&left, &right)?;
         let currency_changed = left.currency_code != right.currency_code;
         let net_delta = if currency_changed {
             None
