@@ -25,6 +25,8 @@ dependencies:
       version_range: '>=0.2.0, <1.0.0'
     - module_id: crm.activities
       version_range: '>=0.1.2, <1.0.0'
+    - module_id: crm.contact-points
+      version_range: '>=0.3.0, <1.0.0'
   optional: []
   conflicts: []
 provides:
@@ -114,14 +116,49 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.UpdateFollowUpTask
+    - id: customer_success.stakeholder_map.save
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.SaveStakeholderMap
+    - id: customer_success.stakeholder_map.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListStakeholderMaps
+    - id: customer_success.review.save
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.SaveCustomerReview
+    - id: customer_success.review.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListCustomerReviews
+    - id: customer_success.risk_playbook.save
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.SaveRiskPlaybook
+    - id: customer_success.risk_playbook.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListRiskPlaybooks
   events: []
   objects:
     - customer_success.success_plan
     - customer_success.onboarding_milestone
     - customer_success.health_snapshot
+    - customer_success.stakeholder_map
+    - customer_success.customer_review
+    - customer_success.risk_playbook
   ui_extensions: []
 consumes:
   capabilities:
+    - id: contact-points.contact-point.get
+      version: 2.0.0
     - id: accounts.account.get
       version: 2.0.0
     - id: accounts.account.list
@@ -152,6 +189,9 @@ storage:
     - customer_success.success_plan
     - customer_success.onboarding_milestone
     - customer_success.health_snapshot
+    - customer_success.stakeholder_map
+    - customer_success.customer_review
+    - customer_success.risk_playbook
   private_state_namespaces:
     - crm.customer-success
 security:
@@ -170,3 +210,6 @@ lifecycle:
     - customer_success.success_plan
     - customer_success.onboarding_milestone
     - customer_success.health_snapshot
+    - customer_success.stakeholder_map
+    - customer_success.customer_review
+    - customer_success.risk_playbook

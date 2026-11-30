@@ -671,3 +671,118 @@ pub(crate) async fn receipt_evidence(
         .filter(|receipt| receipt.resource_kind == kind && receipt.resource_id == resource_id)
         .map(|receipt| (receipt.version, receipt.original_request_id)))
 }
+
+pub(crate) struct ReviewVersion<'a, T> {
+    pub kind: &'static str,
+    pub id: &'a str,
+    pub account_id: &'a str,
+    pub account_version: i64,
+    pub version: i64,
+    pub state: &'a T,
+}
+
+async fn review_prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
+    bind(
+        ctx.db,
+        "SELECT idem_digest AS digest,kind AS resource_kind,id AS resource_id,version,state,request_id AS original_request_id FROM crm_customer_success_review_versions WHERE tenant=? AND idem_key=?",
+        &[text(ctx.tenant), text(ctx.key)],
+    )?
+    .first(None)
+    .await
+}
+
+pub(crate) async fn replay_review<T: DeserializeOwned>(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    kind: &str,
+    resource_id: &str,
+) -> WriteResult<Option<Saved<T>>> {
+    match review_prior(ctx).await {
+        Ok(Some(row)) => saved(row, fingerprint, kind, resource_id, ctx).map(Some),
+        Ok(None) => Ok(None),
+        Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+    }
+}
+
+pub(crate) async fn save_review_version<T: Serialize + DeserializeOwned>(
+    ctx: &Context<'_>,
+    record: ReviewVersion<'_, T>,
+    fingerprint: &str,
+) -> Result<WriteResult<Saved<T>>> {
+    let state = encode(record.state)?;
+    let write = bind(
+        ctx.db,
+        "INSERT INTO crm_customer_success_review_versions(tenant,kind,id,account_id,account_version,version,state,occurred_at,idem_key,idem_digest,request_id,actor) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 WHERE COALESCE((SELECT MAX(version) FROM crm_customer_success_review_versions WHERE tenant=?1 AND kind=?2 AND id=?3),0)=CAST(?6 AS INTEGER)-1 ON CONFLICT DO NOTHING",
+        &[
+            text(ctx.tenant),
+            text(record.kind),
+            text(record.id),
+            text(record.account_id),
+            number(record.account_version),
+            number(record.version),
+            text(&state),
+            number(crate::now_nanos()),
+            text(ctx.key),
+            text(fingerprint),
+            text(ctx.request_id),
+            text(ctx.actor),
+        ],
+    )?
+    .run()
+    .await;
+    let result = match d1_write::confirm(
+        write,
+        review_prior(ctx),
+        "CUSTOMER_SUCCESS_REVIEW_VERSION_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await
+    {
+        Ok(Confirmation::Applied) => {
+            replay_review(ctx, fingerprint, record.kind, record.id)
+                .await
+                .and_then(|value| value.ok_or_else(|| uncertain(ReceiptUncertainty::NotFound)))
+        }
+        Ok(Confirmation::Replayed(row)) => saved(row, fingerprint, record.kind, record.id, ctx),
+        Err(error) => Err(error),
+    };
+    Ok(result)
+}
+
+pub(crate) async fn list_review_versions<T: DeserializeOwned>(
+    db: &D1Database,
+    tenant: &str,
+    kind: &str,
+    account_id: &str,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<T>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT state FROM crm_customer_success_review_versions WHERE tenant=? AND kind=? AND account_id=? ORDER BY id,version DESC LIMIT ? OFFSET ?",
+        &[
+            text(tenant),
+            text(kind),
+            text(account_id),
+            number((size + 1) as i64),
+            number(offset),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    let records = rows
+        .into_iter()
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((records, next))
+}

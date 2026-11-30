@@ -380,8 +380,7 @@ mod tests {
             evaluate_risk("tenant-1", &playbook, &unknown, Some(&still_low)).unwrap();
         assert_eq!(insufficient.decision, RiskDecision::InsufficientData);
         assert!(insufficient.task_id.is_none());
-        let reset =
-            evaluate_risk("tenant-1", &playbook, &recovered, Some(&still_low)).unwrap();
+        let reset = evaluate_risk("tenant-1", &playbook, &recovered, Some(&still_low)).unwrap();
         assert_eq!(reset.decision, RiskDecision::BelowThreshold);
         let next = evaluate_risk("tenant-1", &playbook, &again, Some(&recovered)).unwrap();
         assert_ne!(crossing.task_id, next.task_id);

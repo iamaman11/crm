@@ -965,6 +965,42 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_success.v2.CustomerSuccessService/SaveStakeholderMap",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListStakeholderMaps",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/SaveCustomerReview",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListCustomerReviews",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/SaveRiskPlaybook",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListRiskPlaybooks",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.support.v2.CaseService/CreateQueue",
         RpcPolicy {
             permission: RpcPermission::Write,

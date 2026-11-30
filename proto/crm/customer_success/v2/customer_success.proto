@@ -430,7 +430,140 @@ message UpdateFollowUpTaskResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+enum StakeholderRole {
+  STAKEHOLDER_ROLE_UNSPECIFIED = 0;
+  STAKEHOLDER_ROLE_EXECUTIVE_SPONSOR = 1;
+  STAKEHOLDER_ROLE_DECISION_MAKER = 2;
+  STAKEHOLDER_ROLE_CHAMPION = 3;
+  STAKEHOLDER_ROLE_TECHNICAL_OWNER = 4;
+  STAKEHOLDER_ROLE_FINANCE_CONTACT = 5;
+}
+
+message Stakeholder {
+  string party_id = 1;
+  optional string contact_point_id = 2;
+  StakeholderRole role = 3;
+}
+
+message StakeholderMap {
+  string account_id = 1;
+  int64 account_version = 2;
+  int64 version = 3;
+  repeated Stakeholder stakeholders = 4;
+  repeated StakeholderRole missing_roles = 5;
+}
+
+enum CustomerReviewKind {
+  CUSTOMER_REVIEW_KIND_UNSPECIFIED = 0;
+  CUSTOMER_REVIEW_KIND_TOUCH_PLAN = 1;
+  CUSTOMER_REVIEW_KIND_BUSINESS_REVIEW = 2;
+}
+
+message CustomerReview {
+  string review_id = 1;
+  string account_id = 2;
+  int64 account_version = 3;
+  int64 version = 4;
+  CustomerReviewKind kind = 5;
+  google.protobuf.Timestamp scheduled_at = 6;
+  repeated string participant_party_ids = 7;
+  string agenda = 8;
+  string outcomes = 9;
+  string decisions = 10;
+  string risks = 11;
+  string next_action = 12;
+  repeated string follow_up_task_ids = 13;
+}
+
+message RiskPlaybook {
+  string playbook_id = 1;
+  string account_id = 2;
+  int64 account_version = 3;
+  int64 version = 4;
+  string title = 5;
+  uint32 score_at_or_below = 6;
+  string action_subject = 7;
+  string action_description = 8;
+  // Server-derived identity of the approving administrator.
+  string approved_by = 9;
+}
+
+message SaveStakeholderMapRequest {
+  StakeholderMap map = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message SaveStakeholderMapResponse {
+  StakeholderMap map = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListStakeholderMapsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListStakeholderMapsResponse {
+  // All immutable versions, newest first within each resource ID.
+  repeated StakeholderMap maps = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message SaveCustomerReviewRequest {
+  CustomerReview review = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message SaveCustomerReviewResponse {
+  CustomerReview review = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCustomerReviewsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCustomerReviewsResponse {
+  // All immutable versions, newest first within each resource ID.
+  repeated CustomerReview reviews = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message SaveRiskPlaybookRequest {
+  RiskPlaybook playbook = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message SaveRiskPlaybookResponse {
+  RiskPlaybook playbook = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListRiskPlaybooksRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListRiskPlaybooksResponse {
+  // All immutable versions, newest first within each resource ID.
+  repeated RiskPlaybook playbooks = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
 service CustomerSuccessService {
+  rpc SaveStakeholderMap(SaveStakeholderMapRequest) returns (SaveStakeholderMapResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListStakeholderMaps(ListStakeholderMapsRequest) returns (ListStakeholderMapsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveCustomerReview(SaveCustomerReviewRequest) returns (SaveCustomerReviewResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCustomerReviews(ListCustomerReviewsRequest) returns (ListCustomerReviewsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveRiskPlaybook(SaveRiskPlaybookRequest) returns (SaveRiskPlaybookResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListRiskPlaybooks(ListRiskPlaybooksRequest) returns (ListRiskPlaybooksResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreateSuccessPlan(CreateSuccessPlanRequest) returns (CreateSuccessPlanResponse) {
     option idempotency_level = IDEMPOTENT;
   }

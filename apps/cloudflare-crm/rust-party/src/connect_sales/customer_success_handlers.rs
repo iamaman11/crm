@@ -2,6 +2,8 @@
 //! obtained by invoking the existing Account, Customer360, Support, Sales and
 //! Activities service traits with their Protobuf request/response contracts.
 //! This module never queries another owner's D1 tables.
+mod review_handlers;
+
 use super::proto::crm::customer_success::v2 as wire;
 use super::proto::crm::support::v2 as support_wire;
 use super::*;
@@ -890,6 +892,60 @@ impl CustomerSuccessV2Service {
 
 #[allow(refining_impl_trait)]
 impl wire::CustomerSuccessService for CustomerSuccessV2Service {
+    #[worker::send]
+    async fn save_stakeholder_map(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveStakeholderMapRequest>,
+    ) -> ServiceResult<wire::SaveStakeholderMapResponse> {
+        self.save_stakeholder_map_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_stakeholder_maps(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListStakeholderMapsRequest>,
+    ) -> ServiceResult<wire::ListStakeholderMapsResponse> {
+        self.list_stakeholder_maps_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn save_customer_review(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveCustomerReviewRequest>,
+    ) -> ServiceResult<wire::SaveCustomerReviewResponse> {
+        self.save_customer_review_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_customer_reviews(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCustomerReviewsRequest>,
+    ) -> ServiceResult<wire::ListCustomerReviewsResponse> {
+        self.list_customer_reviews_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn save_risk_playbook(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveRiskPlaybookRequest>,
+    ) -> ServiceResult<wire::SaveRiskPlaybookResponse> {
+        self.save_risk_playbook_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_risk_playbooks(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListRiskPlaybooksRequest>,
+    ) -> ServiceResult<wire::ListRiskPlaybooksResponse> {
+        self.list_risk_playbooks_impl(req.to_owned_message()).await
+    }
+
     #[worker::send]
     async fn create_success_plan(
         &self,
