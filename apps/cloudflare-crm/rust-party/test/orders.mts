@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
 import {OrderService,OrderOperationOutcome,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -8,7 +9,8 @@ type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;accountId:string;
-  acceptedQuoteId:string;unacceptedQuoteId:string;cancellationQuoteId:string;
+  acceptedQuoteId:string;unacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;
+  base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"orders-"+randomUUID()});
 const pre=(version:bigint)=>({...key(),expectedVersion:version});
@@ -116,7 +118,86 @@ export async function verifyOrders(f:Fixture){
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   await assert.rejects(sql("UPDATE crm_order_events SET action=? WHERE tenant=? AND order_id=?","tampered","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
+  await verifyOrdersBrowser(f);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
     account_owner_resolution:true,versioned_changes:true,cas_race:true,fulfillment_replay:true,
     manual_fulfillment_reconciliation:true,cancellation_outcome:true,tenant_isolation:true,immutable_events:true}));
+}
+
+
+async function verifyOrdersBrowser(f:Fixture){
+  const browser=await chromium.launch({headless:true});
+  const orderId="order-browser-"+randomUUID();
+  try{
+    const adminContext=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"
+    });
+    try{
+      const page=await adminContext.newPage();
+      const initialList=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.goto(f.base+"/#orders");
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      const listResponse=await initialList;
+      assert.equal(listResponse.status(),200);
+      assert.equal(listResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).waitFor();
+      await page.getByLabel("Order ID",{exact:true}).fill(orderId);
+      await page.getByLabel("Quote ID",{exact:true}).fill(f.browserQuoteId);
+      await page.getByLabel("Принятая редакция Quote",{exact:true}).fill("1");
+      const createPending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/CreateOrder")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).click();
+      const createResponse=await createPending;
+      assert.equal(createResponse.status(),200,"Orders UI must create through the real Worker");
+      assert.equal(createResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      assert.ok(createResponse.headers()["x-request-id"]);
+      const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
+      await openButton.waitFor({timeout:30000});
+      await openButton.click();
+      await page.getByText("Принятый Quote: "+f.browserQuoteId,{exact:false}).waitFor();
+      await page.getByRole("button",{name:"Запросить исполнение",exact:true}).waitFor();
+      const handoffPending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/RequestFulfillment")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Запросить исполнение",exact:true}).click();
+      const handoff=await handoffPending;
+      assert.equal(handoff.status(),200);
+      await page.getByText("Ожидает подтверждения исполнения",{exact:true}).waitFor();
+      const sourceReference="browser-warehouse-"+randomUUID();
+      await page.getByLabel("Ссылка на подтверждение склада / исполнителя",{exact:true}).fill(sourceReference);
+      const outcomePending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/RecordFulfillmentOutcome")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Подтвердить исполнение",exact:true}).click();
+      const outcome=await outcomePending;
+      assert.equal(outcome.status(),200);
+      await page.getByText("Исполнен",{exact:true}).waitFor();
+      await page.getByText(sourceReference,{exact:true}).waitFor();
+      await page.reload();
+      const reloadList=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      await reloadList;
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await page.getByText("Исполнен",{exact:true}).waitFor();
+      await page.getByText(sourceReference,{exact:true}).waitFor();
+    }finally{await adminContext.close();}
+
+    const viewerContext=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"
+    });
+    try{
+      const page=await viewerContext.newPage();
+      const list=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.goto(f.base+"/#orders");
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      assert.equal((await list).status(),200);
+      assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
+        "Viewer must not see the Order creation action");
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await page.getByText("Исполнен",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);
+    }finally{await viewerContext.close();}
+  }finally{await browser.close();}
 }
