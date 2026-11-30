@@ -89,7 +89,7 @@ async fn append(ctx:&Context<'_>,order:&Order,expected:i64,action:&str,digest:&s
         "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=? AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?)",
         &[text(&ctx.actor.tenant),text(&order.order_id),number(order.version),text(action),text(&ctx.actor.identity),
           text(ctx.request_id),number(order.updated_at_unix_nanos),text(&order.quote.quote.quote_id),
-          number(order.quote.quote.revision),text(&quote_snapshot),text(&snapshot),text(ctx.key),text(digest),
+          number(order.quote.quote.revision),order.account_id.as_deref().map(text).unwrap_or(JsValue::NULL),text(&quote_snapshot),text(&snapshot),text(ctx.key),text(digest),
           text(&ctx.actor.tenant),text(&order.order_id),number(expected),text(&ctx.actor.tenant),text(ctx.key)])?
         .run().await;
     match d1_write::confirm(write,prior(ctx),"ORDERS_VERSION_CONFLICT",UNCONFIRMED).await?{
@@ -119,6 +119,16 @@ pub(super) async fn create(ctx:&Context<'_>,order_id:&str,quote_id:&str,revision
     let quote=event.revision_snapshot().map_err(|_|decode_failed())?;
     let acceptance:QuoteAcceptance=serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))
         .map_err(|_|decode_failed())?;
+    if acceptance.recorded_by != event.actor {
+        return Err(rejected("ORDERS_ACCEPTANCE_ACTOR_MISMATCH",ErrorCategory::Authorization));
+    }
+    if let Some(account_id)=quote.calculation.lines.first().and_then(|line|line.price.customer_account_id.as_deref()) {
+        let account=crate::accounts::load(db,&ctx.actor.tenant,account_id).await.map_err(read_failed)?
+            .ok_or_else(||rejected("ORDERS_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound))?;
+        if account.account_id().as_str()!=account_id {
+            return Err(rejected("ORDERS_ACCOUNT_IDENTITY_MISMATCH",ErrorCategory::Conflict));
+        }
+    }
     let accepted_event_at=event.occurred_at.parse::<i64>().map_err(|_|decode_failed())?;
     let accepted=AcceptedQuoteSnapshot{quote,status:event.status,accepted_event_version:event.version,
         accepted_event_at_unix_nanos:accepted_event_at,accepted_request_id:event.request_id,acceptance};

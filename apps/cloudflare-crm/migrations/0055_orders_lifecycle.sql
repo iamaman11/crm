@@ -9,12 +9,14 @@ CREATE TABLE crm_order_records (
   )),
   quote_id TEXT NOT NULL,
   quote_revision INTEGER NOT NULL CHECK(quote_revision > 0),
+  account_id TEXT,
   quote_snapshot TEXT NOT NULL CHECK(json_valid(quote_snapshot) AND json_type(quote_snapshot)='object'),
   snapshot TEXT NOT NULL CHECK(json_valid(snapshot) AND json_type(snapshot)='object'),
   created_at_unix_nanos INTEGER NOT NULL CHECK(created_at_unix_nanos > 0),
   updated_at_unix_nanos INTEGER NOT NULL CHECK(updated_at_unix_nanos >= created_at_unix_nanos),
   PRIMARY KEY(tenant,order_id),
-  UNIQUE(tenant,quote_id,quote_revision)
+  UNIQUE(tenant,quote_id,quote_revision),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
 );
 CREATE TABLE crm_order_events (
   tenant TEXT NOT NULL REFERENCES crm_tenants(id),
@@ -34,7 +36,8 @@ CREATE TABLE crm_order_events (
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
   idempotency_digest TEXT NOT NULL CHECK(length(idempotency_digest)=64),
   PRIMARY KEY(tenant,order_id,version),
-  UNIQUE(tenant,idempotency_key)
+  UNIQUE(tenant,idempotency_key),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
 );
 CREATE INDEX idx_crm_order_events_history ON crm_order_events(tenant,order_id,version);
 CREATE INDEX idx_crm_order_records_status ON crm_order_records(tenant,status,order_id);
@@ -57,6 +60,7 @@ CREATE TRIGGER crm_order_event_guard BEFORE INSERT ON crm_order_events BEGIN
       AND previous.version=NEW.version-1
       AND previous.quote_id=NEW.quote_id
       AND previous.quote_revision=NEW.quote_revision
+      AND previous.account_id IS NEW.account_id
       AND previous.quote_snapshot=NEW.quote_snapshot
       AND NEW.occurred_at_unix_nanos>=previous.occurred_at_unix_nanos
   ) THEN RAISE(ABORT,'ORDERS_EVENT_SEQUENCE_CONFLICT') END;
@@ -69,11 +73,11 @@ CREATE TRIGGER crm_order_event_immutable_delete BEFORE DELETE ON crm_order_event
 END;
 CREATE TRIGGER crm_order_record_insert AFTER INSERT ON crm_order_events BEGIN
   INSERT INTO crm_order_records(
-    tenant,order_id,version,status,quote_id,quote_revision,quote_snapshot,snapshot,
+    tenant,order_id,version,status,quote_id,quote_revision,account_id,quote_snapshot,snapshot,
     created_at_unix_nanos,updated_at_unix_nanos
   ) VALUES(
     NEW.tenant,NEW.order_id,NEW.version,json_extract(NEW.snapshot,'$.status'),
-    NEW.quote_id,NEW.quote_revision,NEW.quote_snapshot,NEW.snapshot,
+    NEW.quote_id,NEW.quote_revision,NEW.account_id,NEW.quote_snapshot,NEW.snapshot,
     json_extract(NEW.snapshot,'$.created_at_unix_nanos'),
     json_extract(NEW.snapshot,'$.updated_at_unix_nanos')
   )
