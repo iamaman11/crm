@@ -40,6 +40,8 @@ mod customer_enrichment;
 #[cfg(feature = "native")]
 mod customer_privacy;
 #[cfg(feature = "native")]
+mod customer_success;
+#[cfg(feature = "native")]
 mod d1_write;
 #[cfg(feature = "native")]
 mod data_quality;
@@ -661,6 +663,108 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.customer_privacy.v2.PrivacyCaseService/ListPrivacyCases",
         RpcPolicy {
             permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateSuccessPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateSuccessPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetSuccessPlan",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetOnboardingMilestone",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListSuccessPlans",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateOnboardingMilestone",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateOnboardingMilestone",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListOnboardingMilestones",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListSuccessPlanHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/RefreshHealth",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetHealthSnapshot",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListHealthSnapshots",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetRenewalReadiness",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateFollowUpTask",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListAccountTasks",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetAccountTask",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateFollowUpTask",
+        RpcPolicy {
+            permission: RpcPermission::Write,
         },
     ),
     (

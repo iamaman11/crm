@@ -88,6 +88,8 @@ mod knowledge_handlers;
 use proto::crm::customer_privacy::v2 as privacy_wire;
 mod support_case_handlers;
 use support_case_handlers::SupportV2Service;
+mod customer_success_handlers;
+use customer_success_handlers::CustomerSuccessV2Service;
 
 // The generated core.v2 oneof is the sole new owner wire contract for Tasks
 // and Deals. The old Task scalar tags are decoded only at this boundary; both
@@ -1829,6 +1831,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(SupportV2Service(sales.clone())))
+    .add_service(Arc::new(CustomerSuccessV2Service::new(
+        Arc::clone(&env),
+        verified.clone(),
+        request_id.to_owned(),
+    )))
     .add_service(Arc::new(KnowledgeV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

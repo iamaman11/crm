@@ -23,6 +23,7 @@ import {EnrichmentScreen} from "./EnrichmentScreen";
 import {KnowledgeScreen} from "./KnowledgeScreen";
 import {DataScreen} from "./DataScreen";
 import {ServiceScreen} from "./ServiceScreen";
+import {CustomerSuccessScreen} from "./CustomerSuccessScreen";
 import {SearchScreen} from "./SearchScreen";
 import {parseRoute,sectionLabels} from "./routes";
 import {currentRouteHash,subscribeNavigation,registerNavigationBlocker} from "./navigation";
@@ -74,7 +75,8 @@ function App() {
     route.screen==="enrichment"?<EnrichmentScreen/>:route.screen==="data"?<DataScreen/>:
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
-    route.screen==="knowledge"?<KnowledgeScreen/>:unreachable(route.screen);
+    route.screen==="knowledge"?<KnowledgeScreen/>:
+    route.screen==="customer-success"?<CustomerSuccessScreen initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
