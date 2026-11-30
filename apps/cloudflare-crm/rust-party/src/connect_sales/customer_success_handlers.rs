@@ -122,9 +122,7 @@ impl CustomerSuccessV2Service {
             .parse::<i64>()
             .ok()
             .filter(|value| *value >= 0)
-            .ok_or_else(|| {
-                ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_TIMESTAMP_INVALID")
-            })?;
+            .ok_or_else(|| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_TIMESTAMP_INVALID"))?;
         Ok(Self::timestamp(unix_nanos))
     }
 
@@ -883,7 +881,10 @@ impl CustomerSuccessV2Service {
                 "CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_TASK_VERSION_INVALID",
             ));
         }
-        Ok(format!("activities.task:{}@v{}", task.task_id, task.version))
+        Ok(format!(
+            "activities.task:{}@v{}",
+            task.task_id, task.version
+        ))
     }
 }
 
@@ -1451,16 +1452,18 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
             .map(|row| {
                 let plan = if row.aggregate_kind == "plan" {
                     Some(
-                        serde_json::from_str::<SuccessPlan>(&row.state)
-                            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT"))?,
+                        serde_json::from_str::<SuccessPlan>(&row.state).map_err(|_| {
+                            ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
+                        })?,
                     )
                 } else {
                     None
                 };
                 let milestone = if row.aggregate_kind == "milestone" {
                     Some(
-                        serde_json::from_str::<OnboardingMilestone>(&row.state)
-                            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT"))?,
+                        serde_json::from_str::<OnboardingMilestone>(&row.state).map_err(|_| {
+                            ConnectError::internal("CUSTOMER_SUCCESS_HISTORY_CORRUPT")
+                        })?,
                     )
                 } else {
                     None
@@ -1990,14 +1993,11 @@ mod tests {
     #[test]
     fn history_timestamp_round_trips_full_nanosecond_precision() {
         let expected = 1_796_011_945_113_000_000_i64;
-        let timestamp =
-            CustomerSuccessV2Service::history_timestamp(&expected.to_string()).unwrap();
-        let actual = crm_core_contracts::UtcInstant::from_proto_parts(
-            timestamp.seconds,
-            timestamp.nanos,
-        )
-        .unwrap()
-        .unix_nanos();
+        let timestamp = CustomerSuccessV2Service::history_timestamp(&expected.to_string()).unwrap();
+        let actual =
+            crm_core_contracts::UtcInstant::from_proto_parts(timestamp.seconds, timestamp.nanos)
+                .unwrap()
+                .unix_nanos();
         assert_eq!(actual, expected);
     }
 
