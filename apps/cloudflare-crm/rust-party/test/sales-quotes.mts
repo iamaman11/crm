@@ -12,7 +12,7 @@ type Fixture = {
   admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; accountId:string; base:string; sourceSha:string;
 };
 const key=()=>({idempotencyKey:"quote-"+randomUUID()});
-const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
+const ts=(ms:number)=>({$typeName:"google.protobuf.Timestamp" as const,seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
 
 // reviewer MUST be a second signed human Admin in the same fixture tenant.
@@ -108,7 +108,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.deepEqual(calc?.lines[0]?.configuration?.selectedOptionIds,["cpu-x86","os-linux"]);
   assert.equal(calc?.lines[0]?.charges.length,2);
   assert.equal((await fixtureRpc(dispatch,rpc.createQuote,admin,create)).body.receipt?.replayed,true);
-  assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,admin,{...create,draft:{...draft,lines:[{...draft.lines[0],discountBps:0}]}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,admin,{...create,draft:{...draft,lines:[{...draft.lines[0]!,discountBps:0}]}})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.getQuote,tenantB,{quoteId})).status,404);
   const quoteCharges=await sql("SELECT kind,amount_minor_units,source_reference,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1","tenant-a",quoteId);
   assert.equal(quoteCharges.length,2);
@@ -174,7 +174,7 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,{
     configurationId,versionId:configurationVersion2,precondition:pre(2n)
   });
-  const draftV2={...draft,lines:[{...draft.lines[0],configurationVersionId:configurationVersion2,
+  const draftV2={...draft,lines:[{...draft.lines[0]!,configurationVersionId:configurationVersion2,
     selectedOptionIds:["cpu-arm","os-macos"],selectedBundleIds:[],
     charges:[
       {...taxCharge,chargeId:"tax-v2-"+randomUUID(),amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:9n,currencyCode:"USD"},
