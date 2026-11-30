@@ -380,7 +380,10 @@ impl SlaSnapshot {
     /// A reopened case keeps its completed first response and accrued
     /// resolution time. The closed period never consumes business time.
     pub fn reopen(&mut self, at: i64) -> Result<(), SlaError> {
-        let completed = self.resolution.completed_at.ok_or(SlaError::InvalidTransition)?;
+        let completed = self
+            .resolution
+            .completed_at
+            .ok_or(SlaError::InvalidTransition)?;
         if at < completed {
             return Err(SlaError::InvalidTransition);
         }
@@ -410,7 +413,8 @@ impl SlaSnapshot {
                 continue;
             }
             if let Some(start) = clock.running_since {
-                clock.consumed_seconds = clock.consumed_seconds
+                clock.consumed_seconds = clock
+                    .consumed_seconds
                     .checked_add(self.policy.calendar.elapsed(start, at)?)
                     .ok_or(SlaError::InvalidTime)?;
                 clock.running_since = Some(at);
@@ -418,7 +422,9 @@ impl SlaSnapshot {
                 return Err(SlaError::InvalidTransition);
             }
             if target > clock.consumed_seconds {
-                clock.deadline = policy.calendar.deadline(at, target - clock.consumed_seconds)?;
+                clock.deadline = policy
+                    .calendar
+                    .deadline(at, target - clock.consumed_seconds)?;
             } else if clock.consumed_seconds < clock.target_seconds {
                 clock.deadline = at;
             }
