@@ -223,7 +223,7 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
-  await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,configurationId,configurationVersionId:configurationVersion2});
+  await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,itemSku:item.sku,configurationId,configurationVersionId:configurationVersion2});
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
   const staleConfigId="quote-stale-config-"+randomUUID();
@@ -262,17 +262,45 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
   } finally { await browser.close(); }
 }
 
-async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId:string;itemVersion:string;configurationId:string;configurationVersionId:string}) {
+async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId:string;itemVersion:string;itemSku:string;configurationId:string;configurationVersionId:string}) {
   const browser=await chromium.launch({headless:true});
   const catalogContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"});
   try {
     const catalogPage=await catalogContext.newPage();
+    catalogPage.setDefaultTimeout(15000);
     await catalogPage.goto(f.base+"/#catalog");
     await catalogPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor();
-    await catalogPage.getByLabel("Товар для конфигурации",{exact:true}).selectOption(catalog.itemId);
+    console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-loaded",source_sha:f.sourceSha}));
+    // The catalog can contain more than one page of items. Search by the
+    // unique fixture SKU before selecting the item so browser acceptance
+    // does not depend on whichever 100 rows happen to be returned first.
+    const filteredItems=catalogPage.waitForResponse(response=>
+      response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
+      &&response.request().method()==="POST");
+    await catalogPage.getByLabel("Поиск по каталогу",{exact:true}).fill(catalog.itemSku);
+    const filteredItemsResponse=await filteredItems;
+    assert.equal(filteredItemsResponse.status(),200,"Catalog fixture search must succeed");
+    assert.equal(filteredItemsResponse.headers()["x-crm-source-sha"],f.sourceSha);
+    const itemSelector=catalogPage.getByLabel("Товар для конфигурации",{exact:true});
+    assert.ok(await itemSelector.locator("option").count()>0,
+      "Catalog search must expose the exact fixture SKU: "+catalog.itemSku);
+    await itemSelector.selectOption(catalog.itemId);
+    console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-item-selected",item_id:catalog.itemId,source_sha:f.sourceSha}));
     const configurationButton=catalogPage.getByRole("button").filter({hasText:catalog.configurationVersionId});
-    await configurationButton.waitFor({state:"visible"});
+    try {
+      await configurationButton.waitFor({state:"visible",timeout:15000});
+    } catch(error) {
+      console.error(JSON.stringify({
+        event:"crm.native.cpq-browser.configuration-not-visible",
+        expected_configuration_version_id:catalog.configurationVersionId,
+        selected_item_id:await itemSelector.inputValue().catch(()=>null),
+        option_count:await itemSelector.locator("option").count().catch(()=>-1),
+        main_text:(await catalogPage.locator("main").innerText().catch(()=>"")).slice(0,2500)
+      }));
+      throw error;
+    }
     await configurationButton.click();
+    console.log(JSON.stringify({event:"crm.native.cpq-browser.configuration-selected",configuration_version_id:catalog.configurationVersionId,source_sha:f.sourceSha}));
     const validate=async(optionIds:string)=>{
       await catalogPage.getByLabel("Option IDs (через запятую)",{exact:true}).fill(optionIds);
       const pending=catalogPage.waitForResponse(response=>
