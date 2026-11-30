@@ -282,7 +282,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const reviewerEmail="native-quote-reviewer@example.test";
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",reviewerEmail,"tenant-a","admin");
  const quoteDealId="quote-fixture-"+crypto.randomUUID();
- await fixtureRpc(rpcFetch,sales.createDeal,admin,{...saleCreate,dealId:quoteDealId,precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
- await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:saleCreate.accountId,base,sourceSha});
+ // The original sales fixture account is explicitly inactive; Catalog rejects it.
+ const quoteAccountId=String((await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a"))[0]?.id??"");
+ assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
+ await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
+ await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
 
 });

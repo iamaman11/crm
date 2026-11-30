@@ -24,7 +24,7 @@ export async function verifySalesQuotes(f:Fixture) {
   const itemId="quote-item-"+randomUUID(),itemVersion="quote-iv-"+randomUUID();
   const bookId="quote-book-"+randomUUID(),bookVersion="quote-bv-"+randomUUID();
   const item={itemId,versionId:itemVersion,kind:CatalogItemKind.PRODUCT,
-    sku:"QUOTE-"+randomUUID(),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE};
+    sku:"QUOTE-"+randomUUID().slice(0,8),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE};
   assert.equal((await fixtureRpc(dispatch,catalog.createCatalogItem,admin,{...item,precondition:key()})).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:itemVersion,precondition:pre(1n)})).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,name:"Quote fixture",precondition:key()})).status,200);
@@ -96,6 +96,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(history.body.events.length,5);
   assert.equal((await fixtureRpc(dispatch,rpc.listQuotes,viewer,{dealId})).body.quotes.some(q=>q.quoteId===quoteId),true);
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:cloneId,precondition:pre(1n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.rejectQuote,reviewer,{quoteId:cloneId,reason:" ",precondition:pre(2n)})).status,400);
   assert.equal((await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:cloneId,reason:"Fixture rejection",precondition:pre(2n)})).body.quote?.status,QuoteStatus.REJECTED);
   const expiringId="quote-expiring-"+randomUUID();
   const expires=Date.now()+3000;
