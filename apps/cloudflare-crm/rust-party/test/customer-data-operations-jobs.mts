@@ -77,11 +77,11 @@ async function uploadArtifact(dispatch:RpcDispatch,admin:string,bytes:Uint8Array
 
 async function createImportJob(
   dispatch:RpcDispatch,admin:string,artifactId:string,sourceId:string,sourceName:string,jobId:string,key:string,
-  selectedMapping=mapping,
+  selectedMapping=mapping,selectedParserProfile=parserProfile,
 ){
   const result=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
     importJobId:jobId,artifactId,sourceId,sourceName,sourceSystemId:sourceId,
-    parserProfile,mapping:selectedMapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    parserProfile:selectedParserProfile,mapping:selectedMapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
     precondition:{idempotencyKey:key},
   });
   assert.ok(result.body.importJob);
@@ -220,6 +220,19 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     precondition:{idempotencyKey:"durable-jobs-unsupported-profile"},
   });
   assert.equal(unsupported.body.code,"invalid_argument");
+
+  // A retry key is bound to the full pinned parser profile, not only the source and mapping.
+  const parserBoundJob=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
+    "durable-import-job-parser-bound","durable-import-job-parser-bound-create");
+  const alternateParserProfile={...parserProfile,delimiterAscii:59};
+  const parserProfileConflict=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
+    importJobId:parserBoundJob.importJobId,artifactId,sourceId,sourceName:"Durable CSV Job Source",
+    sourceSystemId:sourceId,parserProfile:alternateParserProfile,mapping,
+    partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    precondition:{idempotencyKey:"durable-import-job-parser-bound-create"},
+  });
+  assert.equal(parserProfileConflict.body.code,"aborted",
+    "reusing a create key with a different parser profile must conflict");
 
   // Invalid source identifiers and row keys become row diagnostics instead of aborting the batch.
   // Row keys are compared after the same canonicalization used by the domain identity type.

@@ -672,8 +672,18 @@ pub(super) async fn create_import_job(
         return Ok(Err(invalid("CUSTOMER_DATA_IMPORT_JOB_DECLARATION_INVALID")));
     }
     let operation = "import.job.create";
+    let parser_identity = format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        parser_profile.format().code(),
+        parser_profile.encoding().code(),
+        parser_profile.delimiter(),
+        parser_profile.quote(),
+        parser_profile.header_mode().code(),
+        parser_profile.parser_version().code(),
+        parser_profile.canonicalization_version().code(),
+    );
     let operation_digest = digest(&format!(
-        "{import_job_id}:{artifact_id}:{source_id}:{source_name}:{source_system_id}:{}:{partial_policy:?}",
+        "{import_job_id}:{artifact_id}:{source_id}:{source_name}:{source_system_id}:{}:{parser_identity}:{partial_policy:?}",
         mapping.version_id().map_err(sdk_error)?.as_str()
     ));
     if let Some(old) = operation_receipt(db, &actor.tenant, key).await? {
