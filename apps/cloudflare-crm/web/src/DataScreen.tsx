@@ -2,6 +2,8 @@ import {useEffect,useRef,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api} from "./api";
 import {PartyKind} from "@ultimate-crm/client/cloudflare";
+import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus} from "@ultimate-crm/client/cloudflare";
+
 import {enumValue} from "./enumFields";
 import {downloadCsv} from "./downloadCsv";
 import {useReadAction,useMutation,prepareMutation,MutationNotice} from "./hooks";
@@ -32,6 +34,39 @@ const csvErrorLabels:Record<string,string>={
   IMPORT_SOURCE_TARGET_PARTY_CONFLICT:"Целевой ID нового участника уже занят другой записью."
 };
 
+
+const MAX_DURABLE_SOURCE_BYTES=256*1024;
+const DURABLE_SOURCE_CHUNK_BYTES=16*1024;
+async function sha256Bytes(bytes:Uint8Array):Promise<Uint8Array>{
+  const copy=bytes.slice();
+  return new Uint8Array(await crypto.subtle.digest("SHA-256",copy.buffer as ArrayBuffer));
+}
+function hexDigest(bytes:Uint8Array):string {
+  return Array.from(bytes,value=>value.toString(16).padStart(2,"0")).join("");
+}
+function importStatusLabel(status:number):string {
+  switch(status){
+    case ImportJobStatus.CREATED:return "Создано";
+    case ImportJobStatus.VALIDATED:return "Проверено";
+    case ImportJobStatus.EXECUTING:return "Выполняется";
+    case ImportJobStatus.COMPLETED:return "Завершено";
+    case ImportJobStatus.CANCELLED:return "Отменено";
+    default:return "Неизвестный статус";
+  }
+}
+function exportStatusLabel(status:number):string {
+  switch(status){
+    case PartyExportJobStatus.CREATED:return "Создано";
+    case PartyExportJobStatus.SELECTING:return "Формируется выборка";
+    case PartyExportJobStatus.READY:return "Готово к экспорту";
+    case PartyExportJobStatus.EXECUTING:return "Формируется файл";
+    case PartyExportJobStatus.COMPLETED:return "Завершено";
+    case PartyExportJobStatus.FAILED_RETRYABLE:return "Можно повторить";
+    case PartyExportJobStatus.CANCELLED:return "Отменено";
+    default:return "Неизвестный статус";
+  }
+}
+
 export function DataScreen() {
   // New file selection supersedes all prior asynchronous file and preview results.
   const fileRevision=useRef(0);
@@ -47,6 +82,18 @@ export function DataScreen() {
   const [sourceName,setSourceName]=useState("");
   const [sourceBusy,setSourceBusy]=useState(false);
   const [sourceError,setSourceError]=useState("");
+
+  const [importJobs,setImportJobs]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportJobs>>["importJobs"]>([]);
+  const [exportJobs,setExportJobs]=useState<Awaited<ReturnType<typeof api.dataExport.listPartyExportJobs>>["exportJobs"]>([]);
+  const [durableBytes,setDurableBytes]=useState<Uint8Array>();
+  const [durableFileName,setDurableFileName]=useState("");
+  const [durableFileError,setDurableFileError]=useState("");
+  const [durableJobError,setDurableJobError]=useState("");
+  const [durableBusy,setDurableBusy]=useState(false);
+  const [durableAction,setDurableAction]=useState("");
+  const [selectedImportJobId,setSelectedImportJobId]=useState("");
+  const [selectedImportRows,setSelectedImportRows]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportRows>>["importRows"]>([]);
+
   useEffect(()=>{
     let active=true;
     void api.csv.listPartyImportSources({}).then(result=>{
@@ -75,6 +122,177 @@ export function DataScreen() {
     },
     refresh:clearSelection
   });
+
+  const refreshDurableJobs=async()=>{
+    const [imports,exports]=await Promise.all([
+      api.dataOperations.listPartyImportJobs({page:{pageSize:50,pageToken:""}}),
+      api.dataExport.listPartyExportJobs({page:{pageSize:50,pageToken:""}})
+    ]);
+    setImportJobs(imports.importJobs);
+    setExportJobs(exports.exportJobs);
+  };
+  const refreshImportRows=async(jobId:string)=>{
+    const result=await api.dataOperations.listPartyImportRows({
+      importJobId:jobId,page:{pageSize:100,pageToken:""}
+    });
+    setSelectedImportRows(result.importRows);
+    setSelectedImportJobId(jobId);
+  };
+  useEffect(()=>{
+    let active=true;
+    void refreshDurableJobs().catch(error=>{
+      if(active)setDurableJobError(api.describeError(error));
+    });
+    return ()=>{active=false;};
+  },[]);
+  const createDurableImport=async()=>{
+    if(!durableBytes)throw Error("Выберите CSV-файл.");
+    if(!sourceId)throw Error("Сначала выберите или зарегистрируйте источник CSV выше.");
+    const source=sources.find(item=>item.sourceId===sourceId);
+    if(!source)throw Error("Выбранный источник больше не найден. Обновите список источников.");
+    if(durableBytes.length===0||durableBytes.length>MAX_DURABLE_SOURCE_BYTES)
+      throw Error("Размер исходного CSV должен быть от 1 байта до 256 КиБ.");
+    const contentHash=await sha256Bytes(durableBytes);
+    const createdArtifact=await api.dataOperationsSource.createPartyImportSourceArtifact({
+      expectedSizeBytes:BigInt(durableBytes.length),
+      expectedSha256:contentHash,
+      precondition:{idempotencyKey:newId()}
+    });
+    const artifactId=createdArtifact.sourceArtifact?.artifactId;
+    if(!artifactId)throw Error("Сервер не вернул идентификатор исходного артефакта.");
+    for(let offset=0,chunkIndex=1;offset<durableBytes.length;offset+=DURABLE_SOURCE_CHUNK_BYTES,chunkIndex++){
+      const chunk=durableBytes.slice(offset,Math.min(offset+DURABLE_SOURCE_CHUNK_BYTES,durableBytes.length));
+      await api.dataOperationsSource.appendPartyImportSourceChunk({
+        artifactId,chunkIndex,chunkSha256:await sha256Bytes(chunk),chunkBytes:chunk,
+        precondition:{idempotencyKey:newId()}
+      });
+    }
+    await api.dataOperationsSource.finalizePartyImportSourceArtifact({
+      artifactId,precondition:{idempotencyKey:newId()}
+    });
+    const createdJob=await api.dataOperationsSource.createPartyImportJobFromSourceArtifact({
+      importJobId:newId(),artifactId,sourceId,sourceName:source.displayName,sourceSystemId:sourceId,
+      parserProfile:{
+        format:ImportSourceFormat.CSV,encoding:ImportTextEncoding.UTF8,
+        delimiterAscii:44,quoteAscii:34,headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,
+        parserVersion:ImportParserVersion.CSV_V1,
+        canonicalizationVersion:ImportCanonicalizationVersion.V1
+      },
+      mapping:{
+        partyKindColumn:"kind",displayNameColumn:"display_name",
+        sourceExternalIdColumn:"party_id"
+      },
+      partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+      precondition:{idempotencyKey:newId()}
+    });
+    const job=createdJob.importJob;
+    if(!job)throw Error("Сервер не вернул созданное задание импорта.");
+    setSelectedImportJobId(job.importJobId);
+    await refreshDurableJobs();
+    await refreshImportRows(job.importJobId);
+    setDurableBytes(undefined);
+    setDurableFileName("");
+  };
+  const validateNextImportBatch=async(jobId:string)=>{
+    const latest=(await api.dataOperations.getPartyImportJob({importJobId:jobId})).importJob;
+    if(!latest)throw Error("Задание импорта не найдено.");
+    if(latest.status!==ImportJobStatus.CREATED)throw Error("Проверка доступна только для созданного задания.");
+    const startRowPosition=latest.validRows+latest.invalidRows+1;
+    if(startRowPosition>latest.totalRows)throw Error("Все строки уже проверены.");
+    const result=await api.dataOperations.validatePartyImportRows({
+      importJobId:jobId,startRowPosition,maxRows:20,expectedVersion:latest.version,
+      precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+    await refreshImportRows(jobId);
+    return result.importJob;
+  };
+  const finalizeImportValidation=async(jobId:string)=>{
+    const latest=(await api.dataOperations.getPartyImportJob({importJobId:jobId})).importJob;
+    if(!latest)throw Error("Задание импорта не найдено.");
+    const validated=latest.validRows+latest.invalidRows;
+    if(validated!==latest.totalRows)throw Error("Сначала проверьте все строки.");
+    await api.dataOperations.finalizePartyImportValidation({
+      importJobId:jobId,expectedVersion:latest.version,precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+    await refreshImportRows(jobId);
+  };
+  const executeImportBatch=async(jobId:string)=>{
+    const latest=(await api.dataOperations.getPartyImportJob({importJobId:jobId})).importJob;
+    if(!latest)throw Error("Задание импорта не найдено.");
+    if(latest.status!==ImportJobStatus.VALIDATED&&latest.status!==ImportJobStatus.EXECUTING)
+      throw Error("Задание не готово к выполнению.");
+    await api.dataOperations.startPartyImportExecution({
+      importJobId:jobId,expectedVersion:latest.version,precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+    await refreshImportRows(jobId);
+  };
+  const cancelImport=async(jobId:string)=>{
+    const latest=(await api.dataOperations.getPartyImportJob({importJobId:jobId})).importJob;
+    if(!latest)throw Error("Задание импорта не найдено.");
+    await api.dataOperations.cancelPartyImportJob({
+      importJobId:jobId,expectedVersion:latest.version,precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+    await refreshImportRows(jobId);
+  };
+  const createExportJob=async()=>{
+    const created=await api.dataExport.createPartyExportJob({
+      exportJobId:newId(),kindFilter:PartyExportKind.ALL,maximumResources:100,
+      precondition:{idempotencyKey:newId()}
+    });
+    if(!created.exportJob)throw Error("Сервер не вернул задание экспорта.");
+    await api.dataExport.startPartyExportExecution({
+      exportJobId:created.exportJob.exportJobId,expectedVersion:created.exportJob.version,
+      precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+  };
+  const resumeExportJob=async(jobId:string)=>{
+    const latest=(await api.dataExport.getPartyExportJob({exportJobId:jobId})).exportJob;
+    if(!latest)throw Error("Задание экспорта не найдено.");
+    await api.dataExport.startPartyExportExecution({
+      exportJobId:jobId,expectedVersion:latest.version,precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+  };
+  const cancelExportJob=async(jobId:string)=>{
+    const latest=(await api.dataExport.getPartyExportJob({exportJobId:jobId})).exportJob;
+    if(!latest)throw Error("Задание экспорта не найдено.");
+    await api.dataExport.cancelPartyExportJob({
+      exportJobId:jobId,expectedVersion:latest.version,precondition:{idempotencyKey:newId()}
+    });
+    await refreshDurableJobs();
+  };
+  const downloadExportJob=async(jobId:string)=>{
+    const job=(await api.dataExport.getPartyExportJob({exportJobId:jobId})).exportJob;
+    if(!job||job.status!==PartyExportJobStatus.COMPLETED||job.chunkCount===0)
+      throw Error("Задание экспорта ещё не завершено.");
+    const chunks:Uint8Array[]=[];
+    for(let index=0;index<job.chunkCount;index++){
+      const chunk=await api.dataExport.getPartyExportArtifactChunk({exportJobId:jobId,chunkIndex:index});
+      if(chunk.chunkIndex!==index||hexDigest(await sha256Bytes(chunk.chunkBytes))!==hexDigest(chunk.chunkSha256))
+        throw Error("Контрольная сумма части экспортного файла не совпадает.");
+      chunks.push(chunk.chunkBytes);
+    }
+    const total=chunks.reduce((sum,chunk)=>sum+chunk.length,0);
+    if(BigInt(total)!==job.sizeBytes)throw Error("Размер экспортного файла не совпадает со снимком задания.");
+    const bytes=new Uint8Array(total);
+    let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+    if(hexDigest(await sha256Bytes(bytes))!==job.contentSha256Hex)
+      throw Error("Контрольная сумма экспортного файла не совпадает со снимком задания.");
+    downloadCsv(bytes,"crm-parties-"+job.exportJobId+".csv");
+  };
+  const runDurableAction=async(action:string,operation:()=>Promise<unknown>)=>{
+    setDurableAction(action);setDurableJobError("");
+    try{await operation();}
+    catch(error){setDurableJobError(api.describeError(error));}
+    finally{setDurableAction("");}
+  };
+
   return <>
     <PageHeader title="Импорт и экспорт" description="Доступно администратору. CSV-импорт создаёт новых участников; ID исходной системы не заменяют ID CRM."/>
     <Card title="Экспорт участников">
@@ -175,6 +393,71 @@ export function DataScreen() {
           },clearSelection)}>Подтвердить импорт</Button></p>
         </>}
       </>}<MutationNotice state={mutation}/>
+    </Card>
+
+    <Card title="Пакетные задания CSV">
+      <p>Долгоживущий импорт хранит исходный файл частями, проверяет строки на сервере и выполняет запись ограниченными пакетами. React не разбирает CSV и не рассчитывает данные.</p>
+      <p>Источник для задания: {sources.find(item=>item.sourceId===sourceId)?.displayName??"не выбран"}.</p>
+      <TextField label="Файл для пакетного импорта" type="file" accept=".csv,text/csv" disabled={durableBusy||!!durableAction}
+        onChange={async event=>{
+          const file=event.target.files?.[0];setDurableBytes(undefined);setDurableFileName("");setDurableFileError("");
+          if(!file)return;
+          setDurableFileName(file.name);
+          if(file.size===0||file.size>MAX_DURABLE_SOURCE_BYTES){
+            setDurableFileError("Размер файла должен быть от 1 байта до 256 КиБ.");return;
+          }
+          try{setDurableBytes(new Uint8Array(await file.arrayBuffer()));}
+          catch(error){setDurableFileError(api.describeError(error));}
+        }}/>
+      <p>Лимит исходного файла — 256 КиБ, части передаются по 16 КиБ. Используется выбранный выше зарегистрированный источник и профиль CSV v1: party_id, kind, display_name.</p>
+      {durableFileError&&<FeedbackPanel tone="danger" title={durableFileError}/>}
+      <Button disabled={!durableBytes||!sourceId||durableBusy||!!durableAction}
+        onClick={()=>void runDurableAction("create-import",async()=>{
+          setDurableBusy(true);
+          try{await createDurableImport();}
+          finally{setDurableBusy(false);}
+        })}>Загрузить файл и создать задание импорта</Button>
+      <Button disabled={durableBusy||!!durableAction} onClick={()=>void runDurableAction("refresh",refreshDurableJobs)}>Обновить задания</Button>
+      {durableJobError&&<FeedbackPanel tone="danger" title={durableJobError}/>}
+      <section aria-label="Задания импорта">
+        <h3>Импорт</h3>
+        {importJobs.length===0?<p>Заданий импорта пока нет.</p>:importJobs.map(job=>{
+          const validated=job.validRows+job.invalidRows;
+          const selected=selectedImportJobId===job.importJobId;
+          return <article key={job.importJobId}>
+            <p><strong>{job.sourceName}</strong> · {importStatusLabel(job.status)}</p>
+            <p>Проверено: {validated}/{job.totalRows}; корректных: {job.validRows}; с ошибками: {job.invalidRows}; выполнено: {job.succeededRows}; checkpoint: {job.checkpointRowPosition}; версия: {job.version.toString()}</p>
+            <p><code>{job.importJobId}</code></p>
+            {job.status===ImportJobStatus.CREATED&&validated<job.totalRows&&
+              <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.importJobId,()=>validateNextImportBatch(job.importJobId))}>Проверить следующую пачку</Button>}
+            {job.status===ImportJobStatus.CREATED&&validated===job.totalRows&&
+              <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.importJobId,()=>finalizeImportValidation(job.importJobId))}>Завершить проверку</Button>}
+            {(job.status===ImportJobStatus.VALIDATED||job.status===ImportJobStatus.EXECUTING)&&
+              <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.importJobId,()=>executeImportBatch(job.importJobId))}>Выполнить следующую пачку</Button>}
+            {job.status!==ImportJobStatus.COMPLETED&&job.status!==ImportJobStatus.CANCELLED&&
+              <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.importJobId,()=>cancelImport(job.importJobId))}>Отменить</Button>}
+            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("rows-"+job.importJobId,()=>refreshImportRows(job.importJobId))}>Показать результаты строк</Button>
+            {selected&&selectedImportRows.length>0&&<ol>{selectedImportRows.map(row=><li key={row.importRowId}>
+              Строка {row.rowPosition}: {row.displayName||"—"} · {row.status===ImportRowStatus.VALID?"проверена":row.status===ImportRowStatus.INVALID?"ошибка":row.status===ImportRowStatus.SUCCEEDED?"записана":row.status===ImportRowStatus.FAILED_RETRYABLE?"ожидает повтора":"—"}
+              {row.diagnostics.map((diagnostic,index)=><span key={index}> · {diagnostic.code} ({diagnostic.field})</span>)}
+            </li>)}</ol>}
+          </article>;
+        })}
+      </section>
+      <section aria-label="Задания экспорта">
+        <h3>Экспорт</h3>
+        <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("create-export",createExportJob)}>Создать пакетный экспорт участников</Button>
+        {exportJobs.length===0?<p>Заданий экспорта пока нет.</p>:exportJobs.map(job=><article key={job.exportJobId}>
+          <p><strong>{job.exportJobId}</strong> · {exportStatusLabel(job.status)}</p>
+          <p>Выбрано: {job.selectedResources}; checkpoint: {job.checkpointManifestPosition}; попыток: {job.executionAttempts}; частей: {job.chunkCount}; размер: {job.sizeBytes.toString()} байт.</p>
+          {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
+            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.exportJobId,()=>resumeExportJob(job.exportJobId))}>Продолжить экспорт</Button>}
+          {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
+            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("cancel-"+job.exportJobId,()=>cancelExportJob(job.exportJobId))}>Отменить</Button>}
+          {job.status===PartyExportJobStatus.COMPLETED&&
+            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("download-"+job.exportJobId,()=>downloadExportJob(job.exportJobId))}>Скачать неизменяемый файл</Button>}
+        </article>)}
+      </section>
     </Card>
   </>;
 }
