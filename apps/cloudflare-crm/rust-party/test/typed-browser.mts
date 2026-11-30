@@ -27,6 +27,7 @@ import {decodeFixtureDetail, fixtureRpcPath} from "../../../../packages/client/t
 
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
+import {CustomerSuccessService} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import {DataQualityService} from "../../../../packages/client/gen/crm/data_quality/v2/quality_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {LeadService} from "../../../../packages/client/gen/crm/sales/v2/lead_pb.js";
@@ -587,6 +588,49 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    checkpoint("Account URL filter rejects unknown generated enum values");
    checkpoint("Account create and Customer360 read");
    checkpoint("Party/Account literal search by name and ID, empty result and read-only D1");
+   // Customer Success is a React projection of the generated Rust Connect owner.
+   // Health is refreshed explicitly and must not create Activities work.
+   const successPlanName="Browser Success "+runId;
+   const successMilestoneTitle="Browser onboarding "+runId;
+   await navigate("customer-success?accountId="+encodeURIComponent(accountId),"Успех клиента");
+   await page.getByLabel("Название",{exact:true}).fill(successPlanName);
+   await page.getByLabel("Ответственный identity",{exact:true}).fill(adminIdentity);
+   await page.getByLabel("Желаемый результат",{exact:true}).fill("Complete onboarding and confirm measurable adoption");
+   await page.getByLabel("Дата продления (UTC)",{exact:true}).fill("2030-06-01");
+   await page.getByLabel("Этап продления",{exact:true}).selectOption({label:"Проверка"});
+   await page.getByLabel("Явно заданный риск продления",{exact:true}).selectOption({label:"Нет известного риска"});
+   await page.getByLabel("Следующее действие по продлению",{exact:true}).fill("Confirm the renewal decision with the customer");
+   await mutation(page.getByRole("button",{name:"Создать план",exact:true}),CustomerSuccessService.method.createSuccessPlan);
+   const successPlanId=await firstId("crm_customer_success_plans","name",successPlanName);
+   await page.getByRole("heading",{name:"План успеха",exact:true}).waitFor();
+   await page.getByLabel("Название контрольного этапа",{exact:true}).fill(successMilestoneTitle);
+   await page.getByLabel("Ответственный",{exact:true}).fill(adminIdentity);
+   await mutation(page.getByRole("button",{name:"Добавить этап",exact:true}),CustomerSuccessService.method.createOnboardingMilestone);
+   await page.getByRole("button",{name:"Начать",exact:true}).waitFor();
+   await mutation(page.getByRole("button",{name:"Начать",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
+   await page.getByLabel("Доказательство завершения",{exact:true}).fill("Customer kickoff completed and recorded");
+   await mutation(page.getByRole("button",{name:"Завершить с доказательством",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
+   const tasksBeforeHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   await mutation(page.getByRole("button",{name:"Обновить Health Score",exact:true}),CustomerSuccessService.method.refreshHealth);
+   const tasksAfterHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   assert.equal(tasksAfterHealth,tasksBeforeHealth,"health refresh must never create Activities Tasks");
+   const snapshots=await sql("SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?",tenantA,accountId,successPlanId);
+   assert.equal(snapshots.length,1,"browser health refresh must persist one immutable D1 snapshot");
+   await page.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
+   await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
+   await page.getByRole("heading",{name:"История плана и контрольных этапов",exact:true}).waitFor();
+   await reloadDocument();
+   await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
+   await expect(page.getByText(successMilestoneTitle,{exact:true})).toBeVisible();
+   await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
+   await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
+   await page.getByLabel("Задача",{exact:true}).fill("Browser CS follow-up "+runId);
+   await page.getByLabel("Описание",{exact:true}).fill("Explicit follow-up requested by the operator");
+   await page.getByLabel("Срок",{exact:true}).last().fill("2030-06-01T12:00");
+   await mutation(page.getByRole("button",{name:"Создать follow-up Task",exact:true}),CustomerSuccessService.method.createFollowUpTask);
+   const tasksAfterExplicit=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   assert.equal(tasksAfterExplicit,tasksBeforeHealth+1,"only the explicit follow-up command may add one Activities Task");
+   checkpoint("Customer Success plan, onboarding, health, renewal and explicit Activities follow-up");
    await navigate("contacts","Контакты");
    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
    await selectPagedPicker(page,"Участник",partyId);
@@ -3441,6 +3485,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(browserServiceCase,"Service Cases Admin browser scenario must create a persisted case");
    await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
+   // Viewer can read the same persisted plan/health but gets no mutation controls.
+   const customerSuccessViewerAudit=number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]?.n);
+   await deniedPage.goto(base+"/#customer-success?accountId="+encodeURIComponent(accountId));
+   await deniedPage.getByRole("heading",{name:"Успех клиента",exact:true}).waitFor();
+   await expect(deniedPage.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
+   await deniedPage.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
+   await expect(deniedPage.getByRole("button",{name:"Создать план",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Обновить Health Score",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Создать follow-up Task",exact:true})).toHaveCount(0);
+   assert.equal(number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant=?",tenantA))[0]?.n),customerSuccessViewerAudit,
+     "Customer Success Viewer reads must not write audit");
+   checkpoint("Customer Success signed Viewer reads health and history without write controls");
    await deniedPage.goto(base+"/#parties");
    await deniedPage.getByRole("button",{name:"Создать участника",exact:true}).click();
    await deniedPage.getByLabel("Имя или название",{exact:true}).fill("Browser Denied "+runId);
