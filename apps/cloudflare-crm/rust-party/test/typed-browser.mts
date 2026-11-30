@@ -589,7 +589,26 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    checkpoint("Account create and Customer360 read");
    checkpoint("Party/Account literal search by name and ID, empty result and read-only D1");
    // Customer Success is a React projection of the generated Rust Connect owner.
-   // Health is refreshed explicitly and must not create Activities work.
+   // Completion evidence must be a real completed Activities Task on this Account.
+   const successEvidenceTaskName="Browser Success evidence "+runId;
+   await navigate("tasks","Задачи");
+   await page.getByRole("button",{name:"Новая задача",exact:true}).click();
+   await page.getByLabel("Тема задачи",{exact:true}).fill(successEvidenceTaskName);
+   await selectPagedPicker(page,"Клиент",accountId,"account");
+   await mutation(page.getByRole("button",{name:"Создать задачу",exact:true}),TaskService.method.createTask);
+   const successEvidenceTaskId=await firstId("crm_activity_task_records","subject",successEvidenceTaskName);
+   const successEvidenceTaskCard=page.locator("section").filter({
+     has:page.getByRole("heading",{name:successEvidenceTaskName,exact:true})
+   });
+   await mutation(successEvidenceTaskCard.getByRole("button",{name:"Выполнить задачу",exact:true}),TaskService.method.completeTask);
+   await successEvidenceTaskCard.getByText(/Выполнена/).waitFor();
+   const evidenceTaskState=record((await sql(
+     "SELECT version,json_extract(state,'$.status') AS status FROM crm_activity_task_records WHERE tenant=? AND account_id=? AND id=?",
+     tenantA,accountId,successEvidenceTaskId,
+   ))[0]);
+   assert.equal(evidenceTaskState.status,"completed");
+   assert.equal(evidenceTaskState.version,2);
+
    const successPlanName="Browser Success "+runId;
    const successMilestoneTitle="Browser onboarding "+runId;
    await navigate("customer-success?accountId="+encodeURIComponent(accountId),"Успех клиента");
@@ -606,22 +625,54 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Название контрольного этапа",{exact:true}).fill(successMilestoneTitle);
    await page.getByLabel("Ответственный",{exact:true}).fill(adminIdentity);
    await mutation(page.getByRole("button",{name:"Добавить этап",exact:true}),CustomerSuccessService.method.createOnboardingMilestone);
+   const successMilestoneId=await firstId("crm_customer_success_milestones","title",successMilestoneTitle);
    await page.getByRole("button",{name:"Начать",exact:true}).waitFor();
    await mutation(page.getByRole("button",{name:"Начать",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
-   await page.getByLabel("Доказательство завершения",{exact:true}).fill("Customer kickoff completed and recorded");
+   await page.getByLabel("Завершённая задача Activities — подтверждение",{exact:true}).selectOption(successEvidenceTaskId);
    await mutation(page.getByRole("button",{name:"Завершить с доказательством",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
+   const savedMilestone=record((await sql(
+     "SELECT version,status,completion_evidence FROM crm_customer_success_milestones WHERE tenant=? AND id=?",
+     tenantA,successMilestoneId,
+   ))[0]);
+   assert.equal(savedMilestone.status,"completed");
+   assert.equal(savedMilestone.version,3);
+   const completionEvidence=String(savedMilestone.completion_evidence);
+   assert.equal(completionEvidence,`activities.task:${successEvidenceTaskId}@v${evidenceTaskState.version}`);
+   assert.equal(number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_events WHERE tenant=? AND plan_id=?",
+     tenantA,successPlanId,
+   ))[0]).n),4,"plan and milestone history must be immutable and versioned");
+
    const tasksBeforeHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    await mutation(page.getByRole("button",{name:"Обновить Health Score",exact:true}),CustomerSuccessService.method.refreshHealth);
    const tasksAfterHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    assert.equal(tasksAfterHealth,tasksBeforeHealth,"health refresh must never create Activities Tasks");
    const snapshots=await sql("SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?",tenantA,accountId,successPlanId);
    assert.equal(snapshots.length,1,"browser health refresh must persist one immutable D1 snapshot");
+   const renewal=record((await sql(
+     "SELECT renewal_date_epoch_days,renewal_stage,renewal_risk FROM crm_customer_success_plans WHERE tenant=? AND id=?",
+     tenantA,successPlanId,
+   ))[0]);
+   assert.equal(renewal.renewal_date_epoch_days,Math.floor(Date.parse("2030-06-01T00:00:00Z")/86_400_000));
+   assert.equal(renewal.renewal_stage,"review");
+   assert.equal(renewal.renewal_risk,"none");
+   const receiptCount=number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
+     "(r.resource_kind='plan' AND r.resource_id=?) OR "+
+     "(r.resource_kind='milestone' AND r.resource_id=?) OR "+
+     "(r.resource_kind='health_snapshot' AND r.resource_id IN "+
+     "(SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?)))",
+     tenantA,successPlanId,successMilestoneId,tenantA,accountId,successPlanId,
+   ))[0]).n);
+   assert.equal(receiptCount,5,"plan, milestone and health commits must have receipts");
    await page.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
    await page.getByRole("heading",{name:"История плана и контрольных этапов",exact:true}).waitFor();
+   await page.getByText(/Контрольная точка · update · версия 3/).waitFor();
    await reloadDocument();
    await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
    await expect(page.getByText(successMilestoneTitle,{exact:true})).toBeVisible();
+   await expect(page.getByText(completionEvidence,{exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
    await page.getByLabel("Задача",{exact:true}).fill("Browser CS follow-up "+runId);
@@ -630,8 +681,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Создать follow-up Task",exact:true}),CustomerSuccessService.method.createFollowUpTask);
    const tasksAfterExplicit=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    assert.equal(tasksAfterExplicit,tasksBeforeHealth+1,"only the explicit follow-up command may add one Activities Task");
-   checkpoint("Customer Success plan, onboarding, health, renewal and explicit Activities follow-up");
-   await navigate("contacts","Контакты");
+   checkpoint("Customer Success plan, onboarding, verified evidence, health, renewal and explicit Activities follow-up");   await navigate("contacts","Контакты");
    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
    await selectPagedPicker(page,"Участник",partyId);
    await page.getByLabel("Значение контакта",{exact:true}).fill("browser-"+runId+"@example.org");
