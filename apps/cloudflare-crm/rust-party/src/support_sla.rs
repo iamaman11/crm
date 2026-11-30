@@ -159,7 +159,11 @@ async fn replay<T: DeserializeOwned>(ctx: &Context<'_>, fingerprint: &str) -> Wr
         Err(_) => return Err(uncertain(ReceiptUncertainty::ReadFailed)),
     }
     match case_prior(ctx).await {
-        Ok(Some(_)) => Err(conflict("SUPPORT_IDEMPOTENCY_CONFLICT")),
+        Ok(Some(_)) => match prior(ctx).await {
+            Ok(Some(receipt)) => saved(receipt, fingerprint, ctx).map(Some),
+            Ok(None) => Err(conflict("SUPPORT_IDEMPOTENCY_CONFLICT")),
+            Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+        },
         Ok(None) => Ok(None),
         Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
     }
@@ -376,6 +380,7 @@ async fn prepare_snapshot(ctx: &Context<'_>, previous: Option<&Case>, case: &Cas
             }
         }
         let transition = match kind {
+            "start" if stored.snapshot.first_response.completed_at.is_some() => Ok(()),
             "start" => stored.snapshot.respond(at),
             "resolve" => stored.snapshot.resolve(at),
             "reopen" => stored.snapshot.reopen(at),

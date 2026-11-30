@@ -529,10 +529,10 @@ function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
       <ClockProjection label="Решение" clock={snapshot.resolution}/>
     </div>:!query.busy&&!query.error&&<p>SLA не назначен.</p>}
     {canWrite&&<>
-      {state.canAttach&&<Button disabled={locked} onClick={()=>open("attach")}>{labels.attach}</Button>}{" "}
-      {state.canPause&&<Button disabled={locked} onClick={()=>open("pause")}>{labels.pause}</Button>}{" "}
-      {state.canResume&&<Button disabled={locked} onClick={()=>open("resume")}>{labels.resume}</Button>}{" "}
-      {state.canEscalate&&<Button disabled={locked} onClick={()=>open("escalate")}>{labels.escalate}</Button>}
+      {state?.canAttach&&<Button disabled={locked} onClick={()=>open("attach")}>{labels.attach}</Button>}{" "}
+      {state?.canPause&&<Button disabled={locked} onClick={()=>open("pause")}>{labels.pause}</Button>}{" "}
+      {state?.canResume&&<Button disabled={locked} onClick={()=>open("resume")}>{labels.resume}</Button>}{" "}
+      {state?.canEscalate&&<Button disabled={locked} onClick={()=>open("escalate")}>{labels.escalate}</Button>}
     </>}
     <h4>История SLA</h4>
     <ol>{query.data?.history.events.map(e=><li key={e.snapshot?.version.toString()??e.requestId}>

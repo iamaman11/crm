@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {expect} from "playwright/test";
+import type {Page,Locator,Response} from "playwright";
+import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {BrowserSql} from "./browser-boundaries.mts";
+
+const s=SlaService.method,c=CaseService.method;
+const pre=(expectedVersion?:bigint)=>expectedVersion===undefined
+  ?{idempotencyKey:randomUUID()}:{idempotencyKey:randomUUID(),expectedVersion};
+type Fixture={
+  dispatch:RpcDispatch;
+  sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string;
+};
+export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixture){
+  const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+  assert.ok(identity);
+  const teamId=randomUUID(),partyId=randomUUID(),queueId=randomUUID(),nextQueue=randomUUID(),calendarId=randomUUID();
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{
+    teamId,name:"SLA "+teamId,description:"SLA fixture",roster:{memberEmails:[identity]},precondition:pre(),
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+    partyId,displayName:"SLA "+partyId,kind:PartyKind.ORGANIZATION,precondition:pre(),
+  })).status,200);
+  for(const id of [queueId,nextQueue]){
+    assert.equal((await fixtureRpc(dispatch,c.createQueue,admin,{queueId:id,name:"SLA "+id,teamId,precondition:pre()})).status,200);
+  }
+  const calendar={calendarId,active:true,timezone:"Europe/Warsaw",weekly:Array.from({length:5},(_,i)=>({
+    weekday:i+1,windows:[{startMinute:540,endMinute:1020}],
+  })),exceptions:[{localDate:"2030-01-01",windows:[]}],precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,s.saveBusinessCalendar,viewer,calendar)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,s.saveBusinessCalendar,admin,{...calendar,timezone:"Invalid/Zone"})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,s.saveBusinessCalendar,admin,{...calendar,weekly:[{weekday:1,windows:[{startMinute:600,endMinute:500}]}]})).status,400);
+  const savedCalendar=(await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,calendar)).body;
+  assert.equal(savedCalendar.calendar?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,calendar)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,s.getBusinessCalendar,tenantB,{calendarId})).status,404);
+  const normal={policyId:randomUUID(),active:true,queueId,priority:CasePriority.NORMAL,calendarId,calendarVersion:1n,firstResponseSeconds:3600n,resolutionSeconds:7200n,precondition:pre()};
+  const urgent={...normal,policyId:randomUUID(),priority:CasePriority.URGENT,firstResponseSeconds:1800n,precondition:pre()};
+  const destination={...urgent,policyId:randomUUID(),queueId:nextQueue,precondition:pre()};
+  for(const policy of [normal,urgent,destination]){
+    assert.equal((await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy)).body.policy?.version,1n);
+  }
+  const caseId=randomUUID();
+  const create={caseId,partyId,subject:"SLA "+caseId,description:"",priority:CasePriority.NORMAL,queueId,precondition:pre()};
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,create)).body.case?.version,1n);
+  const read=async()=>(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId})).body;
+  const initial=await read();
+  assert.equal(initial.canWrite,false);
+  assert.equal(initial.snapshot?.version,1n);
+  assert.equal(initial.snapshot?.policy?.version,1n);
+  assert.equal(initial.snapshot?.calendar?.version,1n);
+  assert.ok(initial.snapshot?.firstResponse?.dueAt&&initial.snapshot?.resolution?.dueAt);
+  assert.equal((await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...normal,resolutionSeconds:10800n,precondition:pre(1n)})).body.policy?.version,2n);
+  assert.equal((await read()).snapshot?.policy?.version,1n);
+  const newer=randomUUID();
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{...create,caseId:newer,precondition:pre()})).status,200);
+  assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:newer})).body.snapshot?.policy?.version,2n);
+  const pause={caseId,expectedCaseVersion:1n,reason:"Waiting for customer",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,s.pauseCaseSla,viewer,pause)).status,403);
+  const paused=(await fixtureRpc(dispatch,s.pauseCaseSla,admin,pause)).body;
+  assert.equal(paused.snapshot?.version,2n);
+  assert.ok(paused.snapshot?.resolution?.pausedAt);
+  assert.equal((await fixtureRpc(dispatch,s.pauseCaseSla,admin,pause)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,s.pauseCaseSla,admin,{...pause,precondition:pre(1n)})).status,409);
+  const resumed=(await fixtureRpc(dispatch,s.resumeCaseSla,admin,{...pause,reason:"Customer answered",precondition:pre(2n)})).body;
+  assert.equal(resumed.snapshot?.version,3n);
+  assert.ok(resumed.snapshot?.resolution?.runningSince);
+  const escalation={caseId,expectedCaseVersion:1n,reason:"Manual urgent escalation",priority:CasePriority.URGENT,precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,s.escalateCase,viewer,escalation)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,s.escalateCase,tenantB,escalation)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,s.escalateCase,admin,{...escalation,expectedCaseVersion:9n})).status,409);
+  const escalated=(await fixtureRpc(dispatch,s.escalateCase,admin,escalation)).body;
+  assert.equal(escalated.case?.version,2n);
+  assert.equal(escalated.case?.priority,CasePriority.URGENT);
+  assert.equal(escalated.snapshot?.version,4n);
+  assert.equal(escalated.snapshot?.policy?.policyId,urgent.policyId);
+  assert.equal((await fixtureRpc(dispatch,s.escalateCase,admin,escalation)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,s.escalateCase,admin,{...escalation,reason:"Other intent"})).status,409);
+  const confirmed=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId,receiptIdempotencyKey:escalation.precondition.idempotencyKey})).body;
+  assert.equal(confirmed.confirmedMutation?.originalRequestId,escalated.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,c.startCase,admin,{caseId,precondition:pre(2n)})).status,200);
+  const started=await read();
+  assert.ok(started.snapshot?.firstResponse?.completedAt);
+  assert.equal((await fixtureRpc(dispatch,c.resolveCase,admin,{caseId,resolutionReason:"Resolved",precondition:pre(3n)})).status,200);
+  assert.ok((await read()).snapshot?.resolution?.completedAt);
+  assert.equal((await fixtureRpc(dispatch,c.reopenCase,admin,{caseId,reopenReason:"Reopened",precondition:pre(4n)})).status,200);
+  assert.ok((await read()).snapshot?.resolution?.runningSince);
+  assert.equal((await fixtureRpc(dispatch,c.startCase,admin,{caseId,precondition:pre(5n)})).status,200);
+  assert.deepEqual((await read()).snapshot?.firstResponse?.completedAt,started.snapshot?.firstResponse?.completedAt);
+  assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{caseId,queueId:nextQueue,precondition:pre(6n)})).status,200);
+  assert.equal((await read()).snapshot?.policy?.policyId,destination.policyId);
+  const history=(await fixtureRpc(dispatch,s.listCaseSlaEvents,viewer,{caseId,page:{pageSize:25}})).body.events;
+  assert.equal(history.length,9);
+  assert.equal(history.filter(e=>e.kind==="escalate").length,1);
+  const tenant=String((await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id);
+  assert.ok(tenant&&tenant!=="undefined");
+  const receipts=await sql("SELECT original_request_id FROM crm_support_sla_receipts WHERE tenant=? AND key=?",tenant,escalation.precondition.idempotencyKey);
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0]?.original_request_id,escalated.receipt?.requestId);
+  const audit=await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND request_id=?",tenant,String(escalated.receipt?.requestId));
+  assert.equal(audit.length,2);
+  assert.ok(audit.some(row=>row.action==="support.sla.escalate"));
+}
+
+type BrowserFixture={
+  page:Page;sql:BrowserSql;tenantA:string;caseId:string;
+  checkpoint:(label:string)=>void;reloadDocument:()=>Promise<unknown>;
+  assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>;
+};
+// Called after the existing browser case fixture reopens its high-priority case.
+export async function verifyBrowserServiceSla({page,sql,tenantA,caseId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
+  const mutate=async(button:Locator,method:Parameters<typeof fixtureRpcPath>[0])=>{
+    const pending=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
+    await button.click();await assertMutation(await pending,method.name);
+    await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
+  };
+  const queueId=String((await sql("SELECT queue_id FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.queue_id);
+  const calendarId=randomUUID();
+  await page.getByRole("button",{name:"Новый календарь",exact:true}).click();
+  await page.getByLabel("ID календаря",{exact:true}).fill(calendarId);
+  await mutate(page.getByRole("button",{name:"Сохранить версию календаря",exact:true}),s.saveBusinessCalendar);
+  for(const priority of [CasePriority.HIGH,CasePriority.URGENT]){
+    await page.getByRole("button",{name:"Новая политика SLA",exact:true}).click();
+    await page.getByLabel("Очередь",{exact:true}).last().selectOption(queueId);
+    await page.getByLabel("Приоритет",{exact:true}).last().selectOption(String(priority));
+    await page.getByLabel("Календарь и версия",{exact:true}).selectOption({label:calendarId+" · 1 · Europe/Warsaw"});
+    await mutate(page.getByRole("button",{name:"Сохранить версию политики",exact:true}),s.saveSlaPolicy);
+  }
+  const panel=page.getByRole("region",{name:"SLA обращения"});
+  const command=async(label:string,reason:string,method:Parameters<typeof fixtureRpcPath>[0])=>{
+    await panel.getByRole("button",{name:label,exact:true}).click();
+    await page.getByLabel("Причина",{exact:true}).fill(reason);
+    await mutate(page.getByRole("button",{name:"Подтвердить",exact:true}),method);
+  };
+  await command("Назначить SLA","Browser attach",s.attachCaseSla);
+  await command("Приостановить SLA","Browser pause",s.pauseCaseSla);
+  await command("Возобновить SLA","Browser resume",s.resumeCaseSla);
+  await command("Ручная эскалация","Browser escalate",s.escalateCase);
+  await reloadDocument();
+  await expect(panel.getByText("Browser escalate",{exact:true})).toBeVisible();
+  await expect(panel.getByText(/Версия SLA 4/)).toBeVisible();
+  const rows=await sql("SELECT kind FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? ORDER BY version",tenantA,caseId);
+  assert.deepEqual(rows.map(r=>r.kind),["attach","pause","resume","escalate"]);
+  checkpoint("service-sla-calendar-policy-attach-pause-resume-escalate-reload");
+}
+export async function verifyBrowserServiceSlaViewer(page:Page,base:string,caseId:string){
+  await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));
+  await expect(page.getByRole("region",{name:"SLA обращения"}).getByText("Browser escalate",{exact:true})).toBeVisible();
+  for(const name of ["Новый календарь","Новая версия календаря","Новая политика SLA","Новая версия политики","Назначить SLA","Приостановить SLA","Возобновить SLA","Ручная эскалация"]){
+    await expect(page.getByRole("button",{name,exact:true})).toHaveCount(0);
+  }
+}
