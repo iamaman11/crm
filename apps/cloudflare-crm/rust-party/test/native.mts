@@ -189,7 +189,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    relationshipId:rMid,dealId,taskId:taskMid,otherTaskId:taskOther,
  });
  await verifyPartyCsv({dispatch:rpcFetch,rpcFetch,sql,partySnapshot,admin,viewer,tenantB,knownService,unknownService});
- await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
  await verifyCustomerReadParity({dispatch:rpcFetch,sql,admin,viewer,tenantB,id,accountId,contactId,rMid,dealId,linkedTaskId});
  // SK-05: the SAME binary Connect + signed worker + original Activities D1
  // validates completed calls/meetings/notes independently of Sales stage audit.
@@ -279,5 +278,9 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled};
  await verifyAutomation(automationFixture);
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
+
+ // Keep this write-heavy fixture last: it creates a bounded set of Parties and
+ // proves the durable CSV job path without changing earlier acceptance fixtures.
+ await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
 
 });
