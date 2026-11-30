@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
-import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
@@ -71,8 +71,8 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
   assert.equal((await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance)).body.receipt?.replayed,true);
   const races=await Promise.all([
-    fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId,draft,precondition:pre(4n)}),
-    fixtureRpc(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft,precondition:pre(4n)})
+    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{quoteId,draft,precondition:pre(4n)}),
+    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft,precondition:pre(4n)})
   ]);
   assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
   const old=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n});
