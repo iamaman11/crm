@@ -56,10 +56,10 @@ test("0055 creates tenant-scoped Orders head, immutable events and receipts",()=
     assert.throws(()=>db.exec("INSERT INTO crm_order_records(tenant,order_id,version,status,quote_id,quote_revision,account_id,quote_snapshot,snapshot,created_at_unix_nanos,updated_at_unix_nanos) VALUES('a','forged',1,'confirmed','quote-forged',1,NULL,'{}','{}',1,1)"),/ORDERS_RECORD_INSERT_REQUIRES_EVENT/);
     insert(db);
     const head=db.prepare("SELECT version,status,quote_id,quote_revision,account_id FROM crm_order_records WHERE tenant='a' AND order_id='order-1'").get();
-    assert.deepEqual(head,{version:1,status:"confirmed",quote_id:"quote-1",quote_revision:1,account_id:"account-1"});
+    assert.deepEqual({...head},{version:1,status:"confirmed",quote_id:"quote-1",quote_revision:1,account_id:"account-1"});
     assert.throws(()=>db.exec("INSERT INTO crm_order_receipts(tenant,key,order_id,version,digest,state,request_id,original_request_id,created_at) VALUES('a','forged-key','forged-order',1,'"+'0'.repeat(64)+"','{}','forged-request','forged-request','now')"),/ORDERS_RECEIPT_INSERT_REQUIRES_EVENT/);
     const receipt=db.prepare("SELECT order_id,version,request_id,original_request_id FROM crm_order_receipts WHERE tenant='a' AND key='orders-key-0001'").get();
-    assert.deepEqual(receipt,{order_id:"order-1",version:1,request_id:"request-1",original_request_id:"request-1"});
+    assert.deepEqual({...receipt},{order_id:"order-1",version:1,request_id:"request-1",original_request_id:"request-1"});
     assert.equal(db.prepare("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='a' AND subject_id='order-1'").get().n,1);
     insert(db,{version:2,key:"orders-key-0002",state:snapshot(2)});
     assert.equal(db.prepare("SELECT version FROM crm_order_records WHERE tenant='a' AND order_id='order-1'").get().version,2);
