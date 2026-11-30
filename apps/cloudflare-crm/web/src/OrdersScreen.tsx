@@ -70,7 +70,7 @@ export function OrdersScreen() {
         onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.createOrder,{
           orderId,quoteId,acceptedRevision:BigInt(quoteRevision),
           precondition:{idempotencyKey:mutation.key}
-        },orderId),async()=>{setQuoteId("");setQuoteRevision("1");})}>
+        },orderId),async()=>{setQuoteId("");setQuoteRevision("1");await list.reload();})}>
         Создать из принятого Quote
       </Button>
     </Card>}
@@ -78,7 +78,7 @@ export function OrdersScreen() {
     {list.data?.orders.map(order=><Card key={order.orderId} title={order.orderId}>
       <p>{statusLabel(order.status)} · версия {order.version.toString()} · Quote {order.quoteId} / редакция {order.quoteRevision.toString()}</p>
       <p>Клиент: {order.accountId||"—"} · Сумма: {order.quoteCalculation?.netAmount?.minorUnits.toString()??"—"} {order.quoteCalculation?.currencyCode??""}</p>
-      <Button variant="secondary" disabled={busy} onClick={()=>void open(order.orderId)}>Открыть заказ</Button>
+      <Button variant="secondary" disabled={busy} onClick={()=>void open(order.orderId)}>Открыть заказ {order.orderId}</Button>
     </Card>)}
     {selected&&<Card title={"Заказ "+selected.orderId}>
       <p>{statusLabel(selected.status)} · версия {selected.version.toString()}</p>
