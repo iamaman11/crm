@@ -2577,8 +2577,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(record((await sql(
      "SELECT status FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
      tenantA,durableExportJobId))[0]).status,"completed");
+   // The immutable export must still be downloadable after the page is reconstructed from D1.
+   await reloadDocument();
+   const durableExportArticleAfterReload=page.locator("article").filter({hasText:durableExportJobId});
+   await expect(durableExportArticleAfterReload).toContainText("Завершено");
    const durableDownloadPending=page.waitForEvent("download");
-   await durableExportArticle.getByRole("button",{name:"Скачать неизменяемый файл",exact:true}).click();
+   await durableExportArticleAfterReload.getByRole("button",{name:"Скачать неизменяемый файл",exact:true}).click();
    const durableDownload=await durableDownloadPending;
    assert.equal(durableDownload.suggestedFilename(),"crm-parties-"+durableExportJobId+".csv");
    assert.equal(await durableDownload.failure(),null);
@@ -2590,7 +2594,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(durableExportAudit.some(row=>row.action==="customer_data.export.job.create"));
    assert.ok(durableExportAudit.some(row=>row.action==="customer_data.export.execution.start"));
    assert.ok(durableExportAudit.every(row=>string(row.actor)===adminIdentity&&string(row.request_id).length>0));
-   checkpoint("DataScreen durable export: resumable D1 job, immutable artifact download, checksum verification and signed-actor audit");
+   // Do not leak the durable-job filter into the following legacy CSV preview scenario.
+   await page.getByLabel("Тип экспорта",{exact:true}).selectOption({label:"Все участники"});
+   checkpoint("DataScreen durable export: resumable D1 job, reload, immutable artifact download, checksum verification and signed-actor audit");
 
    const exportReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(PartyCsvService.method.previewPartyExport)));
    const downloadPending=page.waitForEvent("download");
