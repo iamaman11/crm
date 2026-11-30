@@ -406,7 +406,6 @@ dependencies = [
  "crm-contact-points",
  "crm-customer-accounts",
  "crm-module-sdk",
- "crm-orders",
  "crm-parties",
  "crm-party-relationships",
  "crm-sales",
