@@ -19,6 +19,11 @@ import {
   AccountService,
   AccountStatus,
 } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {
+  ContactPointKind,
+  ContactPointService,
+} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -51,10 +56,38 @@ export async function verifyCustomerSuccess({
   const milestoneId = "cs-milestone-" + suffix;
   const snapshotId = "cs-health-" + suffix;
   const taskId = "cs-task-" + suffix;
+  const customerSuccessPartyId = "cs-party-" + suffix;
+  const customerSuccessAccountId = "cs-account-" + suffix;
+  const customerSuccessContactPointId = "cs-contact-" + suffix;
   const renewalDateEpochDays = Math.floor(Date.now() / 86_400_000) + 60;
+
+  const party = await fixtureRpc(dispatch, PartyService.method.createParty, admin, {
+    partyId: customerSuccessPartyId,
+    kind: 2,
+    displayName: "Customer Success Fixture " + suffix,
+    precondition: pre("party-create"),
+  });
+  assert.equal(party.body.party?.partyId, customerSuccessPartyId);
+  const account = await fixtureRpc(dispatch, AccountService.method.createAccount, admin, {
+    accountId: customerSuccessAccountId,
+    name: "Customer Success Account " + suffix,
+    primaryPartyId: customerSuccessPartyId,
+    precondition: pre("account-create"),
+  });
+  assert.equal(account.body.account?.status, AccountStatus.ACTIVE);
+  const contact = await fixtureRpc(dispatch, ContactPointService.method.createContactPoint, admin, {
+    contactPointId: customerSuccessContactPointId,
+    partyId: customerSuccessPartyId,
+    kind: ContactPointKind.EMAIL,
+    value: "customer-success-" + suffix + "@example.com",
+    preferred: true,
+    precondition: pre("contact-create"),
+  });
+  assert.equal(contact.body.contactPoint?.contactPointId, customerSuccessContactPointId);
+
   const planInput = {
     planId,
-    accountId,
+    accountId: customerSuccessAccountId,
     name: "Customer Success " + suffix,
     desiredOutcome: "Complete onboarding and confirm measurable adoption",
     ownerIdentity: "native-a@example.test",
@@ -80,7 +113,7 @@ export async function verifyCustomerSuccess({
     planId: planId + "-viewer",
     precondition: pre("viewer-create"),
   })).status, 403);
-  const viewerList = await fixtureRpc(dispatch, cs.listSuccessPlans, viewer, { accountId });
+  const viewerList = await fixtureRpc(dispatch, cs.listSuccessPlans, viewer, { accountId: customerSuccessAccountId });
   assert.equal(viewerList.body.canWrite, false);
   assert.ok(viewerList.body.plans.some(plan => plan.planId === planId));
   assert.equal((await fixtureRpcError(dispatch, cs.getSuccessPlan, tenantB, { planId })).status, 404);
@@ -164,7 +197,7 @@ export async function verifyCustomerSuccess({
     taskId: evidenceTaskId,
     subject: "Verify customer kickoff",
     description: "Authoritative Activities evidence for onboarding completion",
-    accountId,
+    accountId: customerSuccessAccountId,
     priority: TaskPriority.NORMAL,
     dueAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 86_400), nanos: 0 },
     precondition: pre("evidence-task-create"),
@@ -236,10 +269,10 @@ export async function verifyCustomerSuccess({
   const tasksBefore = await count(
     sql,
     "SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",
-    accountId,
+    customerSuccessAccountId,
   );
   const refreshInput = {
-    accountId,
+    accountId: customerSuccessAccountId,
     planId,
     snapshotId,
     rubricVersion: "cs-health-v1",
@@ -264,7 +297,7 @@ export async function verifyCustomerSuccess({
   assert.equal((await count(
     sql,
     "SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=?",
-    accountId,
+    customerSuccessAccountId,
   )), tasksBefore, "health refresh must never create Activities tasks");
   assert.equal((await fixtureRpc(dispatch, cs.refreshHealth, admin, refreshInput))
     .body.receipt?.replayed, true);
@@ -294,7 +327,7 @@ export async function verifyCustomerSuccess({
     snapshotId,
   ), 1, "rejected snapshot mutation must preserve immutable health history");
   assert.equal((await fixtureRpc(dispatch, cs.listHealthSnapshots, viewer, {
-    accountId, planId,
+    accountId: customerSuccessAccountId, planId,
   })).body.snapshots.some(snapshot => snapshot.snapshotId === snapshotId), true);
   assert.equal((await fixtureRpcError(dispatch, cs.getHealthSnapshot, tenantB, { snapshotId })).status, 404);
 
@@ -328,7 +361,7 @@ export async function verifyCustomerSuccess({
   assert.equal(await count(
     sql,
     "SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant='tenant-a' AND account_id=? AND id=?",
-    accountId, taskId,
+    customerSuccessAccountId, taskId,
   ), 1, "idempotent replay must create exactly one Activities Task");
 
   const listedTasks = await fixtureRpc(dispatch, cs.listAccountTasks, viewer, {
@@ -410,8 +443,8 @@ export async function verifyCustomerSuccess({
   assert.ok(audits.every(row => row.actor === "native-a@example.test"));
 
   const inactiveAccount = (await sql(
-    "SELECT id,version FROM crm_account_records WHERE tenant='tenant-a' AND id<>? "+
-    "AND json_extract(state,'$.status')='inactive' ORDER BY id LIMIT 1",
+    "SELECT id,version FROM crm_account_records WHERE tenant='tenant-a' AND id=? "+
+    "AND json_extract(state,'$.status')='inactive'",
     accountId,
   ))[0];
   assert.ok(inactiveAccount, "account fixture must provide an inactive Account");
