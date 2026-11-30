@@ -518,6 +518,22 @@ pub enum SalesDealStatus {
     Lost,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityTaskStatus {
+    Open,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityTaskHealthFact {
+    pub task_id: String,
+    pub version: i64,
+    pub status: ActivityTaskStatus,
+    pub due_at_unix_nanos: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountHealthFact {
@@ -576,9 +592,11 @@ pub struct HealthInputs {
     pub support_cases: Option<Vec<SupportCaseHealthFact>>,
     pub support_events: Option<Vec<SupportEventHealthFact>>,
     pub sales_deals: Option<Vec<SalesDealHealthFact>>,
+    pub activity_tasks: Option<Vec<ActivityTaskHealthFact>>,
     pub support_complete: bool,
     pub support_events_complete: bool,
     pub sales_complete: bool,
+    pub activity_tasks_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -679,6 +697,12 @@ pub fn calculate_health(
             return Err(invalid("CUSTOMER_SUCCESS_SALES_DEAL_DUPLICATE"));
         }
     }
+    if let Some(tasks) = inputs.activity_tasks.as_mut() {
+        tasks.sort_by(|left, right| left.task_id.cmp(&right.task_id));
+        if tasks.windows(2).any(|pair| pair[0].task_id == pair[1].task_id) {
+            return Err(invalid("CUSTOMER_SUCCESS_ACTIVITY_TASK_DUPLICATE"));
+        }
+    }
 
     let mut reasons = BTreeSet::new();
     let mut sources = Vec::new();
@@ -689,6 +713,7 @@ pub fn calculate_health(
     let support_cases = inputs.support_cases.as_ref();
     let support_events = inputs.support_events.as_ref();
     let sales_deals = inputs.sales_deals.as_ref();
+    let activity_tasks = inputs.activity_tasks.as_ref();
 
     if let Some(account) = account {
         checked_id(&account.account_id, "CUSTOMER_SUCCESS_ACCOUNT_ID_INVALID")?;
@@ -704,7 +729,7 @@ pub fn calculate_health(
             version: account.version,
             observed_at_unix_nanos: inputs.captured_at_unix_nanos,
         });
-        let contribution = if account.active { 30 } else { 0 };
+        let contribution = if account.active { 25 } else { 0 };
         if !account.active {
             reasons.insert("ACCOUNT_INACTIVE".to_owned());
         }
@@ -712,7 +737,7 @@ pub fn calculate_health(
             key: "account_status".to_owned(),
             source_owner: "crm.customer-accounts".to_owned(),
             contribution,
-            maximum: 30,
+            maximum: 25,
             explanation: if account.active {
                 "The canonical Account is active.".to_owned()
             } else {
@@ -808,14 +833,14 @@ pub fn calculate_health(
         if open_count > 0 {
             reasons.insert("SUPPORT_OPEN_CASES".to_owned());
         }
-        let contribution = 30u16.saturating_sub(penalty.min(30)) as u8;
+        let contribution = 25u16.saturating_sub(penalty.min(25)) as u8;
         factors.push(HealthFactor {
             key: "support_health".to_owned(),
             source_owner: "crm.support".to_owned(),
             contribution,
-            maximum: 30,
+            maximum: 25,
             explanation: format!(
-                "{open_count} unresolved case(s); severity penalty {penalty} of 30."
+                "{open_count} unresolved case(s); severity penalty {penalty} of 25."
             ),
             reason_code: if open_count == 0 {
                 "SUPPORT_NO_OPEN_CASES".to_owned()
@@ -882,25 +907,25 @@ pub fn calculate_health(
         }
         let (contribution, reason_code, explanation) = if open_count > 0 {
             (
-                25,
+                20,
                 "SALES_OPEN_DEALS",
                 format!("{open_count} open Sales deal(s) are in progress."),
             )
         } else if won_count > 0 {
             (
-                20,
+                16,
                 "SALES_WON_HISTORY",
                 format!("{won_count} won Sales deal(s); no open deal is present."),
             )
         } else if lost_count > 0 {
             (
-                5,
+                4,
                 "SALES_ONLY_LOST_DEALS",
                 format!("{lost_count} lost Sales deal(s); no open or won deal is present."),
             )
         } else {
             (
-                12,
+                10,
                 "SALES_NO_DEALS",
                 "No Sales deals are recorded for this Account.".to_owned(),
             )
@@ -912,7 +937,7 @@ pub fn calculate_health(
             key: "sales_relationship".to_owned(),
             source_owner: "crm.sales".to_owned(),
             contribution,
-            maximum: 25,
+            maximum: 20,
             explanation,
             reason_code: reason_code.to_owned(),
         });
@@ -920,6 +945,65 @@ pub fn calculate_health(
         reasons.insert("INPUT_MISSING_SALES".to_owned());
     }
 
+    if let Some(tasks) = activity_tasks {
+        let mut open_count = 0usize;
+        let mut completed_count = 0usize;
+        let mut overdue_count = 0usize;
+        for task in tasks {
+            checked_id(&task.task_id, "CUSTOMER_SUCCESS_ACTIVITY_TASK_ID_INVALID")?;
+            if task.version <= 0
+                || task.due_at_unix_nanos.is_some_and(|due| due < 0)
+            {
+                return Err(invalid("CUSTOMER_SUCCESS_SOURCE_VERSION_INVALID"));
+            }
+            sources.push(HealthSourceVersion {
+                owner: "crm.activities".to_owned(),
+                resource_id: task.task_id.clone(),
+                version: task.version,
+                observed_at_unix_nanos: inputs.captured_at_unix_nanos,
+            });
+            match task.status {
+                ActivityTaskStatus::Open => {
+                    open_count += 1;
+                    if task.due_at_unix_nanos.is_some_and(|due| due < inputs.captured_at_unix_nanos) {
+                        overdue_count += 1;
+                    }
+                }
+                ActivityTaskStatus::Completed => completed_count += 1,
+            }
+        }
+        let contribution = if overdue_count > 0 {
+            reasons.insert("ACTIVITIES_OVERDUE_TASKS".to_owned());
+            15u16.saturating_sub((overdue_count as u16).saturating_mul(5).min(15)) as u8
+        } else if open_count > 0 || completed_count > 0 {
+            15
+        } else {
+            reasons.insert("ACTIVITIES_NO_TASKS".to_owned());
+            8
+        };
+        factors.push(HealthFactor {
+            key: "activity_engagement".to_owned(),
+            source_owner: "crm.activities".to_owned(),
+            contribution,
+            maximum: 15,
+            explanation: format!(
+                "{open_count} open, {completed_count} completed and {overdue_count} overdue task(s)."
+            ),
+            reason_code: if overdue_count > 0 {
+                "ACTIVITIES_OVERDUE_TASKS".to_owned()
+            } else if open_count + completed_count == 0 {
+                "ACTIVITIES_NO_TASKS".to_owned()
+            } else {
+                "ACTIVITIES_TASKS_PRESENT".to_owned()
+            },
+        });
+    } else {
+        reasons.insert("INPUT_MISSING_ACTIVITIES".to_owned());
+    }
+
+    if !inputs.activity_tasks_complete {
+        reasons.insert("INPUT_ACTIVITIES_TRUNCATED".to_owned());
+    }
     if !inputs.support_complete {
         reasons.insert("INPUT_SUPPORT_TRUNCATED".to_owned());
     }
@@ -1132,9 +1216,16 @@ mod tests {
                 status: SalesDealStatus::Open,
                 updated_at_unix_nanos: 420,
             }]),
+            activity_tasks: Some(vec![ActivityTaskHealthFact {
+                task_id: "task-a".into(),
+                version: 1,
+                status: ActivityTaskStatus::Open,
+                due_at_unix_nanos: Some(900),
+            }]),
             support_complete: true,
             support_events_complete: true,
             sales_complete: true,
+            activity_tasks_complete: true,
         }
     }
 
