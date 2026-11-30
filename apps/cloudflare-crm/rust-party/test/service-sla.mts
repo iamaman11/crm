@@ -61,6 +61,8 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(attached.snapshot?.version,1n);
   assert.equal((await fixtureRpc(dispatch,s.attachCaseSla,admin,attach)).body.receipt?.replayed,true);
   const caseId=randomUUID();
+  const tenant=String((await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id);
+  assert.ok(tenant&&tenant!=="undefined");
   const create={caseId,partyId,subject:"SLA "+caseId,description:"",priority:CasePriority.NORMAL,queueId,precondition:pre()};
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,create)).body.case?.version,1n);
   const read=async()=>(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId})).body;
@@ -70,6 +72,11 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(initial.snapshot?.policy?.version,1n);
   assert.equal(initial.snapshot?.calendar?.version,1n);
   assert.ok(initial.snapshot?.firstResponse?.dueAt&&initial.snapshot?.resolution?.dueAt);
+  const physicalInitial=(await sql("SELECT policy_version,calendar_version,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state FROM crm_support_case_sla_current WHERE tenant=? AND case_id=?",tenant,caseId))[0];
+  assert.deepEqual(physicalInitial,{policy_version:1,calendar_version:1,
+    first_response_due:Number(initial.snapshot.firstResponse.dueAt.seconds),
+    resolution_due:Number(initial.snapshot.resolution.dueAt.seconds),
+    first_response_remaining:3600,resolution_remaining:7200,first_response_state:"running",resolution_state:"running"});
   assert.equal((await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...normal,resolutionSeconds:10800n,precondition:pre(1n)})).body.policy?.version,2n);
   assert.equal((await read()).snapshot?.policy?.version,1n);
   const newer=randomUUID();
@@ -112,14 +119,50 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   const history=(await fixtureRpc(dispatch,s.listCaseSlaEvents,viewer,{caseId,page:{pageSize:25}})).body.events;
   assert.equal(history.length,9);
   assert.equal(history.filter(e=>e.kind==="escalate").length,1);
-  const tenant=String((await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id);
-  assert.ok(tenant&&tenant!=="undefined");
   const receipts=await sql("SELECT original_request_id FROM crm_support_sla_receipts WHERE tenant=? AND key=?",tenant,escalation.precondition.idempotencyKey);
   assert.equal(receipts.length,1);
   assert.equal(receipts[0]?.original_request_id,escalated.receipt?.requestId);
   const audit=await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND request_id=?",tenant,String(escalated.receipt?.requestId));
   assert.equal(audit.length,2);
   assert.ok(audit.some(row=>row.action==="support.sla.escalate"));
+
+  // Prove all manual escalation targets, not just priority, through the same owner.
+  const transfer={caseId,expectedCaseVersion:7n,reason:"Manual queue escalation",queueId,precondition:pre(9n)};
+  assert.equal((await fixtureRpcError(dispatch,s.escalateCase,viewer,transfer)).status,403);
+  const moved=(await fixtureRpc(dispatch,s.escalateCase,admin,transfer)).body;
+  assert.equal(moved.case?.version,8n);
+  assert.equal(moved.case?.queueId,queueId);
+  assert.equal(moved.snapshot?.version,10n);
+  assert.equal(moved.snapshot?.policy?.policyId,urgent.policyId);
+  assert.equal((await fixtureRpc(dispatch,s.escalateCase,admin,transfer)).body.receipt?.replayed,true);
+  const delegate={caseId,expectedCaseVersion:8n,reason:"Manual assignee escalation",assigneeIdentity:identity,precondition:pre(10n)};
+  const delegated=(await fixtureRpc(dispatch,s.escalateCase,admin,delegate)).body;
+  assert.equal(delegated.case?.version,9n);
+  assert.equal(delegated.case?.assigneeIdentity,identity);
+  assert.equal(delegated.snapshot?.version,11n);
+  assert.equal((await fixtureRpc(dispatch,s.escalateCase,admin,delegate)).body.receipt?.replayed,true);
+  for(const [command,receipt] of [[transfer,moved.receipt],[delegate,delegated.receipt]] as const){
+    const rows=await sql("SELECT original_request_id FROM crm_support_sla_receipts WHERE tenant=? AND key=?",tenant,command.precondition.idempotencyKey);
+    assert.deepEqual(rows,[{original_request_id:receipt?.requestId}]);
+    assert.equal((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND request_id=?",tenant,String(receipt?.requestId))).length,2);
+  }
+  assert.deepEqual((await sql("SELECT kind,reason FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version>=10 ORDER BY version",tenant,caseId)),[
+    {kind:"escalate",reason:transfer.reason},{kind:"escalate",reason:delegate.reason},
+  ]);
+
+  // Calendar revisions must never rewrite existing snapshots. A policy pointing
+  // at an obsolete calendar revision cannot silently start a new SLA.
+  const disabled=(await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{...calendar,active:false,precondition:pre(1n)})).body;
+  assert.equal(disabled.calendar?.version,2n);
+  assert.equal(disabled.calendar?.active,false);
+  assert.equal((await fixtureRpcError(dispatch,s.saveBusinessCalendar,admin,{...calendar,precondition:pre(1n)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,s.saveSlaPolicy,admin,{...normal,calendarVersion:2n,precondition:pre(2n)})).status,400);
+  const rejectedCase=randomUUID();
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...create,caseId:rejectedCase,precondition:pre()})).status,409);
+  assert.equal((await sql("SELECT id FROM crm_support_cases WHERE tenant=? AND id=?",tenant,rejectedCase)).length,0);
+  assert.equal((await read()).snapshot?.calendar?.version,1n);
+  assert.equal((await read()).snapshot?.calendar?.active,true);
+  assert.equal((await fixtureRpc(dispatch,s.getBusinessCalendar,viewer,{calendarId,version:1n})).body.calendar?.active,true);
 }
 
 type BrowserFixture={

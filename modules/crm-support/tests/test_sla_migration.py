@@ -113,6 +113,38 @@ class SlaMigrationTest(unittest.TestCase):
                 db.execute(f'DELETE FROM {table}')
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_linked_lifecycle_rolls_back_and_preserves_original_receipts(self):
+        db = setup(True)
+        migrate(db)
+        calendar(db)
+        policy(db)
+        event(db, kind='create', key=None, reason='', request='request-case')
+        db.commit()
+
+        def update(version, kind, status, request, reason='', note=''):
+            db.execute("""UPDATE crm_support_cases SET version=?,updated_at=?,event_kind=?,status=?,reason=?,note_text=?,
+                       idem_key=?,idem_digest=?,request_id=? WHERE tenant=? AND id=? AND version=?""",
+                       (version, 200+version, kind, status, reason, note, request, 'd-'+request, request, 't', 'case', version-1))
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            with db:
+                update(2, 'start', 'in_progress', 'start-2')
+                event(db, version=3, case_version=2, kind='start', key=None, reason='', request='start-2')
+        self.assertEqual(db.execute("SELECT version,status FROM crm_support_cases").fetchone(), (1, 'open'))
+        with db:
+            update(2, 'start', 'in_progress', 'start-2')
+            event(db, version=2, case_version=2, kind='start', key=None, reason='', request='start-2')
+            update(3, 'note', 'in_progress', 'note-3', note='internal')
+            update(4, 'resolve', 'resolved', 'resolve-4', reason='resolved')
+            event(db, version=3, case_version=4, kind='resolve', key=None, reason='resolved', request='resolve-4')
+            update(5, 'reopen', 'open', 'reopen-5', reason='reopened')
+            event(db, version=4, case_version=5, kind='reopen', key=None, reason='reopened', request='reopen-5')
+        self.assertEqual(db.execute("SELECT kind,case_version FROM crm_support_case_sla_events ORDER BY version").fetchall(),
+                         [('create', 1), ('start', 2), ('resolve', 4), ('reopen', 5)])
+        self.assertEqual(db.execute("SELECT count(*) FROM crm_support_sla_receipts").fetchone(), (2,))
+        self.assertEqual(db.execute("SELECT count(*) FROM crm_audit WHERE request_id='start-2'").fetchone(), (2,))
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_escalation_is_atomic_and_links_original_case_receipt(self):
         db = setup(True)
         migrate(db)
