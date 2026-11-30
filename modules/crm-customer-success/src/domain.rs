@@ -809,8 +809,8 @@ pub fn calculate_health(
         factors.push(HealthFactor {
             key: "customer_coverage".to_owned(),
             source_owner: "crm.customer360".to_owned(),
-            contribution: if complete { 15 } else { 0 },
-            maximum: 15,
+            contribution: if complete { 20 } else { 0 },
+            maximum: 20,
             explanation: if complete {
                 format!(
                     "Customer360 has a primary Party and {} contact point(s).",

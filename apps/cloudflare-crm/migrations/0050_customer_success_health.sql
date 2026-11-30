@@ -74,8 +74,8 @@ CREATE TABLE crm_customer_success_milestones (
        json_extract(state,'$.version') IS version AND
        json_extract(state,'$.created_at_unix_nanos') IS created_at AND
        json_extract(state,'$.updated_at_unix_nanos') IS updated_at),
- CHECK(status<>'completed' OR length(trim(completion_evidence))>0),
- CHECK(status NOT IN ('blocked','cancelled') OR length(trim(last_reason))>0)
+ CHECK(status<>'completed' OR COALESCE(length(trim(completion_evidence)),0)>0),
+ CHECK(status NOT IN ('blocked','cancelled') OR COALESCE(length(trim(last_reason)),0)>0)
 );
 CREATE INDEX crm_customer_success_milestones_plan
  ON crm_customer_success_milestones(tenant,plan_id,id);
@@ -236,9 +236,9 @@ BEFORE UPDATE ON crm_customer_success_milestones BEGIN
   (OLD.status='blocked' AND NEW.status IN ('blocked','in_progress','cancelled'))
  ) THEN RAISE(ABORT,'CUSTOMER_SUCCESS_MILESTONE_TRANSITION_DENIED') END;
  SELECT CASE WHEN NEW.status='completed' AND
-  (OLD.status<>'in_progress' OR length(trim(NEW.completion_evidence))=0 OR NEW.last_reason IS NOT NULL)
+  (OLD.status<>'in_progress' OR COALESCE(length(trim(NEW.completion_evidence)),0)=0 OR NEW.last_reason IS NOT NULL)
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_REQUIRED') END;
- SELECT CASE WHEN NEW.status IN ('blocked','cancelled') AND length(trim(NEW.last_reason))=0
+ SELECT CASE WHEN NEW.status IN ('blocked','cancelled') AND COALESCE(length(trim(NEW.last_reason)),0)=0
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_MILESTONE_REASON_REQUIRED') END;
  SELECT CASE WHEN OLD.status='blocked' AND NEW.status='in_progress'
   AND length(trim(NEW.last_reason))=0
@@ -247,7 +247,7 @@ BEFORE UPDATE ON crm_customer_success_milestones BEGIN
   NOT (OLD.status='in_progress' AND NEW.status='completed')
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_MILESTONE_EVIDENCE_IMMUTABLE') END;
  SELECT CASE WHEN NEW.last_reason IS NOT OLD.last_reason AND NOT (
-  (NEW.status IN ('blocked','cancelled') AND length(trim(NEW.last_reason))>0) OR
+  (NEW.status IN ('blocked','cancelled') AND COALESCE(length(trim(NEW.last_reason)),0)>0) OR
   (OLD.status='blocked' AND NEW.status='in_progress' AND length(trim(NEW.last_reason))>0) OR
   (OLD.status='not_started' AND NEW.status='in_progress' AND NEW.last_reason IS NULL) OR
   (OLD.status='in_progress' AND NEW.status='completed' AND NEW.last_reason IS NULL)
@@ -285,7 +285,7 @@ BEFORE INSERT ON crm_customer_success_health_snapshots BEGIN
  SELECT CASE WHEN NEW.plan_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_customer_success_plans p
   WHERE p.tenant=NEW.tenant AND p.id=NEW.plan_id AND p.account_id=NEW.account_id)
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_PLAN_ACCOUNT_MISMATCH') END;
- SELECT CASE WHEN json_extract(NEW.inputs,'$.account.version')<=0
+ SELECT CASE WHEN COALESCE(json_extract(NEW.inputs,'$.account.version'),0)<=0
   OR json_extract(NEW.inputs,'$.account.account_id') IS NOT NEW.account_id
   THEN RAISE(ABORT,'CUSTOMER_SUCCESS_HEALTH_INPUT_INVALID') END;
 END;
