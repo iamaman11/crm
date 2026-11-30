@@ -240,7 +240,7 @@ export function DataScreen() {
   };
   const createExportJob=async()=>{
     const created=await api.dataExport.createPartyExportJob({
-      exportJobId:newId(),kindFilter:PartyExportKind.ALL,maximumResources:100,
+      exportJobId:newId(),kindFilter:kind===String(PartyKind.PERSON)?PartyExportKind.PERSON:kind===String(PartyKind.ORGANIZATION)?PartyExportKind.ORGANIZATION:PartyExportKind.ALL,maximumResources:100,
       precondition:{idempotencyKey:newId()}
     });
     if(!created.exportJob)throw Error("Сервер не вернул задание экспорта.");
