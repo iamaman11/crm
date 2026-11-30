@@ -31,6 +31,7 @@ CREATE TABLE crm_order_events (
   occurred_at_unix_nanos INTEGER NOT NULL CHECK(occurred_at_unix_nanos > 0),
   quote_id TEXT NOT NULL,
   quote_revision INTEGER NOT NULL CHECK(quote_revision > 0),
+  account_id TEXT,
   quote_snapshot TEXT NOT NULL CHECK(json_valid(quote_snapshot) AND json_type(quote_snapshot)='object'),
   snapshot TEXT NOT NULL CHECK(json_valid(snapshot) AND json_type(snapshot)='object'),
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
@@ -50,6 +51,8 @@ CREATE TRIGGER crm_order_event_guard BEFORE INSERT ON crm_order_events BEGIN
     NEW.action<>'create'
     OR json_extract(NEW.snapshot,'$.status')<>'confirmed'
     OR json_extract(NEW.snapshot,'$.version')<>1
+    OR json_extract(NEW.snapshot,'$.order_id')<>NEW.order_id
+    OR json_extract(NEW.snapshot,'$.account_id') IS NOT NEW.account_id
     OR json_extract(NEW.snapshot,'$.quote.status')<>'accepted'
     OR json_extract(NEW.snapshot,'$.quote.quote.quote_id')<>NEW.quote_id
     OR json_extract(NEW.snapshot,'$.quote.quote.revision')<>NEW.quote_revision
@@ -92,6 +95,7 @@ END;
 CREATE TRIGGER crm_order_record_guard BEFORE UPDATE ON crm_order_records BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.order_id IS NOT OLD.order_id
     OR NEW.quote_id IS NOT OLD.quote_id OR NEW.quote_revision IS NOT OLD.quote_revision
+    OR NEW.account_id IS NOT OLD.account_id
     OR NEW.quote_snapshot IS NOT OLD.quote_snapshot
     OR NEW.version<>OLD.version+1
     OR NOT EXISTS(SELECT 1 FROM crm_order_events e
