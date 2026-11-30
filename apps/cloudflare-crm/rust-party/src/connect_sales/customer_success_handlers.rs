@@ -242,6 +242,30 @@ impl CustomerSuccessV2Service {
         }
     }
 
+    fn onboarding_summary_to_wire(
+        value: &crm_customer_success::OnboardingSummary,
+    ) -> wire::OnboardingSummary {
+        let status = match value.status {
+            crm_customer_success::OnboardingStatus::NotStarted => wire::OnboardingStatus::ONBOARDING_STATUS_NOT_STARTED,
+            crm_customer_success::OnboardingStatus::InProgress => wire::OnboardingStatus::ONBOARDING_STATUS_IN_PROGRESS,
+            crm_customer_success::OnboardingStatus::Blocked => wire::OnboardingStatus::ONBOARDING_STATUS_BLOCKED,
+            crm_customer_success::OnboardingStatus::Completed => wire::OnboardingStatus::ONBOARDING_STATUS_COMPLETED,
+            crm_customer_success::OnboardingStatus::Cancelled => wire::OnboardingStatus::ONBOARDING_STATUS_CANCELLED,
+        };
+        wire::OnboardingSummary {
+            status: status.into(),
+            total_milestones: value.total_milestones,
+            not_started_milestones: value.not_started_milestones,
+            in_progress_milestones: value.in_progress_milestones,
+            blocked_milestones: value.blocked_milestones,
+            completed_milestones: value.completed_milestones,
+            cancelled_milestones: value.cancelled_milestones,
+            completion_percent: u32::from(value.completion_percent),
+            next_due_at: value.next_due_at_unix_nanos.map(Self::timestamp).into(),
+            ..Default::default()
+        }
+    }
+
     fn health_status(value: crm_customer_success::HealthSnapshotStatus) -> wire::HealthSnapshotStatus {
         match value {
             crm_customer_success::HealthSnapshotStatus::Complete => wire::HealthSnapshotStatus::HEALTH_SNAPSHOT_STATUS_COMPLETE,
@@ -1216,10 +1240,15 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
         )
         .await
         .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_MILESTONE_LIST_FAILED"))?;
+        let all_milestones = owner::all_milestones(&db, &self.actor.tenant, &input.plan_id)
+            .await
+            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_ONBOARDING_SUMMARY_FAILED"))?;
+        let onboarding = crm_customer_success::summarize_onboarding(&all_milestones);
         RpcResponse::ok(wire::ListOnboardingMilestonesResponse {
             milestones: milestones.iter().map(Self::milestone_to_wire).collect(),
             page_info: Some(Self::page_info(next)).into(),
             can_write: self.is_admin(),
+            onboarding: Some(Self::onboarding_summary_to_wire(&onboarding)).into(),
             ..Default::default()
         })
     }
