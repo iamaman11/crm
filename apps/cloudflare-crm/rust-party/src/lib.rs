@@ -42,6 +42,8 @@ mod customer_enrichment;
 #[cfg(feature = "native")]
 mod customer_privacy;
 #[cfg(feature = "native")]
+mod customer_success;
+#[cfg(feature = "native")]
 mod d1_write;
 #[cfg(feature = "native")]
 mod data_quality;
@@ -67,6 +69,8 @@ mod sales_leads;
 mod sales_performance;
 #[cfg(feature = "native")]
 mod sales_pipelines;
+#[cfg(feature = "native")]
+mod sales_quotes;
 mod sales_routing;
 #[cfg(feature = "native")]
 mod sales_territories;
@@ -74,6 +78,8 @@ mod sales_territories;
 mod sales_views;
 #[cfg(feature = "native")]
 mod support_cases;
+#[cfg(feature = "native")]
+mod support_sla;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -161,6 +167,10 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_support_cases",
         "crm_support_receipts",
         "crm_support_case_events",
+        "crm_support_calendar_versions",
+        "crm_support_sla_policy_versions",
+        "crm_support_case_sla_events",
+        "crm_support_sla_receipts",
         "crm_party_import_receipts",
         "crm_party_import_sources",
         "crm_party_import_source_receipts",
@@ -171,6 +181,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_knowledge_articles",
         "crm_knowledge_revisions",
         "crm_knowledge_receipts",
+        "crm_sales_quote_events",
     ];
     let db = env.d1("DB")?;
     let bindings: Vec<JsValue> = EXPECTED
@@ -431,6 +442,78 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.sales.v2.QuoteService/CreateQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ReviseQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/CloneQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/GetQuote",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ListQuotes",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ListQuoteHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/CompareQuoteRevisions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/SubmitQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ApproveQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/RejectQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/RecordCustomerAcceptance",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ExpireQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
     (
         "/crm.access.v2.MemberService/GetTeam",
         RpcPolicy {
@@ -780,6 +863,108 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateSuccessPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateSuccessPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetSuccessPlan",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetOnboardingMilestone",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListSuccessPlans",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateOnboardingMilestone",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateOnboardingMilestone",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListOnboardingMilestones",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListSuccessPlanHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/RefreshHealth",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetHealthSnapshot",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListHealthSnapshots",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetRenewalReadiness",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateFollowUpTask",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListAccountTasks",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetAccountTask",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateFollowUpTask",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.support.v2.CaseService/CreateQueue",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -861,6 +1046,78 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.support.v2.CaseService/ListCaseEvents",
         RpcPolicy {
             permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/SaveBusinessCalendar",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/GetBusinessCalendar",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ListBusinessCalendars",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/SaveSlaPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/GetSlaPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ListSlaPolicies",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/GetCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ListCaseSlaEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/AttachCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/PauseCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/ResumeCaseSla",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SlaService/EscalateCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
         },
     ),
     (

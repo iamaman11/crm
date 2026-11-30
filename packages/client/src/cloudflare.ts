@@ -22,8 +22,10 @@ import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
 import { CustomerDataOperationsSourceService, CustomerDataOperationsService, CustomerDataExportService } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
 import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
+import { QuoteService } from "../gen/crm/sales/v2/quote_pb";
 import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
-import { CaseService } from "../gen/crm/support/v2/case_pb";
+import { CaseService, SlaService } from "../gen/crm/support/v2/case_pb";
+import { CustomerSuccessService } from "../gen/crm/customer_success/v2/customer_success_pb";
 
 export type { Party } from "../gen/crm/parties/v3/party_pb";
 export type { Account } from "../gen/crm/accounts/v2/account_pb";
@@ -52,8 +54,11 @@ export type { SalesPipeline, SalesDealView } from "../gen/crm/sales/v2/deal_pb";
 export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb";
 export type { ImportJob, ImportRow, PartyExportJob, PartyImportSourceArtifact, ImportParserProfile, PartyImportMapping } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
 export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceFormat, ImportTextEncoding, ImportHeaderMode, ImportParserVersion, ImportCanonicalizationVersion, PartyExportKind, PartyExportJobStatus } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
+export type { Quote } from "../gen/crm/sales/v2/quote_pb";
+export { QuoteStatus } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice } from "../gen/crm/catalog/v2/catalog_pb";
 export type { Case, SupportQueue } from "../gen/crm/support/v2/case_pb";
+export type { HealthSnapshot, CustomerSuccessHistoryEntry } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb";
@@ -74,6 +79,10 @@ export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
 export { CasePriority, CaseStatus } from "../gen/crm/support/v2/case_pb";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb";
+export {
+  HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
+  OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
+} from "../gen/crm/customer_success/v2/customer_success_pb";
 
 // One generated binary Connect client for the single Rust Worker.
 // Cloudflare Access supplies identity. Browser NEVER supplies tenant/actor.
@@ -105,8 +114,11 @@ export function createCloudflareCrmClient(baseUrl: string) {
     dataOperations: createClient(CustomerDataOperationsService, transport),
     dataExport: createClient(CustomerDataExportService, transport),
     catalog: createClient(CatalogService, transport),
+    quotes: createClient(QuoteService, transport),
     overview: createClient(Customer360Service, transport),
     support: createClient(CaseService, transport),
+    customerSuccess: createClient(CustomerSuccessService, transport),
+    supportSla: createClient(SlaService, transport),
     knowledge: createClient(KnowledgeService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
     decodeError: decodeCrmError,

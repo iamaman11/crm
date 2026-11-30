@@ -10,6 +10,7 @@ pub mod performance;
 pub mod persistence;
 pub mod pipeline;
 pub mod quotas;
+pub mod quotes;
 pub mod routing;
 pub mod scorecards;
 pub mod territories;

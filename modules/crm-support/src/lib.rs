@@ -4,6 +4,8 @@
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
 
+pub mod sla;
+
 pub const MODULE_ID: &str = "crm.support";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

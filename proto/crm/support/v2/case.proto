@@ -268,3 +268,267 @@ service CaseService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
+
+message BusinessWorkingWindow {
+  uint32 start_minute = 1;
+  uint32 end_minute = 2;
+}
+
+message BusinessWorkingDay {
+  // ISO weekday: Monday=1, Sunday=7.
+  uint32 weekday = 1;
+  repeated BusinessWorkingWindow windows = 2;
+}
+
+message BusinessDateException {
+  // ISO civil date in the calendar timezone. Empty windows close the day.
+  string local_date = 1;
+  repeated BusinessWorkingWindow windows = 2;
+}
+
+message BusinessCalendar {
+  string calendar_id = 1;
+  int64 version = 2;
+  bool active = 3;
+  string timezone = 4;
+  repeated BusinessWorkingDay weekly = 5;
+  repeated BusinessDateException exceptions = 6;
+  string calculation_version = 7;
+}
+
+message SlaPolicy {
+  string policy_id = 1;
+  int64 version = 2;
+  bool active = 3;
+  string queue_id = 4;
+  CasePriority priority = 5;
+  string calendar_id = 6;
+  int64 calendar_version = 7;
+  int64 first_response_seconds = 8;
+  int64 resolution_seconds = 9;
+}
+
+message SlaClock {
+  int64 target_seconds = 1;
+  int64 consumed_seconds = 2;
+  int64 remaining_seconds = 3;
+  google.protobuf.Timestamp due_at = 4;
+  google.protobuf.Timestamp running_since = 5;
+  google.protobuf.Timestamp paused_at = 6;
+  google.protobuf.Timestamp completed_at = 7;
+  bool breached = 8;
+}
+
+message CaseSlaSnapshot {
+  string case_id = 1;
+  int64 version = 2;
+  int64 case_version = 3;
+  string calculation_version = 4;
+  SlaPolicy policy = 5;
+  BusinessCalendar calendar = 6;
+  SlaClock first_response = 7;
+  SlaClock resolution = 8;
+  google.protobuf.Timestamp evaluated_at = 9;
+}
+
+message CaseSlaEvent {
+  string kind = 1;
+  string reason = 2;
+  string actor = 3;
+  string request_id = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+  CaseSlaSnapshot snapshot = 6;
+}
+
+message SaveBusinessCalendarRequest {
+  string calendar_id = 1;
+  bool active = 2;
+  string timezone = 3;
+  repeated BusinessWorkingDay weekly = 4;
+  repeated BusinessDateException exceptions = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+
+message SaveBusinessCalendarResponse {
+  BusinessCalendar calendar = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetBusinessCalendarRequest {
+  string calendar_id = 1;
+  // Omit version to get the current immutable revision.
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+
+message GetBusinessCalendarResponse {
+  BusinessCalendar calendar = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListBusinessCalendarsRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+
+message ListBusinessCalendarsResponse {
+  repeated BusinessCalendar calendars = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message SaveSlaPolicyRequest {
+  string policy_id = 1;
+  bool active = 2;
+  string queue_id = 3;
+  CasePriority priority = 4;
+  string calendar_id = 5;
+  int64 calendar_version = 6;
+  int64 first_response_seconds = 7;
+  int64 resolution_seconds = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+
+message SaveSlaPolicyResponse {
+  SlaPolicy policy = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetSlaPolicyRequest {
+  string policy_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+
+message GetSlaPolicyResponse {
+  SlaPolicy policy = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListSlaPoliciesRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+
+message ListSlaPoliciesResponse {
+  repeated SlaPolicy policies = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message GetCaseSlaRequest {
+  string case_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+
+message GetCaseSlaResponse {
+  CaseSlaSnapshot snapshot = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  bool can_write = 3;
+  bool can_attach = 4;
+  bool can_pause = 5;
+  bool can_resume = 6;
+  bool can_escalate = 7;
+}
+
+message ListCaseSlaEventsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListCaseSlaEventsResponse {
+  repeated CaseSlaEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message AttachCaseSlaRequest {
+  string case_id = 1;
+  string reason = 2;
+  // Creation precondition (no SLA version); case CAS is separate.
+  crm.core.v2.MutationPrecondition precondition = 3;
+  int64 expected_case_version = 4;
+}
+
+message PauseCaseSlaRequest {
+  string case_id = 1;
+  string reason = 2;
+  // Expected SLA version in the precondition, and current case CAS separately.
+  crm.core.v2.MutationPrecondition precondition = 3;
+  int64 expected_case_version = 4;
+}
+
+message ResumeCaseSlaRequest {
+  string case_id = 1;
+  string reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+  int64 expected_case_version = 4;
+}
+
+message EscalateCaseRequest {
+  string case_id = 1;
+  string reason = 2;
+  // Expected SLA version; case CAS is separate.
+  crm.core.v2.MutationPrecondition precondition = 3;
+  int64 expected_case_version = 4;
+  optional CasePriority priority = 5;
+  optional string queue_id = 6;
+  optional string assignee_identity = 7;
+}
+
+message AttachCaseSlaResponse {
+  CaseSlaSnapshot snapshot = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message PauseCaseSlaResponse {
+  CaseSlaSnapshot snapshot = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ResumeCaseSlaResponse {
+  CaseSlaSnapshot snapshot = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message EscalateCaseResponse {
+  Case case = 1;
+  CaseSlaSnapshot snapshot = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+}
+
+service SlaService {
+  rpc SaveBusinessCalendar(SaveBusinessCalendarRequest) returns (SaveBusinessCalendarResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetBusinessCalendar(GetBusinessCalendarRequest) returns (GetBusinessCalendarResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListBusinessCalendars(ListBusinessCalendarsRequest) returns (ListBusinessCalendarsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveSlaPolicy(SaveSlaPolicyRequest) returns (SaveSlaPolicyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetSlaPolicy(GetSlaPolicyRequest) returns (GetSlaPolicyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSlaPolicies(ListSlaPoliciesRequest) returns (ListSlaPoliciesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCaseSla(GetCaseSlaRequest) returns (GetCaseSlaResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCaseSlaEvents(ListCaseSlaEventsRequest) returns (ListCaseSlaEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AttachCaseSla(AttachCaseSlaRequest) returns (AttachCaseSlaResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc PauseCaseSla(PauseCaseSlaRequest) returns (PauseCaseSlaResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ResumeCaseSla(ResumeCaseSlaRequest) returns (ResumeCaseSlaResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc EscalateCase(EscalateCaseRequest) returns (EscalateCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+}

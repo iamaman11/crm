@@ -17,6 +17,7 @@ import {browserRecovery} from "./browser-recovery.mts";
 import {verifyBrowserMobile} from "./browser-mobile.mts";
 import {verifyBrowserAutomation} from "./browser-automation.mts";
 import {verifyBrowserServiceCases,verifyBrowserServiceCasesViewer} from "./service-cases.mts";
+import {verifyBrowserServiceSla,verifyBrowserServiceSlaViewer} from "./service-sla.mts";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -27,6 +28,7 @@ import {decodeFixtureDetail, fixtureRpcPath} from "../../../../packages/client/t
 
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
+import {CustomerSuccessService} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import {DataQualityService} from "../../../../packages/client/gen/crm/data_quality/v2/quality_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {LeadService} from "../../../../packages/client/gen/crm/sales/v2/lead_pb.js";
@@ -587,6 +589,172 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    checkpoint("Account URL filter rejects unknown generated enum values");
    checkpoint("Account create and Customer360 read");
    checkpoint("Party/Account literal search by name and ID, empty result and read-only D1");
+   // Customer Success is a React projection of the generated Rust Connect owner.
+   // Completion evidence must be a real completed Activities Task on this Account.
+   const successEvidenceTaskName="Browser Success evidence "+runId;
+   await navigate("tasks","Задачи");
+   await page.getByRole("button",{name:"Новая задача",exact:true}).click();
+   await page.getByLabel("Тема задачи",{exact:true}).fill(successEvidenceTaskName);
+   await selectPagedPicker(page,"Клиент",accountId,"account");
+   await mutation(page.getByRole("button",{name:"Создать задачу",exact:true}),TaskService.method.createTask);
+   const successEvidenceTaskId=await firstId("crm_activity_task_records","subject",successEvidenceTaskName);
+   const successEvidenceTaskCard=page.locator("section").filter({
+     has:page.getByRole("heading",{name:successEvidenceTaskName,exact:true})
+   });
+   await mutation(successEvidenceTaskCard.getByRole("button",{name:"Выполнить задачу",exact:true}),TaskService.method.completeTask);
+   await successEvidenceTaskCard.getByText(/Выполнена/).waitFor();
+   const evidenceTaskState=record((await sql(
+     "SELECT version,json_extract(state,'$.status') AS status FROM crm_activity_task_records WHERE tenant=? AND account_id=? AND id=?",
+     tenantA,accountId,successEvidenceTaskId,
+   ))[0]);
+   assert.equal(evidenceTaskState.status,"completed");
+   assert.equal(evidenceTaskState.version,2);
+
+   const successPlanName="Browser Success "+runId;
+   const successMilestoneTitle="Browser onboarding "+runId;
+   await navigate("customer-success?accountId="+encodeURIComponent(accountId),"Успех клиента");
+   await page.getByLabel("Название",{exact:true}).fill(successPlanName);
+   await page.getByLabel("Ответственный identity",{exact:true}).fill(adminIdentity);
+   await page.getByLabel("Желаемый результат",{exact:true}).fill("Complete onboarding and confirm measurable adoption");
+   await page.getByLabel("Дата продления (UTC)",{exact:true}).fill("2030-06-01");
+   await page.getByLabel("Этап продления",{exact:true}).selectOption({label:"Проверка"});
+   await page.getByLabel("Явно заданный риск продления",{exact:true}).selectOption({label:"Нет известного риска"});
+   await page.getByLabel("Следующее действие по продлению",{exact:true}).fill("Confirm the renewal decision with the customer");
+   await mutation(page.getByRole("button",{name:"Создать план",exact:true}),CustomerSuccessService.method.createSuccessPlan);
+   const successPlanId=await firstId("crm_customer_success_plans","name",successPlanName);
+   await page.getByRole("heading",{name:"План успеха",exact:true}).waitFor();
+   await page.getByLabel("Название контрольного этапа",{exact:true}).fill(successMilestoneTitle);
+   await page.getByLabel("Ответственный",{exact:true}).fill(adminIdentity);
+   await mutation(page.getByRole("button",{name:"Добавить этап",exact:true}),CustomerSuccessService.method.createOnboardingMilestone);
+   const successMilestoneId=await firstId("crm_customer_success_milestones","title",successMilestoneTitle);
+   await page.getByRole("button",{name:"Начать",exact:true}).waitFor();
+   await mutation(page.getByRole("button",{name:"Начать",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
+   await page.getByLabel("Завершённая задача Activities — подтверждение",{exact:true}).selectOption(successEvidenceTaskId);
+   await mutation(page.getByRole("button",{name:"Завершить с доказательством",exact:true}),CustomerSuccessService.method.updateOnboardingMilestone);
+   const savedMilestone=record((await sql(
+     "SELECT plan_id,title,version,status,completion_evidence,state FROM crm_customer_success_milestones WHERE tenant=? AND id=?",
+     tenantA,successMilestoneId,
+   ))[0]);
+   assert.equal(savedMilestone.plan_id,successPlanId,"milestone must remain attached to the selected plan");
+   assert.equal(savedMilestone.title,successMilestoneTitle,"persisted milestone title must be stable");
+   assert.ok(String(savedMilestone.state).includes(successMilestoneTitle),
+     "serialized milestone snapshot must retain the title used by the typed list owner");
+   assert.equal(savedMilestone.status,"completed");
+   assert.equal(savedMilestone.version,3);
+   const completionEvidence=String(savedMilestone.completion_evidence);
+   assert.equal(completionEvidence,`activities.task:${successEvidenceTaskId}@v${evidenceTaskState.version}`);
+   assert.equal(number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_events WHERE tenant=? AND plan_id=?",
+     tenantA,successPlanId,
+   ))[0]).n),4,"plan and milestone history must be immutable and versioned");
+
+   const tasksBeforeHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   await mutation(page.getByRole("button",{name:"Обновить Health Score",exact:true}),CustomerSuccessService.method.refreshHealth);
+   const tasksAfterHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   assert.equal(tasksAfterHealth,tasksBeforeHealth,"health refresh must never create Activities Tasks");
+   const snapshots=await sql("SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?",tenantA,accountId,successPlanId);
+   assert.equal(snapshots.length,1,"browser health refresh must persist one immutable D1 snapshot");
+   const renewal=record((await sql(
+     "SELECT renewal_date_epoch_days,renewal_stage,renewal_risk FROM crm_customer_success_plans WHERE tenant=? AND id=?",
+     tenantA,successPlanId,
+   ))[0]);
+   assert.equal(renewal.renewal_date_epoch_days,Math.floor(Date.parse("2030-06-01T00:00:00Z")/86_400_000));
+   assert.equal(renewal.renewal_stage,"review");
+   assert.equal(renewal.renewal_risk,"none");
+   const receiptCount=number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
+     "(r.resource_kind='plan' AND r.resource_id=?) OR "+
+     "(r.resource_kind='milestone' AND r.resource_id=?) OR "+
+     "(r.resource_kind='health_snapshot' AND r.resource_id IN "+
+     "(SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?)))",
+     tenantA,successPlanId,successMilestoneId,tenantA,accountId,successPlanId,
+   ))[0]).n);
+   assert.equal(receiptCount,5,"plan, milestone and health commits must have receipts");
+   const successAuditRows=await sql(
+     "SELECT action,actor FROM crm_audit WHERE tenant_id=? AND action LIKE 'customer_success.%' AND subject_id IN (?,?,?)",
+     tenantA,successPlanId,successMilestoneId,String(snapshots[0]?.id),
+   );
+   assert.equal(successAuditRows.length,5,"each plan, milestone and health commit must be audited");
+   assert.ok(successAuditRows.every(row=>row.actor===adminIdentity),"Customer Success audit actor must be the authenticated operator");
+   await page.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
+   await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
+   await page.getByRole("heading",{name:"История плана и контрольных этапов",exact:true}).waitFor();
+   await page.getByText(/Контрольная точка · update · версия 3/).waitFor();
+   // Observe the actual Rust Connect read after a full document reload. The
+   // binary payload check is intentionally limited to this synthetic fixture
+   // title; it distinguishes an owner/D1 read defect from a React projection
+   // defect without storing response bodies or customer data in CI artifacts.
+   const milestoneListRead=page.waitForResponse(response=>
+     matchesRpcPath(response,fixtureRpcPath(CustomerSuccessService.method.listOnboardingMilestones))&&
+     response.request().method()==="POST");
+   await reloadDocument();
+   await expect(page.getByLabel("Название",{exact:true})).toHaveValue(successPlanName,{timeout:10000});
+   const milestoneListResponse=await milestoneListRead;
+   assert.equal(milestoneListResponse.status(),200);
+   // The milestone history is loaded asynchronously after the milestone list.
+   // Wait for its latest event before asserting uniqueness in the onboarding card;
+   // otherwise the global page can temporarily contain only one matching row.
+   await expect(page.getByText(/Контрольная точка · update · версия 3/))
+     .toBeVisible({timeout:10000});
+   const milestoneListPayload=await milestoneListResponse.body();
+   const ownerReturnedMilestone=milestoneListPayload.includes(Buffer.from(successMilestoneTitle));
+   const ownerReturnedEvidence=milestoneListPayload.includes(Buffer.from(completionEvidence));
+   console.log(JSON.stringify({event:"crm.customer-success.reload-readback",
+     owner_http_status:milestoneListResponse.status(),owner_returned_milestone:ownerReturnedMilestone,
+     owner_returned_evidence:ownerReturnedEvidence}));
+   assert.ok(ownerReturnedMilestone,
+     "reloaded ListOnboardingMilestones response must include the persisted milestone title");
+   assert.ok(ownerReturnedEvidence,
+     "reloaded ListOnboardingMilestones response must include the persisted Activities evidence");
+   const onboardingSection=page.locator("section").filter({
+     has:page.getByRole("heading",{name:"Онбординг и контрольные этапы",exact:true}),
+   });
+   const milestoneRow=onboardingSection.locator(".crm-record-row").filter({hasText:successMilestoneTitle});
+   await expect(milestoneRow).toHaveCount(1,{timeout:10000});
+   const milestoneVisibility=await milestoneRow.evaluate(element=>{
+     const chain:Array<{tag:string;className:string;hidden:boolean;inert:boolean;ariaHidden:string;
+       display:string;visibility:string;contentVisibility:string;opacity:string;transform:string;
+       clipPath:string;checkVisibility:boolean;clientRects:number;width:number;height:number}>=[];
+     let node:HTMLElement|null=element as HTMLElement;
+     while(node&&chain.length<8){
+       const style=getComputedStyle(node),rect=node.getBoundingClientRect();
+       chain.push({tag:node.tagName,className:typeof node.className==="string"?node.className:"",
+         hidden:node.hasAttribute("hidden"),inert:node.hasAttribute("inert"),
+         ariaHidden:node.getAttribute("aria-hidden")??"",display:style.display,
+         visibility:style.visibility,contentVisibility:style.contentVisibility,
+         opacity:style.opacity,transform:style.transform,clipPath:style.clipPath,
+         checkVisibility:node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}),
+         clientRects:node.getClientRects().length,
+         width:Math.round(rect.width),height:Math.round(rect.height)});
+       node=node.parentElement;
+     }
+     return chain;
+   });
+   const milestoneLocatorCount=await milestoneRow.count();
+   let playwrightVisible:boolean|null=null;
+   let visibilityError:string|undefined;
+   try {playwrightVisible=await milestoneRow.isVisible();}
+   catch(error){visibilityError=error instanceof Error?error.name:"UnknownError";}
+   const browserConnected=page.context().browser()?.isConnected()??false;
+   console.log(JSON.stringify({event:"crm.customer-success.milestone-visibility",
+     page_errors:pageErrors.length,page_closed:page.isClosed(),browser_connected:browserConnected,
+     locator_count:milestoneLocatorCount,playwright_visible:playwrightVisible,
+     visibility_error:visibilityError,chain:milestoneVisibility}));
+   assert.equal(page.isClosed(),false,"Customer Success browser page must remain open after reload");
+   assert.equal(browserConnected,true,"Customer Success Chromium process must remain connected");
+   assert.equal(visibilityError,undefined,"Playwright must be able to inspect the reloaded milestone");
+   assert.equal(milestoneLocatorCount,1,"reloaded milestone projection must remain unique");
+   assert.equal(playwrightVisible,true,"reloaded milestone projection must be visible to Chromium");
+   await expect(page.getByText("Подтверждение: "+completionEvidence,{exact:true})).toBeVisible({timeout:10000});
+   await expect(page.getByRole("heading",{name:"Customer Health Score",exact:true})).toBeVisible();
+   await expect(page.getByRole("heading",{name:"Renewal Readiness",exact:true})).toBeVisible();
+   await page.getByLabel("Задача",{exact:true}).fill("Browser CS follow-up "+runId);
+   await page.getByLabel("Описание",{exact:true}).fill("Explicit follow-up requested by the operator");
+   await page.getByLabel("Срок",{exact:true}).last().fill("2030-06-01T12:00");
+   await mutation(page.getByRole("button",{name:"Создать follow-up Task",exact:true}),CustomerSuccessService.method.createFollowUpTask);
+   const tasksAfterExplicit=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
+   assert.equal(tasksAfterExplicit,tasksBeforeHealth+1,"only the explicit follow-up command may add one Activities Task");
+   checkpoint("Customer Success plan, onboarding, verified evidence, health, renewal and explicit Activities follow-up");
    await navigate("contacts","Контакты");
    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
    await selectPagedPicker(page,"Участник",partyId);
@@ -3506,6 +3674,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
 
    browserServiceCase=await verifyBrowserServiceCases({page,sql,tenantA,partyId,accountId,adminIdentity,runId,
      navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
+   await verifyBrowserServiceSla({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
    // The primary navigation also has an "Обращения" link. Assert the owner
    // card's link in main content, not the unfiltered navigation destination.
@@ -3554,7 +3723,27 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const deniedPage=await denied.newPage();
    assert.ok(browserServiceCase,"Service Cases Admin browser scenario must create a persisted case");
    await verifyBrowserServiceCasesViewer(deniedPage,base,browserServiceCase.caseId,browserServiceCase.subject);
+   await verifyBrowserServiceSlaViewer(deniedPage,base,browserServiceCase.caseId);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
+   // Viewer can read the same persisted plan/health but gets no mutation controls.
+   const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
+   const customerSuccessViewerAuditIds=new Set(customerSuccessViewerAuditBefore.map(row=>String(row.id)));
+   await deniedPage.goto(base+"/#customer-success?accountId="+encodeURIComponent(accountId));
+   await deniedPage.getByRole("heading",{name:"Успех клиента",exact:true}).waitFor();
+   await expect(deniedPage.getByLabel("Название",{exact:true})).toHaveValue(successPlanName);
+   await deniedPage.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
+   await expect(deniedPage.getByRole("button",{name:"Создать план",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Обновить Health Score",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Создать follow-up Task",exact:true})).toHaveCount(0);
+   const customerSuccessViewerAuditAfter=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
+   const customerSuccessViewerAuditAdded=customerSuccessViewerAuditAfter.filter(row=>
+     !customerSuccessViewerAuditIds.has(String(row.id)));
+   console.log(JSON.stringify({event:"crm.customer-success.viewer-audit",
+     added_count:customerSuccessViewerAuditAdded.length,
+     added_actions:customerSuccessViewerAuditAdded.map(row=>String(row.action))}));
+   assert.equal(customerSuccessViewerAuditAdded.length,0,
+     "Customer Success Viewer reads must not write audit");
+   checkpoint("Customer Success signed Viewer reads health and history without write controls");
    await deniedPage.goto(base+"/#parties");
    await deniedPage.getByRole("button",{name:"Создать участника",exact:true}).click();
    await deniedPage.getByLabel("Имя или название",{exact:true}).fill("Browser Denied "+runId);

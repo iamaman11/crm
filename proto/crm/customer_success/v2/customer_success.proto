@@ -1,0 +1,486 @@
+syntax = "proto3";
+
+package crm.customer_success.v2;
+
+import "crm/activities/v2/task.proto";
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+enum SuccessPlanStatus {
+  SUCCESS_PLAN_STATUS_UNSPECIFIED = 0;
+  SUCCESS_PLAN_STATUS_DRAFT = 1;
+  SUCCESS_PLAN_STATUS_ACTIVE = 2;
+  SUCCESS_PLAN_STATUS_COMPLETED = 3;
+  SUCCESS_PLAN_STATUS_CANCELLED = 4;
+}
+
+enum RenewalStage {
+  RENEWAL_STAGE_UNSPECIFIED = 0;
+  RENEWAL_STAGE_PLANNING = 1;
+  RENEWAL_STAGE_REVIEW = 2;
+  RENEWAL_STAGE_DECISION = 3;
+  RENEWAL_STAGE_RENEWED = 4;
+  RENEWAL_STAGE_NOT_RENEWING = 5;
+}
+
+enum RenewalRisk {
+  RENEWAL_RISK_UNSPECIFIED = 0;
+  RENEWAL_RISK_NONE = 1;
+  RENEWAL_RISK_LOW = 2;
+  RENEWAL_RISK_MEDIUM = 3;
+  RENEWAL_RISK_HIGH = 4;
+  RENEWAL_RISK_CRITICAL = 5;
+}
+
+enum OnboardingStatus {
+  ONBOARDING_STATUS_UNSPECIFIED = 0;
+  ONBOARDING_STATUS_NOT_STARTED = 1;
+  ONBOARDING_STATUS_IN_PROGRESS = 2;
+  ONBOARDING_STATUS_BLOCKED = 3;
+  ONBOARDING_STATUS_COMPLETED = 4;
+  ONBOARDING_STATUS_CANCELLED = 5;
+}
+
+enum OnboardingMilestoneStatus {
+  ONBOARDING_MILESTONE_STATUS_UNSPECIFIED = 0;
+  ONBOARDING_MILESTONE_STATUS_NOT_STARTED = 1;
+  ONBOARDING_MILESTONE_STATUS_IN_PROGRESS = 2;
+  ONBOARDING_MILESTONE_STATUS_BLOCKED = 3;
+  ONBOARDING_MILESTONE_STATUS_COMPLETED = 4;
+  ONBOARDING_MILESTONE_STATUS_CANCELLED = 5;
+}
+
+enum OnboardingMilestoneCommand {
+  ONBOARDING_MILESTONE_COMMAND_UNSPECIFIED = 0;
+  ONBOARDING_MILESTONE_COMMAND_START = 1;
+  ONBOARDING_MILESTONE_COMMAND_BLOCK = 2;
+  ONBOARDING_MILESTONE_COMMAND_COMPLETE = 3;
+  ONBOARDING_MILESTONE_COMMAND_REOPEN = 4;
+  ONBOARDING_MILESTONE_COMMAND_CANCEL = 5;
+}
+
+enum HealthSnapshotStatus {
+  HEALTH_SNAPSHOT_STATUS_UNSPECIFIED = 0;
+  HEALTH_SNAPSHOT_STATUS_COMPLETE = 1;
+  HEALTH_SNAPSHOT_STATUS_INSUFFICIENT_DATA = 2;
+}
+
+enum HealthBand {
+  HEALTH_BAND_UNSPECIFIED = 0;
+  HEALTH_BAND_HEALTHY = 1;
+  HEALTH_BAND_WATCH = 2;
+  HEALTH_BAND_AT_RISK = 3;
+  HEALTH_BAND_UNKNOWN = 4;
+}
+
+enum RenewalReadinessStatus {
+  RENEWAL_READINESS_STATUS_UNSPECIFIED = 0;
+  RENEWAL_READINESS_STATUS_NOT_READY = 1;
+  RENEWAL_READINESS_STATUS_INSUFFICIENT_DATA = 2;
+  RENEWAL_READINESS_STATUS_AT_RISK = 3;
+  RENEWAL_READINESS_STATUS_NEEDS_ATTENTION = 4;
+  RENEWAL_READINESS_STATUS_READY = 5;
+  RENEWAL_READINESS_STATUS_RENEWED = 6;
+  RENEWAL_READINESS_STATUS_NOT_RENEWING = 7;
+  RENEWAL_READINESS_STATUS_OVERDUE = 8;
+}
+
+message SuccessPlan {
+  string plan_id = 1;
+  string account_id = 2;
+  int64 account_version = 3;
+  string name = 4;
+  string desired_outcome = 5;
+  string owner_identity = 6;
+  SuccessPlanStatus status = 7;
+  optional int32 renewal_date_epoch_days = 8;
+  RenewalStage renewal_stage = 9;
+  RenewalRisk renewal_risk = 10;
+  repeated string renewal_blockers = 11;
+  optional string renewal_next_action = 12;
+  int64 version = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message OnboardingMilestone {
+  string milestone_id = 1;
+  string plan_id = 2;
+  string title = 3;
+  string owner_identity = 4;
+  google.protobuf.Timestamp due_at = 5;
+  OnboardingMilestoneStatus status = 6;
+  optional string completion_evidence = 7;
+  optional string last_reason = 8;
+  int64 version = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message HealthSourceVersion {
+  string owner = 1;
+  string resource_id = 2;
+  int64 version = 3;
+  google.protobuf.Timestamp observed_at = 4;
+}
+
+message HealthFactor {
+  string key = 1;
+  string source_owner = 2;
+  uint32 contribution = 3;
+  uint32 maximum = 4;
+  string explanation = 5;
+  string reason_code = 6;
+}
+
+message HealthSupportCaseInput {
+  string case_id = 1;
+  int64 version = 2;
+  string status = 3;
+  string priority = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+message HealthSupportEventInput {
+  string case_id = 1;
+  int64 version = 2;
+  google.protobuf.Timestamp occurred_at = 3;
+}
+message HealthSalesDealInput {
+  string deal_id = 1;
+  int64 version = 2;
+  string status = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+message HealthInputSnapshot {
+  google.protobuf.Timestamp captured_at = 1;
+  int64 account_version = 2;
+  int64 customer360_account_version = 3;
+  uint32 contact_point_count = 4;
+  uint32 relationship_count = 5;
+  uint32 support_case_count = 6;
+  uint32 support_event_count = 7;
+  uint32 sales_deal_count = 8;
+  uint32 open_support_case_count = 9;
+  uint32 open_sales_deal_count = 10;
+  uint32 won_sales_deal_count = 11;
+  uint32 lost_sales_deal_count = 12;
+  bool support_complete = 13;
+  bool support_events_complete = 14;
+  bool sales_complete = 15;
+  bool account_active = 17;
+  bool primary_party_present = 18;
+  bool contact_points_truncated = 19;
+  // Health uses Customer360 contact coverage only; Sales and Activities are independent owners.
+  reserved 16, 20 to 22;
+  reserved "customer360_truncated", "relationships_truncated", "deals_truncated", "tasks_truncated";
+  repeated HealthSupportCaseInput support_cases = 23;
+  repeated HealthSupportEventInput support_events = 24;
+  repeated HealthSalesDealInput sales_deals = 25;
+}
+
+message HealthSnapshot {
+  string snapshot_id = 1;
+  string account_id = 2;
+  optional string plan_id = 3;
+  string rubric_version = 4;
+  HealthSnapshotStatus status = 5;
+  optional uint32 score = 6;
+  HealthBand band = 7;
+  repeated HealthFactor factors = 8;
+  repeated string reason_codes = 9;
+  repeated HealthSourceVersion sources = 10;
+  HealthInputSnapshot inputs = 11;
+  int64 version = 12;
+  google.protobuf.Timestamp created_at = 13;
+  uint32 healthy_threshold = 14;
+  uint32 watch_threshold = 15;
+}
+
+message RenewalReadiness {
+  string plan_id = 1;
+  string account_id = 2;
+  RenewalReadinessStatus status = 3;
+  optional int32 renewal_date_epoch_days = 4;
+  RenewalStage stage = 5;
+  RenewalRisk risk = 6;
+  repeated string blockers = 7;
+  optional string next_action = 8;
+  optional uint32 health_score = 9;
+  repeated string reason_codes = 10;
+  int32 evaluated_at_epoch_day = 11;
+}
+
+message CreateSuccessPlanRequest {
+  string plan_id = 1;
+  string account_id = 2;
+  string name = 3;
+  string desired_outcome = 4;
+  string owner_identity = 5;
+  optional int32 renewal_date_epoch_days = 6;
+  RenewalStage renewal_stage = 7;
+  RenewalRisk renewal_risk = 8;
+  repeated string renewal_blockers = 9;
+  optional string renewal_next_action = 10;
+  crm.core.v2.MutationPrecondition precondition = 11;
+}
+message CreateSuccessPlanResponse {
+  SuccessPlan plan = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message UpdateSuccessPlanRequest {
+  string plan_id = 1;
+  int64 expected_version = 2;
+  string name = 3;
+  string desired_outcome = 4;
+  string owner_identity = 5;
+  SuccessPlanStatus status = 6;
+  optional int32 renewal_date_epoch_days = 7;
+  RenewalStage renewal_stage = 8;
+  RenewalRisk renewal_risk = 9;
+  repeated string renewal_blockers = 10;
+  optional string renewal_next_action = 11;
+  crm.core.v2.MutationPrecondition precondition = 12;
+}
+message UpdateSuccessPlanResponse {
+  SuccessPlan plan = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetSuccessPlanRequest {
+  string plan_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetSuccessPlanResponse {
+  SuccessPlan plan = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message GetOnboardingMilestoneRequest {
+  string milestone_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetOnboardingMilestoneResponse {
+  OnboardingMilestone milestone = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListSuccessPlansRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string account_id = 2;
+}
+message ListSuccessPlansResponse {
+  repeated SuccessPlan plans = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message CreateOnboardingMilestoneRequest {
+  string milestone_id = 1;
+  string plan_id = 2;
+  string title = 3;
+  string owner_identity = 4;
+  google.protobuf.Timestamp due_at = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message CreateOnboardingMilestoneResponse {
+  OnboardingMilestone milestone = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message UpdateOnboardingMilestoneRequest {
+  string milestone_id = 1;
+  int64 expected_version = 2;
+  string title = 3;
+  string owner_identity = 4;
+  google.protobuf.Timestamp due_at = 5;
+  OnboardingMilestoneCommand command = 6;
+  string reason = 7;
+  // Activities Task ID; the server verifies same-Account ownership and completion.
+  string completion_evidence = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+message UpdateOnboardingMilestoneResponse {
+  OnboardingMilestone milestone = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message OnboardingSummary {
+  OnboardingStatus status = 1;
+  uint32 total_milestones = 2;
+  uint32 not_started_milestones = 3;
+  uint32 in_progress_milestones = 4;
+  uint32 blocked_milestones = 5;
+  uint32 completed_milestones = 6;
+  uint32 cancelled_milestones = 7;
+  uint32 completion_percent = 8;
+  optional google.protobuf.Timestamp next_due_at = 9;
+}
+message ListOnboardingMilestonesRequest {
+  string plan_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListOnboardingMilestonesResponse {
+  repeated OnboardingMilestone milestones = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+  OnboardingSummary onboarding = 4;
+}
+
+message CustomerSuccessHistoryEntry {
+  string aggregate_kind = 1;
+  string aggregate_id = 2;
+  string plan_id = 3;
+  int64 version = 4;
+  string action = 5;
+  optional SuccessPlan plan = 6;
+  optional OnboardingMilestone milestone = 7;
+  string actor = 8;
+  google.protobuf.Timestamp occurred_at = 9;
+}
+message ListSuccessPlanHistoryRequest {
+  string plan_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListSuccessPlanHistoryResponse {
+  repeated CustomerSuccessHistoryEntry events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message RefreshHealthRequest {
+  string account_id = 1;
+  optional string plan_id = 2;
+  string snapshot_id = 3;
+  string rubric_version = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RefreshHealthResponse {
+  HealthSnapshot snapshot = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetHealthSnapshotRequest {
+  string snapshot_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetHealthSnapshotResponse {
+  HealthSnapshot snapshot = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListHealthSnapshotsRequest {
+  string account_id = 1;
+  optional string plan_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListHealthSnapshotsResponse {
+  repeated HealthSnapshot snapshots = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetRenewalReadinessRequest {
+  string plan_id = 1;
+}
+message GetRenewalReadinessResponse {
+  RenewalReadiness readiness = 1;
+  optional HealthSnapshot latest_health = 2;
+}
+
+message CreateFollowUpTaskRequest {
+  string plan_id = 1;
+  string task_id = 2;
+  string subject = 3;
+  string description = 4;
+  crm.activities.v2.TaskPriority priority = 5;
+  google.protobuf.Timestamp due_at = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message CreateFollowUpTaskResponse {
+  crm.activities.v2.Task task = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListAccountTasksRequest {
+  string plan_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListAccountTasksResponse {
+  repeated crm.activities.v2.Task tasks = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetAccountTaskRequest {
+  string plan_id = 1;
+  string task_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetAccountTaskResponse {
+  crm.activities.v2.Task task = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message UpdateFollowUpTaskRequest {
+  string plan_id = 1;
+  string task_id = 2;
+  string subject = 3;
+  string description = 4;
+  crm.activities.v2.TaskPriority priority = 5;
+  google.protobuf.Timestamp due_at = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message UpdateFollowUpTaskResponse {
+  crm.activities.v2.Task task = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+service CustomerSuccessService {
+  rpc CreateSuccessPlan(CreateSuccessPlanRequest) returns (CreateSuccessPlanResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateSuccessPlan(UpdateSuccessPlanRequest) returns (UpdateSuccessPlanResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetSuccessPlan(GetSuccessPlanRequest) returns (GetSuccessPlanResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetOnboardingMilestone(GetOnboardingMilestoneRequest) returns (GetOnboardingMilestoneResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSuccessPlans(ListSuccessPlansRequest) returns (ListSuccessPlansResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateOnboardingMilestone(CreateOnboardingMilestoneRequest) returns (CreateOnboardingMilestoneResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateOnboardingMilestone(UpdateOnboardingMilestoneRequest) returns (UpdateOnboardingMilestoneResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListOnboardingMilestones(ListOnboardingMilestonesRequest) returns (ListOnboardingMilestonesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSuccessPlanHistory(ListSuccessPlanHistoryRequest) returns (ListSuccessPlanHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RefreshHealth(RefreshHealthRequest) returns (RefreshHealthResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetHealthSnapshot(GetHealthSnapshotRequest) returns (GetHealthSnapshotResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListHealthSnapshots(ListHealthSnapshotsRequest) returns (ListHealthSnapshotsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetRenewalReadiness(GetRenewalReadinessRequest) returns (GetRenewalReadinessResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  // This is a separate, explicit user command. RefreshHealth never calls it.
+  rpc CreateFollowUpTask(CreateFollowUpTaskRequest) returns (CreateFollowUpTaskResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListAccountTasks(ListAccountTasksRequest) returns (ListAccountTasksResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetAccountTask(GetAccountTaskRequest) returns (GetAccountTaskResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc UpdateFollowUpTask(UpdateFollowUpTaskRequest) returns (UpdateFollowUpTaskResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+}

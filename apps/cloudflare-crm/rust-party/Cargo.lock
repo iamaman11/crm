@@ -456,6 +456,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-customer-success"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "crm-data-quality"
 version = "0.1.0"
 dependencies = [
@@ -512,6 +522,7 @@ dependencies = [
  "crm-customer-data-operations",
  "crm-customer-enrichment",
  "crm-customer-privacy",
+ "crm-customer-success",
  "crm-data-quality",
  "crm-identity-resolution",
  "crm-knowledge",
@@ -604,6 +615,7 @@ name = "crm-support"
 version = "0.1.0"
 dependencies = [
  "crm-module-sdk",
+ "jiff",
  "serde",
 ]
 

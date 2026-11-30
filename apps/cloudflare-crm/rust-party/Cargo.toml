@@ -85,6 +85,7 @@ crm-data-quality = { path = "../../../modules/crm-data-quality" }
 crm-knowledge = { path = "../../../modules/crm-knowledge" }
 crm-customer-enrichment = { path = "../../../modules/crm-customer-enrichment" }
 crm-customer-privacy = { path = "../../../modules/crm-customer-privacy" }
+crm-customer-success = { path = "../../../modules/crm-customer-success" }
 crm-support = { path = "../../../modules/crm-support" }
 crm-module-sdk = { path = "../../../crates/crm-module-sdk" }
 crm-core-contracts = { path = "../../../crates/crm-core-contracts" }

@@ -22,6 +22,7 @@ export const sectionLabels={
   data:"Импорт и экспорт",
   catalog:"Каталог и цены",
   knowledge:"База знаний",
+  "customer-success":"Успех клиентов",
   quality:"Качество данных",
   service:"Обращения",
 } as const;
@@ -207,11 +208,16 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const caseId=caseIds[0]??"";
     const serviceQueryInvalid=path==="service"&&[...params.keys()].some(key=>
       !["caseId","partyId","accountId"].includes(key));
+    const customerSuccessQueryInvalid=path==="customer-success"&&
+      [...params.keys()].some(key=>key!=="accountId");
+    const invalidCustomerSuccessAccount=path==="customer-success"&&
+      accountIds.length>0&&!validTeamId(accountId);
     const focusedPartyRecord=contacts.length>0||relations.length>0;
     const invalidQualityParams=path==="quality"&&[...params.keys()].some(key=>key!=="partyId");
     const invalidQualityParty=path==="quality"&&partyIds.length>0&&(!partyId||partyId.length>128||
       partyId.includes("/")||partyId.includes(String.fromCharCode(92))||partyId==="."||partyId===".."||partyId.includes("%"));
     if(accountIds.length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||caseIds.length>1||serviceQueryInvalid||
+       customerSuccessQueryInvalid||invalidCustomerSuccessAccount||
        (path!=="service"&&params.has("caseId"))||
        (path==="service"&&((caseIds.length>0&&!validTeamId(caseId))||
          (partyIds.length>0&&!validTeamId(partyId))||(accountIds.length>0&&!validTeamId(accountId))))||

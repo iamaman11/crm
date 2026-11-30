@@ -10,7 +10,7 @@ impl OwnedService for SupportV2Service {
     const OWNER: &'static str = crm_support::MODULE_ID;
 }
 
-fn checked_id(raw: &str) -> std::result::Result<(), ConnectError> {
+pub(super) fn checked_id(raw: &str) -> std::result::Result<(), ConnectError> {
     if raw != raw.trim() || raw.contains('/') || crm_module_sdk::RecordId::try_new(raw).is_err() {
         return Err(ConnectError::invalid_argument("SUPPORT_ID_INVALID"));
     }
@@ -36,7 +36,7 @@ fn parse_status(
     }
 }
 
-fn parse_priority(
+pub(super) fn parse_priority(
     priority: buffa::EnumValue<wire::CasePriority>,
 ) -> std::result::Result<Priority, ConnectError> {
     match priority {
@@ -66,7 +66,7 @@ fn time(seconds: i64) -> Timestamp {
     }
 }
 
-fn case_wire(c: owner::Case) -> wire::Case {
+pub(super) fn case_wire(c: owner::Case) -> wire::Case {
     let priority = match c.priority {
         Priority::Low => wire::CasePriority::CASE_PRIORITY_LOW,
         Priority::Normal => wire::CasePriority::CASE_PRIORITY_NORMAL,
@@ -114,7 +114,9 @@ fn event_wire(e: owner::Event) -> std::result::Result<wire::CaseEvent, ConnectEr
     })
 }
 
-fn page(page: Option<&core_v2::PageRequest>) -> std::result::Result<(&str, usize), ConnectError> {
+pub(super) fn page(
+    page: Option<&core_v2::PageRequest>,
+) -> std::result::Result<(&str, usize), ConnectError> {
     let size = page.map(|p| p.page_size).filter(|n| *n > 0).unwrap_or(25);
     if size > 100 {
         return Err(ConnectError::invalid_argument("page_size exceeds 100"));
@@ -125,7 +127,7 @@ fn page(page: Option<&core_v2::PageRequest>) -> std::result::Result<(&str, usize
     ))
 }
 
-fn page_info(cursor: Option<String>) -> core_v2::PageInfo {
+pub(super) fn page_info(cursor: Option<String>) -> core_v2::PageInfo {
     core_v2::PageInfo {
         next_page_token: cursor.unwrap_or_default(),
         ..Default::default()
