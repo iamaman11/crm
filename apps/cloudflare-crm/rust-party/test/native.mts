@@ -22,6 +22,7 @@ import {verifyInteractions} from "./interactions.mts";
 import {verifyAutomation} from "./automation.mts";
 import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
+import {verifyCustomerDataOperationsJobs} from "./customer-data-operations-jobs.mts";
 import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview} from "./account-overview.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
@@ -188,6 +189,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    relationshipId:rMid,dealId,taskId:taskMid,otherTaskId:taskOther,
  });
  await verifyPartyCsv({dispatch:rpcFetch,rpcFetch,sql,partySnapshot,admin,viewer,tenantB,knownService,unknownService});
+ await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
  await verifyCustomerReadParity({dispatch:rpcFetch,sql,admin,viewer,tenantB,id,accountId,contactId,rMid,dealId,linkedTaskId});
  // SK-05: the SAME binary Connect + signed worker + original Activities D1
  // validates completed calls/meetings/notes independently of Sales stage audit.

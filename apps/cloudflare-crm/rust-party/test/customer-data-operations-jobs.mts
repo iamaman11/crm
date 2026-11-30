@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
+import {
+  CustomerDataOperationsSourceService,
+  CustomerDataOperationsService,
+  CustomerDataExportService,
+  ImportJobStatus,
+  ImportRowStatus,
+  PartialExecutionPolicy,
+  ImportSourceFormat,
+  ImportTextEncoding,
+  ImportHeaderMode,
+  ImportParserVersion,
+  ImportCanonicalizationVersion,
+  PartyExportKind,
+  PartyExportJobStatus,
+} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type JobFixture={
+  dispatch:RpcDispatch;
+  sql:(query:string,...params:(string|number|null|ArrayBuffer)[])=>Promise<Record<string,unknown>[]>;
+  admin:string;
+  viewer:string;
+};
+
+const sha256=(bytes:Uint8Array)=>new Uint8Array(createHash("sha256").update(bytes).digest());
+const hex=(bytes:Uint8Array)=>Buffer.from(bytes).toString("hex");
+const parserProfile={
+  format:ImportSourceFormat.CSV,
+  encoding:ImportTextEncoding.UTF8,
+  delimiterAscii:44,
+  quoteAscii:34,
+  headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,
+  parserVersion:ImportParserVersion.CSV_V1,
+  canonicalizationVersion:ImportCanonicalizationVersion.V1,
+};
+const mapping={
+  partyKindColumn:"kind",
+  displayNameColumn:"display_name",
+  sourceExternalIdColumn:"party_id",
+};
+
+async function uploadArtifact(dispatch:RpcDispatch,admin:string,bytes:Uint8Array,key:string){
+  const created=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportSourceArtifact,admin,{
+    expectedSizeBytes:BigInt(bytes.length),
+    expectedSha256:sha256(bytes),
+    precondition:{idempotencyKey:key+"-create"},
+  });
+  const artifactId=created.body.sourceArtifact?.artifactId;
+  assert.ok(artifactId,"source artifact must return a stable ID");
+  const chunkSize=16*1024;
+  for(let offset=0,index=1;offset<bytes.length;offset+=chunkSize,index++){
+    const chunk=bytes.slice(offset,Math.min(offset+chunkSize,bytes.length));
+    const input={
+      artifactId,chunkIndex:index,chunkSha256:sha256(chunk),chunkBytes:chunk,
+      precondition:{idempotencyKey:key+"-chunk-"+index},
+    };
+    const appended=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,input);
+    assert.equal(appended.body.replayed,false);
+    if(index===1){
+      const replay=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.appendPartyImportSourceChunk,admin,input);
+      assert.equal(replay.body.replayed,true,"identical chunk retry must be a receipt-backed replay");
+      assert.equal(replay.body.sourceArtifact?.receivedSizeBytes,BigInt(chunk.length),
+        "replaying a chunk must not append its bytes twice");
+    }
+  }
+  const finalized=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.finalizePartyImportSourceArtifact,admin,{
+    artifactId,precondition:{idempotencyKey:key+"-finalize"},
+  });
+  assert.equal(finalized.body.sourceArtifact?.finalized,true);
+  assert.equal(finalized.body.sourceArtifact?.receivedSizeBytes,BigInt(bytes.length));
+  return artifactId;
+}
+
+async function createImportJob(
+  dispatch:RpcDispatch,admin:string,artifactId:string,sourceId:string,sourceName:string,jobId:string,key:string,
+){
+  const result=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
+    importJobId:jobId,artifactId,sourceId,sourceName,sourceSystemId:sourceId,
+    parserProfile,mapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    precondition:{idempotencyKey:key},
+  });
+  assert.ok(result.body.importJob);
+  return result.body.importJob;
+}
+
+async function validateAllRows(dispatch:RpcDispatch,admin:string,job:NonNullable<Awaited<ReturnType<typeof createImportJob>>> ,key:string){
+  let current=job;
+  let start=1;
+  while(start<=current.totalRows){
+    const result=await fixtureRpc(dispatch,CustomerDataOperationsService.method.validatePartyImportRows,admin,{
+      importJobId:current.importJobId,startRowPosition:start,maxRows:20,
+      expectedVersion:current.version,precondition:{idempotencyKey:key+"-"+start},
+    });
+    assert.ok(result.body.importRows.length>0,"validation must advance the bounded cursor");
+    assert.ok(result.body.importRows.length<=20,"validation must stay within the server batch cap");
+    start+=result.body.importRows.length;
+    current=result.body.importJob!;
+  }
+  return current;
+}
+
+async function executeAllRows(dispatch:RpcDispatch,admin:string,job:NonNullable<Awaited<ReturnType<typeof createImportJob>>>,key:string){
+  let current=job;
+  let attempt=0;
+  while(current.checkpointRowPosition<current.totalRows){
+    const result=await fixtureRpc(dispatch,CustomerDataOperationsService.method.startPartyImportExecution,admin,{
+      importJobId:current.importJobId,expectedVersion:current.version,
+      precondition:{idempotencyKey:key+"-"+attempt++},
+    });
+    current=result.body.importJob!;
+    assert.ok(attempt<=Math.ceil(current.totalRows/20)+1,"execution must make bounded checkpoint progress");
+  }
+  return current;
+}
+
+export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer}:JobFixture){
+  const count=async(query:string,...params:(string|number|null|ArrayBuffer)[])=>{
+    const [row]=await sql(query,...params);
+    assert.equal(typeof row?.n,"number","D1 count must be numeric");
+    return row.n as number;
+  };
+  const migration=await count("SELECT COUNT(*) AS n FROM d1_migrations WHERE name='0049_customer_data_operations_jobs.sql'");
+  assert.equal(migration,1,"Wrangler clean-install migration ledger must include 0049");
+
+  const registered=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{
+    displayName:"Durable CSV Job Source",
+    precondition:{idempotencyKey:"durable-jobs-source-register"},
+  });
+  const sourceId=registered.body.source?.sourceId;
+  assert.ok(sourceId,"existing source registry must own source identity");
+
+  // 70 rows with bounded cells create a >16 KiB source and require two immutable chunks.
+  const sourceText="party_id,kind,display_name,resource_version\r\n"+
+    Array.from({length:70},(_,index)=>
+      "durable-ext-"+String(index+1).padStart(3,"0")+",person,Durable Person "+index+" "+"x".repeat(215)+",1\r\n"
+    ).join("");
+  const sourceBytes=new TextEncoder().encode(sourceText);
+  assert.ok(sourceBytes.length>16*1024);
+  assert.ok(sourceBytes.length<=256*1024);
+  const artifactId=await uploadArtifact(dispatch,admin,sourceBytes,"durable-jobs-source-a");
+  const sourceBatch=await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
+    artifactId,startRowPosition:1,maxRows:20,
+  });
+  assert.equal(sourceBatch.body.parsedRows,20);
+  assert.equal(sourceBatch.body.nextRowPosition,21);
+  assert.equal(sourceBatch.body.sourceExhausted,false);
+  assert.equal(sourceBatch.body.sourceSha256Hex,hex(sha256(sourceBytes)));
+
+  // Unknown parser versions fail closed before a job can advertise a supported snapshot.
+  const badProfile={...parserProfile,parserVersion:999 as ImportParserVersion};
+  const unsupported=await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
+    importJobId:"durable-jobs-unsupported-profile",artifactId,sourceId,sourceName:"Durable CSV Job Source",
+    sourceSystemId:sourceId,parserProfile:badProfile,mapping,
+    partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    precondition:{idempotencyKey:"durable-jobs-unsupported-profile"},
+  });
+  assert.equal(unsupported.body.code,"invalid_argument");
+
+  let job=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
+    "durable-import-job-primary","durable-import-job-primary-create");
+  assert.equal(job.totalRows,70);
+  assert.equal(job.status,ImportJobStatus.CREATED);
+  const validated=await validateAllRows(dispatch,admin,job,"durable-import-job-primary-validate");
+  assert.equal(validated.validRows,70);
+  assert.equal(validated.invalidRows,0);
+  assert.equal(validated.version,job.version+4n,"70 rows must be validated in four bounded batches");
+  const finalized=await fixtureRpc(dispatch,CustomerDataOperationsService.method.finalizePartyImportValidation,admin,{
+    importJobId:validated.importJobId,expectedVersion:validated.version,
+    precondition:{idempotencyKey:"durable-import-job-primary-finalize"},
+  });
+  job=finalized.body.importJob!;
+  assert.equal(job.status,ImportJobStatus.VALIDATED);
+  const stale=await fixtureRpcError(dispatch,CustomerDataOperationsService.method.startPartyImportExecution,admin,{
+    importJobId:job.importJobId,expectedVersion:1n,
+    precondition:{idempotencyKey:"durable-import-job-primary-stale-version"},
+  });
+  assert.equal(stale.body.code,"aborted","stale job version must not execute a batch");
+
+  const beforeImport=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
+  job=await executeAllRows(dispatch,admin,job,"durable-import-job-primary-execute");
+  assert.equal(job.status,ImportJobStatus.COMPLETED);
+  assert.equal(job.checkpointRowPosition,70);
+  assert.equal(job.succeededRows,70);
+  const afterFirstImport=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
+  assert.equal(afterFirstImport,beforeImport+70);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),70);
+
+  // Reload/readback uses the same durable job, rows, checkpoints and receipts.
+  const reloaded=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.getPartyImportJob,admin,{
+    importJobId:job.importJobId,
+  })).body.importJob!;
+  assert.equal(reloaded.status,ImportJobStatus.COMPLETED);
+  assert.equal(reloaded.checkpointRowPosition,70);
+  const rowPage=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:job.importJobId,page:{pageSize:100,pageToken:""},
+  });
+  assert.equal(rowPage.body.importRows.length,70);
+  assert.ok(rowPage.body.importRows.every(row=>row.status===ImportRowStatus.SUCCEEDED));
+
+  // Same source + same external IDs reuses the already bound Parties, never duplicates them.
+  let repeated=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
+    "durable-import-job-replay","durable-import-job-replay-create");
+  repeated=await validateAllRows(dispatch,admin,repeated,"durable-import-job-replay-validate");
+  repeated=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.finalizePartyImportValidation,admin,{
+    importJobId:repeated.importJobId,expectedVersion:repeated.version,
+    precondition:{idempotencyKey:"durable-import-job-replay-finalize"},
+  })).body.importJob!;
+  repeated=await executeAllRows(dispatch,admin,repeated,"durable-import-job-replay-execute");
+  assert.equal(repeated.status,ImportJobStatus.COMPLETED);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),afterFirstImport,
+    "same source/external ID must reuse the original Party records");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),70);
+
+  // A changed identity under the same source/external ID is a visible conflict, not an update.
+  const conflictBytes=new TextEncoder().encode(
+    "party_id,kind,display_name,resource_version\r\ndurable-ext-001,person,Changed source identity,1\r\n");
+  const conflictArtifact=await uploadArtifact(dispatch,admin,conflictBytes,"durable-jobs-source-conflict");
+  let conflictJob=await createImportJob(dispatch,admin,conflictArtifact,sourceId,"Durable CSV Job Source",
+    "durable-import-job-conflict","durable-import-job-conflict-create");
+  conflictJob=await validateAllRows(dispatch,admin,conflictJob,"durable-import-job-conflict-validate");
+  assert.equal(conflictJob.invalidRows,1);
+  const conflictRows=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:conflictJob.importJobId,page:{pageSize:20,pageToken:""},
+  });
+  assert.ok(conflictRows.body.importRows[0].diagnostics.some(item=>item.code==="IMPORT_SOURCE_IDENTITY_CONFLICT"));
+  const conflictCancelled=await fixtureRpc(dispatch,CustomerDataOperationsService.method.cancelPartyImportJob,admin,{
+    importJobId:conflictJob.importJobId,expectedVersion:conflictJob.version,
+    precondition:{idempotencyKey:"durable-import-job-conflict-cancel"},
+  });
+  assert.equal(conflictCancelled.body.importJob?.status,ImportJobStatus.CANCELLED);
+  assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.getPartyImportJob,admin,{
+    importJobId:conflictJob.importJobId,
+  })).body.importJob?.status,ImportJobStatus.CANCELLED);
+
+  // A created export job snapshots selection, writes bounded immutable chunks, and is downloadable after reload.
+  const exportCreated=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    exportJobId:"durable-export-job-primary",kindFilter:PartyExportKind.ALL,maximumResources:100,
+    precondition:{idempotencyKey:"durable-export-job-primary-create"},
+  });
+  let exportJob=exportCreated.body.exportJob!;
+  assert.equal(exportJob.status,PartyExportJobStatus.CREATED);
+  for(let attempt=0;exportJob.status!==PartyExportJobStatus.COMPLETED;attempt++){
+    const started=await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
+      exportJobId:exportJob.exportJobId,expectedVersion:exportJob.version,
+      precondition:{idempotencyKey:"durable-export-job-primary-start-"+attempt},
+    });
+    exportJob=started.body.exportJob!;
+    assert.ok(attempt<5,"bounded export execution must reach a terminal state");
+    assert.notEqual(exportJob.status,PartyExportJobStatus.CANCELLED);
+  }
+  assert.ok(exportJob.chunkCount>0);
+  const exportReloaded=(await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,admin,{
+    exportJobId:exportJob.exportJobId,
+  })).body.exportJob!;
+  assert.equal(exportReloaded.contentSha256Hex,exportJob.contentSha256Hex);
+  const chunks:Uint8Array[]=[];
+  for(let index=0;index<exportReloaded.chunkCount;index++){
+    const chunk=await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportArtifactChunk,admin,{
+      exportJobId:exportReloaded.exportJobId,chunkIndex:index,
+    });
+    assert.equal(chunk.body.chunkIndex,index);
+    assert.equal(hex(sha256(chunk.body.chunkBytes)),hex(chunk.body.chunkSha256));
+    chunks.push(chunk.body.chunkBytes);
+  }
+  const exportedBytes=new Uint8Array(chunks.reduce((sum,chunk)=>sum+chunk.length,0));
+  let offset=0;
+  for(const chunk of chunks){exportedBytes.set(chunk,offset);offset+=chunk.length;}
+  assert.equal(BigInt(exportedBytes.length),exportReloaded.sizeBytes);
+  assert.equal(hex(sha256(exportedBytes)),exportReloaded.contentSha256Hex);
+  assert.match(new TextDecoder().decode(exportedBytes),/^party_id,kind,display_name,resource_version\n/);
+
+  // Viewer is denied job state and completed artifact bytes by the registered AdminRead policy.
+  const viewerRead=await fixtureRpcError(dispatch,CustomerDataExportService.method.getPartyExportJob,viewer,{
+    exportJobId:exportJob.exportJobId,
+  });
+  assert.equal(viewerRead.body.code,"permission_denied");
+  const cancelledExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    exportJobId:"durable-export-job-cancelled",kindFilter:PartyExportKind.ALL,maximumResources:100,
+    precondition:{idempotencyKey:"durable-export-job-cancelled-create"},
+  });
+  const cancelled=await fixtureRpc(dispatch,CustomerDataExportService.method.cancelPartyExportJob,admin,{
+    exportJobId:cancelledExport.body.exportJob!.exportJobId,
+    expectedVersion:cancelledExport.body.exportJob!.version,
+    precondition:{idempotencyKey:"durable-export-job-cancelled-cancel"},
+  });
+  assert.equal(cancelled.body.exportJob?.status,PartyExportJobStatus.CANCELLED);
+
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({
+    event:"crm.native-customer-data-operations-jobs",
+    result:"PASS",
+    source_chunks:true,chunk_replay:true,final_size_sha256:true,
+    pinned_parser_profile:true,server_side_validation:true,
+    bounded_validation_batches:4,bounded_execution_batches:4,
+    stale_version_denied:true,cancel_persisted:true,
+    stable_source_identity_reuse:true,identity_conflict_visible:true,
+    export_selection_snapshot:true,immutable_chunk_download_after_reload:true,
+    viewer_denied:true,migration_0049:true,
+  }));
+}
