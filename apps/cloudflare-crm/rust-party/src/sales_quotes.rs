@@ -344,7 +344,9 @@ pub(super) async fn accepted_revision(
     let quote = event.revision_snapshot()?;
     let acceptance: QuoteAcceptance =
         serde_json::from_str(event.acceptance_evidence.as_deref().unwrap_or(""))
-            .map_err(|_| worker::Error::RustError("SALES_QUOTE_ACCEPTANCE_EVIDENCE_INVALID".into()))?;
+            .map_err(|_| {
+                worker::Error::RustError("SALES_QUOTE_ACCEPTANCE_EVIDENCE_INVALID".into())
+            })?;
     if acceptance.recorded_by != event.actor {
         return Err(worker::Error::RustError(
             "SALES_QUOTE_ACCEPTANCE_ACTOR_MISMATCH".into(),
@@ -363,7 +365,9 @@ pub(super) async fn accepted_revision(
             "SALES_QUOTE_ACCEPTANCE_SNAPSHOT_INVALID".into(),
         ));
     }
-    quote.calculation.verify()
+    quote
+        .calculation
+        .verify()
         .map_err(|error| worker::Error::RustError(error.code.to_owned()))?;
     Ok(AcceptedQuoteLookup::Accepted(AcceptedQuoteCapability {
         quote,

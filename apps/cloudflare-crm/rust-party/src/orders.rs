@@ -2,10 +2,10 @@
 //! its typed accepted-revision snapshot; no Sales/Accounts table is written here.
 use crate::{
     access::Actor,
+    accounts::AccountIdentity,
     bind,
     d1_write::{self, Confirmation, Receipt, WriteResult, rejected},
     diagnostics::{MutationFailure, ReceiptUncertainty},
-    accounts::AccountIdentity,
     sales_quotes::AcceptedQuoteCapability,
 };
 use crm_module_sdk::ErrorCategory;
@@ -272,7 +272,10 @@ pub(super) async fn create(
         return replay(receipt, &digest);
     }
     let accepted_quote = accepted_quote.ok_or_else(|| {
-        rejected("ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED", ErrorCategory::Conflict)
+        rejected(
+            "ORDERS_CUSTOMER_ACCEPTANCE_REQUIRED",
+            ErrorCategory::Conflict,
+        )
     })?;
     if accepted_quote.quote.quote_id != quote_id || accepted_quote.quote.revision != revision {
         return Err(conflict("ORDERS_QUOTE_REVISION_MISMATCH"));
@@ -294,7 +297,10 @@ pub(super) async fn create(
             Some(expected.to_owned())
         }
         (Some(_), None) => {
-            return Err(rejected("ORDERS_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound));
+            return Err(rejected(
+                "ORDERS_ACCOUNT_NOT_FOUND",
+                ErrorCategory::NotFound,
+            ));
         }
         (Some(_), Some(_)) => return Err(conflict("ORDERS_ACCOUNT_IDENTITY_MISMATCH")),
         (None, Some(_)) => return Err(conflict("ORDERS_ACCOUNT_UNEXPECTED")),
