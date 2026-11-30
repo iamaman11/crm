@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import {
   CustomerSuccessService,
   HealthSnapshotStatus,
@@ -15,6 +17,10 @@ import {
   TaskService,
   TaskStatus,
 } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {
+  AccountService,
+  AccountStatus,
+} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -38,9 +44,99 @@ const count = async (
   ...bindings: (string | number)[]
 ) => Number((await sql(statement, ...bindings))[0]?.n ?? 0);
 
+function verifyCustomerSuccessMigrations() {
+  const migrationDir = new URL("../../migrations/", import.meta.url);
+  const migrationNames = readdirSync(migrationDir).filter(name => name.endsWith(".sql")).sort();
+  const target = "0050_customer_success_health.sql";
+  const targetIndex = migrationNames.indexOf(target);
+  assert.notEqual(targetIndex, -1, "Customer Success migration must be part of the Cloudflare D1 ledger");
+  const readMigration = (name: string) => readFileSync(new URL(name, migrationDir), "utf8");
+  const apply = (database: DatabaseSync, names: string[]) => {
+    for (const name of names) database.exec(readMigration(name));
+  };
+  const expectedTables = [
+    "crm_customer_success_events",
+    "crm_customer_success_health_snapshots",
+    "crm_customer_success_milestones",
+    "crm_customer_success_plans",
+    "crm_customer_success_receipts",
+  ];
+  const fresh = new DatabaseSync(":memory:");
+  const upgrade = new DatabaseSync(":memory:");
+  try {
+    fresh.exec("PRAGMA foreign_keys=ON");
+    apply(fresh, migrationNames);
+    const freshTables = fresh.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_customer_success_%' ORDER BY name",
+    ).all().map(row => String(row.name));
+    assert.deepEqual(freshTables, expectedTables, "fresh install must create the complete Customer Success schema");
+    assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
+
+    upgrade.exec("PRAGMA foreign_keys=ON");
+    apply(upgrade, migrationNames.slice(0, targetIndex));
+    upgrade.prepare("INSERT INTO crm_tenants(id,name) VALUES(?,?)").run("tenant-upgrade", "Upgrade tenant");
+    upgrade.prepare("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)")
+      .run("migration@example.test", "tenant-upgrade", "admin");
+    const partyState = JSON.stringify({
+      party_id: "migration-party",
+      kind: "organization",
+      display_name: "Preserved migration Party",
+      created_at_unix_nanos: 10,
+      updated_at_unix_nanos: 10,
+      version: 1,
+    });
+    upgrade.prepare(
+      "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,search_name) VALUES(?,?,?,?,?,?,?,?,?)",
+    ).run(
+      "tenant-upgrade", "migration-party", partyState, 1,
+      "migration-party-create", "a".repeat(64), "migration-party-request",
+      "migration@example.test", "Preserved migration Party",
+    );
+    const partyBefore = upgrade.prepare(
+      "SELECT state,version,actor,search_name FROM crm_party_records WHERE tenant=? AND id=?",
+    ).get("tenant-upgrade", "migration-party");
+    const receiptsBefore = Number(upgrade.prepare(
+      "SELECT COUNT(*) AS n FROM crm_party_receipts WHERE tenant=?",
+    ).get("tenant-upgrade")?.n ?? 0);
+    const auditsBefore = Number(upgrade.prepare(
+      "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",
+    ).get("tenant-upgrade")?.n ?? 0);
+
+    upgrade.exec(readMigration(target));
+    const partyAfter = upgrade.prepare(
+      "SELECT state,version,actor,search_name FROM crm_party_records WHERE tenant=? AND id=?",
+    ).get("tenant-upgrade", "migration-party");
+    assert.deepEqual(partyAfter, partyBefore, "0050 must preserve pre-existing Party business state");
+    assert.equal(Number(upgrade.prepare(
+      "SELECT COUNT(*) AS n FROM crm_party_receipts WHERE tenant=?",
+    ).get("tenant-upgrade")?.n ?? 0), receiptsBefore, "0050 must preserve prior owner receipts");
+    assert.equal(Number(upgrade.prepare(
+      "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",
+    ).get("tenant-upgrade")?.n ?? 0), auditsBefore, "0050 must preserve prior audit history");
+    const upgradedTables = upgrade.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_customer_success_%' ORDER BY name",
+    ).all().map(row => String(row.name));
+    assert.deepEqual(upgradedTables, expectedTables);
+    assert.deepEqual(upgrade.prepare("PRAGMA foreign_key_check").all(), []);
+    console.log(JSON.stringify({
+      event: "crm.customer-success-migration",
+      result: "PASS",
+      fresh_install: true,
+      populated_upgrade: true,
+      existing_party_preserved: true,
+      existing_receipts_preserved: true,
+      existing_audit_preserved: true,
+    }));
+  } finally {
+    fresh.close();
+    upgrade.close();
+  }
+}
+
 export async function verifyCustomerSuccess({
   dispatch, sql, accountId, admin, viewer, tenantB,
 }: CustomerSuccessFixture) {
+  verifyCustomerSuccessMigrations();
   const cs = CustomerSuccessService.method;
   const suffix = randomUUID();
   const planId = "cs-plan-" + suffix;
@@ -80,6 +176,11 @@ export async function verifyCustomerSuccess({
   assert.equal(viewerList.body.canWrite, false);
   assert.ok(viewerList.body.plans.some(plan => plan.planId === planId));
   assert.equal((await fixtureRpcError(dispatch, cs.getSuccessPlan, tenantB, { planId })).status, 404);
+  assert.equal((await fixtureRpcError(dispatch, cs.createSuccessPlan, tenantB, {
+    ...planInput,
+    planId: planId + "-cross-tenant",
+    precondition: pre("plan-cross-tenant"),
+  })).status, 404);
 
   const activeInput = {
     planId,
@@ -269,6 +370,19 @@ export async function verifyCustomerSuccess({
   });
   assert.equal(health.body.snapshot?.snapshotId, snapshotId);
   assert.equal(health.body.confirmedMutation?.resourceVersion, 1n);
+  await assert.rejects(() => sql(
+    "UPDATE crm_customer_success_health_snapshots SET score=score WHERE tenant='tenant-a' AND id=?",
+    snapshotId,
+  ));
+  await assert.rejects(() => sql(
+    "DELETE FROM crm_customer_success_health_snapshots WHERE tenant='tenant-a' AND id=?",
+    snapshotId,
+  ));
+  assert.equal(await count(
+    sql,
+    "SELECT COUNT(*) AS n FROM crm_customer_success_health_snapshots WHERE tenant='tenant-a' AND id=?",
+    snapshotId,
+  ), 1, "rejected snapshot mutation must preserve immutable health history");
   assert.equal((await fixtureRpc(dispatch, cs.listHealthSnapshots, viewer, {
     accountId, planId,
   })).body.snapshots.some(snapshot => snapshot.snapshotId === snapshotId), true);
@@ -341,6 +455,19 @@ export async function verifyCustomerSuccess({
     planId,
   );
   assert.equal(events.length, 5);
+  await assert.rejects(() => sql(
+    "UPDATE crm_customer_success_events SET action='forged' WHERE tenant='tenant-a' AND plan_id=?",
+    planId,
+  ));
+  await assert.rejects(() => sql(
+    "DELETE FROM crm_customer_success_events WHERE tenant='tenant-a' AND plan_id=?",
+    planId,
+  ));
+  assert.equal(await count(
+    sql,
+    "SELECT COUNT(*) AS n FROM crm_customer_success_events WHERE tenant='tenant-a' AND plan_id=?",
+    planId,
+  ), events.length, "rejected history mutation must preserve the immutable event ledger");
   const receipts = await sql(
     "SELECT resource_kind,resource_id,version FROM crm_customer_success_receipts WHERE tenant='tenant-a' AND key IN (?,?,?,?,?,?)",
     planInput.precondition.idempotencyKey,
@@ -357,4 +484,69 @@ export async function verifyCustomerSuccess({
   );
   assert.equal(audits.length, 6);
   assert.ok(audits.every(row => row.actor === "native-a@example.test"));
+
+  const inactiveAccount = (await sql(
+    "SELECT id,version FROM crm_account_records WHERE tenant='tenant-a' AND id<>? "+
+    "AND json_extract(state,'$.status')='inactive' ORDER BY id LIMIT 1",
+    accountId,
+  ))[0];
+  assert.ok(inactiveAccount, "account fixture must provide an inactive Account");
+  const inactiveAccountId = String(inactiveAccount.id);
+  const inactiveAccountVersion = BigInt(Number(inactiveAccount.version));
+  const inactivePlanId = "cs-inactive-plan-" + suffix;
+  const inactivePlanInput = {
+    planId: inactivePlanId,
+    accountId: inactiveAccountId,
+    accountVersion: inactiveAccountVersion,
+    name: "Inactive Account Customer Success " + suffix,
+    desiredOutcome: "Restore measurable customer adoption",
+    ownerIdentity: "native-a@example.test",
+    renewalDateEpochDays,
+    renewalStage: RenewalStage.REVIEW,
+    renewalRisk: RenewalRisk.HIGH,
+    renewalBlockers: ["ACCOUNT_INACTIVE"],
+    renewalNextAction: "Confirm account reactivation",
+    precondition: pre("inactive-plan-create"),
+  };
+  const inactivePlan = await fixtureRpc(dispatch, cs.createSuccessPlan, admin, inactivePlanInput);
+  assert.equal(inactivePlan.body.plan?.accountId, inactiveAccountId,
+    "inactive Account must remain eligible for Customer Success");
+  const inactiveHealth = await fixtureRpc(dispatch, cs.refreshHealth, admin, {
+    accountId: inactiveAccountId,
+    planId: inactivePlanId,
+    snapshotId: "cs-inactive-health-" + suffix,
+    rubricVersion: "cs-health-v1",
+    precondition: pre("inactive-health-refresh"),
+  });
+  assert.ok(inactiveHealth.body.snapshot?.reasonCodes.includes("ACCOUNT_INACTIVE"),
+    "inactive Account must be represented as an explicit health risk");
+
+  const accountVersionBump = await fixtureRpc(
+    dispatch,
+    AccountService.method.updateAccount,
+    admin,
+    {
+      accountId: inactiveAccountId,
+      name: "Inactive Account version bump " + suffix,
+      status: AccountStatus.INACTIVE,
+      precondition: pre("inactive-account-version", inactiveAccountVersion),
+    },
+  );
+  assert.equal(accountVersionBump.body.account?.version, inactiveAccountVersion + 1n);
+  const staleAccountPlanUpdate = await fixtureRpcError(dispatch, cs.updateSuccessPlan, admin, {
+    planId: inactivePlanId,
+    expectedVersion: 1n,
+    name: inactivePlanInput.name,
+    desiredOutcome: inactivePlanInput.desiredOutcome,
+    ownerIdentity: inactivePlanInput.ownerIdentity,
+    status: SuccessPlanStatus.DRAFT,
+    renewalDateEpochDays: inactivePlanInput.renewalDateEpochDays,
+    renewalStage: inactivePlanInput.renewalStage,
+    renewalRisk: inactivePlanInput.renewalRisk,
+    renewalBlockers: inactivePlanInput.renewalBlockers,
+    renewalNextAction: inactivePlanInput.renewalNextAction,
+    precondition: pre("inactive-plan-stale-account", 1n),
+  });
+  assert.equal(staleAccountPlanUpdate.status, 409,
+    "a plan pinned to an old Account version must fail closed");
 }

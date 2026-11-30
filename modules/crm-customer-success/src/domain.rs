@@ -1315,6 +1315,7 @@ mod tests {
         assert_eq!(first.score, second.score);
         assert_eq!(first.band, second.band);
         assert_eq!(first.factors, second.factors);
+        assert_eq!(first.sources, second.sources);
         assert_eq!(first.reason_codes, second.reason_codes);
         assert_eq!(
             first.score,
@@ -1364,6 +1365,22 @@ mod tests {
                 .iter()
                 .any(|source| source.owner == "crm.sales")
         );
+        let expected_sources = [
+            ("crm.customer-accounts", "account-a", 3, 500),
+            ("crm.customer360", "account-a", 3, 500),
+            ("crm.support", "case-a", 2, 450),
+            ("crm.support", "case-a:event:2", 2, 450),
+            ("crm.sales", "deal-a", 4, 420),
+        ];
+        assert_eq!(first.sources.len(), expected_sources.len());
+        for (owner, resource_id, version, observed_at) in expected_sources {
+            assert!(first.sources.iter().any(|source| {
+                source.owner == owner
+                    && source.resource_id == resource_id
+                    && source.version == version
+                    && source.observed_at_unix_nanos == observed_at
+            }), "missing exact source provenance for {owner}/{resource_id}");
+        }
     }
 
     #[test]
