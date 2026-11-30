@@ -223,7 +223,7 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
-  await verifyBrowserWrites(f,{bookVersion,itemVersion,configurationId,configurationVersionId:configurationVersion2});
+  await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,configurationId,configurationVersionId:configurationVersion2});
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
   const staleConfigId="quote-stale-config-"+randomUUID();
@@ -262,8 +262,35 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
   } finally { await browser.close(); }
 }
 
-async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemVersion:string;configurationId:string;configurationVersionId:string}) {
+async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId:string;itemVersion:string;configurationId:string;configurationVersionId:string}) {
   const browser=await chromium.launch({headless:true});
+  const catalogContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"});
+  try {
+    const catalogPage=await catalogContext.newPage();
+    await catalogPage.goto(f.base+"/#catalog");
+    await catalogPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor();
+    await catalogPage.getByLabel("Товар для конфигурации",{exact:true}).selectOption(catalog.itemId);
+    const configurationButton=catalogPage.getByRole("button").filter({hasText:catalog.configurationVersionId});
+    await configurationButton.waitFor({state:"visible"});
+    await configurationButton.click();
+    const validate=async(optionIds:string)=>{
+      await catalogPage.getByLabel("Option IDs (через запятую)",{exact:true}).fill(optionIds);
+      const pending=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ValidateCatalogConfiguration")
+        &&response.request().method()==="POST");
+      await catalogPage.getByRole("button",{name:"Проверить совместимость",exact:true}).click();
+      const response=await pending;
+      assert.equal(response.status(),200);
+      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+    };
+    await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("");
+    await validate("cpu-arm,os-linux");
+    await catalogPage.getByText("Найдены конфликты",{exact:true}).waitFor();
+    await validate("cpu-arm,os-macos");
+    await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
+    await catalogPage.getByText(catalog.configurationVersionId,{exact:false}).waitFor();
+    await catalogPage.getByText(catalog.itemVersion,{exact:false}).waitFor();
+  } finally {await catalogContext.close();}
   const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
   const open=async(token:string)=>{
     const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
