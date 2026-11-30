@@ -94,13 +94,25 @@ function verifyBoundedImmutableSourceArtifact(database){
   assert.throws(()=>database.prepare(
     "DELETE FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=?"
   ).run("tenant-upgrade","artifact-valid"),/CUSTOMER_DATA_SOURCE_CHUNK_IMMUTABLE/);
+  const insertReceipt=database.prepare(
+    "INSERT INTO crm_customer_data_operation_receipts(tenant,key,operation,digest,result_state,original_request_id,actor) VALUES(?,?,?,?,?,?,?)"
+  );
+  insertReceipt.run("tenant-upgrade","artifact-create-receipt","source.artifact.create","a".repeat(64),
+    JSON.stringify({artifact_id:"artifact-valid"}),"artifact-create","creator@example.test");
+  insertReceipt.run("tenant-upgrade","artifact-chunk-receipt","source.chunk.append","b".repeat(64),
+    JSON.stringify({artifact_id:"artifact-valid"}),"chunk-append-request","uploader@example.test");
+  insertReceipt.run("tenant-upgrade","artifact-finalize-receipt","source.artifact.finalize","c".repeat(64),
+    JSON.stringify({artifact_id:"artifact-valid"}),"artifact-finalize-request","finalizer@example.test");
   const audit=database.prepare(
-    "SELECT action,request_id FROM crm_audit WHERE subject_id='artifact-valid' ORDER BY rowid"
+    "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE subject_id='artifact-valid' ORDER BY rowid"
   ).all().map(row=>({...row}));
   assert.deepEqual(audit,[
-    {action:"customer_data.import.source_artifact.create",request_id:"artifact-create"},
-    {action:"customer_data.import.source_chunk.append",request_id:"artifact-create"},
-    {action:"customer_data.import.source_artifact.finalize",request_id:"artifact-create"},
+    {action:"customer_data.import.source_artifact.create",subject_id:"artifact-valid",
+      request_id:"artifact-create",actor:"creator@example.test"},
+    {action:"customer_data.import.source_chunk.append",subject_id:"artifact-valid",
+      request_id:"chunk-append-request",actor:"uploader@example.test"},
+    {action:"customer_data.import.source_artifact.finalize",subject_id:"artifact-valid",
+      request_id:"artifact-finalize-request",actor:"finalizer@example.test"},
   ]);
 
   database.prepare(

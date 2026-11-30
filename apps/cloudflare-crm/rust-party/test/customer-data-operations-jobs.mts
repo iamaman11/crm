@@ -489,6 +489,33 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   assert.equal(cancelled.body.exportJob?.status,PartyExportJobStatus.CANCELLED);
 
+  const importAudit=await sql(
+    "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",
+    job.importJobId,
+  );
+  const importAuditActions=importAudit.map(row=>row.action);
+  assert.ok(importAuditActions.includes("customer_data.import.job.create"));
+  assert.ok(importAuditActions.includes("customer_data.import.rows.validate"));
+  assert.ok(importAuditActions.includes("customer_data.import.validation.finalize"));
+  assert.ok(importAuditActions.includes("customer_data.import.execution.start"));
+  assert.ok(importAudit.every(row=>row.subject_id===job.importJobId));
+  assert.ok(importAudit.every(row=>typeof row.request_id==="string"&&row.request_id.length>0));
+  assert.ok(importAudit.every(row=>typeof row.actor==="string"&&row.actor.length>0&&row.actor!=="system"),
+    "each import audit event must identify the verified caller, not a synthetic system actor");
+  assert.equal(await count(
+    "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? AND action='customer_data.import.job.create'",
+    job.importJobId,
+  ),1,"one successful create receipt must produce exactly one audit event");
+
+  const sourceAudit=await sql(
+    "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",
+    artifactId,
+  );
+  assert.equal(sourceAudit.filter(row=>row.action==="customer_data.import.source_artifact.create").length,1);
+  assert.equal(sourceAudit.filter(row=>row.action==="customer_data.import.source_chunk.append").length,2);
+  assert.equal(sourceAudit.filter(row=>row.action==="customer_data.import.source_artifact.finalize").length,1);
+  assert.ok(sourceAudit.every(row=>row.actor!=="system"&&typeof row.request_id==="string"&&row.request_id.length>0));
+
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({
     event:"crm.native-customer-data-operations-jobs",

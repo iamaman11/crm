@@ -36,11 +36,6 @@ CREATE TRIGGER crm_customer_data_source_chunk_advance AFTER INSERT ON crm_custom
   SET received_size_bytes=received_size_bytes+NEW.size_bytes,
       next_chunk_index=next_chunk_index+1
   WHERE tenant=NEW.tenant AND id=NEW.artifact_id;
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
-  SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.source_chunk.append',
-   NEW.artifact_id,datetime('now'),a.request_id,a.created_by
-  FROM crm_customer_data_source_artifacts a
-  WHERE a.tenant=NEW.tenant AND a.id=NEW.artifact_id;
 END;
 CREATE TRIGGER crm_customer_data_source_chunk_no_update BEFORE UPDATE ON crm_customer_data_source_chunks
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_CHUNK_IMMUTABLE'); END;
@@ -62,17 +57,6 @@ WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id
 BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_ARTIFACT_UPDATE_CONFLICT'); END;
 CREATE TRIGGER crm_customer_data_source_artifact_no_delete BEFORE DELETE ON crm_customer_data_source_artifacts
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_ARTIFACT_IMMUTABLE'); END;
-CREATE TRIGGER crm_customer_data_source_artifact_created AFTER INSERT ON crm_customer_data_source_artifacts BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.source_artifact.create',
-  NEW.id,datetime('now'),NEW.request_id,NEW.created_by);
-END;
-CREATE TRIGGER crm_customer_data_source_artifact_finalized AFTER UPDATE ON crm_customer_data_source_artifacts
-WHEN NEW.finalized=1 AND OLD.finalized=0 BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.source_artifact.finalize',
-  NEW.id,datetime('now'),NEW.request_id,NEW.created_by);
-END;
 
 CREATE TABLE crm_customer_data_operation_receipts (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
@@ -81,12 +65,26 @@ CREATE TABLE crm_customer_data_operation_receipts (
  digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
  result_state TEXT NOT NULL CHECK(json_valid(result_state)),
  original_request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
  PRIMARY KEY(tenant,key)
 );
 CREATE TRIGGER crm_customer_data_operation_receipt_created AFTER INSERT ON crm_customer_data_operation_receipts BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.operation.receipt',
-  NEW.operation,datetime('now'),NEW.original_request_id,'system');
+ VALUES(
+  lower(hex(randomblob(16))),
+  NEW.tenant,
+  CASE NEW.operation
+   WHEN 'source.artifact.create' THEN 'customer_data.import.source_artifact.create'
+   WHEN 'source.chunk.append' THEN 'customer_data.import.source_chunk.append'
+   WHEN 'source.artifact.finalize' THEN 'customer_data.import.source_artifact.finalize'
+   ELSE 'customer_data.'||NEW.operation
+  END,
+  COALESCE(json_extract(NEW.result_state,'$.artifact_id'),
+           json_extract(NEW.result_state,'$.job_id'),NEW.operation),
+  datetime('now'),
+  NEW.original_request_id,
+  NEW.actor
+ );
 END;
 CREATE TRIGGER crm_customer_data_operation_receipt_no_update BEFORE UPDATE ON crm_customer_data_operation_receipts
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_OPERATION_RECEIPT_IMMUTABLE'); END;
@@ -139,14 +137,6 @@ CREATE TRIGGER crm_customer_data_import_job_update_guard BEFORE UPDATE ON crm_cu
   OR NEW.idem_digest IS NOT OLD.idem_digest OR NEW.created_at IS NOT OLD.created_at
   OR NEW.version<>OLD.version+1 OR json_extract(NEW.state,'$.version')<>NEW.version
   THEN RAISE(ABORT,'CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT') END;
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.job.'||NEW.status,
-  NEW.id,datetime('now'),NEW.request_id,NEW.actor);
-END;
-CREATE TRIGGER crm_customer_data_import_job_created AFTER INSERT ON crm_customer_data_import_jobs BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.job.create',
-  NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 CREATE TRIGGER crm_customer_data_import_job_no_delete BEFORE DELETE ON crm_customer_data_import_jobs
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_IMPORT_JOB_IMMUTABLE'); END;
@@ -157,16 +147,6 @@ CREATE TRIGGER crm_customer_data_import_row_update_guard BEFORE UPDATE ON crm_cu
   OR NEW.source_external_id_sha256 IS NOT OLD.source_external_id_sha256
   OR NEW.version<>OLD.version+1 OR json_extract(NEW.state,'$.version')<>NEW.version
   THEN RAISE(ABORT,'CUSTOMER_DATA_IMPORT_ROW_VERSION_CONFLICT') END;
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.row.'||NEW.status,
-  NEW.row_id,datetime('now'),NEW.request_id,j.actor
- FROM crm_customer_data_import_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id;
-END;
-CREATE TRIGGER crm_customer_data_import_row_created AFTER INSERT ON crm_customer_data_import_rows BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.row.validate',
-  NEW.row_id,datetime('now'),NEW.request_id,j.actor
- FROM crm_customer_data_import_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id;
 END;
 CREATE TRIGGER crm_customer_data_import_row_no_delete BEFORE DELETE ON crm_customer_data_import_rows
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_IMPORT_ROW_IMMUTABLE'); END;
@@ -240,53 +220,21 @@ CREATE TRIGGER crm_customer_data_export_job_update_guard BEFORE UPDATE ON crm_cu
   OR NEW.idem_digest IS NOT OLD.idem_digest OR NEW.created_at IS NOT OLD.created_at
   OR NEW.version<>OLD.version+1 OR json_extract(NEW.state,'$.version')<>NEW.version
   THEN RAISE(ABORT,'CUSTOMER_DATA_EXPORT_JOB_VERSION_CONFLICT') END;
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.job.'||NEW.status,
-  NEW.id,datetime('now'),NEW.request_id,NEW.actor);
-END;
-CREATE TRIGGER crm_customer_data_export_job_created AFTER INSERT ON crm_customer_data_export_jobs BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.job.create',
-  NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 CREATE TRIGGER crm_customer_data_export_job_no_delete BEFORE DELETE ON crm_customer_data_export_jobs
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_JOB_IMMUTABLE'); END;
-CREATE TRIGGER crm_customer_data_export_selection_created AFTER INSERT ON crm_customer_data_export_selection BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.selection.freeze',
-  NEW.party_id,datetime('now'),j.request_id,j.actor
- FROM crm_customer_data_export_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id;
-END;
 CREATE TRIGGER crm_customer_data_export_selection_no_update BEFORE UPDATE ON crm_customer_data_export_selection
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_SELECTION_IMMUTABLE'); END;
 CREATE TRIGGER crm_customer_data_export_selection_no_delete BEFORE DELETE ON crm_customer_data_export_selection
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_SELECTION_IMMUTABLE'); END;
-CREATE TRIGGER crm_customer_data_export_stage_created AFTER INSERT ON crm_customer_data_export_stages BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.row.stage',
-  NEW.job_id||':'||NEW.manifest_position,datetime('now'),j.request_id,j.actor
- FROM crm_customer_data_export_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id;
-END;
 CREATE TRIGGER crm_customer_data_export_stage_no_update BEFORE UPDATE ON crm_customer_data_export_stages
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_STAGE_IMMUTABLE'); END;
 CREATE TRIGGER crm_customer_data_export_stage_no_delete BEFORE DELETE ON crm_customer_data_export_stages
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_STAGE_IMMUTABLE'); END;
-CREATE TRIGGER crm_customer_data_export_outcome_created AFTER INSERT ON crm_customer_data_export_outcomes BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.row.reconcile',
-  NEW.job_id||':'||NEW.manifest_position,datetime('now'),j.request_id,j.actor
- FROM crm_customer_data_export_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id;
-END;
 CREATE TRIGGER crm_customer_data_export_outcome_no_update BEFORE UPDATE ON crm_customer_data_export_outcomes
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_OUTCOME_IMMUTABLE'); END;
 CREATE TRIGGER crm_customer_data_export_outcome_no_delete BEFORE DELETE ON crm_customer_data_export_outcomes
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_OUTCOME_IMMUTABLE'); END;
-CREATE TRIGGER crm_customer_data_export_chunk_created AFTER INSERT ON crm_customer_data_export_chunks BEGIN
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.artifact_chunk.create',
-  NEW.job_id,datetime('now'),j.request_id,j.actor
- FROM crm_customer_data_export_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id;
-END;
 CREATE TRIGGER crm_customer_data_export_chunk_no_update BEFORE UPDATE ON crm_customer_data_export_chunks
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_CHUNK_IMMUTABLE'); END;
 CREATE TRIGGER crm_customer_data_export_chunk_no_delete BEFORE DELETE ON crm_customer_data_export_chunks

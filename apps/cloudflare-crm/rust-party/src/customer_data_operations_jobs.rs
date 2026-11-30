@@ -232,10 +232,11 @@ fn receipt_statement(
     digest_value: &str,
     result_state: &str,
     request_id: &str,
+    actor_identity: &str,
 ) -> Result<worker::d1::D1PreparedStatement> {
     bind(
         db,
-        "INSERT INTO crm_customer_data_operation_receipts(tenant,key,operation,digest,result_state,original_request_id) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO crm_customer_data_operation_receipts(tenant,key,operation,digest,result_state,original_request_id,actor) VALUES(?,?,?,?,?,?,?)",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(key),
@@ -243,6 +244,7 @@ fn receipt_statement(
             JsValue::from_str(digest_value),
             JsValue::from_str(result_state),
             JsValue::from_str(request_id),
+            JsValue::from_str(actor_identity),
         ],
     )
 }
@@ -330,6 +332,7 @@ pub(super) async fn create_source_artifact(
             &operation_digest,
             &result_state,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -425,6 +428,7 @@ pub(super) async fn append_source_chunk(
             &operation_digest,
             &result_state,
             request_id,
+            &actor.identity,
         )?;
         if !batch_ack(db.batch(vec![statement]).await, 1) {
             return Err(worker::Error::RustError(
@@ -467,6 +471,7 @@ pub(super) async fn append_source_chunk(
             &operation_digest,
             &result_state,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -587,6 +592,7 @@ pub(super) async fn finalize_source_artifact(
             &operation_digest,
             &result_state,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -830,6 +836,7 @@ pub(super) async fn create_import_job(
             &operation_digest,
             &result_state,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -1295,6 +1302,7 @@ pub(super) async fn validate_import_rows(
         &operation_digest,
         &result_state,
         request_id,
+            &actor.identity,
     )?);
     let count = statements.len();
     if !batch_ack(db.batch(statements).await, count) {
@@ -1382,6 +1390,7 @@ pub(super) async fn finalize_import_validation(
             &operation_digest,
             &result,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -1641,6 +1650,7 @@ pub(super) async fn start_import_execution(
         &operation_digest,
         &result_state,
         request_id,
+            &actor.identity,
     )?);
     let count = statements.len();
     if !batch_ack(db.batch(statements).await, count) {
@@ -1724,6 +1734,7 @@ pub(super) async fn cancel_import_job(
             &operation_digest,
             &result,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -1904,6 +1915,7 @@ pub(super) async fn create_export_job(
             &operation_digest,
             &result,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
@@ -2398,6 +2410,7 @@ pub(super) async fn start_export_execution(
         &operation_digest,
         &result_state,
         request_id,
+            &actor.identity,
     )?);
     let count = statements.len();
     if !batch_ack(db.batch(statements).await, count) {
@@ -2481,6 +2494,7 @@ pub(super) async fn cancel_export_job(
             &operation_digest,
             &result,
             request_id,
+            &actor.identity,
         )?,
     ];
     if !batch_ack(db.batch(statements).await, 2) {
