@@ -67,6 +67,7 @@ mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
 mod member_handlers;
+mod order_handlers;
 mod overview_handlers;
 mod party_handlers;
 mod quality_handlers;
@@ -74,7 +75,6 @@ mod quality_stewardship_handlers;
 mod relationship_handlers;
 mod sales_handlers;
 mod sales_quote_handlers;
-mod order_handlers;
 mod task_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
@@ -1931,7 +1931,7 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
-.add_service(Arc::new(order_handlers::OrdersV2Service {
+    .add_service(Arc::new(order_handlers::OrdersV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),
