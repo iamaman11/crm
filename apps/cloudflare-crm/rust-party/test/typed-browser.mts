@@ -2594,8 +2594,6 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(durableExportAudit.some(row=>row.action==="customer_data.export.job.create"));
    assert.ok(durableExportAudit.some(row=>row.action==="customer_data.export.execution.start"));
    assert.ok(durableExportAudit.every(row=>string(row.actor)===adminIdentity&&string(row.request_id).length>0));
-   // Do not leak the durable-job filter into the following legacy CSV preview scenario.
-   await page.getByLabel("Тип экспорта",{exact:true}).selectOption({label:"Все участники"});
    checkpoint("DataScreen durable export: resumable D1 job, reload, immutable artifact download, checksum verification and signed-actor audit");
 
    const exportReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(PartyCsvService.method.previewPartyExport)));
