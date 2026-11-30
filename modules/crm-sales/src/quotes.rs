@@ -26,17 +26,11 @@ fn conflict(code: &'static str) -> SdkError {
     )
 }
 
-/// Bounded, explicit ISO currency precision table. Unknown currencies fail
-/// closed; never silently assume two decimals. Versioned with calculation V1.
+/// Use the frozen workspace's authoritative ISO 4217 reference data.
 pub fn quote_currency_precision(currency: &str) -> Result<u32, SdkError> {
-    match currency {
-        "JPY" | "KRW" | "VND" | "CLP" | "XAF" | "XOF" => Ok(0),
-        "BHD" | "KWD" | "JOD" | "OMR" | "TND" => Ok(3),
-        "USD" | "EUR" | "GBP" | "PLN" | "CHF" | "CAD" | "AUD" | "NZD" | "CNY" | "HKD" | "SGD"
-        | "INR" | "BRL" | "MXN" | "CZK" | "SEK" | "NOK" | "DKK" | "UAH" | "AED" | "SAR" | "ILS"
-        | "ZAR" | "RON" | "TRY" => Ok(2),
-        _ => Err(invalid("SALES_QUOTE_CURRENCY_UNSUPPORTED")),
-    }
+    crm_core_contracts::CurrencyCode::try_new(currency)
+        .map(|code| u32::from(code.exponent()))
+        .map_err(|_| invalid("SALES_QUOTE_CURRENCY_UNSUPPORTED"))
 }
 
 fn present(value: &str) -> bool {

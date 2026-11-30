@@ -14,7 +14,9 @@ runtime:
 platform:
   minimum_version: 0.1.0
 dependencies:
-  required: []
+  required:
+    - module_id: crm.catalog
+      version_range: '>=0.1.0, <1.0.0'
   optional: []
   conflicts: []
 provides:
@@ -309,6 +311,66 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.LeadService.ListLeadEvents
+    - id: sales.quote.create
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.CreateQuote
+    - id: sales.quote.revise
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.ReviseQuote
+    - id: sales.quote.clone
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.CloneQuote
+    - id: sales.quote.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.GetQuote
+    - id: sales.quote.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.ListQuotes
+    - id: sales.quote.history
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.ListQuoteHistory
+    - id: sales.quote.compare
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.CompareQuoteRevisions
+    - id: sales.quote.submit
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.SubmitQuote
+    - id: sales.quote.approve
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.ApproveQuote
+    - id: sales.quote.reject
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.RejectQuote
+    - id: sales.quote.accept
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.RecordCustomerAcceptance
+    - id: sales.quote.expire
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.ExpireQuote
   events:
     - id: sales.deal.created
       version: 1.0.0
@@ -345,7 +407,17 @@ provides:
       permission: sales.deal.read
       fallback: readonly
 consumes:
-  capabilities: []
+  capabilities:
+    - id: catalog.item.get
+      version: 2.0.0
+    - id: catalog.item.list
+      version: 2.0.0
+    - id: catalog.price_book.get
+      version: 2.0.0
+    - id: catalog.price_book.list
+      version: 2.0.0
+    - id: catalog.price.resolve
+      version: 2.0.0
   events: []
 storage:
   record_types:

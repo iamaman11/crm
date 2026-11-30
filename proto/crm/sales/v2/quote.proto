@@ -1,0 +1,259 @@
+syntax = "proto3";
+package crm.sales.v2;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+enum QuoteStatus {
+  QUOTE_STATUS_UNSPECIFIED = 0;
+  QUOTE_STATUS_DRAFT = 1;
+  QUOTE_STATUS_SUBMITTED = 2;
+  QUOTE_STATUS_APPROVED = 3;
+  QUOTE_STATUS_REJECTED = 4;
+  QUOTE_STATUS_ACCEPTED = 5;
+  QUOTE_STATUS_EXPIRED = 6;
+}
+
+message QuoteLineInput {
+  string catalog_item_id = 1;
+  string catalog_item_version_id = 2;
+  // Canonical positive decimal, at most six decimal places, as in Catalog.
+  string quantity = 3;
+  uint32 discount_bps = 4;
+}
+
+message QuoteDraft {
+  string price_book_id = 1;
+  string price_book_version_id = 2;
+  string currency_code = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  repeated QuoteLineInput lines = 5;
+  optional string segment_id = 6;
+  optional string channel_id = 7;
+}
+
+message QuoteLineSnapshot {
+  string catalog_item_id = 1;
+  string catalog_item_version_id = 2;
+  int64 catalog_item_version_number = 3;
+  string item_kind = 4;
+  string item_name = 5;
+  string unit = 6;
+  string price_book_id = 7;
+  string price_book_version_id = 8;
+  int64 price_book_version_number = 9;
+  string price_entry_id = 10;
+  string quantity = 11;
+  crm.core.v2.ExactMoney unit_amount = 12;
+  crm.core.v2.ExactMoney gross_amount = 13;
+  uint32 discount_bps = 14;
+  crm.core.v2.ExactMoney discount_amount = 15;
+  crm.core.v2.ExactMoney net_amount = 16;
+  google.protobuf.Timestamp effective_at = 17;
+  google.protobuf.Timestamp effective_from = 18;
+  google.protobuf.Timestamp effective_to = 19;
+  optional string customer_account_id = 20;
+  optional string segment_id = 21;
+  optional string channel_id = 22;
+  string match_explanation = 23;
+}
+
+message QuoteCalculation {
+  string currency_code = 1;
+  uint32 currency_precision = 2;
+  string rounding = 3;
+  bool taxes_included = 4;
+  int64 approval_policy_version = 5;
+  uint32 review_above_bps = 6;
+  uint32 maximum_discount_bps = 7;
+  bool review_required = 8;
+  crm.core.v2.ExactMoney gross_amount = 9;
+  crm.core.v2.ExactMoney discount_amount = 10;
+  crm.core.v2.ExactMoney net_amount = 11;
+  repeated QuoteLineSnapshot lines = 12;
+}
+
+message QuoteAcceptanceEvidence {
+  string source = 1;
+  string evidence_ref = 2;
+  google.protobuf.Timestamp occurred_at = 3;
+  // Derived by the owner from signed context; never accepted in a command.
+  string recorded_by = 4;
+}
+
+message Quote {
+  string quote_id = 1;
+  string deal_id = 2;
+  int64 version = 3;
+  int64 revision = 4;
+  QuoteStatus status = 5;
+  string author = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  QuoteCalculation calculation = 8;
+  optional string rejection_reason = 9;
+  QuoteAcceptanceEvidence acceptance = 10;
+  optional string source_quote_id = 11;
+  optional int64 source_revision = 12;
+}
+
+message QuoteEvent {
+  Quote quote = 1;
+  string action = 2;
+  string actor = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  string request_id = 5;
+}
+
+message CreateQuoteRequest {
+  string quote_id = 1;
+  string deal_id = 2;
+  QuoteDraft draft = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CreateQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ReviseQuoteRequest {
+  string quote_id = 1;
+  QuoteDraft draft = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message ReviseQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CloneQuoteRequest {
+  string quote_id = 1;
+  string source_quote_id = 2;
+  int64 source_revision = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message CloneQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetQuoteRequest {
+  string quote_id = 1;
+  optional int64 revision = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  bool can_mutate = 3;
+  bool can_review = 4;
+}
+message ListQuotesRequest {
+  string deal_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListQuotesResponse {
+  repeated Quote quotes = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_mutate = 3;
+}
+message ListQuoteHistoryRequest {
+  string quote_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListQuoteHistoryResponse {
+  repeated QuoteEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message CompareQuoteRevisionsRequest {
+  string quote_id = 1;
+  int64 before_revision = 2;
+  int64 after_revision = 3;
+}
+message CompareQuoteRevisionsResponse {
+  Quote before = 1;
+  Quote after = 2;
+  bool currency_changed = 3;
+  // Absent for differing currencies or a delta outside int64.
+  crm.core.v2.ExactMoney net_delta = 4;
+}
+message SubmitQuoteRequest {
+  string quote_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message SubmitQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ApproveQuoteRequest {
+  string quote_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message ApproveQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RejectQuoteRequest {
+  string quote_id = 1;
+  string reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RejectQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RecordCustomerAcceptanceRequest {
+  string quote_id = 1;
+  string source = 2;
+  string evidence_ref = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RecordCustomerAcceptanceResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ExpireQuoteRequest {
+  string quote_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message ExpireQuoteResponse {
+  Quote quote = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+service QuoteService {
+  rpc CreateQuote(CreateQuoteRequest) returns (CreateQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ReviseQuote(ReviseQuoteRequest) returns (ReviseQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CloneQuote(CloneQuoteRequest) returns (CloneQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetQuote(GetQuoteRequest) returns (GetQuoteResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListQuotes(ListQuotesRequest) returns (ListQuotesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListQuoteHistory(ListQuoteHistoryRequest) returns (ListQuoteHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CompareQuoteRevisions(CompareQuoteRevisionsRequest) returns (CompareQuoteRevisionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SubmitQuote(SubmitQuoteRequest) returns (SubmitQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ApproveQuote(ApproveQuoteRequest) returns (ApproveQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RejectQuote(RejectQuoteRequest) returns (RejectQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordCustomerAcceptance(RecordCustomerAcceptanceRequest) returns (RecordCustomerAcceptanceResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ExpireQuote(ExpireQuoteRequest) returns (ExpireQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+}
