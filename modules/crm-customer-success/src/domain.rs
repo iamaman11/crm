@@ -1148,7 +1148,7 @@ mod tests {
     fn account_and_customer360_versions_must_match() {
         let mut inputs = complete_inputs();
         inputs.customer360.as_mut().unwrap().account_version = 2;
-        let snapshot = calculate_health("snapshot-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
+        let snapshot = calculate_health("snapshot-a", "account-a", None, crate::HEALTH_RUBRIC_V1, inputs).unwrap();
         assert_eq!(snapshot.status, HealthSnapshotStatus::InsufficientData);
         assert!(snapshot.reason_codes.contains(&"INPUT_ACCOUNT_VERSION_MISMATCH".to_owned()));
     }
@@ -1239,7 +1239,7 @@ mod tests {
     #[test]
     fn renewal_readiness_requires_explicit_plan_inputs_and_health() {
         let value = plan();
-        let health = calculate_health("snapshot-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
+        let health = calculate_health("snapshot-a", "account-a", Some("plan-a"), crate::HEALTH_RUBRIC_V1, complete_inputs()).unwrap();
         let readiness = evaluate_renewal_readiness(&value, Some(&health), 19_000);
         assert_eq!(readiness.status, RenewalReadinessStatus::Ready);
         let incomplete = SuccessPlan {

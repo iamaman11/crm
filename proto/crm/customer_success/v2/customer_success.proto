@@ -124,25 +124,6 @@ message HealthFactor {
   string reason_code = 6;
 }
 
-message HealthSupportCaseInput {
-  string case_id = 1;
-  int64 version = 2;
-  string status = 3;
-  string priority = 4;
-  google.protobuf.Timestamp updated_at = 5;
-}
-message HealthSupportEventInput {
-  string case_id = 1;
-  int64 version = 2;
-  google.protobuf.Timestamp occurred_at = 3;
-}
-message HealthSalesDealInput {
-  string deal_id = 1;
-  int64 version = 2;
-  string status = 3;
-  google.protobuf.Timestamp updated_at = 4;
-}
-
 message HealthInputSnapshot {
   google.protobuf.Timestamp captured_at = 1;
   int64 account_version = 2;
@@ -160,15 +141,6 @@ message HealthInputSnapshot {
   bool support_events_complete = 14;
   bool sales_complete = 15;
   bool customer360_truncated = 16;
-  bool account_active = 17;
-  bool primary_party_present = 18;
-  bool contact_points_truncated = 19;
-  bool relationships_truncated = 20;
-  bool deals_truncated = 21;
-  bool tasks_truncated = 22;
-  repeated HealthSupportCaseInput support_cases = 23;
-  repeated HealthSupportEventInput support_events = 24;
-  repeated HealthSalesDealInput sales_deals = 25;
 }
 
 message HealthSnapshot {
@@ -185,8 +157,6 @@ message HealthSnapshot {
   HealthInputSnapshot inputs = 11;
   int64 version = 12;
   google.protobuf.Timestamp created_at = 13;
-  uint32 healthy_threshold = 14;
-  uint32 watch_threshold = 15;
 }
 
 message RenewalReadiness {
