@@ -15,9 +15,7 @@ fn failure(code: &'static str, category: ErrorCategory, message: &'static str) -
 }
 
 fn valid_id(value: &str) -> bool {
-    value == value.trim()
-        && !value.contains('/')
-        && RecordId::try_new(value.to_owned()).is_ok()
+    value == value.trim() && !value.contains('/') && RecordId::try_new(value.to_owned()).is_ok()
 }
 
 fn required_text(value: &str, max: usize) -> bool {
@@ -212,8 +210,14 @@ impl CatalogConfigurationVersion {
                     || !required_text(&option.label, 120)
                     || !option_ids.insert(option.option_id.as_str())
                     || option.compatibility_key.is_some() != option.compatibility_value.is_some()
-                    || option.compatibility_key.as_deref().is_some_and(|v| !required_text(v, 80))
-                    || option.compatibility_value.as_deref().is_some_and(|v| !required_text(v, 120))
+                    || option
+                        .compatibility_key
+                        .as_deref()
+                        .is_some_and(|v| !required_text(v, 80))
+                    || option
+                        .compatibility_value
+                        .as_deref()
+                        .is_some_and(|v| !required_text(v, 120))
                 {
                     return Err(failure(
                         "CATALOG_CONFIGURATION_OPTION_INVALID",
@@ -234,7 +238,11 @@ impl CatalogConfigurationVersion {
 
         for option in options.values() {
             let mut references = BTreeSet::new();
-            for target in option.required_option_ids.iter().chain(&option.incompatible_option_ids) {
+            for target in option
+                .required_option_ids
+                .iter()
+                .chain(&option.incompatible_option_ids)
+            {
                 if !option_ids.contains(target.as_str())
                     || target == option.option_id.as_str()
                     || !references.insert(target.as_str())
@@ -262,9 +270,11 @@ impl CatalogConfigurationVersion {
                 ));
             }
             let mut members = BTreeSet::new();
-            if bundle.option_ids.iter().any(|id| {
-                !option_ids.contains(id.as_str()) || !members.insert(id.as_str())
-            }) {
+            if bundle
+                .option_ids
+                .iter()
+                .any(|id| !option_ids.contains(id.as_str()) || !members.insert(id.as_str()))
+            {
                 return Err(failure(
                     "CATALOG_CONFIGURATION_BUNDLE_REFERENCE_INVALID",
                     ErrorCategory::InvalidArgument,
@@ -290,7 +300,10 @@ impl CatalogConfigurationVersion {
             }
         }
 
-        if self.published_at_unix_nanos.is_some_and(|at| at < self.created_at_unix_nanos) {
+        if self
+            .published_at_unix_nanos
+            .is_some_and(|at| at < self.created_at_unix_nanos)
+        {
             return Err(failure(
                 "CATALOG_CONFIGURATION_PUBLISHED_TIME_INVALID",
                 ErrorCategory::InvalidArgument,
@@ -311,7 +324,8 @@ impl CatalogConfigurationVersion {
         if self.published_at_unix_nanos.is_none() {
             conflicts.push(ConfigurationConflict {
                 code: "CATALOG_CONFIGURATION_NOT_PUBLISHED".into(),
-                explanation: "Publish this exact configuration version before using it on a quote.".into(),
+                explanation: "Publish this exact configuration version before using it on a quote."
+                    .into(),
                 option_ids: Vec::new(),
             });
         }
@@ -325,25 +339,33 @@ impl CatalogConfigurationVersion {
             }
         }
 
-        let options: BTreeMap<&str, (&ConfigurationOptionGroup, &ConfigurationOption)> =
-            self.option_groups.iter().flat_map(|group| {
-                group.options.iter().map(move |option| {
-                    (option.option_id.as_str(), (group, option))
-                })
-            }).collect();
+        let options: BTreeMap<&str, (&ConfigurationOptionGroup, &ConfigurationOption)> = self
+            .option_groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .options
+                    .iter()
+                    .map(move |option| (option.option_id.as_str(), (group, option)))
+            })
+            .collect();
 
         for id in &selected {
             if !options.contains_key(id) {
                 conflicts.push(ConfigurationConflict {
                     code: "CATALOG_CONFIGURATION_OPTION_UNKNOWN".into(),
-                    explanation: format!("Option {id} does not belong to this configuration version."),
+                    explanation: format!(
+                        "Option {id} does not belong to this configuration version."
+                    ),
                     option_ids: vec![(*id).to_owned()],
                 });
             }
         }
 
         for group in &self.option_groups {
-            let count = group.options.iter()
+            let count = group
+                .options
+                .iter()
                 .filter(|option| selected.contains(option.option_id.as_str()))
                 .count() as u32;
             if count < group.minimum_selections {
@@ -353,7 +375,11 @@ impl CatalogConfigurationVersion {
                         "{} requires at least {} selection(s); {} selected.",
                         group.label, group.minimum_selections, count
                     ),
-                    option_ids: group.options.iter().map(|option| option.option_id.clone()).collect(),
+                    option_ids: group
+                        .options
+                        .iter()
+                        .map(|option| option.option_id.clone())
+                        .collect(),
                 });
             }
             if count > group.maximum_selections {
@@ -363,15 +389,20 @@ impl CatalogConfigurationVersion {
                         "{} allows at most {} selection(s); {} selected.",
                         group.label, group.maximum_selections, count
                     ),
-                    option_ids: group.options.iter()
+                    option_ids: group
+                        .options
+                        .iter()
                         .filter(|option| selected.contains(option.option_id.as_str()))
-                        .map(|option| option.option_id.clone()).collect(),
+                        .map(|option| option.option_id.clone())
+                        .collect(),
                 });
             }
         }
 
         for id in selected.iter() {
-            let Some((_, option)) = options.get(id) else { continue; };
+            let Some((_, option)) = options.get(id) else {
+                continue;
+            };
             for required in &option.required_option_ids {
                 if !selected.contains(required.as_str()) {
                     conflicts.push(ConfigurationConflict {
@@ -385,7 +416,10 @@ impl CatalogConfigurationVersion {
                 if selected.contains(incompatible.as_str()) && id < &incompatible.as_str() {
                     conflicts.push(ConfigurationConflict {
                         code: "CATALOG_CONFIGURATION_INCOMPATIBLE_OPTIONS".into(),
-                        explanation: format!("{} cannot be selected with option {}.", option.label, incompatible),
+                        explanation: format!(
+                            "{} cannot be selected with option {}.",
+                            option.label, incompatible
+                        ),
                         option_ids: vec![option.option_id.clone(), incompatible.clone()],
                     });
                 }
@@ -404,7 +438,8 @@ impl CatalogConfigurationVersion {
                     code: match rule.kind {
                         ConfigurationRuleKind::Requires => "CATALOG_CONFIGURATION_RULE_REQUIRES",
                         ConfigurationRuleKind::Excludes => "CATALOG_CONFIGURATION_RULE_EXCLUDES",
-                    }.into(),
+                    }
+                    .into(),
                     explanation: rule.explanation.clone(),
                     option_ids: vec![rule.when_option_id.clone(), rule.target_option_id.clone()],
                 });
@@ -445,20 +480,32 @@ impl CatalogConfigurationVersion {
             }
         }
         for bundle_id in &selected_bundles {
-            match self.bundles.iter().find(|bundle| bundle.bundle_id == *bundle_id) {
+            match self
+                .bundles
+                .iter()
+                .find(|bundle| bundle.bundle_id == *bundle_id)
+            {
                 None => conflicts.push(ConfigurationConflict {
                     code: "CATALOG_CONFIGURATION_BUNDLE_UNKNOWN".into(),
-                    explanation: format!("Bundle {bundle_id} does not belong to this configuration version."),
+                    explanation: format!(
+                        "Bundle {bundle_id} does not belong to this configuration version."
+                    ),
                     option_ids: Vec::new(),
                 }),
                 Some(bundle) => {
-                    let missing: Vec<String> = bundle.option_ids.iter()
+                    let missing: Vec<String> = bundle
+                        .option_ids
+                        .iter()
                         .filter(|id| !selected.contains(id.as_str()))
-                        .cloned().collect();
+                        .cloned()
+                        .collect();
                     if !missing.is_empty() {
                         conflicts.push(ConfigurationConflict {
                             code: "CATALOG_CONFIGURATION_BUNDLE_INCOMPLETE".into(),
-                            explanation: format!("Bundle {} requires all of its options to be selected.", bundle.label),
+                            explanation: format!(
+                                "Bundle {} requires all of its options to be selected.",
+                                bundle.label
+                            ),
                             option_ids: missing,
                         });
                     }
@@ -469,15 +516,22 @@ impl CatalogConfigurationVersion {
         let valid = conflicts.is_empty();
         let snapshot = valid.then(|| {
             let selected_ref = &selected;
-            let mut selected_options: Vec<SelectedConfigurationOption> = self.option_groups.iter()
-                .flat_map(|group| group.options.iter().filter_map(|option| {
-                    selected_ref.contains(option.option_id.as_str()).then(|| SelectedConfigurationOption {
-                        group_id: group.group_id.clone(),
-                        group_label: group.label.clone(),
-                        option_id: option.option_id.clone(),
-                        option_label: option.label.clone(),
+            let mut selected_options: Vec<SelectedConfigurationOption> = self
+                .option_groups
+                .iter()
+                .flat_map(|group| {
+                    group.options.iter().filter_map(|option| {
+                        selected_ref.contains(option.option_id.as_str()).then(|| {
+                            SelectedConfigurationOption {
+                                group_id: group.group_id.clone(),
+                                group_label: group.label.clone(),
+                                option_id: option.option_id.clone(),
+                                option_label: option.label.clone(),
+                            }
+                        })
                     })
-                })).collect();
+                })
+                .collect();
             selected_options.sort_by(|a,b| a.option_id.cmp(&b.option_id));
             let mut option_ids: Vec<String> = selected_option_ids.to_vec();
             option_ids.sort();
@@ -496,10 +550,13 @@ impl CatalogConfigurationVersion {
                 selected_options,
             }
         });
-        ConfigurationValidation { valid, conflicts, snapshot }
+        ConfigurationValidation {
+            valid,
+            conflicts,
+            snapshot,
+        }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -577,7 +634,8 @@ mod tests {
                 explanation: "ARM workstations require macOS.".into(),
             }],
             10,
-        ).unwrap();
+        )
+        .unwrap();
         value.published_at_unix_nanos = Some(20);
         value
     }
@@ -607,32 +665,70 @@ mod tests {
         );
         assert!(!invalid.valid);
         assert!(invalid.snapshot.is_none());
-        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_DEPENDENCY_MISSING"));
-        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_BUNDLE_INCOMPLETE"));
+        assert!(
+            invalid
+                .conflicts
+                .iter()
+                .any(|c| c.code == "CATALOG_CONFIGURATION_DEPENDENCY_MISSING")
+        );
+        assert!(
+            invalid
+                .conflicts
+                .iter()
+                .any(|c| c.code == "CATALOG_CONFIGURATION_BUNDLE_INCOMPLETE")
+        );
     }
 
     #[test]
     fn rejects_unknown_duplicate_and_unpublished_selection() {
         let mut config = published_configuration();
         config.published_at_unix_nanos = None;
-        let invalid = config.validate_selection(
-            &["cpu-x86".into(), "cpu-x86".into(), "unknown".into()],
-            &[],
-        );
+        let invalid =
+            config.validate_selection(&["cpu-x86".into(), "cpu-x86".into(), "unknown".into()], &[]);
         assert!(!invalid.valid);
-        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_NOT_PUBLISHED"));
-        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_OPTION_DUPLICATE"));
-        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_OPTION_UNKNOWN"));
-        assert!(invalid.conflicts.iter().any(|c| c.code == "CATALOG_CONFIGURATION_SELECTION_REQUIRED"));
+        assert!(
+            invalid
+                .conflicts
+                .iter()
+                .any(|c| c.code == "CATALOG_CONFIGURATION_NOT_PUBLISHED")
+        );
+        assert!(
+            invalid
+                .conflicts
+                .iter()
+                .any(|c| c.code == "CATALOG_CONFIGURATION_OPTION_DUPLICATE")
+        );
+        assert!(
+            invalid
+                .conflicts
+                .iter()
+                .any(|c| c.code == "CATALOG_CONFIGURATION_OPTION_UNKNOWN")
+        );
+        assert!(
+            invalid
+                .conflicts
+                .iter()
+                .any(|c| c.code == "CATALOG_CONFIGURATION_SELECTION_REQUIRED")
+        );
     }
 
     #[test]
     fn definition_rejects_dangling_dependencies_and_duplicate_options() {
         let mut config = published_configuration();
-        config.option_groups[0].options[0].required_option_ids.push("missing".into());
-        assert_eq!(config.validate_definition().unwrap_err().code, "CATALOG_CONFIGURATION_OPTION_REFERENCE_INVALID");
-        config.option_groups[0].options[0].required_option_ids.clear();
+        config.option_groups[0].options[0]
+            .required_option_ids
+            .push("missing".into());
+        assert_eq!(
+            config.validate_definition().unwrap_err().code,
+            "CATALOG_CONFIGURATION_OPTION_REFERENCE_INVALID"
+        );
+        config.option_groups[0].options[0]
+            .required_option_ids
+            .clear();
         config.option_groups[1].options[0].option_id = "cpu-x86".into();
-        assert_eq!(config.validate_definition().unwrap_err().code, "CATALOG_CONFIGURATION_OPTION_INVALID");
+        assert_eq!(
+            config.validate_definition().unwrap_err().code,
+            "CATALOG_CONFIGURATION_OPTION_INVALID"
+        );
     }
 }
