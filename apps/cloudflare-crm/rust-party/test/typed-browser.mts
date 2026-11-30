@@ -2482,6 +2482,116 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByRole("button",{name:"Подтвердить импорт",exact:true})).toHaveCount(0);
    checkpoint("CSV source registry survives reload; changed-byte reimport reuses Party; known-ID conflict blocks writes; schema errors remain distinct");
 
+   // Wave 3 durable jobs: exercise the actual DataScreen projection through
+   // generated Connect RPCs, then verify the persisted job, artifact and audit in D1.
+   const durablePartyName="Browser Durable Organization "+runId;
+   const durableExternalId="browser-durable-"+runId;
+   const durableCsv="party_id,kind,display_name\r\n"+durableExternalId+",organization,"+durablePartyName+"\r\n";
+   await page.getByLabel("Источник CSV (необязательно)",{exact:true}).selectOption(browserSourceId);
+   const durableImportJobsBefore=number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_data_import_jobs WHERE tenant=? AND source_id=?",
+     tenantA,browserSourceId))[0]).n);
+   await page.getByLabel("Файл для пакетного импорта",{exact:true}).setInputFiles({
+     name:"durable-import.csv",mimeType:"text/csv",buffer:Buffer.from(durableCsv)});
+   const createDurableImportButton=page.getByRole("button",{name:"Загрузить файл и создать задание импорта",exact:true});
+   await expect(createDurableImportButton).toBeEnabled();
+   await createDurableImportButton.click();
+   await expect.poll(async()=>number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_data_import_jobs WHERE tenant=? AND source_id=?",
+     tenantA,browserSourceId))[0]).n),{timeout:30000}).toBeGreaterThan(durableImportJobsBefore);
+   const durableImportRow=record((await sql(
+     "SELECT id,artifact_id FROM crm_customer_data_import_jobs WHERE tenant=? AND source_id=? ORDER BY created_at DESC LIMIT 1",
+     tenantA,browserSourceId))[0]);
+   const durableImportJobId=string(durableImportRow.id);
+   const durableArtifactId=string(durableImportRow.artifact_id);
+   let durableImportArticle=page.locator("article").filter({hasText:durableImportJobId});
+   await expect(durableImportArticle).toContainText("Создано");
+   // The job and finalized source survive a real browser reload before validation.
+   await reloadDocument();
+   durableImportArticle=page.locator("article").filter({hasText:durableImportJobId});
+   await durableImportArticle.getByRole("button",{name:"Проверить следующую пачку",exact:true}).waitFor();
+   await durableImportArticle.getByRole("button",{name:"Проверить следующую пачку",exact:true}).click();
+   await durableImportArticle.getByRole("button",{name:"Завершить проверку",exact:true}).waitFor();
+   await durableImportArticle.getByRole("button",{name:"Завершить проверку",exact:true}).click();
+   await durableImportArticle.getByRole("button",{name:"Выполнить следующую пачку",exact:true}).waitFor();
+   await durableImportArticle.getByRole("button",{name:"Выполнить следующую пачку",exact:true}).click();
+   await expect(durableImportArticle).toContainText("Завершено");
+   const durableImportState=record((await sql(
+     "SELECT status FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",
+     tenantA,durableImportJobId))[0]);
+   assert.equal(durableImportState.status,"completed");
+   await expect(durableImportArticle).toContainText("checkpoint: 1");
+   const durablePartyRows=await sql(
+     "SELECT id FROM crm_party_records WHERE tenant=? AND json_extract(state,'$.display_name')=?",
+     tenantA,durablePartyName);
+   assert.equal(durablePartyRows.length,1,"durable import must create exactly one Party");
+   const durableImportAudit=records(await sql(
+     "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",
+     tenantA,durableImportJobId));
+   for(const action of ["customer_data.import.job.create","customer_data.import.rows.validate",
+     "customer_data.import.validation.finalize","customer_data.import.execution.start"])
+     assert.ok(durableImportAudit.some(row=>row.action===action),"missing durable import audit action "+action);
+   assert.ok(durableImportAudit.every(row=>string(row.actor)===adminIdentity),
+     "durable import audit must attribute every operation to the signed browser identity");
+   assert.ok(durableImportAudit.every(row=>string(row.request_id).length>0));
+   const durableSourceAudit=records(await sql(
+     "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",
+     tenantA,durableArtifactId));
+   assert.deepEqual(durableSourceAudit.map(row=>string(row.action)).sort(),[
+     "customer_data.import.source_artifact.create",
+     "customer_data.import.source_artifact.finalize",
+     "customer_data.import.source_chunk.append",
+   ].sort());
+   assert.ok(durableSourceAudit.every(row=>string(row.actor)===adminIdentity&&string(row.request_id).length>0));
+   await reloadDocument();
+   durableImportArticle=page.locator("article").filter({hasText:durableImportJobId});
+   await expect(durableImportArticle).toContainText("Завершено");
+   checkpoint("DataScreen durable import: chunked upload, reload, server validation, execution, D1 Party and signed-actor audit");
+
+   // The DataScreen export is also a persisted job: resume bounded batches and
+   // download only the immutable, checksum-verified artifact.
+   const exportIdsBefore=new Set(records(await sql(
+     "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA)).map(row=>string(row.id)));
+   await page.getByLabel("Тип экспорта",{exact:true}).selectOption({label:"Организации"});
+   await page.getByRole("button",{name:"Создать пакетный экспорт участников",exact:true}).click();
+   await expect.poll(async()=>records(await sql(
+     "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA))
+     .filter(row=>!exportIdsBefore.has(string(row.id))).length,{timeout:30000}).toBe(1);
+   const newExportRows=records(await sql(
+     "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA))
+     .filter(row=>!exportIdsBefore.has(string(row.id)));
+   assert.equal(newExportRows.length,1,"DataScreen must create exactly one export job");
+   const durableExportJobId=string(newExportRows[0].id);
+   const durableExportArticle=page.locator("article").filter({hasText:durableExportJobId});
+   for(let attempt=0;attempt<8;attempt++){
+     const exportState=record((await sql(
+       "SELECT status,version FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+       tenantA,durableExportJobId))[0]);
+     if(exportState.status==="completed")break;
+     const previousVersion=number(exportState.version);
+     await durableExportArticle.getByRole("button",{name:"Продолжить экспорт",exact:true}).click();
+     await expect.poll(async()=>number(record((await sql(
+       "SELECT version FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+       tenantA,durableExportJobId))[0]).version)).toBeGreaterThan(previousVersion);
+   }
+   assert.equal(record((await sql(
+     "SELECT status FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+     tenantA,durableExportJobId))[0]).status,"completed");
+   const durableDownloadPending=page.waitForEvent("download");
+   await durableExportArticle.getByRole("button",{name:"Скачать неизменяемый файл",exact:true}).click();
+   const durableDownload=await durableDownloadPending;
+   assert.equal(durableDownload.suggestedFilename(),"crm-parties-"+durableExportJobId+".csv");
+   assert.equal(await durableDownload.failure(),null);
+   const durableExportCsv=await readFile(await durableDownload.path(),"utf8");
+   assert.ok(durableExportCsv.includes(durablePartyName));
+   const durableExportAudit=records(await sql(
+     "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",
+     tenantA,durableExportJobId));
+   assert.ok(durableExportAudit.some(row=>row.action==="customer_data.export.job.create"));
+   assert.ok(durableExportAudit.some(row=>row.action==="customer_data.export.execution.start"));
+   assert.ok(durableExportAudit.every(row=>string(row.actor)===adminIdentity&&string(row.request_id).length>0));
+   checkpoint("DataScreen durable export: resumable D1 job, immutable artifact download, checksum verification and signed-actor audit");
+
    const exportReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(PartyCsvService.method.previewPartyExport)));
    const downloadPending=page.waitForEvent("download");
    await page.getByRole("button",{name:"Скачать CSV",exact:true}).click();

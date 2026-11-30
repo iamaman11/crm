@@ -500,6 +500,17 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   assert.equal(cancelled.body.exportJob?.status,PartyExportJobStatus.CANCELLED);
 
+  const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{
+    page:{pageSize:100,pageToken:""},
+  });
+  assert.ok(listedImportJobs.body.importJobs.some(item=>item.importJobId===job.importJobId),
+    "ListPartyImportJobs must return the persisted import job");
+  const listedExportJobs=await fixtureRpc(dispatch,CustomerDataExportService.method.listPartyExportJobs,admin,{
+    page:{pageSize:100,pageToken:""},
+  });
+  assert.ok(listedExportJobs.body.exportJobs.some(item=>item.exportJobId===exportJob.exportJobId),
+    "ListPartyExportJobs must return the persisted export job");
+
   const exportAudit=await sql(
     "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY rowid",
     exportJob.exportJobId,
