@@ -14,7 +14,8 @@ const migrationSql=new Map(migrationFiles.map(name=>[
 ]));
 assert.ok(migrationSql.has(48),"migration 0048 must be present");
 assert.ok(migrationSql.has(49),"migration 0049 must be present");
-const jobsMigration=migrationSql.get(49)!;
+const jobsMigration=migrationSql.get(49);
+if(jobsMigration===undefined)throw new Error('migration 0049 is missing');
 const expectedTables=[
   "crm_customer_data_source_artifacts",
   "crm_customer_data_source_chunks",
@@ -28,7 +29,7 @@ const expectedTables=[
   "crm_customer_data_export_chunks",
 ];
 
-function databaseThrough(last:number){
+function databaseThrough(last){
   const database=new DatabaseSync(":memory:");
   database.exec("PRAGMA foreign_keys=ON;");
   for(const [version,sql] of migrationSql){
@@ -37,28 +38,28 @@ function databaseThrough(last:number){
   }
   return database;
 }
-function seedExistingParty(database:DatabaseSync){
+function seedExistingParty(database){
   database.exec("INSERT INTO crm_tenants(id,name) VALUES('tenant-upgrade','Upgrade tenant')");
   database.prepare(
     "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?)"
   ).run("tenant-upgrade","party-before-0049",'{"display_name":"Preserved"}',1,
     "upgrade-party-create","a".repeat(64),"upgrade-party-request","migration-test@example.test");
 }
-function snapshotExistingParty(database:DatabaseSync){
+function snapshotExistingParty(database){
   return {
     party:database.prepare("SELECT * FROM crm_party_records WHERE tenant='tenant-upgrade' ORDER BY id").all(),
     receipts:database.prepare("SELECT * FROM crm_party_receipts WHERE tenant='tenant-upgrade' ORDER BY rowid").all(),
     audit:database.prepare("SELECT * FROM crm_audit WHERE tenant_id='tenant-upgrade' ORDER BY rowid").all(),
   };
 }
-function assertJobsSchema(database:DatabaseSync){
+function assertJobsSchema(database){
   const tables=database.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_customer_data_%' ORDER BY name"
   ).all().map(row=>row.name);
   assert.deepEqual(tables.sort(),[...expectedTables].sort());
   assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(),[]);
 }
-function verifyBoundedImmutableSourceArtifact(database:DatabaseSync){
+function verifyBoundedImmutableSourceArtifact(database){
   const insertArtifact=database.prepare(
     "INSERT INTO crm_customer_data_source_artifacts(tenant,id,expected_size_bytes,expected_sha256,created_by,request_id) VALUES(?,?,?,?,?,?)"
   );
