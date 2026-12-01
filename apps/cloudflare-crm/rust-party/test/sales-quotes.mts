@@ -61,6 +61,29 @@ export async function verifySalesQuotes(f:Fixture) {
   const configurationPublish={configurationId,versionId:configurationVersion1,precondition:configurationPublishPrecondition};
   assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,configurationPublish)).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,configurationPublish)).body.receipt?.replayed,true);
+  // Exercise both new read RPCs through the signed binary Connect harness.
+  // Browser requests alone do not satisfy the compiled-RPC execution inventory.
+  const viewerConfiguration=await fixtureRpc(dispatch,catalog.getCatalogConfiguration,viewer,{
+    configurationId,versionId:configurationVersion1
+  });
+  assert.equal(viewerConfiguration.status,200);
+  assert.equal(viewerConfiguration.body.configuration?.configurationId,configurationId);
+  assert.equal(viewerConfiguration.body.configuration?.versionId,configurationVersion1);
+  assert.equal(viewerConfiguration.body.configuration?.itemVersionId,itemVersion);
+  const configurationPage={itemId,page:{pageSize:100,pageToken:""}};
+  const adminConfigurations=await fixtureRpc(dispatch,catalog.listCatalogConfigurations,admin,configurationPage);
+  const viewerConfigurations=await fixtureRpc(dispatch,catalog.listCatalogConfigurations,viewer,configurationPage);
+  assert.equal(adminConfigurations.status,200);
+  assert.equal(viewerConfigurations.status,200);
+  assert.equal(adminConfigurations.body.canWrite,true);
+  assert.equal(viewerConfigurations.body.canWrite,false);
+  assert.ok(viewerConfigurations.body.configurations.some(value=>
+    value.configurationId===configurationId&&value.versionId===configurationVersion1
+  ));
+  const tenantBConfigurations=await fixtureRpc(dispatch,catalog.listCatalogConfigurations,tenantB,configurationPage);
+  assert.equal(tenantBConfigurations.status,200);
+  assert.deepEqual(tenantBConfigurations.body.configurations,[],
+    "Catalog configuration lists must remain tenant-scoped");
   const invalidConfiguration=await fixtureRpc(dispatch,catalog.validateCatalogConfiguration,viewer,{
     configurationId,versionId:configurationVersion1,selection:{optionIds:["cpu-arm","os-linux"],bundleIds:[]}
   });
