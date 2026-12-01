@@ -73,7 +73,10 @@ CREATE VIEW crm_support_swarm_current AS
 CREATE TRIGGER crm_support_swarm_guard BEFORE INSERT ON crm_support_swarm_events BEGIN
  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_support_swarm_events WHERE tenant=NEW.tenant AND case_id=NEW.case_id),1)
  OR NOT EXISTS (SELECT 1 FROM crm_support_cases WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.case_version)
-
+ OR NOT EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant AND email=NEW.participant_identity AND email NOT LIKE 'service:%' AND (active=1 OR NEW.kind='leave'))
+ OR (NEW.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM crm_activity_task_records t JOIN crm_support_cases c ON c.tenant=t.tenant AND c.account_id=t.account_id WHERE t.tenant=NEW.tenant AND t.id=NEW.task_id AND c.id=NEW.case_id))
+ OR (NEW.kind='join' AND NOT EXISTS (SELECT 1 FROM crm_access_teams t,json_each(t.state,'$.member_emails') m
+ WHERE t.tenant=NEW.tenant AND t.id=NEW.team_id AND json_extract(t.state,'$.active')=1 AND m.value=NEW.participant_identity))
  OR (NEW.kind='join' AND EXISTS (SELECT 1 FROM crm_support_swarm_current WHERE tenant=NEW.tenant AND case_id=NEW.case_id AND participant_identity=NEW.participant_identity AND kind='join'))
  OR (NEW.kind<>'join' AND NOT EXISTS (SELECT 1 FROM crm_support_swarm_current WHERE tenant=NEW.tenant AND case_id=NEW.case_id AND participant_identity=NEW.participant_identity AND team_id=NEW.team_id AND role=NEW.role AND kind='join'))
  THEN RAISE(ABORT,'SUPPORT_SWARM_CONFLICT') END;

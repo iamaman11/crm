@@ -205,7 +205,7 @@ impl CaseDepthV2Service {
         participant_identity: &str,
         team_id: &str,
         kind: &str,
-    ) -> Checked<()> {
+    ) -> Checked<String> {
         let service = MemberV2Service {
             env: Arc::clone(&self.env),
             actor: self.actor.clone(),
@@ -258,19 +258,14 @@ impl CaseDepthV2Service {
                 .team
                 .as_option()
                 .ok_or_else(|| ConnectError::not_found("ACCESS_TEAM_NOT_FOUND"))?;
-            if !team.active
-                || !team
-                    .member_emails
-                    .iter()
-                    .any(|email| email == participant_identity)
-            {
+            if !team.active || !team.member_emails.iter().any(|email| email == &member.email) {
                 return Err(ConnectError::new(
                     connectrpc::error::ErrorCode::Aborted,
                     "SUPPORT_SWARM_TEAM_MEMBERSHIP_INVALID",
                 ));
             }
         }
-        Ok(())
+        Ok(member.email.clone())
     }
 }
 
@@ -554,7 +549,8 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         {
             return Err(ConnectError::invalid_argument("SUPPORT_SWARM_KIND_INVALID"));
         }
-        self.check_swarm_access(&input.participant_identity, &input.team_id, &input.kind)
+        let participant_identity = self
+            .check_swarm_access(&input.participant_identity, &input.team_id, &input.kind)
             .await?;
         if let Some(task_id) = input.task_id.as_deref() {
             self.check_task(task_id, &case).await?;
@@ -575,7 +571,7 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             version,
             case_version: input.case_version,
             kind: input.kind,
-            participant_identity: input.participant_identity,
+            participant_identity,
             team_id: input.team_id,
             role: input.role,
             reason: input.reason,

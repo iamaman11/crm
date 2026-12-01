@@ -64,7 +64,7 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   assert.equal(evidence?.originalRequestId,linked.receipt?.originalRequestId);
   assert.equal((await fixtureRpc(dispatch,d.getCaseDepthReceipt,tenantB,{resourceId:caseId,receiptIdempotencyKey:link.precondition.idempotencyKey})).body.confirmedMutation,undefined);
 
-  const join={caseId,caseVersion:1n,kind:"join",participantIdentity:identity,teamId,role:"expert",reason:"Expert consultation",nextAction:"",precondition:pre()};
+  const join={caseId,caseVersion:1n,kind:"join",participantIdentity:identity.toUpperCase(),teamId,role:"expert",reason:"Expert consultation",nextAction:"",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,viewer,join)).status,403);
   assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...join,participantIdentity:foreignIdentity,precondition:pre()})).status,404,
     "foreign-tenant participant is not visible through Access GetMember");
@@ -72,6 +72,7 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
     "an active Access member outside the selected team cannot join the swarm");
   const joined=(await fixtureRpc(dispatch,d.changeCaseSwarm,admin,join)).body;
   assert.equal(joined.record?.version,1n);
+  assert.equal(joined.record?.participantIdentity,identity,"Access canonical identity is persisted");
   assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,join)).body.receipt?.replayed,true);
   const escalated={...join,kind:"escalate",reason:"Escalate to expert",nextAction:"Check next step",taskId,precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...escalated,taskId:otherTaskId,precondition:pre(1n)})).status,403);
