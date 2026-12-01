@@ -258,7 +258,12 @@ impl CaseDepthV2Service {
                 .team
                 .as_option()
                 .ok_or_else(|| ConnectError::not_found("ACCESS_TEAM_NOT_FOUND"))?;
-            if !team.active || !team.member_emails.iter().any(|email| email == &member.email) {
+            if !team.active
+                || !team
+                    .member_emails
+                    .iter()
+                    .any(|email| email == &member.email)
+            {
                 return Err(ConnectError::new(
                     connectrpc::error::ErrorCode::Aborted,
                     "SUPPORT_SWARM_TEAM_MEMBERSHIP_INVALID",
