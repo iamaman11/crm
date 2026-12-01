@@ -122,8 +122,10 @@ try{
   assert.equal(doctor.headers.get("x-crm-source-sha"),sha);
   const diagnostic=record(await doctor.json());
   assert.equal(diagnostic.source,sha);
-  assert.equal(record(diagnostic.database).status,"PASS");
-  assert.equal(doctor.status,record(diagnostic.release).source_version==="PASS"?200:503);
+  const baselineDatabase=record(diagnostic.database);
+  const baselineRelease=record(diagnostic.release);
+  assert.equal(baselineDatabase.status,"PASS");
+  assert.equal(doctor.status,baselineRelease.source_version==="PASS"?200:503);
   assert.equal(record(diagnostic.rpc).compiled_policy_check,true);
 
   // The live doctor must enumerate every CRM table and tenant scope in this
@@ -171,8 +173,12 @@ try{
   });
   assert.equal(unscopedDoctor.status,503);
   const unscopedDiagnostic=record(await unscopedDoctor.json());
-  assert.deepEqual(record(record(unscopedDiagnostic.database).tables).unclassified,
-    ["crm_doctor_probe_unscoped"]);
+  const unscopedDatabase=record(unscopedDiagnostic.database);
+  const unscopedTables=record(unscopedDatabase.tables);
+  assert.equal(unscopedDatabase.status,"FAIL");
+  assert.equal(unscopedTables.status,"FAIL");
+  assert.equal(unscopedTables.unclassified_count,1);
+  assert.deepEqual(unscopedTables.unclassified,["crm_doctor_probe_unscoped"]);
   await db.prepare("DROP TABLE crm_doctor_probe_unscoped").run();
   const droppedTable=record(await db.prepare(
     "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='crm_doctor_probe_unscoped'"
@@ -183,11 +189,16 @@ try{
   });
   const recoveredDiagnostic=record(await recoveredDoctor.json());
   const recoveredDatabase=record(recoveredDiagnostic.database);
-  assert.equal(recoveredDoctor.status,200,JSON.stringify({
-    database:recoveredDatabase,
-    release:recoveredDiagnostic.release
-  }));
+  const recoveredRelease=record(recoveredDiagnostic.release);
   assert.equal(recoveredDatabase.status,"PASS");
+  assert.equal(record(recoveredDatabase.tables).status,"PASS");
+  assert.equal(record(recoveredDatabase.tenant_reads).status,"PASS");
+  assert.equal(recoveredRelease.source_version,baselineRelease.source_version);
+  assert.equal(
+    recoveredDoctor.status,
+    doctor.status,
+    "removing the negative fixture must restore the pre-fixture doctor status; local artifacts may lack Cloudflare version metadata"
+  );
   const runtime=record(JSON.parse(readFileSync(string(process.env.CRM_RPC_RUNTIME_PROOF),"utf8")));
   assert.equal(runtime.source_sha,sha);
   assert.equal(runtime.result,"PASS");
