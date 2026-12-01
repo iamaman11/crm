@@ -204,9 +204,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
     if has_tenant_root {
         probes.push(("crm_tenants".into(), "id".into()));
     }
-    let probe_sql_valid = probes.iter().all(|probe| {
-        diagnostics::tenant_probe_sql(std::slice::from_ref(probe)).is_some()
-    });
+    let probe_sql_valid = probes
+        .iter()
+        .all(|probe| diagnostics::tenant_probe_sql(std::slice::from_ref(probe)).is_some());
     let schema_ok = !table_names.is_empty()
         && has_tenant_root
         && unclassified_tables.is_empty()
