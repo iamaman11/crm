@@ -1,0 +1,16 @@
+[package]
+name = "crm-orders"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+crm-module-sdk = { path = "../../crates/crm-module-sdk" }
+crm-sales = { path = "../crm-sales" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

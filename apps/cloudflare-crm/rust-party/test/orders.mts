@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {OrderService,OrderOperationOutcome,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture={
+  dispatch:RpcDispatch;
+  sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string;accountId:string;
+  acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;
+  base:string;sourceSha:string;
+};
+const key=()=>({idempotencyKey:"orders-"+randomUUID()});
+const pre=(version:bigint)=>({...key(),expectedVersion:version});
+const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
+
+export async function verifyOrders(f:Fixture){
+  const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
+  const rpc=OrderService.method;
+  const orderId="order-"+randomUUID();
+  const create={orderId,quoteId:f.acceptedQuoteId,acceptedRevision:1n,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,viewer,create)).status,403,
+    "Viewer cannot create an Order");
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
+    ...create,orderId:"order-draft-"+randomUUID(),quoteId:f.draftQuoteId,acceptedRevision:2n,precondition:key()
+  })).status,409,"Draft Quote revision is not a customer Order");
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
+    ...create,orderId:"order-approved-unaccepted-"+randomUUID(),
+    quoteId:f.approvedUnacceptedQuoteId,acceptedRevision:1n,precondition:key()
+  })).status,409,"internal Quote approval without customer acceptance is insufficient");
+  const created=await fixtureRpc(dispatch,rpc.createOrder,admin,create);
+  assert.equal(created.status,200);
+  assert.equal(created.body.order?.status,OrderStatus.CONFIRMED);
+  assert.equal(created.body.order?.version,1n);
+  assert.equal(created.body.order?.quoteId,f.acceptedQuoteId);
+  assert.equal(created.body.order?.quoteRevision,1n);
+  assert.equal(created.body.order?.accountId,accountId);
+  assert.equal(created.body.order?.quoteAcceptance?.recordedBy,"native-a@example.test");
+  assert.equal(created.body.order?.quoteCalculation?.netAmount?.minorUnits,4n);
+  assert.equal(created.body.order?.quoteCalculation?.lines[0]?.catalogItemVersionId.startsWith("quote-iv-"),true);
+  assert.equal((await fixtureRpc(dispatch,rpc.createOrder,admin,create)).body.receipt?.replayed,true,
+    "same idempotency key replays the original Order");
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
+    ...create,quoteId:"missing-quote-"+randomUUID()
+  })).status,409,"idempotency replay/conflict is resolved before Sales capability lookup");
+  assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
+    ...create,orderId:"different-order-"+randomUUID()
+  })).status,409,"idempotency key cannot be reused for a different order");
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrder,tenantB,{orderId})).status,404,
+    "Order is isolated to the signed tenant");
+  const read=await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId});
+  assert.equal(read.body.order?.quoteCalculation?.lines[0]?.priceBookVersionId.startsWith("quote-bv-"),true);
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,{page:{pageSize:20}})).body.orders.length,0);
+
+  const changed=await fixtureRpc(dispatch,rpc.changeOrder,admin,{
+    orderId,reason:"Customer supplied purchase order",customerReference:"PO-2026-001",
+    requestedDeliveryAt:ts(Date.now()+86_400_000),precondition:pre(1n)
+  });
+  assert.equal(changed.body.order?.version,2n);
+  assert.equal(changed.body.order?.customerReference,"PO-2026-001");
+  const race=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.changeOrder,admin,{orderId,reason:"Revision A",customerReference:"PO-A",precondition:pre(2n)}),
+    fixtureRpcRace(dispatch,rpc.changeOrder,admin,{orderId,reason:"Revision B",customerReference:"PO-B",precondition:pre(2n)})
+  ]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409],"concurrent changes are protected by CAS");
+  const afterRace=(await fixtureRpc(dispatch,rpc.getOrder,admin,{orderId})).body.order;
+  assert.equal(afterRace?.version,3n);
+
+  const fulfillmentId="fulfillment-"+randomUUID();
+  const handoffInput={orderId,operationId:fulfillmentId,precondition:pre(3n)};
+  const handoff=await fixtureRpc(dispatch,rpc.requestFulfillment,admin,handoffInput);
+  assert.equal(handoff.body.order?.status,OrderStatus.FULFILLMENT_PENDING);
+  assert.equal(handoff.body.order?.operations.at(-1)?.operationId,fulfillmentId);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestFulfillment,admin,handoffInput)).body.receipt?.replayed,true,
+    "fulfillment handoff is idempotent");
+  const outcomeInput={orderId,operationId:fulfillmentId,outcome:OrderOperationOutcome.ACCEPTED,
+    source:"manual",sourceReference:"warehouse-receipt-"+randomUUID(),occurredAt:ts(Date.now()),
+    precondition:pre(4n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordFulfillmentOutcome,admin,{
+    ...outcomeInput,source:"webhook",sourceReference:"provider-event-"+randomUUID(),precondition:pre(4n)
+  })).status,400,"unconfigured provider sources are rejected; only manual acknowledgment is supported");
+  const fulfilled=await fixtureRpc(dispatch,rpc.recordFulfillmentOutcome,admin,outcomeInput);
+  assert.equal(fulfilled.body.order?.status,OrderStatus.FULFILLED);
+  const fulfillmentOperation=fulfilled.body.order?.operations.at(-1);
+  assert.equal(fulfillmentOperation?.outcomeReference,outcomeInput.sourceReference);
+  assert.equal(fulfillmentOperation?.outcomeSource,"manual");
+  assert.equal(fulfillmentOperation?.outcomeBy,"native-a@example.test");
+  assert.ok(fulfillmentOperation?.outcomeAt);
+  assert.ok(fulfillmentOperation?.outcomeRequestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordFulfillmentOutcome,admin,outcomeInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeOrder,admin,{
+    orderId,reason:"late change",customerReference:"PO-LATE",precondition:pre(5n)
+  })).status,409,"fulfilled Orders cannot be silently changed");
+  const reconcile=await fixtureRpc(dispatch,rpc.reconcileOrder,viewer,{orderId});
+  assert.equal(reconcile.body.reconciliationComplete,true);
+  assert.equal(reconcile.body.pendingOperations,0);
+  assert.equal(reconcile.body.acknowledgedOperations,1);
+  const history=await fixtureRpc(dispatch,rpc.listOrderHistory,viewer,{orderId,page:{pageSize:20}});
+  assert.equal(history.body.events.length,5,"create, change, CAS winner, handoff and outcome are retained");
+
+  const cancelOrderId="order-cancel-"+randomUUID();
+  const cancelCreated=await fixtureRpc(dispatch,rpc.createOrder,admin,{
+    orderId:cancelOrderId,quoteId:f.cancellationQuoteId,acceptedRevision:1n,precondition:key()
+  });
+  assert.equal(cancelCreated.body.order?.status,OrderStatus.CONFIRMED);
+  const cancelId="cancellation-"+randomUUID();
+  const cancelRequestInput={
+    orderId:cancelOrderId,operationId:cancelId,reason:"Customer cancelled before dispatch",precondition:pre(1n)
+  };
+  const cancelRequest=await fixtureRpc(dispatch,rpc.requestCancellation,admin,cancelRequestInput);
+  assert.equal(cancelRequest.body.order?.status,OrderStatus.CANCELLATION_PENDING);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestCancellation,admin,cancelRequestInput)).body.receipt?.replayed,true,
+    "cancellation handoff is idempotent");
+  const cancelOutcomeInput={
+    orderId:cancelOrderId,operationId:cancelId,outcome:OrderOperationOutcome.ACCEPTED,
+    source:"manual",sourceReference:"cancellation-confirmation-"+randomUUID(),
+    occurredAt:ts(Date.now()),precondition:pre(2n)
+  };
+  const cancelOutcome=await fixtureRpc(dispatch,rpc.recordCancellationOutcome,admin,cancelOutcomeInput);
+  assert.equal(cancelOutcome.body.order?.status,OrderStatus.CANCELLED);
+  const cancellationOperation=cancelOutcome.body.order?.operations.at(-1);
+  assert.equal(cancellationOperation?.outcomeSource,"manual");
+  assert.equal(cancellationOperation?.outcomeBy,"native-a@example.test");
+  assert.ok(cancellationOperation?.outcomeAt);
+  assert.ok(cancellationOperation?.outcomeRequestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordCancellationOutcome,admin,cancelOutcomeInput)).body.receipt?.replayed,true,
+    "cancellation outcome retries replay the original receipt");
+  assert.equal(cancelOutcome.body.order?.cancellationReason,"Customer cancelled before dispatch");
+  assert.equal((await fixtureRpc(dispatch,rpc.reconcileOrder,viewer,{orderId:cancelOrderId})).body.reconciliationComplete,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeOrder,admin,{
+    orderId:cancelOrderId,reason:"after cancel",customerReference:"PO-X",precondition:pre(3n)
+  })).status,409);
+
+  const head=await sql("SELECT version,status,account_id,quote_id,quote_revision FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId);
+  assert.deepEqual(head,[{version:5,status:"fulfilled",account_id:accountId,quote_id:f.acceptedQuoteId,quote_revision:1}]);
+  const events=await sql("SELECT version,action,actor,request_id FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId);
+  assert.deepEqual(events.map(row=>row.action),["create","change","change","fulfillment_requested","fulfillment_outcome"]);
+  assert.ok(events.every(row=>row.actor==="native-a@example.test"));
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_order_receipts WHERE tenant=? AND order_id=?","tenant-a",orderId))[0]?.n,5);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",orderId))[0]?.n,5);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_order_records WHERE tenant=? AND quote_id=? AND quote_revision=1","tenant-a",f.acceptedQuoteId))[0]?.n,1);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  await assert.rejects(sql("UPDATE crm_order_events SET action=? WHERE tenant=? AND order_id=?","tampered","tenant-a",orderId));
+  await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
+  await verifyOrdersBrowser(f);
+  console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
+    account_owner_resolution:true,versioned_changes:true,cas_race:true,fulfillment_replay:true,
+    manual_fulfillment_reconciliation:true,cancellation_outcome:true,tenant_isolation:true,immutable_events:true}));
+}
+
+
+async function verifyOrdersBrowser(f:Fixture){
+  const browser=await chromium.launch({headless:true});
+  const orderId="order-browser-"+randomUUID();
+  try{
+    const adminContext=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"
+    });
+    try{
+      const page=await adminContext.newPage();
+      const initialList=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.goto(f.base+"/#orders");
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      const listResponse=await initialList;
+      assert.equal(listResponse.status(),200);
+      assert.equal(listResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).waitFor();
+      await page.getByLabel("Order ID",{exact:true}).fill(orderId);
+      await page.getByLabel("Quote ID",{exact:true}).fill(f.browserQuoteId);
+      await page.getByLabel("Принятая редакция Quote",{exact:true}).fill("1");
+      const createPending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/CreateOrder")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).click();
+      const createResponse=await createPending;
+      assert.equal(createResponse.status(),200,"Orders UI must create through the real Worker");
+      assert.equal(createResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      assert.ok(createResponse.headers()["x-request-id"]);
+      const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
+      await openButton.waitFor({timeout:30000});
+      await openButton.click();
+      await page.getByText("Принятый Quote: "+f.browserQuoteId,{exact:false}).waitFor();
+      await page.getByRole("button",{name:"Запросить исполнение",exact:true}).waitFor();
+      const handoffPending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/RequestFulfillment")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Запросить исполнение",exact:true}).click();
+      const handoff=await handoffPending;
+      assert.equal(handoff.status(),200);
+      await page.getByText("Ожидает подтверждения исполнения · версия 2",{exact:true}).waitFor();
+      const sourceReference="browser-warehouse-"+randomUUID();
+      await page.getByLabel("Ссылка на подтверждение склада / исполнителя",{exact:true}).fill(sourceReference);
+      const outcomePending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/RecordFulfillmentOutcome")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Подтвердить исполнение",exact:true}).click();
+      const outcome=await outcomePending;
+      assert.equal(outcome.status(),200);
+      const outcomeRequestId=outcome.headers()["x-request-id"];
+      assert.ok(outcomeRequestId);
+      await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await page.getByText(sourceReference,{exact:false}).waitFor();
+      await page.getByText("Источник: manual",{exact:false}).waitFor();
+      await page.getByText("Оператор: native-a@example.test",{exact:false}).waitFor();
+      await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
+      const reloadList=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.reload();
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      await reloadList;
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await page.getByText(sourceReference,{exact:false}).waitFor();
+      await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
+    }finally{await adminContext.close();}
+
+    const viewerContext=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"
+    });
+    try{
+      const page=await viewerContext.newPage();
+      const list=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+      await page.goto(f.base+"/#orders");
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      assert.equal((await list).status(),200);
+      await page.waitForLoadState("networkidle");
+      assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
+        "Viewer must not see the Order creation action");
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);
+    }finally{await viewerContext.close();}
+  }finally{await browser.close();}
+}

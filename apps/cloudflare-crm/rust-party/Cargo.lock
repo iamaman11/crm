@@ -527,6 +527,7 @@ dependencies = [
  "crm-identity-resolution",
  "crm-knowledge",
  "crm-module-sdk",
+ "crm-orders",
  "crm-parties",
  "crm-party-relationships",
  "crm-proto-contracts",
@@ -545,6 +546,17 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "worker",
+]
+
+[[package]]
+name = "crm-orders"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "crm-sales",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

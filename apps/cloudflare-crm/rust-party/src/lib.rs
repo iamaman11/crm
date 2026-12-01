@@ -53,6 +53,8 @@ mod diagnostics;
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
+#[cfg(feature = "native")]
+mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
@@ -190,6 +192,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "crm_knowledge_revisions",
         "crm_knowledge_receipts",
         "crm_sales_quote_events",
+        "crm_order_records",
+        "crm_order_events",
+        "crm_order_receipts",
     ];
     let db = env.d1("DB")?;
     let bindings: Vec<JsValue> = EXPECTED
@@ -222,6 +227,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
             ("activity-tasks", "crm_activity_task_records", "tenant"),
             ("sales-deals", "crm_sales_deal_records", "tenant"),
             ("sales-pipelines", "crm_sales_pipeline_records", "tenant"),
+            ("orders", "crm_order_records", "tenant"),
             ("consents", "crm_consent_records", "tenant"),
             (
                 "sales-activities-link",
@@ -2054,6 +2060,66 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.catalog.v2.CatalogService/ResolvePrice",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/CreateOrder",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/GetOrder",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrders",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ChangeOrder",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RequestFulfillment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RecordFulfillmentOutcome",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RequestCancellation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RecordCancellationOutcome",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrderHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ReconcileOrder",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

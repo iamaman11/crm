@@ -1,0 +1,90 @@
+schema_version: crm.module/v1
+module_id: crm.orders
+version: 0.1.0
+display_name: CRM Orders
+description: Independent Order ownership, accepted Quote capture, versioned lifecycle and fulfillment reconciliation.
+owner:
+  team: commercial-operations
+  contact: crm-owner@example.com
+  codeowners:
+    - '@iamaman11'
+runtime:
+  kind: in_process
+  entrypoint: modules/crm-orders
+platform:
+  minimum_version: 0.1.0
+dependencies:
+  required:
+    - module_id: crm.sales
+      version_range: '>=0.2.0, <1.0.0'
+    - module_id: crm.customer-accounts
+      version_range: '>=0.3.0, <1.0.0'
+  optional: []
+  conflicts: []
+provides:
+  capabilities:
+    - id: orders.order.create
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.CreateOrder }
+    - id: orders.order.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.GetOrder }
+    - id: orders.order.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ListOrders }
+    - id: orders.order.change
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ChangeOrder }
+    - id: orders.order.cancel
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.RequestCancellation }
+    - id: orders.fulfillment.request
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.RequestFulfillment }
+    - id: orders.fulfillment.reconcile
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.RecordFulfillmentOutcome }
+    - id: orders.cancellation.reconcile
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.RecordCancellationOutcome }
+    - id: orders.order.history
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ListOrderHistory }
+    - id: orders.order.reconcile
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ReconcileOrder }
+  events: []
+  objects: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]
+  ui_extensions:
+    - id: orders.navigation
+      type: navigation.item
+      version: 1.0.0
+      permission: orders.order.get
+      fallback: hide
+consumes:
+  capabilities:
+    - id: sales.quote.get
+      version: 2.0.0
+    - id: sales.quote.history
+      version: 2.0.0
+    - id: sales.quote.accept
+      version: 2.0.0
+    - id: accounts.account.get
+      version: 2.0.0
+  events: []
+storage:
+  record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]
+  private_state_namespaces: [crm.orders]
+security:
+  data_classes: [internal, confidential, financial]
+  network_egress: []
+  secret_handles: []
+quotas:
+  maximum_bulk_records: 10000
+  maximum_workflow_actions_per_transaction: 100
+lifecycle:
+  upgrade_policy: manual
+  rollback_policy: supported
+  uninstall_policy: retain_business_records
+  migrations_path: apps/cloudflare-crm/migrations
+  retained_record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]

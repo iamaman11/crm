@@ -16,6 +16,7 @@ import {IntelligenceScreen} from "./IntelligenceScreen";
 import {LeadScreen} from "./LeadScreen";
 import {SalesScreen} from "./SalesScreen";
 import {CatalogScreen} from "./CatalogScreen";
+import {OrdersScreen} from "./OrdersScreen";
 import {ConsentScreen} from "./ConsentScreen";
 import {ReviewScreen} from "./ReviewScreen";
 import {PrivacyScreen} from "./PrivacyScreen";
@@ -65,6 +66,7 @@ function App() {
     route.screen==="team"?<MemberScreen key={route.reportId??""} reportId={route.reportId??""} scorecard={route.scorecard}/>:
     route.screen==="quality"?<QualityScreen initialPartyId={route.partyId} dataQuality={api.dataQualityGovernance}/>:
     route.screen==="catalog"?<CatalogScreen/>:
+    route.screen==="orders"?<OrdersScreen/>:
     route.screen==="leads"?<LeadScreen/>:
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}

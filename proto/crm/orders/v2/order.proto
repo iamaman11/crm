@@ -1,0 +1,203 @@
+syntax = "proto3";
+package crm.orders.v2;
+
+import "crm/core/v2/operation.proto";
+import "crm/sales/v2/quote.proto";
+import "google/protobuf/timestamp.proto";
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_CONFIRMED = 1;
+  ORDER_STATUS_FULFILLMENT_PENDING = 2;
+  ORDER_STATUS_FULFILLED = 3;
+  ORDER_STATUS_CANCELLATION_PENDING = 4;
+  ORDER_STATUS_CANCELLED = 5;
+}
+enum OrderOperationKind {
+  ORDER_OPERATION_KIND_UNSPECIFIED = 0;
+  ORDER_OPERATION_KIND_FULFILLMENT = 1;
+  ORDER_OPERATION_KIND_CANCELLATION = 2;
+}
+enum OrderOperationStatus {
+  ORDER_OPERATION_STATUS_UNSPECIFIED = 0;
+  ORDER_OPERATION_STATUS_REQUESTED = 1;
+  ORDER_OPERATION_STATUS_ACKNOWLEDGED = 2;
+  ORDER_OPERATION_STATUS_REJECTED = 3;
+}
+enum OrderOperationOutcome {
+  ORDER_OPERATION_OUTCOME_UNSPECIFIED = 0;
+  ORDER_OPERATION_OUTCOME_ACCEPTED = 1;
+  ORDER_OPERATION_OUTCOME_REJECTED = 2;
+}
+message OrderOperation {
+  string operation_id = 1;
+  OrderOperationKind kind = 2;
+  OrderOperationStatus status = 3;
+  string requested_by = 4;
+  google.protobuf.Timestamp requested_at = 5;
+  OrderOperationOutcome outcome = 6;
+  optional string outcome_source = 7;
+  optional string outcome_reference = 8;
+  optional string outcome_by = 9;
+  google.protobuf.Timestamp outcome_at = 10;
+  optional string outcome_request_id = 11;
+}
+message Order {
+  string order_id = 1;
+  string quote_id = 2;
+  int64 quote_revision = 3;
+  int64 quote_accepted_event_version = 4;
+  string deal_id = 5;
+  OrderStatus status = 6;
+  int64 version = 7;
+  optional string customer_reference = 8;
+  google.protobuf.Timestamp requested_delivery_at = 9;
+  optional string change_reason = 10;
+  optional string cancellation_reason = 11;
+  repeated OrderOperation operations = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+  crm.sales.v2.QuoteCalculation quote_calculation = 15;
+  crm.sales.v2.QuoteAcceptanceEvidence quote_acceptance = 16;
+  string accepted_quote_request_id = 17;
+  string account_id = 18;
+}
+message OrderEvent {
+  Order order = 1;
+  string action = 2;
+  string actor = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  string request_id = 5;
+}
+message CreateOrderRequest {
+  string order_id = 1;
+  string quote_id = 2;
+  int64 accepted_revision = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CreateOrderResponse {
+  Order order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetOrderRequest {
+  string order_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetOrderResponse {
+  Order order = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListOrdersRequest {
+  crm.core.v2.PageRequest page = 1;
+  OrderStatus status = 2;
+}
+message ListOrdersResponse {
+  repeated Order orders = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ChangeOrderRequest {
+  string order_id = 1;
+  string reason = 2;
+  optional string customer_reference = 3;
+  google.protobuf.Timestamp requested_delivery_at = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ChangeOrderResponse {
+  Order order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RequestFulfillmentRequest {
+  string order_id = 1;
+  string operation_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RequestFulfillmentResponse {
+  Order order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RecordFulfillmentOutcomeRequest {
+  string order_id = 1;
+  string operation_id = 2;
+  OrderOperationOutcome outcome = 3;
+  string source = 4;
+  string source_reference = 5;
+  google.protobuf.Timestamp occurred_at = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message RecordFulfillmentOutcomeResponse {
+  Order order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RequestCancellationRequest {
+  string order_id = 1;
+  string operation_id = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message RequestCancellationResponse {
+  Order order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RecordCancellationOutcomeRequest {
+  string order_id = 1;
+  string operation_id = 2;
+  OrderOperationOutcome outcome = 3;
+  string source = 4;
+  string source_reference = 5;
+  google.protobuf.Timestamp occurred_at = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message RecordCancellationOutcomeResponse {
+  Order order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListOrderHistoryRequest {
+  string order_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListOrderHistoryResponse {
+  repeated OrderEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ReconcileOrderRequest {
+  string order_id = 1;
+}
+message ReconcileOrderResponse {
+  Order order = 1;
+  uint32 pending_operations = 2;
+  uint32 acknowledged_operations = 3;
+  uint32 rejected_operations = 4;
+  bool reconciliation_complete = 5;
+}
+service OrderService {
+  rpc CreateOrder(CreateOrderRequest) returns (CreateOrderResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ChangeOrder(ChangeOrderRequest) returns (ChangeOrderResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RequestFulfillment(RequestFulfillmentRequest) returns (RequestFulfillmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordFulfillmentOutcome(RecordFulfillmentOutcomeRequest) returns (RecordFulfillmentOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RequestCancellation(RequestCancellationRequest) returns (RequestCancellationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordCancellationOutcome(RecordCancellationOutcomeRequest) returns (RecordCancellationOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListOrderHistory(ListOrderHistoryRequest) returns (ListOrderHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ReconcileOrder(ReconcileOrderRequest) returns (ReconcileOrderResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
