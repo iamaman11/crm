@@ -435,25 +435,40 @@ mod tests {
     #[test]
     fn doctor_tenant_probe_sql_rejects_untrusted_or_duplicate_identifiers() {
         assert!(tenant_probe_sql(&[]).is_none());
-        assert!(tenant_probe_sql(&[(
-            "crm_party_records; DROP TABLE crm_users".to_owned(),
-            "tenant".to_owned(),
-        )]).is_none());
-        assert!(tenant_probe_sql(&[(
-            "crm_party_records".to_owned(),
-            "tenant; DROP TABLE crm_users".to_owned(),
-        )]).is_none());
-        assert!(tenant_probe_sql(&[
-            ("crm_party_records".to_owned(), "tenant".to_owned()),
-            ("crm_party_records".to_owned(), "tenant_id".to_owned()),
-        ]).is_none());
+        assert!(
+            tenant_probe_sql(&[(
+                "crm_party_records; DROP TABLE crm_users".to_owned(),
+                "tenant".to_owned(),
+            )])
+            .is_none()
+        );
+        assert!(
+            tenant_probe_sql(&[(
+                "crm_party_records".to_owned(),
+                "tenant; DROP TABLE crm_users".to_owned(),
+            )])
+            .is_none()
+        );
+        assert!(
+            tenant_probe_sql(&[
+                ("crm_party_records".to_owned(), "tenant".to_owned()),
+                ("crm_party_records".to_owned(), "tenant_id".to_owned()),
+            ])
+            .is_none()
+        );
     }
 
     #[test]
     fn module_owner_inventory_counts_only_registered_method_owners() {
         let owners = std::collections::BTreeMap::from([
-            ("/crm.parties.v3.PartyService/GetParty".to_owned(), "crm.parties"),
-            ("/crm.parties.v3.PartyService/ListParties".to_owned(), "crm.parties"),
+            (
+                "/crm.parties.v3.PartyService/GetParty".to_owned(),
+                "crm.parties",
+            ),
+            (
+                "/crm.parties.v3.PartyService/ListParties".to_owned(),
+                "crm.parties",
+            ),
             ("/crm.sales.v2.DealService/GetDeal".to_owned(), "crm.sales"),
         ]);
         let counts = module_owner_counts(&owners);
