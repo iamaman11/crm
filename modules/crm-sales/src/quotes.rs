@@ -3,10 +3,12 @@
 //! Catalog tables or looks up current prices when reproducing a revision.
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const QUOTE_QUANTITY_SCALE: i128 = 1_000_000;
 pub const QUOTE_DISCOUNT_SCALE: i128 = 10_000;
 pub const QUOTE_ROUNDING: &str = "HALF_UP_LINE_DISCOUNT_V1";
+pub const QUOTE_CHARGE_ROUNDING: &str = "EXACT_MINOR_UNITS_V1";
 
 fn invalid(code: &'static str) -> SdkError {
     SdkError::new(
@@ -51,8 +53,98 @@ fn bounded(value: i128) -> Result<i64, SdkError> {
     i64::try_from(value).map_err(|_| invalid("SALES_QUOTE_MONEY_OVERFLOW"))
 }
 
+fn zero_minor() -> String {
+    "0".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteConfigurationOptionSnapshot {
+    pub group_id: String,
+    pub group_label: String,
+    pub option_id: String,
+    pub option_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteConfigurationSnapshot {
+    pub configuration_id: String,
+    pub configuration_version_id: String,
+    pub configuration_version_number: i64,
+    pub catalog_item_id: String,
+    pub catalog_item_version_id: String,
+    pub family: String,
+    pub category: String,
+    pub selected_option_ids: Vec<String>,
+    pub selected_bundle_ids: Vec<String>,
+    pub selected_options: Vec<QuoteConfigurationOptionSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteChargeKind {
+    Tax,
+    Fee,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteChargeSourceKind {
+    GovernedInput,
+    SourceBackedResult,
+}
+
+/// Charge amounts are explicit integer minor units. No tax rate or rounding
+/// assumption is inferred by Quote; source and evidence are mandatory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteCharge {
+    pub charge_id: String,
+    pub label: String,
+    pub kind: QuoteChargeKind,
+    pub amount_minor: String,
+    pub currency_code: String,
+    pub source_kind: QuoteChargeSourceKind,
+    pub source_reference: String,
+    pub source_version: i64,
+    pub evidence_ref: String,
+    pub rounding_policy: String,
+}
+
+impl QuoteCharge {
+    pub fn exact_amount(&self, currency_code: &str) -> Result<i64, SdkError> {
+        if !present(&self.charge_id)
+            || self.charge_id != self.charge_id.trim()
+            || self.charge_id.len() > 120
+            || self.charge_id.contains('/')
+            || self.charge_id.chars().any(char::is_control)
+            || !present(&self.label)
+            || self.label != self.label.trim()
+            || self.label.len() > 240
+            || self.label.chars().any(char::is_control)
+            || self.currency_code != currency_code
+            || self.source_version < 1
+            || !present(&self.source_reference)
+            || self.source_reference != self.source_reference.trim()
+            || self.source_reference.len() > 240
+            || self.source_reference.chars().any(char::is_control)
+            || !present(&self.evidence_ref)
+            || self.evidence_ref != self.evidence_ref.trim()
+            || self.evidence_ref.len() > 500
+            || self.evidence_ref.chars().any(char::is_control)
+            || self.rounding_policy != QUOTE_CHARGE_ROUNDING
+        {
+            return Err(invalid("SALES_QUOTE_CHARGE_EVIDENCE_INVALID"));
+        }
+        quote_currency_precision(&self.currency_code)?;
+        minor(&self.amount_minor)
+    }
+}
+
 /// This evidence must be constructed by the owner adapter from typed
-/// GetCatalogItem/GetPriceBook/ResolvePrice results, never from caller prices.
+/// GetCatalogItem/GetPriceBook/ResolvePrice and ValidateCatalogConfiguration results,
+/// never from caller prices or unverified configuration identifiers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotePriceSnapshot {
@@ -77,6 +169,8 @@ pub struct QuotePriceSnapshot {
     pub segment_id: Option<String>,
     pub channel_id: Option<String>,
     pub match_explanation: String,
+    #[serde(default)]
+    pub configuration: Option<QuoteConfigurationSnapshot>,
 }
 
 impl QuotePriceSnapshot {
@@ -112,6 +206,35 @@ impl QuotePriceSnapshot {
         if product % QUOTE_QUANTITY_SCALE != 0 {
             return Err(invalid("SALES_QUOTE_PRICE_PRECISION"));
         }
+        if let Some(configuration) = &self.configuration {
+            let selected: BTreeSet<&str> = configuration
+                .selected_option_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let mapped: BTreeSet<&str> = configuration
+                .selected_options
+                .iter()
+                .map(|option| option.option_id.as_str())
+                .collect();
+            if !present(&configuration.configuration_id)
+                || !present(&configuration.configuration_version_id)
+                || configuration.configuration_version_number < 1
+                || configuration.catalog_item_id != self.catalog_item_id
+                || configuration.catalog_item_version_id != self.catalog_item_version_id
+                || selected.len() != configuration.selected_option_ids.len()
+                || mapped.len() != configuration.selected_options.len()
+                || selected != mapped
+                || configuration.selected_options.iter().any(|option| {
+                    !present(&option.group_id)
+                        || !present(&option.group_label)
+                        || !present(&option.option_id)
+                        || !present(&option.option_label)
+                })
+            {
+                return Err(invalid("SALES_QUOTE_CONFIGURATION_SNAPSHOT_INVALID"));
+            }
+        }
         let gross = bounded(product / QUOTE_QUANTITY_SCALE)?;
         if gross != minor(&self.resolved_total_minor)? {
             return Err(conflict("SALES_QUOTE_PRICE_TOTAL_MISMATCH"));
@@ -127,11 +250,21 @@ pub struct QuoteLine {
     pub discount_bps: u32,
     pub discount_minor: String,
     pub net_minor: String,
+    #[serde(default)]
+    pub charges: Vec<QuoteCharge>,
 }
 
 impl QuoteLine {
     pub fn calculate(price: QuotePriceSnapshot, discount_bps: u32) -> Result<Self, SdkError> {
-        if discount_bps > 10_000 {
+        Self::calculate_with_charges(price, discount_bps, Vec::new())
+    }
+
+    pub fn calculate_with_charges(
+        price: QuotePriceSnapshot,
+        discount_bps: u32,
+        charges: Vec<QuoteCharge>,
+    ) -> Result<Self, SdkError> {
+        if discount_bps > 10_000 || charges.len() > 100 {
             return Err(invalid("SALES_QUOTE_DISCOUNT_INVALID"));
         }
         let gross = price.exact_total()?;
@@ -139,11 +272,21 @@ impl QuoteLine {
             (i128::from(gross) * i128::from(discount_bps) + QUOTE_DISCOUNT_SCALE / 2)
                 / QUOTE_DISCOUNT_SCALE,
         )?;
+        let mut charge_ids = BTreeSet::new();
+        let mut charge_total = 0i128;
+        for charge in &charges {
+            if !charge_ids.insert(charge.charge_id.as_str()) {
+                return Err(invalid("SALES_QUOTE_CHARGE_DUPLICATE"));
+            }
+            charge_total += i128::from(charge.exact_amount(&price.currency_code)?);
+            bounded(charge_total)?;
+        }
         Ok(Self {
             price,
             discount_bps,
             discount_minor: discount.to_string(),
             net_minor: (gross - discount).to_string(),
+            charges,
         })
     }
 }
@@ -168,6 +311,12 @@ pub struct QuoteCalculation {
     pub gross_minor: String,
     pub discount_minor: String,
     pub net_minor: String,
+    #[serde(default = "zero_minor")]
+    pub charges_minor: String,
+    #[serde(default = "zero_minor")]
+    pub tax_minor: String,
+    #[serde(default = "zero_minor")]
+    pub fee_minor: String,
     pub lines: Vec<QuoteLine>,
 }
 
@@ -184,13 +333,27 @@ impl QuoteCalculation {
         {
             return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
         }
+        let detailed = inputs
+            .into_iter()
+            .map(|(price, bps)| (price, bps, Vec::new()))
+            .collect();
+        Self::calculate_with_charges(policy, detailed)
+    }
+
+    pub fn calculate_with_charges(
+        policy: QuoteApprovalPolicy,
+        inputs: Vec<(QuotePriceSnapshot, u32, Vec<QuoteCharge>)>,
+    ) -> Result<Self, SdkError> {
+        if inputs.is_empty() || inputs.len() > 100 {
+            return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
+        }
         let currency_precision = quote_currency_precision(&inputs[0].0.currency_code)?;
         Self::calculate_pinned(policy, inputs, currency_precision)
     }
 
     fn calculate_pinned(
         policy: QuoteApprovalPolicy,
-        inputs: Vec<(QuotePriceSnapshot, u32)>,
+        inputs: Vec<(QuotePriceSnapshot, u32, Vec<QuoteCharge>)>,
         currency_precision: u32,
     ) -> Result<Self, SdkError> {
         if policy.version < 1
@@ -203,6 +366,10 @@ impl QuoteCalculation {
             return Err(invalid("SALES_QUOTE_POLICY_OR_LINES_INVALID"));
         }
         let first = &inputs[0].0;
+        let authoritative_precision = quote_currency_precision(&first.currency_code)?;
+        if currency_precision != authoritative_precision {
+            return Err(invalid("SALES_QUOTE_CURRENCY_PRECISION_MISMATCH"));
+        }
         let currency_code = first.currency_code.clone();
         let book_id = first.price_book_id.clone();
         let book_version = first.price_book_version_id.clone();
@@ -213,9 +380,12 @@ impl QuoteCalculation {
         let channel = first.channel_id.clone();
         let mut gross: i128 = 0;
         let mut discount: i128 = 0;
+        let mut charges: i128 = 0;
+        let mut taxes: i128 = 0;
+        let mut fees: i128 = 0;
         let mut review_required = false;
         let mut lines = Vec::with_capacity(inputs.len());
-        for (price, bps) in inputs {
+        for (price, bps, line_charges) in inputs {
             if price.currency_code != currency_code
                 || price.price_book_id != book_id
                 || price.price_book_version_id != book_version
@@ -230,9 +400,20 @@ impl QuoteCalculation {
             if bps > policy.maximum_discount_bps {
                 return Err(invalid("SALES_QUOTE_DISCOUNT_POLICY_LIMIT"));
             }
-            let line = QuoteLine::calculate(price, bps)?;
+            let line = QuoteLine::calculate_with_charges(price, bps, line_charges)?;
             gross += i128::from(minor(&line.price.resolved_total_minor)?);
             discount += i128::from(minor(&line.discount_minor)?);
+            for charge in &line.charges {
+                let amount = i128::from(minor(&charge.amount_minor)?);
+                charges += amount;
+                match charge.kind {
+                    QuoteChargeKind::Tax => taxes += amount,
+                    QuoteChargeKind::Fee => fees += amount,
+                }
+            }
+            bounded(charges)?;
+            bounded(taxes)?;
+            bounded(fees)?;
             review_required |= bps > policy.review_above_bps;
             lines.push(line);
         }
@@ -240,12 +421,15 @@ impl QuoteCalculation {
             currency_code,
             currency_precision,
             rounding: QUOTE_ROUNDING.into(),
-            taxes_included: false,
+            taxes_included: taxes > 0,
             policy,
             review_required,
             gross_minor: bounded(gross)?.to_string(),
             discount_minor: bounded(discount)?.to_string(),
-            net_minor: bounded(gross - discount)?.to_string(),
+            net_minor: bounded(gross - discount + charges)?.to_string(),
+            charges_minor: bounded(charges)?.to_string(),
+            tax_minor: bounded(taxes)?.to_string(),
+            fee_minor: bounded(fees)?.to_string(),
             lines,
         })
     }
@@ -255,7 +439,7 @@ impl QuoteCalculation {
         let inputs = self
             .lines
             .iter()
-            .map(|line| (line.price.clone(), line.discount_bps))
+            .map(|line| (line.price.clone(), line.discount_bps, line.charges.clone()))
             .collect();
         if Self::calculate_pinned(self.policy.clone(), inputs, self.currency_precision)? != *self {
             return Err(conflict("SALES_QUOTE_CALCULATION_MISMATCH"));
@@ -391,6 +575,7 @@ mod tests {
             segment_id: None,
             channel_id: None,
             match_explanation: "exact".into(),
+            configuration: None,
         }
     }
 
@@ -456,6 +641,14 @@ mod tests {
             QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 0), (other, 0)])
                 .is_err()
         );
+        let mut invalid_precision =
+            QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 0)]).unwrap();
+        invalid_precision.currency_precision = 3;
+        assert_eq!(
+            invalid_precision.verify().unwrap_err().code,
+            "SALES_QUOTE_CURRENCY_PRECISION_MISMATCH"
+        );
+
         let mut calculation =
             QuoteCalculation::calculate(policy(), vec![(price("USD", 100), 500)]).unwrap();
         assert!(!calculation.review_required);
@@ -512,6 +705,113 @@ mod tests {
             revision
                 .accept(QuoteStatus::Approved, &evidence, "reviewer", 100)
                 .is_err()
+        );
+    }
+
+    fn charge(id: &str, kind: QuoteChargeKind, amount: i64) -> QuoteCharge {
+        QuoteCharge {
+            charge_id: id.into(),
+            label: format!("{id} charge"),
+            kind,
+            amount_minor: amount.to_string(),
+            currency_code: "USD".into(),
+            source_kind: QuoteChargeSourceKind::GovernedInput,
+            source_reference: "approved-tax-policy-v1".into(),
+            source_version: 1,
+            evidence_ref: format!("evidence:{id}"),
+            rounding_policy: QUOTE_CHARGE_ROUNDING.into(),
+        }
+    }
+
+    #[test]
+    fn exact_governed_tax_and_fee_charges_are_included_in_quote_total() {
+        let calculation = QuoteCalculation::calculate_with_charges(
+            policy(),
+            vec![(
+                price("USD", 100),
+                1_000,
+                vec![
+                    charge("tax-1", QuoteChargeKind::Tax, 8),
+                    charge("fee-1", QuoteChargeKind::Fee, 2),
+                ],
+            )],
+        )
+        .unwrap();
+        assert_eq!(calculation.gross_minor, "100");
+        assert_eq!(calculation.discount_minor, "10");
+        assert_eq!(calculation.charges_minor, "10");
+        assert_eq!(calculation.tax_minor, "8");
+        assert_eq!(calculation.fee_minor, "2");
+        assert_eq!(calculation.net_minor, "100");
+        assert!(calculation.taxes_included);
+        assert_eq!(calculation.lines[0].net_minor, "90");
+        assert_eq!(calculation.lines[0].charges.len(), 2);
+        calculation.verify().unwrap();
+    }
+
+    #[test]
+    fn charge_math_rejects_missing_evidence_wrong_currency_rounding_and_duplicates() {
+        let mut missing_evidence = charge("tax-1", QuoteChargeKind::Tax, 8);
+        missing_evidence.evidence_ref.clear();
+        assert!(
+            QuoteLine::calculate_with_charges(price("USD", 100), 0, vec![missing_evidence])
+                .is_err()
+        );
+
+        let mut wrong_currency = charge("tax-2", QuoteChargeKind::Tax, 8);
+        wrong_currency.currency_code = "EUR".into();
+        assert!(
+            QuoteLine::calculate_with_charges(price("USD", 100), 0, vec![wrong_currency]).is_err()
+        );
+
+        let mut wrong_rounding = charge("fee-2", QuoteChargeKind::Fee, 2);
+        wrong_rounding.rounding_policy = "HALF_UP_RATE_V1".into();
+        assert!(
+            QuoteLine::calculate_with_charges(price("USD", 100), 0, vec![wrong_rounding]).is_err()
+        );
+
+        let duplicate = charge("tax-3", QuoteChargeKind::Tax, 8);
+        assert_eq!(
+            QuoteLine::calculate_with_charges(
+                price("USD", 100),
+                0,
+                vec![duplicate.clone(), duplicate]
+            )
+            .unwrap_err()
+            .code,
+            "SALES_QUOTE_CHARGE_DUPLICATE"
+        );
+    }
+
+    #[test]
+    fn configuration_snapshot_must_pin_the_exact_catalog_item_version() {
+        let mut snapshot = price("USD", 100);
+        snapshot.configuration = Some(QuoteConfigurationSnapshot {
+            configuration_id: "config-1".into(),
+            configuration_version_id: "config-v2".into(),
+            configuration_version_number: 2,
+            catalog_item_id: "item".into(),
+            catalog_item_version_id: "item-v1".into(),
+            family: "Hardware".into(),
+            category: "Workstations".into(),
+            selected_option_ids: vec!["cpu-x86".into()],
+            selected_bundle_ids: vec![],
+            selected_options: vec![QuoteConfigurationOptionSnapshot {
+                group_id: "cpu".into(),
+                group_label: "Processor".into(),
+                option_id: "cpu-x86".into(),
+                option_label: "x86".into(),
+            }],
+        });
+        assert!(snapshot.exact_total().is_ok());
+        snapshot
+            .configuration
+            .as_mut()
+            .unwrap()
+            .catalog_item_version_id = "item-v2".into();
+        assert_eq!(
+            snapshot.exact_total().unwrap_err().code,
+            "SALES_QUOTE_CONFIGURATION_SNAPSHOT_INVALID"
         );
     }
 }

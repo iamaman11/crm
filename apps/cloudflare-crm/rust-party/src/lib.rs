@@ -451,6 +451,36 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.catalog.v2.CatalogService/CreateCatalogConfiguration",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/PublishCatalogConfiguration",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/GetCatalogConfiguration",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ListCatalogConfigurations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.catalog.v2.CatalogService/ValidateCatalogConfiguration",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.QuoteService/CreateQuote",
         RpcPolicy {
             permission: RpcPermission::Write,

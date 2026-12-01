@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -11,8 +11,8 @@ type Fixture = {
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; accountId:string; base:string; sourceSha:string;
 };
-const key=()=>({idempotencyKey:"quote-"+randomUUID()});
-const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
+const key=()=>({$typeName:"crm.core.v2.MutationPrecondition" as const,idempotencyKey:"quote-"+randomUUID()});
+const ts=(ms:number)=>({$typeName:"google.protobuf.Timestamp" as const,seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
 
 // reviewer MUST be a second signed human Admin in the same fixture tenant.
@@ -35,25 +35,111 @@ export async function verifySalesQuotes(f:Fixture) {
     quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
   })).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,precondition:pre(1n)})).status,200);
+  const configurationId="quote-config-"+randomUUID();
+  const configurationVersion1="quote-config-v1-"+randomUUID();
+  const optionGroups=[
+    {groupId:"group-cpu",label:"Processor",minimumSelections:1,maximumSelections:1,options:[
+      {optionId:"cpu-x86",label:"x86",requiredOptionIds:[],incompatibleOptionIds:[]},
+      {optionId:"cpu-arm",label:"ARM",requiredOptionIds:[],incompatibleOptionIds:[]}
+    ]},
+    {groupId:"group-os",label:"Operating system",minimumSelections:1,maximumSelections:1,options:[
+      {optionId:"os-linux",label:"Linux",requiredOptionIds:[],incompatibleOptionIds:[]},
+      {optionId:"os-macos",label:"macOS",requiredOptionIds:[],incompatibleOptionIds:[]}
+    ]}
+  ];
+  const bundles=[{bundleId:"bundle-linux-x86",label:"Linux x86",optionIds:["cpu-x86","os-linux"]}];
+  const rules=[{ruleId:"arm-requires-macos",kind:ConfigurationRuleKind.REQUIRES,
+    whenOptionId:"cpu-arm",targetOptionId:"os-macos",explanation:"ARM workstations require macOS."}];
+  const configurationCreatePrecondition=key();
+  const configurationCreate={configurationId,versionId:configurationVersion1,itemId,itemVersionId:itemVersion,
+    optionGroups,bundles,rules,precondition:configurationCreatePrecondition};
+  assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,viewer,configurationCreate)).status,403);
+  const configCreated=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,configurationCreate);
+  assert.equal(configCreated.body.configuration?.versionNumber,1n);
+  assert.equal((await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,configurationCreate)).body.receipt?.replayed,true);
+  const configurationPublishPrecondition=pre(1n);
+  const configurationPublish={configurationId,versionId:configurationVersion1,precondition:configurationPublishPrecondition};
+  assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,configurationPublish)).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,configurationPublish)).body.receipt?.replayed,true);
+  // Exercise both new read RPCs through the signed binary Connect harness.
+  // Browser requests alone do not satisfy the compiled-RPC execution inventory.
+  const viewerConfiguration=await fixtureRpc(dispatch,catalog.getCatalogConfiguration,viewer,{
+    configurationId,versionId:configurationVersion1
+  });
+  assert.equal(viewerConfiguration.status,200);
+  assert.equal(viewerConfiguration.body.configuration?.configurationId,configurationId);
+  assert.equal(viewerConfiguration.body.configuration?.versionId,configurationVersion1);
+  assert.equal(viewerConfiguration.body.configuration?.itemVersionId,itemVersion);
+  const configurationPage={itemId,page:{pageSize:100,pageToken:""}};
+  const adminConfigurations=await fixtureRpc(dispatch,catalog.listCatalogConfigurations,admin,configurationPage);
+  const viewerConfigurations=await fixtureRpc(dispatch,catalog.listCatalogConfigurations,viewer,configurationPage);
+  assert.equal(adminConfigurations.status,200);
+  assert.equal(viewerConfigurations.status,200);
+  assert.equal(adminConfigurations.body.canWrite,true);
+  assert.equal(viewerConfigurations.body.canWrite,false);
+  assert.ok(viewerConfigurations.body.configurations.some(value=>
+    value.configurationId===configurationId&&value.versionId===configurationVersion1
+  ));
+  const tenantBConfigurations=await fixtureRpc(dispatch,catalog.listCatalogConfigurations,tenantB,configurationPage);
+  assert.equal(tenantBConfigurations.status,200);
+  assert.deepEqual(tenantBConfigurations.body.configurations,[],
+    "Catalog configuration lists must remain tenant-scoped");
+  const invalidConfiguration=await fixtureRpc(dispatch,catalog.validateCatalogConfiguration,viewer,{
+    configurationId,versionId:configurationVersion1,selection:{optionIds:["cpu-arm","os-linux"],bundleIds:[]}
+  });
+  assert.equal(invalidConfiguration.body.validation?.valid,false);
+  assert.ok(invalidConfiguration.body.validation?.conflicts.some(conflict=>conflict.code==="CATALOG_CONFIGURATION_RULE_REQUIRES"));
+  const validConfiguration=await fixtureRpc(dispatch,catalog.validateCatalogConfiguration,viewer,{
+    configurationId,versionId:configurationVersion1,selection:{optionIds:["cpu-x86","os-linux"],bundleIds:["bundle-linux-x86"]}
+  });
+  assert.equal(validConfiguration.body.validation?.valid,true);
+  assert.equal(validConfiguration.body.validation?.snapshot?.configurationVersionId,configurationVersion1);
+  assert.equal(validConfiguration.body.validation?.snapshot?.itemVersionId,itemVersion);
+  assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{
+    configurationId,versionId:configurationVersion1
+  })).status,404);
+  const taxCharge={$typeName:"crm.sales.v2.QuoteChargeInput" as const,chargeId:"tax-"+randomUUID(),label:"Tax",kind:QuoteChargeKind.TAX,
+    amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:8n,currencyCode:"USD"},
+    sourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,sourceReference:"tax-policy-v1",sourceVersion:1n,
+    evidenceRef:"tax-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
+  const feeCharge={$typeName:"crm.sales.v2.QuoteChargeInput" as const,chargeId:"fee-"+randomUUID(),label:"Fee",kind:QuoteChargeKind.FEE,
+    amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:2n,currencyCode:"USD"},
+    sourceKind:QuoteChargeSourceKind.SOURCE_BACKED_RESULT,sourceReference:"fee-source-v1",sourceVersion:1n,
+    evidenceRef:"fee-evidence-v1",roundingPolicy:"EXACT_MINOR_UNITS_V1"};
   const quoteId="quote-"+randomUUID();
-  const draft={priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
-    lines:[{catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000}]};
-  const create={quoteId,dealId,draft,precondition:key()};
+  const draft={$typeName:"crm.sales.v2.QuoteDraft" as const,priceBookId:bookId,priceBookVersionId:bookVersion,currencyCode:"USD",expiresAt:ts(Date.now()+86400000),
+    lines:[{$typeName:"crm.sales.v2.QuoteLineInput" as const,catalogItemId:itemId,catalogItemVersionId:itemVersion,quantity:"1",discountBps:1000,
+      configurationId,configurationVersionId:configurationVersion1,
+      selectedOptionIds:["cpu-x86","os-linux"],selectedBundleIds:["bundle-linux-x86"],charges:[taxCharge,feeCharge]}]};
+  const create={$typeName:"crm.sales.v2.CreateQuoteRequest" as const,quoteId,dealId,draft,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,viewer,create)).status,403);
   const made=await fixtureRpc(dispatch,rpc.createQuote,admin,create);
   assert.equal(made.status,200);
   const calc=made.body.quote?.calculation;
   assert.equal(calc?.grossAmount?.minorUnits,5n);
   assert.equal(calc?.discountAmount?.minorUnits,1n);
-  assert.equal(calc?.netAmount?.minorUnits,4n);
+  assert.equal(calc?.chargesAmount?.minorUnits,10n);
+  assert.equal(calc?.taxAmount?.minorUnits,8n);
+  assert.equal(calc?.feeAmount?.minorUnits,2n);
+  assert.equal(calc?.netAmount?.minorUnits,14n);
   assert.equal(calc?.currencyPrecision,2);
   assert.equal(calc?.reviewRequired,true);
   assert.equal(calc?.lines[0]?.priceEntryId,entryId);
   assert.equal(calc?.lines[0]?.catalogItemVersionId,itemVersion);
   assert.equal(calc?.lines[0]?.priceBookVersionId,bookVersion);
+  assert.equal(calc?.lines[0]?.configuration?.configurationVersionId,configurationVersion1);
+  assert.deepEqual(calc?.lines[0]?.configuration?.selectedOptionIds,["cpu-x86","os-linux"]);
+  assert.equal(calc?.lines[0]?.charges.length,2);
   assert.equal((await fixtureRpc(dispatch,rpc.createQuote,admin,create)).body.receipt?.replayed,true);
-  assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,admin,{...create,draft:{...draft,lines:[{...draft.lines[0],discountBps:0}]}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createQuote,admin,{...create,draft:{...draft,lines:[{...draft.lines[0]!,discountBps:0}]}})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.getQuote,tenantB,{quoteId})).status,404);
+  const quoteCharges=await sql("SELECT kind,amount_minor_units,source_reference,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1","tenant-a",quoteId);
+  assert.equal(quoteCharges.length,2);
+  assert.equal(Number(quoteCharges.find(row=>row.kind==="tax")?.amount_minor_units),8);
+  assert.equal(Number(quoteCharges.find(row=>row.kind==="fee")?.amount_minor_units),2);
+  const quoteConfig=await sql("SELECT configuration_version_id,catalog_item_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1","tenant-a",quoteId);
+  assert.equal(quoteConfig[0]?.configuration_version_id,configurationVersion1);
+  assert.equal(quoteConfig[0]?.catalog_item_version_id,itemVersion);
   const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
   assert.equal(read.body.canMutate,false);
   assert.equal(read.body.quote?.actions?.revise,false);
@@ -103,9 +189,25 @@ export async function verifySalesQuotes(f:Fixture) {
     "tenant-a",approvalRaceId
   );
   assert.equal(Number(approvalAudit[0]?.n),3);
+  const configurationVersion2="quote-config-v2-"+randomUUID();
+  const configV2=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,{
+    configurationId,versionId:configurationVersion2,itemId,itemVersionId:itemVersion,optionGroups,bundles,rules,precondition:pre(1n)
+  });
+  assert.equal(configV2.body.configuration?.versionNumber,2n);
+  await fixtureRpc(dispatch,catalog.publishCatalogConfiguration,admin,{
+    configurationId,versionId:configurationVersion2,precondition:pre(2n)
+  });
+  const draftV2={...draft,lines:[{...draft.lines[0]!,configurationVersionId:configurationVersion2,
+    selectedOptionIds:["cpu-arm","os-macos"],selectedBundleIds:[],
+    charges:[
+      {...taxCharge,chargeId:"tax-v2-"+randomUUID(),amount:{$typeName:"crm.core.v2.ExactMoney" as const,minorUnits:9n,currencyCode:"USD"},
+        sourceReference:"tax-policy-v2",sourceVersion:2n,evidenceRef:"tax-evidence-v2"},
+      {...feeCharge,chargeId:"fee-v2-"+randomUUID()}
+    ]
+  }]};
   const races=await Promise.all([
-    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{quoteId,draft,precondition:pre(4n)}),
-    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{quoteId,draft,precondition:pre(4n)})
+    fixtureRpcRace(dispatch,rpc.reviseQuote,admin,{$typeName:"crm.sales.v2.ReviseQuoteRequest" as const,quoteId,draft:draftV2,precondition:pre(4n)}),
+    fixtureRpcRace(dispatch,rpc.reviseQuote,reviewer,{$typeName:"crm.sales.v2.ReviseQuoteRequest" as const,quoteId,draft:draftV2,precondition:pre(4n)})
   ]);
   assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
   const old=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n});
@@ -114,12 +216,20 @@ export async function verifySalesQuotes(f:Fixture) {
   const compare=await fixtureRpc(dispatch,rpc.compareQuoteRevisions,viewer,{quoteId,beforeRevision:1n,afterRevision:2n});
   assert.equal(compare.body.before?.revision,1n);
   assert.equal(compare.body.after?.revision,2n);
-  assert.equal(compare.body.netDelta?.minorUnits,0n);
+  assert.equal(compare.body.netDelta?.minorUnits,1n);
+  assert.equal(compare.body.lineChanges.length,1);
+  assert.equal(compare.body.lineChanges[0]?.configurationChanged,true);
+  assert.equal(compare.body.lineChanges[0]?.beforeConfiguration?.configurationVersionId,configurationVersion1);
+  assert.equal(compare.body.lineChanges[0]?.afterConfiguration?.configurationVersionId,configurationVersion2);
+  assert.equal(compare.body.lineChanges[0]?.beforeCharges.length,2);
+  assert.equal(compare.body.lineChanges[0]?.afterCharges.length,2);
+  assert.equal(compare.body.lineChanges[0]?.chargeDelta?.minorUnits,1n);
   const cloneId="quote-copy-"+randomUUID();
-  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:cloneId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  const revision2Calc=compare.body.after?.calculation;
+  const clone=await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:cloneId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   assert.equal(clone.body.quote?.status,QuoteStatus.DRAFT);
-  assert.deepEqual(clone.body.quote?.calculation,calc);
-  assert.equal(clone.body.quote?.sourceRevision,1n);
+  assert.deepEqual(clone.body.quote?.calculation,revision2Calc);
+  assert.equal(clone.body.quote?.sourceRevision,2n);
   const rows=await sql("SELECT version,status,snapshot FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
   assert.deepEqual(rows.map(x=>x.status),["draft","submitted","approved","accepted","draft"]);
   assert.equal(rows[0]?.snapshot,rows[3]?.snapshot);
@@ -133,13 +243,16 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:cloneId,reason:"Fixture rejection",precondition:pre(2n)})).body.quote?.status,QuoteStatus.REJECTED);
   const expiringId="quote-expiring-"+randomUUID();
   const expires=Date.now()+3000;
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:ts(expires),precondition:key()});
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
-  await verifyBrowserWrites(f,{bookVersion,itemVersion});
+  await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,itemSku:item.sku,configurationId,configurationVersionId:configurationVersion2});
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  const staleConfigId="quote-stale-config-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleConfigId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  assert.equal((await fixtureRpcError(dispatch,rpc.submitQuote,admin,{quoteId:staleConfigId,precondition:pre(1n)})).status,409);
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
   const nextItemVersion="quote-iv-"+randomUUID();
   await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
@@ -172,87 +285,201 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
   } finally { await browser.close(); }
 }
 
-async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemVersion:string}) {
+async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId:string;itemVersion:string;itemSku:string;configurationId:string;configurationVersionId:string}) {
   const browser=await chromium.launch({headless:true});
-  const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
-  const open=async(token:string)=>{
-    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
-    const page=await context.newPage();
-    await page.goto(route);
-    const section=page.getByRole("region",{name:"Коммерческие предложения"});
-    await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
-    return {context,page,section};
-  };
-  const clickRpc=async(page:import("playwright").Page,button:import("playwright").Locator,method:string)=>{
-    const pending=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/"+method)&&r.request().method()==="POST");
-    await button.click();
-    const response=await pending;
-    assert.equal(response.status(),200,method+" must commit through the real Worker");
-    assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
-    const requestId=response.headers()["x-request-id"];
-    assert.ok(requestId);
-    return requestId;
-  };
   try {
-    const author=await open(f.admin);
-    let quoteId:string;
-    let createRequest:string;
-    let submitRequest:string;
+    const catalogContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"});
     try {
-      await author.section.getByRole("button",{name:"Создать предложение",exact:true}).click();
-      await author.section.getByLabel("Версия прайс-листа",{exact:true}).selectOption(catalog.bookVersion);
-      await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
-      await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
-      await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
-      await author.section.getByLabel("Срок действия предложения",{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
-      createRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Сохранить предложение",exact:true}),"CreateQuote");
-      const created=(await f.sql("SELECT quote_id,status FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",createRequest))[0];
-      assert.equal(created?.status,"draft");
-      quoteId=String(created?.quote_id??"");
-      assert.ok(quoteId);
-      await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
-      submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
-      await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
-      assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);
-    } finally {await author.context.close();}
-    const reviewer=await open(f.reviewer);
-    let approveRequest:string;
-    try {
-      await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-      approveRequest=await clickRpc(reviewer.page,reviewer.section.getByRole("button",{name:"Согласовать",exact:true}),"ApproveQuote");
-      await reviewer.section.getByRole("button",{name:new RegExp(quoteId+" · Внутренне согласовано")}).waitFor();
-      assert.equal((await f.sql("SELECT status,actor,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",approveRequest))[0]?.acceptance_evidence,null);
-    } finally {await reviewer.context.close();}
-    const recorder=await open(f.admin);
-    let acceptRequest:string;
-    const evidenceRef="browser-evidence-"+randomUUID();
-    try {
-      await recorder.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-      await recorder.section.getByLabel("Источник доказательства",{exact:true}).fill("email");
-      await recorder.section.getByLabel("Неизменяемая ссылка на доказательство",{exact:true}).fill(evidenceRef);
-      await recorder.section.getByLabel("Время принятия клиентом",{exact:true}).fill(new Date().toISOString().slice(0,23));
-      acceptRequest=await clickRpc(recorder.page,recorder.section.getByRole("button",{name:"Зафиксировать принятие клиентом",exact:true}),"RecordCustomerAcceptance");
-      await recorder.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).waitFor();
-    } finally {await recorder.context.close();}
-    const rows=await f.sql("SELECT status,actor,request_id,idem_key,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
-    assert.deepEqual(rows.map(row=>row.status),["draft","submitted","approved","accepted"]);
-    assert.deepEqual(rows.map(row=>row.request_id),[createRequest,submitRequest,approveRequest,acceptRequest]);
-    assert.equal(rows[2]?.actor,"native-quote-reviewer@example.test");
-    assert.equal(new Set(rows.map(row=>row.idem_key)).size,4);
-    assert.equal(JSON.parse(String(rows[3]?.acceptance_evidence)).evidence_ref,evidenceRef);
-    const audits=await f.sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",quoteId);
-    assert.deepEqual(audits.map(row=>row.request_id),rows.map(row=>row.request_id));
-    const viewer=await open(f.viewer);
-    try {
-      await viewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-      await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
-      await viewer.page.reload();
-      await viewer.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).click();
-      await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
-      for(const label of ["Создать предложение","Создать редакцию","Согласовать","Зафиксировать принятие клиентом"]){
-        assert.equal(await viewer.section.getByRole("button",{name:label,exact:true}).count(),0);
+      const catalogPage=await catalogContext.newPage();
+      catalogPage.setDefaultTimeout(15000);
+      // Drain the initial page-load requests before registering the filtered
+      // search waiter; otherwise it can accidentally consume the initial list
+      // response and race the React state update from the search input.
+      const initialItems=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
+        &&response.request().method()==="POST");
+      const initialBooks=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ListPriceBooks")
+        &&response.request().method()==="POST");
+      await catalogPage.goto(f.base+"/#catalog");
+      await catalogPage.getByRole("heading",{name:"Каталог и цены",exact:true}).waitFor();
+      const [initialItemsResponse,initialBooksResponse]=await Promise.all([initialItems,initialBooks]);
+      assert.equal(initialItemsResponse.status(),200,"Initial Catalog list must load");
+      assert.equal(initialBooksResponse.status(),200,"Initial Price Book list must load");
+      console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-loaded",source_sha:f.sourceSha}));
+      // The catalog can contain more than one page of items. Search by the
+      // unique fixture SKU before selecting the item so browser acceptance
+      // does not depend on whichever 100 rows happen to be returned first.
+      const filteredItems=catalogPage.waitForResponse(response=>
+        response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems")
+        &&response.request().method()==="POST");
+      await catalogPage.getByLabel("Поиск по каталогу",{exact:true}).fill(catalog.itemSku);
+      const filteredItemsResponse=await filteredItems;
+      assert.equal(filteredItemsResponse.status(),200,"Catalog fixture search must succeed");
+      assert.equal(filteredItemsResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      const itemSelector=catalogPage.getByLabel("Товар для конфигурации",{exact:true});
+      const fixtureOption=itemSelector.locator('option[value="'+catalog.itemId+'"]');
+      try {
+        await fixtureOption.waitFor({state:"attached",timeout:15000});
+      } catch(error) {
+        console.error(JSON.stringify({
+          event:"crm.native.cpq-browser.catalog-item-not-visible",
+          expected_item_id:catalog.itemId,expected_item_version:catalog.itemVersion,
+          sku:catalog.itemSku,
+          options:await itemSelector.locator("option").allTextContents().catch(()=>[])
+        }));
+        throw error;
       }
-    } finally {await viewer.context.close();}
-    console.log(JSON.stringify({event:"crm.native.sales-quote-browser",result:"PASS",quote_id:quoteId,source_sha:f.sourceSha,request_ids:rows.map(row=>row.request_id),physical_d1:true}));
+      assert.equal(await fixtureOption.count(),1,"Exactly one fixture item must be exposed");
+      assert.ok((await fixtureOption.textContent())?.includes(catalog.itemVersion),
+        "The fixture option must expose the exact published item version");
+      await itemSelector.selectOption(catalog.itemId);
+      assert.equal(await itemSelector.inputValue(),catalog.itemId);
+      console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-item-selected",item_id:catalog.itemId,source_sha:f.sourceSha}));
+      const configurationButton=catalogPage.getByRole("button").filter({hasText:catalog.configurationVersionId});
+      try {
+        await configurationButton.waitFor({state:"visible",timeout:15000});
+      } catch(error) {
+        console.error(JSON.stringify({
+          event:"crm.native.cpq-browser.configuration-not-visible",
+          expected_configuration_version_id:catalog.configurationVersionId,
+          selected_item_id:await itemSelector.inputValue().catch(()=>null),
+          option_count:await itemSelector.locator("option").count().catch(()=>-1),
+          main_text:(await catalogPage.locator("main").innerText().catch(()=>"")).slice(0,2500)
+        }));
+        throw error;
+      }
+      await configurationButton.click();
+      console.log(JSON.stringify({event:"crm.native.cpq-browser.configuration-selected",configuration_version_id:catalog.configurationVersionId,source_sha:f.sourceSha}));
+      const validate=async(optionIds:string)=>{
+        await catalogPage.getByLabel("Option IDs (через запятую)",{exact:true}).fill(optionIds);
+        const pending=catalogPage.waitForResponse(response=>
+          response.url().endsWith("/crm.catalog.v2.CatalogService/ValidateCatalogConfiguration")
+          &&response.request().method()==="POST");
+        await catalogPage.getByRole("button",{name:"Проверить совместимость",exact:true}).click();
+        const response=await pending;
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      };
+      await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("");
+      await validate("cpu-arm,os-linux");
+      await catalogPage.getByText("Найдены конфликты",{exact:true}).waitFor();
+      await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("bundle-linux-x86");
+      await validate("cpu-x86,os-linux");
+      await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
+      await catalogPage.getByText("Проверенная версия: "+catalog.configurationVersionId+" · товар: "+catalog.itemVersion,{exact:true}).waitFor();
+    } finally {await catalogContext.close();}
+    const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
+    const open=async(token:string)=>{
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
+      const page=await context.newPage();
+      await page.goto(route);
+      const section=page.getByRole("region",{name:"Коммерческие предложения"});
+      await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
+      return {context,page,section};
+    };
+    const clickRpc=async(page:import("playwright").Page,button:import("playwright").Locator,method:string)=>{
+      const pending=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/"+method)&&r.request().method()==="POST");
+      await button.click();
+      const response=await pending;
+      assert.equal(response.status(),200,method+" must commit through the real Worker");
+      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      const requestId=response.headers()["x-request-id"];
+      assert.ok(requestId);
+      return requestId;
+    };
+      const author=await open(f.admin);
+      let quoteId:string;
+      let createRequest:string;
+      let submitRequest:string;
+      try {
+        await author.section.getByRole("button",{name:"Создать предложение",exact:true}).click();
+        await author.section.getByLabel("Версия прайс-листа",{exact:true}).selectOption(catalog.bookVersion);
+        await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
+        await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
+        await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
+        await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);
+        await author.section.getByLabel("Опции Processor 1",{exact:true}).selectOption("cpu-arm");
+        await author.section.getByLabel("Опции Operating system 1",{exact:true}).selectOption("os-macos");
+        await author.section.getByRole("button",{name:"Проверить конфигурацию 1",exact:true}).click();
+        await author.section.getByText("Конфигурация допустима",{exact:false}).waitFor();
+        await author.section.getByLabel("Налог, minor units 1",{exact:true}).fill("9");
+        await author.section.getByLabel("Сбор, minor units 1",{exact:true}).fill("2");
+        await author.section.getByLabel("Ссылка источника налога 1",{exact:true}).fill("tax-policy-v2");
+        await author.section.getByLabel("Версия источника налога 1",{exact:true}).fill("2");
+        await author.section.getByLabel("Evidence налога 1",{exact:true}).fill("browser-evidence-tax-v2");
+        await author.section.getByLabel("Источник сбора 1",{exact:true}).selectOption(String(QuoteChargeSourceKind.SOURCE_BACKED_RESULT));
+        await author.section.getByLabel("Ссылка источника сбора 1",{exact:true}).fill("fee-source-v2");
+        await author.section.getByLabel("Версия источника сбора 1",{exact:true}).fill("3");
+        await author.section.getByLabel("Evidence сбора 1",{exact:true}).fill("browser-evidence-fee-v2");
+        await author.section.getByLabel("Срок действия предложения",{exact:true}).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+        createRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Сохранить предложение",exact:true}),"CreateQuote");
+        const created=(await f.sql("SELECT quote_id,status FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",createRequest))[0];
+        assert.equal(created?.status,"draft");
+        quoteId=String(created?.quote_id??"");
+        assert.ok(quoteId);
+        const persistedCharges=await f.sql(
+          "SELECT kind,amount_minor_units,source_kind,source_reference,source_version,evidence_ref FROM crm_sales_quote_charges WHERE tenant=? AND quote_id=? AND quote_version=1",
+          "tenant-a",quoteId
+        );
+        assert.equal(persistedCharges.length,2);
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_kind,"governed_input");
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_reference,"tax-policy-v2");
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.source_version,2);
+        assert.equal(persistedCharges.find(row=>row.kind==="tax")?.evidence_ref,"browser-evidence-tax-v2");
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_kind,"source_backed_result");
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_reference,"fee-source-v2");
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.source_version,3);
+        assert.equal(persistedCharges.find(row=>row.kind==="fee")?.evidence_ref,"browser-evidence-fee-v2");
+        const persistedConfiguration=await f.sql(
+          "SELECT configuration_id,configuration_version_id FROM crm_sales_quote_configuration_snapshots WHERE tenant=? AND quote_id=? AND quote_version=1",
+          "tenant-a",quoteId
+        );
+        assert.equal(persistedConfiguration[0]?.configuration_id,catalog.configurationId);
+        assert.equal(persistedConfiguration[0]?.configuration_version_id,catalog.configurationVersionId);
+        await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
+        await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
+        assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);
+      } finally {await author.context.close();}
+      const reviewer=await open(f.reviewer);
+      let approveRequest:string;
+      try {
+        await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        approveRequest=await clickRpc(reviewer.page,reviewer.section.getByRole("button",{name:"Согласовать",exact:true}),"ApproveQuote");
+        await reviewer.section.getByRole("button",{name:new RegExp(quoteId+" · Внутренне согласовано")}).waitFor();
+        assert.equal((await f.sql("SELECT status,actor,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",approveRequest))[0]?.acceptance_evidence,null);
+      } finally {await reviewer.context.close();}
+      const recorder=await open(f.admin);
+      let acceptRequest:string;
+      const evidenceRef="browser-evidence-"+randomUUID();
+      try {
+        await recorder.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await recorder.section.getByLabel("Источник доказательства",{exact:true}).fill("email");
+        await recorder.section.getByLabel("Неизменяемая ссылка на доказательство",{exact:true}).fill(evidenceRef);
+        await recorder.section.getByLabel("Время принятия клиентом",{exact:true}).fill(new Date().toISOString().slice(0,23));
+        acceptRequest=await clickRpc(recorder.page,recorder.section.getByRole("button",{name:"Зафиксировать принятие клиентом",exact:true}),"RecordCustomerAcceptance");
+        await recorder.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).waitFor();
+      } finally {await recorder.context.close();}
+      const rows=await f.sql("SELECT status,actor,request_id,idem_key,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? ORDER BY version","tenant-a",quoteId);
+      assert.deepEqual(rows.map(row=>row.status),["draft","submitted","approved","accepted"]);
+      assert.deepEqual(rows.map(row=>row.request_id),[createRequest,submitRequest,approveRequest,acceptRequest]);
+      assert.equal(rows[2]?.actor,"native-quote-reviewer@example.test");
+      assert.equal(new Set(rows.map(row=>row.idem_key)).size,4);
+      assert.equal(JSON.parse(String(rows[3]?.acceptance_evidence)).evidence_ref,evidenceRef);
+      const audits=await f.sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",quoteId);
+      assert.deepEqual(audits.map(row=>row.request_id),rows.map(row=>row.request_id));
+      const viewer=await open(f.viewer);
+      try {
+        await viewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
+        await viewer.page.reload();
+        await viewer.section.getByRole("button",{name:new RegExp(quoteId+" · Принято клиентом")}).click();
+        await viewer.section.getByText(evidenceRef,{exact:false}).first().waitFor();
+        for(const label of ["Создать предложение","Создать редакцию","Согласовать","Зафиксировать принятие клиентом"]){
+          assert.equal(await viewer.section.getByRole("button",{name:label,exact:true}).count(),0);
+        }
+      } finally {await viewer.context.close();}
+      console.log(JSON.stringify({event:"crm.native.sales-quote-browser",result:"PASS",quote_id:quoteId,source_sha:f.sourceSha,request_ids:rows.map(row=>row.request_id),physical_d1:true}));
   } finally {await browser.close();}
 }

@@ -213,6 +213,133 @@ message ResolvedPrice {
 message ResolvePriceResponse {
   ResolvedPrice price = 1;
 }
+
+enum ConfigurationRuleKind {
+  CONFIGURATION_RULE_KIND_UNSPECIFIED = 0;
+  CONFIGURATION_RULE_KIND_REQUIRES = 1;
+  CONFIGURATION_RULE_KIND_EXCLUDES = 2;
+}
+message ConfigurationOption {
+  string option_id = 1;
+  string label = 2;
+  repeated string required_option_ids = 3;
+  repeated string incompatible_option_ids = 4;
+  optional string compatibility_key = 5;
+  optional string compatibility_value = 6;
+}
+message ConfigurationOptionGroup {
+  string group_id = 1;
+  string label = 2;
+  uint32 minimum_selections = 3;
+  uint32 maximum_selections = 4;
+  repeated ConfigurationOption options = 5;
+}
+message ConfigurationBundle {
+  string bundle_id = 1;
+  string label = 2;
+  repeated string option_ids = 3;
+}
+message ConfigurationRule {
+  string rule_id = 1;
+  ConfigurationRuleKind kind = 2;
+  string when_option_id = 3;
+  string target_option_id = 4;
+  string explanation = 5;
+}
+message CatalogConfiguration {
+  string configuration_id = 1;
+  string version_id = 2;
+  int64 version_number = 3;
+  string item_id = 4;
+  string item_version_id = 5;
+  string family = 6;
+  string category = 7;
+  repeated ConfigurationOptionGroup option_groups = 8;
+  repeated ConfigurationBundle bundles = 9;
+  repeated ConfigurationRule rules = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp published_at = 12;
+}
+message ConfigurationSelection {
+  repeated string option_ids = 1;
+  repeated string bundle_ids = 2;
+}
+message SelectedConfigurationOption {
+  string group_id = 1;
+  string group_label = 2;
+  string option_id = 3;
+  string option_label = 4;
+}
+message ConfigurationSnapshot {
+  string configuration_id = 1;
+  string configuration_version_id = 2;
+  int64 configuration_version_number = 3;
+  string item_id = 4;
+  string item_version_id = 5;
+  string family = 6;
+  string category = 7;
+  repeated string selected_option_ids = 8;
+  repeated string selected_bundle_ids = 9;
+  repeated SelectedConfigurationOption selected_options = 10;
+}
+message ConfigurationConflict {
+  string code = 1;
+  string explanation = 2;
+  repeated string option_ids = 3;
+}
+message ConfigurationValidation {
+  bool valid = 1;
+  repeated ConfigurationConflict conflicts = 2;
+  ConfigurationSnapshot snapshot = 3;
+}
+message CreateCatalogConfigurationRequest {
+  string configuration_id = 1;
+  string version_id = 2;
+  string item_id = 3;
+  string item_version_id = 4;
+  repeated ConfigurationOptionGroup option_groups = 5;
+  repeated ConfigurationBundle bundles = 6;
+  repeated ConfigurationRule rules = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message CreateCatalogConfigurationResponse {
+  CatalogConfiguration configuration = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message PublishCatalogConfigurationRequest {
+  string configuration_id = 1;
+  string version_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message PublishCatalogConfigurationResponse {
+  CatalogConfiguration configuration = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetCatalogConfigurationRequest {
+  string configuration_id = 1;
+  optional string version_id = 2;
+}
+message GetCatalogConfigurationResponse {
+  CatalogConfiguration configuration = 1;
+}
+message ListCatalogConfigurationsRequest {
+  string item_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCatalogConfigurationsResponse {
+  repeated CatalogConfiguration configurations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+message ValidateCatalogConfigurationRequest {
+  string configuration_id = 1;
+  string version_id = 2;
+  ConfigurationSelection selection = 3;
+}
+message ValidateCatalogConfigurationResponse {
+  ConfigurationValidation validation = 1;
+}
+
 service CatalogService {
   rpc CreateCatalogItem(CreateCatalogItemRequest) returns (CreateCatalogItemResponse) {
     option idempotency_level = IDEMPOTENT;
@@ -248,6 +375,21 @@ service CatalogService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ResolvePrice(ResolvePriceRequest) returns (ResolvePriceResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateCatalogConfiguration(CreateCatalogConfigurationRequest) returns (CreateCatalogConfigurationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc PublishCatalogConfiguration(PublishCatalogConfigurationRequest) returns (PublishCatalogConfigurationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCatalogConfiguration(GetCatalogConfigurationRequest) returns (GetCatalogConfigurationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCatalogConfigurations(ListCatalogConfigurationsRequest) returns (ListCatalogConfigurationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ValidateCatalogConfiguration(ValidateCatalogConfigurationRequest) returns (ValidateCatalogConfigurationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }

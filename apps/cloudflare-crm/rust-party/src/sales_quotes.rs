@@ -9,8 +9,9 @@ use super::{
 use crm_catalog::{CatalogItemKind, ResolvePriceRequest, format_quantity, parse_quantity};
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use crm_sales::quotes::{
-    QuoteAcceptance, QuoteApprovalPolicy, QuoteCalculation, QuotePriceSnapshot, QuoteRevision,
-    QuoteStatus,
+    QuoteAcceptance, QuoteApprovalPolicy, QuoteCalculation, QuoteCharge,
+    QuoteConfigurationOptionSnapshot, QuoteConfigurationSnapshot, QuotePriceSnapshot,
+    QuoteRevision, QuoteStatus,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +34,11 @@ pub(super) struct LineInput {
     pub item_version_id: String,
     pub quantity: String,
     pub discount_bps: u32,
+    pub configuration_id: Option<String>,
+    pub configuration_version_id: Option<String>,
+    pub selected_option_ids: Vec<String>,
+    pub selected_bundle_ids: Vec<String>,
+    pub charges: Vec<QuoteCharge>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -373,6 +379,61 @@ async fn price_draft(
         {
             return Err(conflict("SALES_QUOTE_PRICE_LINEAGE_MISMATCH"));
         }
+        let configuration = match (
+            line.configuration_id.as_deref(),
+            line.configuration_version_id.as_deref(),
+        ) {
+            (Some(configuration_id), Some(version_id))
+                if id(configuration_id) && id(version_id) =>
+            {
+                let validation = catalog::validate_configuration(
+                    ctx.db,
+                    tenant,
+                    configuration_id,
+                    version_id,
+                    &line.selected_option_ids,
+                    &line.selected_bundle_ids,
+                )
+                .await
+                .map_err(read_failed)?;
+                if !validation.valid {
+                    return Err(invalid("SALES_QUOTE_CONFIGURATION_INVALID"));
+                }
+                let snapshot = validation
+                    .snapshot
+                    .ok_or_else(|| invalid("SALES_QUOTE_CONFIGURATION_SNAPSHOT_MISSING"))?;
+                if snapshot.item_id != item.item_id || snapshot.item_version_id != item.version_id {
+                    return Err(conflict("SALES_QUOTE_CONFIGURATION_ITEM_VERSION_MISMATCH"));
+                }
+                Some(QuoteConfigurationSnapshot {
+                    configuration_id: snapshot.configuration_id,
+                    configuration_version_id: snapshot.configuration_version_id,
+                    configuration_version_number: snapshot.configuration_version_number,
+                    catalog_item_id: snapshot.item_id,
+                    catalog_item_version_id: snapshot.item_version_id,
+                    family: snapshot.family,
+                    category: snapshot.category,
+                    selected_option_ids: snapshot.selected_option_ids,
+                    selected_bundle_ids: snapshot.selected_bundle_ids,
+                    selected_options: snapshot
+                        .selected_options
+                        .into_iter()
+                        .map(|option| QuoteConfigurationOptionSnapshot {
+                            group_id: option.group_id,
+                            group_label: option.group_label,
+                            option_id: option.option_id,
+                            option_label: option.option_label,
+                        })
+                        .collect(),
+                })
+            }
+            (None, None)
+                if line.selected_option_ids.is_empty() && line.selected_bundle_ids.is_empty() =>
+            {
+                None
+            }
+            _ => return Err(invalid("SALES_QUOTE_CONFIGURATION_SELECTION_INVALID")),
+        };
         inputs.push((
             QuotePriceSnapshot {
                 catalog_item_id: item.item_id,
@@ -401,11 +462,13 @@ async fn price_draft(
                 segment_id: draft.segment_id.clone(),
                 channel_id: draft.channel_id.clone(),
                 match_explanation: price.match_explanation,
+                configuration,
             },
             line.discount_bps,
+            line.charges,
         ));
     }
-    QuoteCalculation::calculate(policy(), inputs).map_err(domain)
+    QuoteCalculation::calculate_with_charges(policy(), inputs).map_err(domain)
 }
 
 /// Only new transitions validate eligibility against current typed Catalog
@@ -434,6 +497,22 @@ async fn require_fresh(ctx: &Context<'_>, revision: &QuoteRevision, now: i64) ->
             || book.version_id != pin.price_book_version_id
         {
             return Err(conflict("SALES_QUOTE_PRICE_STALE"));
+        }
+        if let Some(configuration) = &pin.configuration {
+            let current = catalog::get_published_configuration(
+                ctx.db,
+                tenant,
+                &configuration.configuration_id,
+            )
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| conflict("SALES_QUOTE_CONFIGURATION_STALE"))?;
+            if current.version_id != configuration.configuration_version_id
+                || current.item_id != configuration.catalog_item_id
+                || current.item_version_id != configuration.catalog_item_version_id
+            {
+                return Err(conflict("SALES_QUOTE_CONFIGURATION_STALE"));
+            }
         }
         let request = ResolvePriceRequest {
             price_book_id: pin.price_book_id.clone(),

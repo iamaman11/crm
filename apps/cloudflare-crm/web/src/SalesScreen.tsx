@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
+import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -1035,8 +1035,28 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   </>;
 }
 
-type QuoteLineDraft={rowId:string;itemVersion:string;quantity:string;discount:string};
-const emptyQuoteLine=():QuoteLineDraft=>({rowId:newId(),itemVersion:"",quantity:"1",discount:"0"});
+function exactMoney(minorUnits:bigint,currencyCode:string):NonNullable<QuoteChargeInput["amount"]> {
+  return {$typeName:"crm.core.v2.ExactMoney",minorUnits,currencyCode};
+}
+
+type QuoteLineDraft={
+  rowId:string;itemVersion:string;quantity:string;discount:string;
+  configurationVersionId:string;selectedOptionIds:string;selectedBundleIds:string;
+  taxMinor:string;feeMinor:string;taxChargeId:string;feeChargeId:string;
+  taxLabel:string;feeLabel:string;
+  taxSourceKind:QuoteChargeSourceKind;feeSourceKind:QuoteChargeSourceKind;
+  taxSourceReference:string;feeSourceReference:string;
+  taxSourceVersion:string;feeSourceVersion:string;
+  taxEvidenceRef:string;feeEvidenceRef:string;
+};
+const emptyQuoteLine=():QuoteLineDraft=>({
+  rowId:newId(),itemVersion:"",quantity:"1",discount:"0",
+  configurationVersionId:"",selectedOptionIds:"",selectedBundleIds:"",
+  taxMinor:"",feeMinor:"",taxChargeId:"",feeChargeId:"",taxLabel:"Налог",feeLabel:"Сбор",
+  taxSourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,feeSourceKind:QuoteChargeSourceKind.GOVERNED_INPUT,
+  taxSourceReference:"governed-input",feeSourceReference:"governed-input",
+  taxSourceVersion:"1",feeSourceVersion:"1",taxEvidenceRef:"",feeEvidenceRef:""
+});
 
 function quoteStatusLabel(status:QuoteStatus) {
   switch(status){
@@ -1057,13 +1077,16 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   return <div>
     <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}</p>
     <p>Автор: {quote.author} · Действует до: {dateText(quote.expiresAt)}</p>
-    <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
+    <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
+    <p>Налог: {moneyText(c.taxAmount,currencies)} · Сборы: {moneyText(c.feeAmount,currencies)}</p>
     <p>Точность: {c.currencyPrecision}. Округление: {c.rounding}. Политика {c.approvalPolicyVersion.toString()}; порог {c.reviewAboveBps} bps, предел {c.maximumDiscountBps} bps.</p>
-    <p>{c.reviewRequired?"Превышен порог скидки.":"Скидки в пределах стандартного порога."} {c.taxesIncluded?"Налоги включены.":"Налоги и сборы не включены."}</p>
+    <p>{c.reviewRequired?"Превышен порог скидки.":"Скидки в пределах стандартного порога."} {c.taxesIncluded?"Налоги включены в итог как явные суммы.":"Налоговые начисления не заданы."}</p>
     {c.lines.map((line,index)=><details key={line.catalogItemVersionId+":"+index}>
       <summary>{line.itemName} · {line.quantity} {line.unit} · {moneyText(line.netAmount,currencies)}</summary>
-      <p>Цена: {moneyText(line.unitAmount,currencies)}; до скидки: {moneyText(line.grossAmount,currencies)}; скидка: {line.discountBps} bps ({moneyText(line.discountAmount,currencies)})</p>
+      <p>Цена: {moneyText(line.unitAmount,currencies)}; до скидки: {moneyText(line.grossAmount,currencies)}; скидка: {line.discountBps} bps ({moneyText(line.discountAmount,currencies)}); начисления: {moneyText(line.chargeAmount,currencies)}; итого по строке: {moneyText(line.totalAmount,currencies)}</p>
       <p>Catalog: {line.catalogItemId} / {line.catalogItemVersionId}; Price Book: {line.priceBookId} / {line.priceBookVersionId}; Price Entry: {line.priceEntryId}</p>
+      {line.configuration&&<p>Конфигурация: {line.configuration.configurationId} · {line.configuration.configurationVersionId} · товар {line.configuration.catalogItemVersionId}; опции: {line.configuration.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}; bundles: {line.configuration.selectedBundleIds.join(", ")||"нет"}</p>}
+      {line.charges.map(charge=><p key={charge.chargeId}>Начисление {charge.kind===QuoteChargeKind.TAX?"налог":"сбор"} «{charge.label}»: {moneyText(charge.amount,currencies)} · источник {charge.sourceReference} v{charge.sourceVersion.toString()} · доказательство {charge.evidenceRef} · {charge.roundingPolicy}</p>)}
       <p>{line.matchExplanation}</p>
     </details>)}
     {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}
@@ -1081,6 +1104,8 @@ function QuotePanel({dealId}:{dealId:string}) {
   const [currency,setCurrency]=useState("USD");
   const [expiry,setExpiry]=useState("");
   const [lines,setLines]=useState<QuoteLineDraft[]>([emptyQuoteLine()]);
+  const [configurationsByItem,setConfigurationsByItem]=useState<Record<string,CatalogConfiguration[]>>({});
+  const [configurationValidations,setConfigurationValidations]=useState<Record<string,ConfigurationValidation>>({});
   const [segment,setSegment]=useState("");
   const [channel,setChannel]=useState("");
   const [reason,setReason]=useState("");
@@ -1114,23 +1139,87 @@ function QuotePanel({dealId}:{dealId:string}) {
   const canWrite=!!quotes.data?.canMutate&&!quotes.stale;
   const availableItems=(catalog.data?.items??[]).filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE);
   const availableBooks=(catalog.data?.books??[]).filter(book=>book.publishedAt);
+  const loadConfigurations=useCallback(async(itemId:string)=>{
+    const page=await api.catalog.listCatalogConfigurations({itemId,page:{pageSize:100,pageToken:""}});
+    setConfigurationsByItem(old=>({...old,[itemId]:page.configurations}));
+    return page.configurations;
+  },[]);
   function selectQuote(id:string){
     setSelectedId(id);setHistoryCursor("");setBefore("");setAfter("");setCloneRevision("");setMode(null);
+    setConfigurationValidations({});
     mutation.changed();
   }
   function edit(next:"create"|"revise"){
     if(next==="revise"&&q?.calculation){
       const c=q.calculation;
       setBookVersion(c.lines[0]?.priceBookVersionId??"");setCurrency(c.currencyCode);
-      setLines(c.lines.map(l=>({rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps)})));
+      setLines(c.lines.map(l=>{
+        const tax=l.charges.find(charge=>charge.kind===QuoteChargeKind.TAX);
+        const fee=l.charges.find(charge=>charge.kind===QuoteChargeKind.FEE);
+        return {
+          rowId:newId(),itemVersion:l.catalogItemVersionId,quantity:l.quantity,discount:String(l.discountBps),
+          configurationVersionId:l.configuration?.configurationVersionId??"",
+          selectedOptionIds:l.configuration?.selectedOptionIds.join(",")??"",
+          selectedBundleIds:l.configuration?.selectedBundleIds.join(",")??"",
+          taxMinor:tax?.amount?.minorUnits.toString()??"",feeMinor:fee?.amount?.minorUnits.toString()??"",
+          taxChargeId:tax?.chargeId??"",feeChargeId:fee?.chargeId??"",
+          taxLabel:tax?.label??"Налог",feeLabel:fee?.label??"Сбор",
+          taxSourceKind:tax?.sourceKind??QuoteChargeSourceKind.GOVERNED_INPUT,
+          feeSourceKind:fee?.sourceKind??QuoteChargeSourceKind.GOVERNED_INPUT,
+          taxSourceReference:tax?.sourceReference??"governed-input",
+          feeSourceReference:fee?.sourceReference??"governed-input",
+          taxSourceVersion:tax?.sourceVersion.toString()??"1",
+          feeSourceVersion:fee?.sourceVersion.toString()??"1",
+          taxEvidenceRef:tax?.evidenceRef??"",feeEvidenceRef:fee?.evidenceRef??""
+        };
+      }));
+      for(const line of c.lines){
+        const item=availableItems.find(value=>value.versionId===line.catalogItemVersionId);
+        if(item)void loadConfigurations(item.itemId);
+      }
       setSegment(c.lines[0]?.segmentId??"");setChannel(c.lines[0]?.channelId??"");
     }else{
       setBookVersion("");setCurrency("USD");setLines([emptyQuoteLine()]);setSegment("");setChannel("");
     }
+    setConfigurationValidations({});
     setExpiry("");setMode(next);mutation.changed();
   }
   function patchLine(index:number,patch:Partial<QuoteLineDraft>){
-    setLines(old=>old.map((line,i)=>i===index?{...line,...patch}:line));mutation.changed();
+    const current=lines[index];
+    const itemVersionChanged=!!current&&patch.itemVersion!==undefined&&patch.itemVersion!==current.itemVersion;
+    const appliedPatch=itemVersionChanged
+      ?{...patch,configurationVersionId:"",selectedOptionIds:"",selectedBundleIds:""}
+      :patch;
+    setLines(old=>old.map((line,i)=>i===index?{...line,...appliedPatch}:line));mutation.changed();
+    if(current&&(appliedPatch.itemVersion!==undefined||appliedPatch.configurationVersionId!==undefined
+      ||appliedPatch.selectedOptionIds!==undefined||appliedPatch.selectedBundleIds!==undefined)){
+      setConfigurationValidations(old=>{const next={...old};delete next[current.rowId];return next;});
+    }
+    if(patch.itemVersion){
+      const item=availableItems.find(value=>value.versionId===patch.itemVersion);
+      if(item)void loadConfigurations(item.itemId);
+    }
+  }
+  async function validateLineConfiguration(index:number){
+    const line=lines[index];
+    if(!line)return;
+    const item=availableItems.find(value=>value.versionId===line.itemVersion);
+    const configuration=(configurationsByItem[item?.itemId??""]??[])
+      .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt
+        &&value.itemVersionId===item?.versionId);
+    if(!configuration){mutation.reportError(Error("Выберите опубликованную конфигурацию для точной версии позиции."));return;}
+    try{
+      const result=await api.catalog.validateCatalogConfiguration({
+        configurationId:configuration.configurationId,versionId:configuration.versionId,
+        selection:{
+          optionIds:line.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean),
+          bundleIds:line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean)
+        }
+      });
+      if(!result.validation)throw Error("Сервис не вернул результат проверки конфигурации.");
+      setConfigurationValidations(old=>({...old,[line.rowId]:result.validation!}));
+      mutation.changed();
+    }catch(error){mutation.reportError(error);}
   }
   async function saveDraft(){
     if(!mode||!canWrite||blocked)return;
@@ -1145,7 +1234,45 @@ function QuotePanel({dealId}:{dealId:string}) {
           const item=availableItems.find(i=>i.versionId===l.itemVersion);
           if(!item)throw Error("Выберите опубликованную версию товара или услуги.");
           if(!/^\d{1,5}$/.test(l.discount))throw Error("Скидка должна быть целым числом bps.");
-          return {catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,discountBps:Number(l.discount)};
+          const configuration=l.configurationVersionId
+             ?(configurationsByItem[item.itemId]??[]).find(value=>value.versionId===l.configurationVersionId
+               &&value.itemVersionId===item.versionId&&!!value.publishedAt)
+             :undefined;
+           if(l.configurationVersionId&&!configuration)
+             throw Error("Выберите опубликованную конфигурацию, привязанную к точной версии позиции.");
+           if(configuration&&!configurationValidations[l.rowId]?.valid)
+             throw Error("Сначала проверьте конфигурацию и устраните все конфликты.");
+           const optionIds=l.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
+           const bundleIds=l.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
+           if(!configuration&&(optionIds.length||bundleIds.length))
+             throw Error("Выберите опубликованную конфигурацию перед указанием опций.");
+           const charges:QuoteChargeInput[]=[];
+           const addCharge=(amount:string,kind:QuoteChargeKind,label:string,chargeId:string,
+             sourceKind:QuoteChargeSourceKind,sourceReference:string,sourceVersion:string,evidenceRef:string)=>{
+             if(!amount.trim())return;
+             if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Начисление должно быть целым числом minor units.");
+             if(!sourceReference.trim()||!evidenceRef.trim()||!/^\d+$/.test(sourceVersion)||BigInt(sourceVersion)<1n)
+               throw Error("Для каждого начисления обязательны источник, версия и доказательство.");
+             charges.push({
+               $typeName:"crm.sales.v2.QuoteChargeInput",
+               chargeId:chargeId||newId(),label:label.trim()||(kind===QuoteChargeKind.TAX?"Налог":"Сбор"),
+               kind,amount:exactMoney(BigInt(amount),currency.trim().toUpperCase()),
+               sourceKind,sourceReference:sourceReference.trim(),
+               sourceVersion:BigInt(sourceVersion),evidenceRef:evidenceRef.trim(),
+               roundingPolicy:"EXACT_MINOR_UNITS_V1"
+             });
+           };
+           addCharge(l.taxMinor,QuoteChargeKind.TAX,l.taxLabel,l.taxChargeId,
+             l.taxSourceKind,l.taxSourceReference,l.taxSourceVersion,l.taxEvidenceRef);
+           addCharge(l.feeMinor,QuoteChargeKind.FEE,l.feeLabel,l.feeChargeId,
+             l.feeSourceKind,l.feeSourceReference,l.feeSourceVersion,l.feeEvidenceRef);
+           return {
+             catalogItemId:item.itemId,catalogItemVersionId:item.versionId,quantity:l.quantity,
+             discountBps:Number(l.discount),...(configuration?{
+               configurationId:configuration.configurationId,configurationVersionId:configuration.versionId,
+               selectedOptionIds:optionIds,selectedBundleIds:bundleIds
+             }:{}),charges
+           };
         })};
       if(mode==="create"){
         const quoteId=newId();
@@ -1209,15 +1336,125 @@ function QuotePanel({dealId}:{dealId:string}) {
         <TextField label="Срок действия предложения" type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);mutation.changed();}} required/>
         <TextField label="Сегмент (необязательно)" value={segment} onChange={e=>{setSegment(e.target.value);mutation.changed();}}/>
         <TextField label="Канал (необязательно)" value={channel} onChange={e=>{setChannel(e.target.value);mutation.changed();}}/>
-        {lines.map((line,index)=><div key={line.rowId}>
+        {lines.map((line,index)=>{
+          const item=availableItems.find(value=>value.versionId===line.itemVersion);
+          const selectedConfiguration=(configurationsByItem[item?.itemId??""]??[])
+            .find(value=>value.versionId===line.configurationVersionId&&!!value.publishedAt
+              &&value.itemVersionId===item?.versionId);
+          const selectedOptionIds=line.selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean);
+          const selectedBundleIds=line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
+          const validation=configurationValidations[line.rowId];
+          return <div key={line.rowId}>
           <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} required>
             <option value="">Выберите товар или услугу</option>
             {availableItems.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.versionNumber.toString()} · {item.versionId}</option>)}
           </SelectField>
           <TextField label={"Количество "+(index+1)} value={line.quantity} onChange={e=>patchLine(index,{quantity:e.target.value})} required/>
           <TextField label={"Скидка bps "+(index+1)} value={line.discount} onChange={e=>patchLine(index,{discount:e.target.value})} required/>
+          <SelectField label={"Конфигурация "+(index+1)} value={line.configurationVersionId}
+            onChange={e=>patchLine(index,{configurationVersionId:e.target.value})}>
+            <option value="">Без конфигурации</option>
+            {(configurationsByItem[availableItems.find(item=>item.versionId===line.itemVersion)?.itemId??""]??[])
+              .filter(configuration=>configuration.publishedAt&&configuration.itemVersionId===line.itemVersion)
+              .map(configuration=><option key={configuration.versionId} value={configuration.versionId}>
+                {configuration.configurationId} · v{configuration.versionNumber.toString()} · {configuration.publishedAt?"опубликована":"черновик"}
+              </option>)}
+          </SelectField>
+          {selectedConfiguration?.optionGroups.map(group=>{
+             const groupOptionIds=new Set(group.options.map(option=>option.optionId));
+             const selectedInGroup=selectedOptionIds.filter(optionId=>groupOptionIds.has(optionId));
+             const updateGroup=(optionId:string,checked:boolean)=>{
+               const other=selectedOptionIds.filter(value=>!groupOptionIds.has(value));
+               const next=group.maximumSelections===1
+                 ?(optionId?[...other,optionId]:other)
+                 :(checked?[...selectedOptionIds,optionId]:selectedOptionIds.filter(value=>value!==optionId));
+               patchLine(index,{selectedOptionIds:[...new Set(next)].join(",")});
+             };
+             return <div key={group.groupId}>
+               <p>{group.label} · выберите от {group.minimumSelections} до {group.maximumSelections}</p>
+               {group.maximumSelections===1
+                 ?<label>{group.label}
+                   <select aria-label={"Опции "+group.label+" "+(index+1)} value={selectedInGroup[0]??""}
+                     onChange={event=>updateGroup(event.target.value,true)}>
+                     <option value="">Не выбрано</option>
+                     {group.options.map(option=><option key={option.optionId} value={option.optionId}>{option.label}</option>)}
+                   </select>
+                 </label>
+                 :<div>{group.options.map(option=><label key={option.optionId}>
+                   <input type="checkbox" aria-label={"Опция "+option.label+" "+(index+1)}
+                     checked={selectedOptionIds.includes(option.optionId)}
+                     onChange={event=>updateGroup(option.optionId,event.target.checked)}/>
+                   {option.label}
+                 </label>)}</div>}
+               {group.options.filter(option=>selectedOptionIds.includes(option.optionId)).map(option=>
+                 <small key={option.optionId}>
+                   {option.requiredOptionIds.length>0&&"Требует: "+option.requiredOptionIds.join(", ")+". "}
+                   {option.incompatibleOptionIds.length>0&&"Несовместимо: "+option.incompatibleOptionIds.join(", ")}
+                 </small>
+               )}
+             </div>;
+           })}
+           {selectedConfiguration&&<div>
+             <p>Пакеты</p>
+             {selectedConfiguration.bundles.map(bundle=><label key={bundle.bundleId}>
+               <input type="checkbox" aria-label={"Bundle "+bundle.label+" "+(index+1)}
+                 checked={selectedBundleIds.includes(bundle.bundleId)}
+                 onChange={event=>{
+                   const next=event.target.checked?[...selectedBundleIds,bundle.bundleId]
+                     :selectedBundleIds.filter(value=>value!==bundle.bundleId);
+                   patchLine(index,{selectedBundleIds:[...new Set(next)].join(",")});
+                 }}/>
+               {bundle.label}
+             </label>)}
+           </div>}
+           <Button type="button" variant="secondary" disabled={!selectedConfiguration||blocked}
+             onClick={()=>void validateLineConfiguration(index)}>Проверить конфигурацию {index+1}</Button>
+           {validation&&<div>
+             <p>{validation.valid?"Конфигурация допустима":"Найдены конфликты"} · версия {validation.snapshot?.configurationVersionId??line.configurationVersionId}</p>
+             {!validation.valid&&validation.conflicts.map((conflict,conflictIndex)=>
+               <p key={conflict.code+":"+conflictIndex}>{conflict.code}: {conflict.explanation}</p>)}
+           </div>}
+           <TextField label={"Выбранные option IDs "+(index+1)} value={line.selectedOptionIds}
+            onChange={e=>patchLine(index,{selectedOptionIds:e.target.value})}/>
+          <TextField label={"Выбранные bundle IDs "+(index+1)} value={line.selectedBundleIds}
+            onChange={e=>patchLine(index,{selectedBundleIds:e.target.value})}/>
+          <TextField label={"Налог, minor units "+(index+1)} value={line.taxMinor}
+            onChange={e=>patchLine(index,{taxMinor:e.target.value})}/>
+          {line.taxMinor.trim()&&<>
+            <TextField label={"Название налога "+(index+1)} value={line.taxLabel}
+              onChange={e=>patchLine(index,{taxLabel:e.target.value})}/>
+            <SelectField label={"Источник налога "+(index+1)} value={line.taxSourceKind}
+              onChange={e=>patchLine(index,{taxSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
+              <option value={QuoteChargeSourceKind.GOVERNED_INPUT}>Управляемый ввод</option>
+              <option value={QuoteChargeSourceKind.SOURCE_BACKED_RESULT}>Результат с источником</option>
+            </SelectField>
+            <TextField label={"Ссылка источника налога "+(index+1)} value={line.taxSourceReference}
+              onChange={e=>patchLine(index,{taxSourceReference:e.target.value})}/>
+            <TextField label={"Версия источника налога "+(index+1)} value={line.taxSourceVersion}
+              onChange={e=>patchLine(index,{taxSourceVersion:e.target.value})}/>
+            <TextField label={"Evidence налога "+(index+1)} value={line.taxEvidenceRef}
+              onChange={e=>patchLine(index,{taxEvidenceRef:e.target.value})}/>
+          </>}
+          <TextField label={"Сбор, minor units "+(index+1)} value={line.feeMinor}
+            onChange={e=>patchLine(index,{feeMinor:e.target.value})}/>
+          {line.feeMinor.trim()&&<>
+            <TextField label={"Название сбора "+(index+1)} value={line.feeLabel}
+              onChange={e=>patchLine(index,{feeLabel:e.target.value})}/>
+            <SelectField label={"Источник сбора "+(index+1)} value={line.feeSourceKind}
+              onChange={e=>patchLine(index,{feeSourceKind:Number(e.target.value) as QuoteChargeSourceKind})}>
+              <option value={QuoteChargeSourceKind.GOVERNED_INPUT}>Управляемый ввод</option>
+              <option value={QuoteChargeSourceKind.SOURCE_BACKED_RESULT}>Результат с источником</option>
+            </SelectField>
+            <TextField label={"Ссылка источника сбора "+(index+1)} value={line.feeSourceReference}
+              onChange={e=>patchLine(index,{feeSourceReference:e.target.value})}/>
+            <TextField label={"Версия источника сбора "+(index+1)} value={line.feeSourceVersion}
+              onChange={e=>patchLine(index,{feeSourceVersion:e.target.value})}/>
+            <TextField label={"Evidence сбора "+(index+1)} value={line.feeEvidenceRef}
+              onChange={e=>patchLine(index,{feeEvidenceRef:e.target.value})}/>
+          </>}
           {lines.length>1&&<Button type="button" variant="secondary" onClick={()=>{setLines(old=>old.filter((_,i)=>i!==index));mutation.changed();}}>Удалить строку</Button>}
-        </div>)}
+          </div>;
+        })}
       </FormGrid>
       <Button type="button" variant="secondary" onClick={()=>{setLines(old=>[...old,emptyQuoteLine()]);mutation.changed();}}>Добавить строку</Button>{" "}
       <Button type="submit">Сохранить предложение</Button>{" "}
@@ -1268,6 +1505,19 @@ function QuotePanel({dealId}:{dealId:string}) {
       {comparison.error&&<p role="alert">{comparison.error}</p>}
       {comparison.data?.before?.quoteId===q.quoteId&&comparison.data.after&&<div>
         <p>{comparison.data.currencyChanged?"Валюта изменилась; денежная разница несопоставима.":"Разница итогов: "+(comparison.data.netDelta?.minorUnits.toString()??"—")+" "+(comparison.data.netDelta?.currencyCode??"")+" (minor units)"}</p>
+        {comparison.data.lineChanges.map(change=><div key={change.lineIndex+":"+change.catalogItemId}>
+          <p>Строка {change.lineIndex+1} · {change.catalogItemId}</p>
+          {change.configurationChanged&&<>
+            <p>Конфигурация: {change.beforeConfiguration?.configurationVersionId??"нет"} → {change.afterConfiguration?.configurationVersionId??"нет"}</p>
+            <p>Опции до: {change.beforeConfiguration?.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}</p>
+            <p>Опции после: {change.afterConfiguration?.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}</p>
+            <p>Пакеты до: {change.beforeConfiguration?.selectedBundleIds.join(", ")||"нет"}</p>
+            <p>Пакеты после: {change.afterConfiguration?.selectedBundleIds.join(", ")||"нет"}</p>
+          </>}
+          <p>Начисления до: {change.beforeCharges.map(charge=>charge.label+" "+(charge.amount?.minorUnits.toString()??"—")+" "+(charge.amount?.currencyCode??"")).join("; ")||"нет"}</p>
+          <p>Начисления после: {change.afterCharges.map(charge=>charge.label+" "+(charge.amount?.minorUnits.toString()??"—")+" "+(charge.amount?.currencyCode??"")).join("; ")||"нет"}</p>
+          <p>Разница начислений: {change.chargeDelta?.minorUnits.toString()??"—"} {change.chargeDelta?.currencyCode??""} minor units</p>
+        </div>)}
         <h5>До</h5><QuoteSnapshot quote={comparison.data.before}/>
         <h5>После</h5><QuoteSnapshot quote={comparison.data.after}/>
       </div>}

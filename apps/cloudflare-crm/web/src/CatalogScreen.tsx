@@ -1,7 +1,10 @@
 import {useCallback,useEffect,useMemo,useState} from "react";
 import type {FormEvent} from "react";
 import {CatalogItemKind,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
-import type {CatalogItem,PriceBook,ResolvedPrice} from "@ultimate-crm/client/cloudflare";
+import type {
+  CatalogItem,PriceBook,ResolvedPrice,CatalogConfiguration,
+  ConfigurationOptionGroup,ConfigurationBundle,ConfigurationRule,ConfigurationValidation
+} from "@ultimate-crm/client/cloudflare";
 import {Button,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {api,newId,timestamp,dateText} from "./api";
 import styles from "./CatalogScreen.module.css";
@@ -28,6 +31,11 @@ function lifecycleLabel(value:CatalogLifecycle) {
 }
 function exactMoney(value:bigint|undefined,currency:string|undefined) {
   return value===undefined?"—":value.toString()+" "+(currency??"")+" minor units";
+}
+
+function sortConfigurationVersions(values:CatalogConfiguration[]) {
+  return [...values].sort((a,b)=>a.configurationId.localeCompare(b.configurationId)
+    ||(a.versionNumber===b.versionNumber?0:a.versionNumber>b.versionNumber?-1:1));
 }
 
 export function CatalogScreen() {
@@ -79,6 +87,25 @@ export function CatalogScreen() {
   const [resolveSegmentId,setResolveSegmentId]=useState("");
   const [resolveChannelId,setResolveChannelId]=useState("");
   const [resolved,setResolved]=useState<ResolvedPrice|null>(null);
+  const [configurations,setConfigurations]=useState<CatalogConfiguration[]>([]);
+  const [selectedConfigVersionId,setSelectedConfigVersionId]=useState("");
+  const [configurationGroupsJson,setConfigurationGroupsJson]=useState(`[
+  {
+    "groupId":"group-core",
+    "label":"Основной выбор",
+    "minimumSelections":1,
+    "maximumSelections":1,
+    "options":[
+      {"optionId":"option-standard","label":"Standard","requiredOptionIds":[],"incompatibleOptionIds":[]},
+      {"optionId":"option-pro","label":"Pro","requiredOptionIds":[],"incompatibleOptionIds":[]}
+    ]
+  }
+]`);
+  const [configurationBundlesJson,setConfigurationBundlesJson]=useState("[]");
+  const [configurationRulesJson,setConfigurationRulesJson]=useState("[]");
+  const [selectedOptionIds,setSelectedOptionIds]=useState("");
+  const [selectedBundleIds,setSelectedBundleIds]=useState("");
+  const [configurationValidation,setConfigurationValidation]=useState<ConfigurationValidation|null>(null);
 
   const refresh=useCallback(async()=>{
     setBusy(true);setError("");setCanWrite(false);
@@ -103,8 +130,50 @@ export function CatalogScreen() {
     } finally {setBusy(false);}
   },[search,kindFilter,lifecycleFilter,bookSearch]);
   useEffect(()=>{void refresh();},[refresh]);
+  useEffect(()=>{
+    if(!selectedItemId){setConfigurations([]);setSelectedConfigVersionId("");return;}
+    let active=true;
+    void api.catalog.listCatalogConfigurations({
+      itemId:selectedItemId,page:{pageSize:100,pageToken:""}
+    }).then(page=>{
+      if(!active)return;
+      setConfigurations(sortConfigurationVersions(page.configurations));
+      setSelectedConfigVersionId(current=>{
+        const sorted=sortConfigurationVersions(page.configurations);
+        return sorted.some(value=>value.versionId===current)?current:sorted[0]?.versionId??"";
+      });
+      setConfigurationValidation(null);
+    }).catch(cause=>{if(active)setError(errorText(cause));});
+    return ()=>{active=false;};
+  },[selectedItemId]);
 
   const selectedItem=useMemo(()=>items.find(item=>item.itemId===selectedItemId),[items,selectedItemId]);
+  const selectedConfiguration=useMemo(()=>configurations.find(value=>value.versionId===selectedConfigVersionId),
+    [configurations,selectedConfigVersionId]);
+  useEffect(()=>{
+    if(!selectedConfiguration||selectedConfiguration.itemId!==selectedItemId)return;
+    setConfigurationGroupsJson(JSON.stringify(selectedConfiguration.optionGroups.map(group=>({
+      groupId:group.groupId,label:group.label,
+      minimumSelections:group.minimumSelections,maximumSelections:group.maximumSelections,
+      options:group.options.map(option=>({
+        optionId:option.optionId,label:option.label,
+        requiredOptionIds:[...option.requiredOptionIds],
+        incompatibleOptionIds:[...option.incompatibleOptionIds],
+        ...(option.compatibilityKey?{compatibilityKey:option.compatibilityKey}:{}),
+        ...(option.compatibilityValue?{compatibilityValue:option.compatibilityValue}:{})
+      }))
+    })),null,2));
+    setConfigurationBundlesJson(JSON.stringify(selectedConfiguration.bundles.map(bundle=>({
+      bundleId:bundle.bundleId,label:bundle.label,optionIds:[...bundle.optionIds]
+    })),null,2));
+    setConfigurationRulesJson(JSON.stringify(selectedConfiguration.rules.map(rule=>({
+      ruleId:rule.ruleId,kind:rule.kind,whenOptionId:rule.whenOptionId,
+      targetOptionId:rule.targetOptionId,explanation:rule.explanation
+    })),null,2));
+    setSelectedOptionIds("");
+    setSelectedBundleIds("");
+    setConfigurationValidation(null);
+  },[selectedConfiguration,selectedItemId]);
   const selectedBook=useMemo(()=>books.find(book=>book.versionId===selectedBookVersionId),[books,selectedBookVersionId]);
   const selectedBookIsCurrent=useMemo(()=>selectedBook!==undefined&&books
     .filter(book=>book.priceBookId===selectedBook.priceBookId)
@@ -197,6 +266,90 @@ export function CatalogScreen() {
       });
       setNotice("Текущая версия каталожной позиции опубликована.");
       await refresh();
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+
+  async function createConfiguration(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!canWrite||!selectedItem||!selectedItem.publishedAt)return;
+    setError("");setNotice("");setConfigurationValidation(null);
+    try {
+      const optionGroups=JSON.parse(configurationGroupsJson) as ConfigurationOptionGroup[];
+      const bundles=JSON.parse(configurationBundlesJson) as ConfigurationBundle[];
+      const rules=JSON.parse(configurationRulesJson) as ConfigurationRule[];
+      const created=await api.catalog.createCatalogConfiguration({
+        configurationId:newId(),versionId:newId(),itemId:selectedItem.itemId,
+        itemVersionId:selectedItem.versionId,optionGroups,bundles,rules,
+        precondition:{idempotencyKey:newId()}
+      });
+      const value=created.configuration;
+      if(!value)throw Error("Сервер не вернул конфигурацию.");
+      setSelectedConfigVersionId(value.versionId);
+      setNotice("Черновая версия конфигурации создана. Проверьте правила и опубликуйте её.");
+      const page=await api.catalog.listCatalogConfigurations({
+        itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}
+      });
+      setConfigurations(sortConfigurationVersions(page.configurations));
+      setSelectedConfigVersionId(value.versionId);
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function createConfigurationVersion() {
+    if(!canWrite||!selectedItem||!selectedConfiguration)return;
+    setError("");setNotice("");setConfigurationValidation(null);
+    try {
+      const optionGroups=JSON.parse(configurationGroupsJson) as ConfigurationOptionGroup[];
+      const bundles=JSON.parse(configurationBundlesJson) as ConfigurationBundle[];
+      const rules=JSON.parse(configurationRulesJson) as ConfigurationRule[];
+      const created=await api.catalog.createCatalogConfiguration({
+        configurationId:selectedConfiguration.configurationId,versionId:newId(),
+        itemId:selectedItem.itemId,itemVersionId:selectedItem.versionId,
+        optionGroups,bundles,rules,
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedConfiguration.versionNumber}
+      });
+      const value=created.configuration;
+      if(!value)throw Error("Сервер не вернул новую версию конфигурации.");
+      const page=await api.catalog.listCatalogConfigurations({
+        itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}
+      });
+      setConfigurations(sortConfigurationVersions(page.configurations));
+      setSelectedConfigVersionId(value.versionId);
+      setNotice("Создана новая неизменяемая версия конфигурации.");
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function publishConfiguration() {
+    if(!canWrite||!selectedConfiguration)return;
+    setError("");setNotice("");setConfigurationValidation(null);
+    try {
+      await api.catalog.publishCatalogConfiguration({
+        configurationId:selectedConfiguration.configurationId,
+        versionId:selectedConfiguration.versionId,
+        precondition:{idempotencyKey:newId(),expectedVersion:selectedConfiguration.versionNumber}
+      });
+      const page=await api.catalog.listCatalogConfigurations({
+        itemId:selectedConfiguration.itemId,page:{pageSize:100,pageToken:""}
+      });
+      setConfigurations(sortConfigurationVersions(page.configurations));
+      setNotice("Точная версия конфигурации опубликована и доступна для Quote.");
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function validateConfiguration(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!selectedConfiguration)return;
+    setError("");setNotice("");setConfigurationValidation(null);
+    try {
+      const result=await api.catalog.validateCatalogConfiguration({
+        configurationId:selectedConfiguration.configurationId,
+        versionId:selectedConfiguration.versionId,
+        selection:{
+          optionIds:selectedOptionIds.split(",").map(value=>value.trim()).filter(Boolean),
+          bundleIds:selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean)
+        }
+      });
+      setConfigurationValidation(result.validation??null);
     } catch(cause) {setError(errorText(cause));}
   }
 
@@ -369,6 +522,66 @@ export function CatalogScreen() {
         <Button type="submit" disabled={busy||!selectedItem.publishedAt||!editSku.trim()||!editName.trim()||!editUnit.trim()}>Создать и опубликовать версию</Button>
         {!selectedItem.publishedAt?<Button type="button" onClick={()=>void publishItem()} disabled={busy}>Опубликовать черновую версию</Button>:null}
       </form>:null}
+    </section>
+
+
+    <section className={styles.section}>
+      <h2>Конфигурации продуктов</h2>
+      <p className={styles.hint}>Каждая конфигурация привязана к точной опубликованной версии товара, его семейству и категории. Группы, bundles, зависимости и совместимость сохраняются как неизменяемые версии.</p>
+      <label>Товар для конфигурации
+        <select aria-label="Товар для конфигурации" value={selectedItem?.itemId??""} onChange={event=>{
+          const item=items.find(value=>value.itemId===event.target.value);
+          if(item)selectItem(item);
+        }}>
+          {publishedItems.map(item=><option key={item.versionId} value={item.itemId}>{item.name} · {item.family||"без семейства"} / {item.category||"без категории"} · {item.versionId}</option>)}
+        </select>
+      </label>
+      <div className={styles.list}>
+        {configurations.map(configuration=><button type="button" key={configuration.versionId}
+          className={configuration.versionId===selectedConfigVersionId?styles.selected:styles.record}
+          onClick={()=>{setSelectedConfigVersionId(configuration.versionId);setConfigurationValidation(null);}}>
+          <strong>{configuration.configurationId} · v{configuration.versionNumber.toString()}</strong>
+          <span>{configuration.family} / {configuration.category} · item {configuration.itemVersionId}</span>
+          <small>{configuration.publishedAt?"Опубликована "+dateText(configuration.publishedAt):"Черновик"} · {configuration.versionId}</small>
+        </button>)}
+        {!configurations.length?<p className={styles.muted}>Для выбранной позиции конфигураций пока нет.</p>:null}
+      </div>
+      {canWrite&&selectedItem?.publishedAt&&<form className={styles.form} onSubmit={createConfiguration}>
+        <h3>Новая конфигурация для {selectedItem.name}</h3>
+        <label>Группы и опции (JSON)
+          <textarea rows={9} value={configurationGroupsJson} onChange={event=>setConfigurationGroupsJson(event.target.value)}/>
+        </label>
+        <label>Bundles (JSON)
+          <textarea rows={4} value={configurationBundlesJson} onChange={event=>setConfigurationBundlesJson(event.target.value)}/>
+        </label>
+        <label>Зависимости и ограничения совместимости (JSON)
+          <textarea rows={5} value={configurationRulesJson} onChange={event=>setConfigurationRulesJson(event.target.value)}/>
+        </label>
+        <p className={styles.hint}>Для правила используйте kind 1 (requires) или 2 (excludes), whenOptionId, targetOptionId и объяснение. Варианты также поддерживают requiredOptionIds, incompatibleOptionIds и пару compatibilityKey / compatibilityValue.</p>
+        <Button type="submit" disabled={busy}>Создать черновую версию</Button>
+      </form>}
+      {canWrite&&selectedConfiguration&&<div className={styles.form}>
+        <h3>Версия {selectedConfiguration.versionNumber.toString()}</h3>
+        <p>Позиция: {selectedConfiguration.itemId} / {selectedConfiguration.itemVersionId}</p>
+        <p>{selectedConfiguration.publishedAt?"Опубликована":"Черновик"}</p>
+        <Button type="button" variant="secondary" onClick={()=>void createConfigurationVersion()} disabled={busy}>Создать новую версию</Button>
+        {!selectedConfiguration.publishedAt&&<Button type="button" onClick={()=>void publishConfiguration()} disabled={busy}>Опубликовать конфигурацию</Button>}
+      </div>}
+      {selectedConfiguration&&<form className={styles.form} onSubmit={validateConfiguration}>
+        <h3>Проверка выбранной конфигурации</h3>
+        <label>Option IDs (через запятую)
+          <input value={selectedOptionIds} onChange={event=>setSelectedOptionIds(event.target.value)} placeholder="option-standard"/>
+        </label>
+        <label>Bundle IDs (через запятую)
+          <input value={selectedBundleIds} onChange={event=>setSelectedBundleIds(event.target.value)} placeholder="bundle-standard"/>
+        </label>
+        <Button type="submit" variant="secondary" disabled={busy}>Проверить совместимость</Button>
+        {configurationValidation&&<div className={styles.result}>
+          <strong>{configurationValidation.valid?"Конфигурация допустима":"Найдены конфликты"}</strong>
+          {configurationValidation.conflicts.map((conflict,index)=><p key={conflict.code+":"+index}>{conflict.code}: {conflict.explanation}</p>)}
+          {configurationValidation.snapshot&&<p>Проверенная версия: {configurationValidation.snapshot.configurationVersionId} · товар: {configurationValidation.snapshot.itemVersionId}</p>}
+        </div>}
+      </form>}
     </section>
 
     <section className={styles.section}>

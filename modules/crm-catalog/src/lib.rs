@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod configuration;
 pub mod domain;
 
+pub use configuration::*;
 pub use domain::*;
 
 pub const CRATE_NAME: &str = "crm-catalog";

@@ -1,7 +1,10 @@
 //! Generated Connect projection of the original crm.sales Quote owner.
 use super::*;
 use crate::{diagnostics, sales_quotes as owner};
-use crm_sales::quotes::{QuoteAcceptance, QuoteCalculation, QuoteStatus};
+use crm_sales::quotes::{
+    QuoteAcceptance, QuoteCalculation, QuoteCharge, QuoteChargeKind, QuoteChargeSourceKind,
+    QuoteConfigurationSnapshot, QuoteStatus,
+};
 use proto::crm::sales::v2 as wire;
 
 #[derive(Clone)]
@@ -28,6 +31,47 @@ fn required_time(value: Option<&Timestamp>) -> std::result::Result<i64, ConnectE
     )
 }
 
+fn parse_charge(value: &wire::QuoteChargeInput) -> std::result::Result<QuoteCharge, ConnectError> {
+    let amount = value
+        .amount
+        .as_option()
+        .ok_or_else(|| ConnectError::invalid_argument("SALES_QUOTE_CHARGE_AMOUNT_REQUIRED"))?;
+    let kind = if value.kind == wire::QuoteChargeKind::QUOTE_CHARGE_KIND_TAX {
+        QuoteChargeKind::Tax
+    } else if value.kind == wire::QuoteChargeKind::QUOTE_CHARGE_KIND_FEE {
+        QuoteChargeKind::Fee
+    } else {
+        return Err(ConnectError::invalid_argument(
+            "SALES_QUOTE_CHARGE_KIND_INVALID",
+        ));
+    };
+    let source_kind = if value.source_kind
+        == wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT
+    {
+        QuoteChargeSourceKind::GovernedInput
+    } else if value.source_kind
+        == wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT
+    {
+        QuoteChargeSourceKind::SourceBackedResult
+    } else {
+        return Err(ConnectError::invalid_argument(
+            "SALES_QUOTE_CHARGE_SOURCE_KIND_INVALID",
+        ));
+    };
+    Ok(QuoteCharge {
+        charge_id: value.charge_id.clone(),
+        label: value.label.clone(),
+        kind,
+        amount_minor: amount.minor_units.to_string(),
+        currency_code: amount.currency_code.clone(),
+        source_kind,
+        source_reference: value.source_reference.clone(),
+        source_version: value.source_version,
+        evidence_ref: value.evidence_ref.clone(),
+        rounding_policy: value.rounding_policy.clone(),
+    })
+}
+
 fn parse_draft(
     draft: Option<&wire::QuoteDraft>,
 ) -> std::result::Result<owner::Draft, ConnectError> {
@@ -41,13 +85,24 @@ fn parse_draft(
         lines: draft
             .lines
             .iter()
-            .map(|line| owner::LineInput {
-                item_id: line.catalog_item_id.clone(),
-                item_version_id: line.catalog_item_version_id.clone(),
-                quantity: line.quantity.clone(),
-                discount_bps: line.discount_bps,
+            .map(|line| {
+                Ok(owner::LineInput {
+                    item_id: line.catalog_item_id.clone(),
+                    item_version_id: line.catalog_item_version_id.clone(),
+                    quantity: line.quantity.clone(),
+                    discount_bps: line.discount_bps,
+                    configuration_id: line.configuration_id.clone(),
+                    configuration_version_id: line.configuration_version_id.clone(),
+                    selected_option_ids: line.selected_option_ids.clone(),
+                    selected_bundle_ids: line.selected_bundle_ids.clone(),
+                    charges: line
+                        .charges
+                        .iter()
+                        .map(parse_charge)
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                })
             })
-            .collect(),
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
         segment_id: draft.segment_id.clone(),
         channel_id: draft.channel_id.clone(),
     })
@@ -85,6 +140,126 @@ fn stored_time(value: &str) -> std::result::Result<Timestamp, ConnectError> {
         .map_err(|_| ConnectError::internal("SALES_QUOTE_TIME_CORRUPT"))
 }
 
+fn configuration_wire(value: &QuoteConfigurationSnapshot) -> wire::QuoteConfigurationSnapshot {
+    wire::QuoteConfigurationSnapshot {
+        configuration_id: value.configuration_id.clone(),
+        configuration_version_id: value.configuration_version_id.clone(),
+        configuration_version_number: value.configuration_version_number,
+        catalog_item_id: value.catalog_item_id.clone(),
+        catalog_item_version_id: value.catalog_item_version_id.clone(),
+        family: value.family.clone(),
+        category: value.category.clone(),
+        selected_option_ids: value.selected_option_ids.clone(),
+        selected_bundle_ids: value.selected_bundle_ids.clone(),
+        selected_options: value
+            .selected_options
+            .iter()
+            .map(|option| wire::QuoteConfigurationOptionSnapshot {
+                group_id: option.group_id.clone(),
+                group_label: option.group_label.clone(),
+                option_id: option.option_id.clone(),
+                option_label: option.option_label.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn charge_wire(
+    value: &QuoteCharge,
+) -> std::result::Result<wire::QuoteChargeSnapshot, ConnectError> {
+    Ok(wire::QuoteChargeSnapshot {
+        charge_id: value.charge_id.clone(),
+        label: value.label.clone(),
+        kind: match value.kind {
+            QuoteChargeKind::Tax => wire::QuoteChargeKind::QUOTE_CHARGE_KIND_TAX,
+            QuoteChargeKind::Fee => wire::QuoteChargeKind::QUOTE_CHARGE_KIND_FEE,
+        }
+        .into(),
+        amount: Some(money(&value.amount_minor, &value.currency_code)?).into(),
+        source_kind: match value.source_kind {
+            QuoteChargeSourceKind::GovernedInput => {
+                wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT
+            }
+            QuoteChargeSourceKind::SourceBackedResult => {
+                wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT
+            }
+        }
+        .into(),
+        source_reference: value.source_reference.clone(),
+        source_version: value.source_version,
+        evidence_ref: value.evidence_ref.clone(),
+        rounding_policy: value.rounding_policy.clone(),
+        ..Default::default()
+    })
+}
+
+fn charge_total(charges: &[QuoteCharge]) -> std::result::Result<i64, ConnectError> {
+    let total = charges.iter().try_fold(0i128, |total, charge| {
+        let amount = charge
+            .amount_minor
+            .parse::<i64>()
+            .map_err(|_| ConnectError::internal("SALES_QUOTE_CHARGE_SNAPSHOT_CORRUPT"))?;
+        Ok::<i128, ConnectError>(total + i128::from(amount))
+    })?;
+    i64::try_from(total).map_err(|_| ConnectError::internal("SALES_QUOTE_CHARGE_TOTAL_OVERFLOW"))
+}
+
+fn line_revision_changes(
+    before: &QuoteCalculation,
+    after: &QuoteCalculation,
+) -> std::result::Result<Vec<wire::QuoteLineRevisionChange>, ConnectError> {
+    let mut changes = Vec::new();
+    for index in 0..before.lines.len().max(after.lines.len()) {
+        let old = before.lines.get(index);
+        let new = after.lines.get(index);
+        let old_configuration = old.and_then(|line| line.price.configuration.as_ref());
+        let new_configuration = new.and_then(|line| line.price.configuration.as_ref());
+        let old_charges = old.map(|line| line.charges.as_slice()).unwrap_or_default();
+        let new_charges = new.map(|line| line.charges.as_slice()).unwrap_or_default();
+        let configuration_changed = old_configuration != new_configuration;
+        if !configuration_changed && old_charges == new_charges {
+            continue;
+        }
+        let old_total = charge_total(old_charges)?;
+        let new_total = charge_total(new_charges)?;
+        let currency = after.currency_code.as_str();
+        let charge_delta = if before.currency_code == after.currency_code {
+            new_total
+                .checked_sub(old_total)
+                .map(|minor_units| core_v2::ExactMoney {
+                    minor_units,
+                    currency_code: currency.into(),
+                    ..Default::default()
+                })
+        } else {
+            None
+        };
+        changes.push(wire::QuoteLineRevisionChange {
+            catalog_item_id: new
+                .or(old)
+                .map(|line| line.price.catalog_item_id.clone())
+                .unwrap_or_default(),
+            line_index: index as u32,
+            configuration_changed,
+            before_configuration: old_configuration.map(configuration_wire).into(),
+            after_configuration: new_configuration.map(configuration_wire).into(),
+            before_charges: old_charges
+                .iter()
+                .map(charge_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            after_charges: new_charges
+                .iter()
+                .map(charge_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            charge_delta: charge_delta.into(),
+            ..Default::default()
+        });
+    }
+    Ok(changes)
+}
+
 fn calculation(
     value: QuoteCalculation,
 ) -> std::result::Result<wire::QuoteCalculation, ConnectError> {
@@ -94,6 +269,19 @@ fn calculation(
         .into_iter()
         .map(|line| {
             let p = line.price;
+            let charge_amount = charge_total(&line.charges)?;
+            let total_amount = line
+                .net_minor
+                .parse::<i64>()
+                .map_err(|_| ConnectError::internal("SALES_QUOTE_MONEY_CORRUPT"))?
+                .checked_add(charge_amount)
+                .ok_or_else(|| ConnectError::internal("SALES_QUOTE_MONEY_OVERFLOW"))?;
+            let configuration = p.configuration.as_ref().map(configuration_wire);
+            let charges = line
+                .charges
+                .iter()
+                .map(charge_wire)
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
             Ok(wire::QuoteLineSnapshot {
                 catalog_item_id: p.catalog_item_id,
                 catalog_item_version_id: p.catalog_item_version_id,
@@ -118,6 +306,10 @@ fn calculation(
                 segment_id: p.segment_id,
                 channel_id: p.channel_id,
                 match_explanation: p.match_explanation,
+                configuration: configuration.into(),
+                charges,
+                charge_amount: Some(money(&charge_amount.to_string(), currency)?).into(),
+                total_amount: Some(money(&total_amount.to_string(), currency)?).into(),
                 ..Default::default()
             })
         })
@@ -134,6 +326,9 @@ fn calculation(
         gross_amount: Some(money(&value.gross_minor, currency)?).into(),
         discount_amount: Some(money(&value.discount_minor, currency)?).into(),
         net_amount: Some(money(&value.net_minor, currency)?).into(),
+        charges_amount: Some(money(&value.charges_minor, currency)?).into(),
+        tax_amount: Some(money(&value.tax_minor, currency)?).into(),
+        fee_amount: Some(money(&value.fee_minor, currency)?).into(),
         lines,
         ..Default::default()
     })
@@ -614,6 +809,7 @@ impl wire::QuoteService for SalesQuoteV2Service {
             .revision_snapshot()
             .map_err(|error| self.read_error(error))?
             .calculation;
+        let line_changes = line_revision_changes(&left, &right)?;
         let currency_changed = left.currency_code != right.currency_code;
         let net_delta = if currency_changed {
             None
@@ -631,6 +827,7 @@ impl wire::QuoteService for SalesQuoteV2Service {
             after: Some(quote_wire(&after, &self.actor, false)?).into(),
             currency_changed,
             net_delta: net_delta.into(),
+            line_changes,
             ..Default::default()
         })
     }
