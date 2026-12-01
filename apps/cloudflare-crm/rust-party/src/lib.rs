@@ -342,7 +342,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
     )
 }
 
-// The only handwritten RPC activation and authorization table.// The only handwritten RPC activation and authorization table.
+// The only handwritten RPC activation and authorization table.
 // Paths are exact: a newly generated method is denied until explicitly classified.
 // CI compares this table against compiled Buf descriptors, registered Rust traits
 // and signed workerd evidence. HTTP POST does not imply write permission.
