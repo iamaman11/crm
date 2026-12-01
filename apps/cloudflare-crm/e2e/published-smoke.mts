@@ -63,6 +63,68 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
     assert.equal(headers["cloudflare-workers-version-key"],versionKey,
       "Every release smoke request must retain the same Cloudflare version-affinity key");
   };
+  // A published Workers.dev edge can still serve the predecessor briefly after
+  // the deployment API and direct signed readback have converged. Retry only
+  // read-only propagation statuses/stale SHA; auth failures remain fail-closed.
+  const waitForBrowserVersion=async(targetPage: Page)=>{
+    const started=Date.now(),deadline=started+90000;
+    let lastStatus:number|null=null,lastSource:string|null=null,lastRay:string|null=null;
+    for(let attempt=1;attempt<=40&&Date.now()<deadline;attempt++){
+      let response: Response|null=null;
+      try{
+        response=await targetPage.goto(base+"/api/version?browser-preflight="+Date.now()+"-"+attempt,
+          {waitUntil:"domcontentloaded",timeout:10000});
+      }catch(error){
+        const message=error instanceof Error?error.message:"";
+        const retryable=error instanceof Error&&(error.name==="TimeoutError"||
+          /net::ERR_(ABORTED|CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|HTTP_RESPONSE_CODE_FAILURE)/.test(message));
+        if(!retryable)throw error;
+        console.log(JSON.stringify({event:"crm.browser-version-preflight",result:"RETRY",
+          attempt,reason:error.name,elapsed_ms:Date.now()-started}));
+        await targetPage.waitForTimeout(1500);
+        continue;
+      }
+      if(!response){
+        console.log(JSON.stringify({event:"crm.browser-version-preflight",result:"RETRY",
+          attempt,reason:"no_response",elapsed_ms:Date.now()-started}));
+        await targetPage.waitForTimeout(1500);
+        continue;
+      }
+      lastStatus=response.status();
+      const headers=response.headers();
+      lastRay=headers["cf-ray"]??null;
+      if(lastStatus===401||lastStatus===403)
+        throw Error("CRM_BROWSER_VERSION_ACCESS_HTTP_"+lastStatus+" cf_ray="+(lastRay??"none"));
+      if([404,429,502,503,504,524].includes(lastStatus)){
+        console.log(JSON.stringify({event:"crm.browser-version-preflight",result:"RETRY",
+          attempt,http_status:lastStatus,cf_ray:lastRay,elapsed_ms:Date.now()-started}));
+        await targetPage.waitForTimeout(1500);
+        continue;
+      }
+      if(lastStatus!==200)
+        throw Error("CRM_BROWSER_VERSION_HTTP_"+lastStatus+" cf_ray="+(lastRay??"none"));
+      await assertVersionKey(response);
+      const body:unknown=await response.json();
+      lastSource=body&&typeof body==="object"&&"source" in body&&typeof body.source==="string"?
+        body.source:null;
+      if(lastSource===sourceSha){
+        assert.equal(headers["x-crm-source-sha"],sourceSha);
+        assert.equal(headers["x-crm-runtime"],"native-workers-rs");
+        console.log(JSON.stringify({event:"crm.browser-version-preflight",result:"PASS",
+          attempt,http_status:200,source_sha:sourceSha,cf_ray:lastRay,elapsed_ms:Date.now()-started}));
+        return response;
+      }
+      if(typeof lastSource==="string"&&/^[a-f0-9]{40}$/i.test(lastSource)){
+        console.log(JSON.stringify({event:"crm.browser-version-preflight",result:"RETRY",
+          attempt,http_status:200,observed_sha:lastSource,cf_ray:lastRay,elapsed_ms:Date.now()-started}));
+        await targetPage.waitForTimeout(1500);
+        continue;
+      }
+      throw Error("CRM_BROWSER_VERSION_SOURCE_INVALID cf_ray="+(lastRay??"none"));
+    }
+    throw Error("CRM_BROWSER_VERSION_PREFLIGHT_UNSTABLE http_status="+(lastStatus??"none")+
+      " observed_sha="+(lastSource??"none")+" cf_ray="+(lastRay??"none"));
+  };
   const responseFor=(targetPage: Page,method: SmokeMethod)=>targetPage.waitForResponse(response=>
     new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
   const auditFor=async(requestId: string)=>{
@@ -115,10 +177,8 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
     // aborts before writes; once its deployment config advances, affinity keeps
     // the remaining browser requests on the new version. CI serializes deploys.
     phase="signed-readback";
-    const preflight=await page.goto(base+"/api/version?browser-preflight="+Date.now());
-    assert.ok(preflight,"Browser exact-version preflight must return an HTTP response");
-    assert.equal(preflight.status(),200,"Browser exact-version preflight must be signed");
-    await assertVersionKey(preflight);
+    await page.setExtraHTTPHeaders({...adminHeaders,...versionHeaders,"cache-control":"no-cache"});
+    const preflight=await waitForBrowserVersion(page);
     const preflightBody: unknown=await preflight.json();
     const preflightSource=preflightBody&&typeof preflightBody==="object"&&"source" in preflightBody?
       preflightBody.source:null;
