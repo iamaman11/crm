@@ -174,11 +174,20 @@ try{
   assert.deepEqual(record(record(unscopedDiagnostic.database).tables).unclassified,
     ["crm_doctor_probe_unscoped"]);
   await db.prepare("DROP TABLE crm_doctor_probe_unscoped").run();
+  const droppedTable=record(await db.prepare(
+    "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='crm_doctor_probe_unscoped'"
+  ).first());
+  assert.equal(droppedTable.n,0,"negative fixture must be physically removed before recovery");
   const recoveredDoctor=await worker.fetch("/api/doctor",{
     headers:{"cf-access-jwt-assertion":token(admin)}
   });
-  assert.equal(recoveredDoctor.status,200);
-  assert.equal(record(record(await recoveredDoctor.json()).database).status,"PASS");
+  const recoveredDiagnostic=record(await recoveredDoctor.json());
+  const recoveredDatabase=record(recoveredDiagnostic.database);
+  assert.equal(recoveredDoctor.status,200,JSON.stringify({
+    database:recoveredDatabase,
+    release:recoveredDiagnostic.release
+  }));
+  assert.equal(recoveredDatabase.status,"PASS");
   const runtime=record(JSON.parse(readFileSync(string(process.env.CRM_RPC_RUNTIME_PROOF),"utf8")));
   assert.equal(runtime.source_sha,sha);
   assert.equal(runtime.result,"PASS");
