@@ -223,10 +223,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 tenant_probe_ok = false;
                 break;
             };
-            let bindings: Vec<JsValue> = chunk
-                .iter()
-                .map(|_| JsValue::from_str(tenant))
-                .collect();
+            let bindings: Vec<JsValue> = chunk.iter().map(|_| JsValue::from_str(tenant)).collect();
             let statement = match bind(&db, &sql, &bindings) {
                 Ok(statement) => statement,
                 Err(_) => {
@@ -288,10 +285,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
     // Detailed paths/policies stay Admin-only; the aggregate owner inventory is safe
     // to show to Viewer and is explicitly limited to registered RPC owners.
     let (rpc, policy_ok) = compiled_rpc_inventory(env, actor, request_id);
-    let module_inventory = rpc
-        .get("module_inventory")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let module_inventory = rpc.get("module_inventory").cloned().unwrap_or(Value::Null);
     let healthy = schema_ok && reads_ok && trace_ready && identity_ok && policy_ok;
     response(
         json!({
@@ -344,7 +338,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "cloudflare_logs": "EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"
             }
         }),
-        if healthy {200} else {503},
+        if healthy { 200 } else { 503 },
     )
 }
 
