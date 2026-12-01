@@ -113,16 +113,21 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
     await page.getByLabel("Текст статьи",{exact:true}).fill("<script>not executable</script>");
     await page.getByLabel("Категория статьи",{exact:true}).fill(suffix);
     await page.getByRole("button",{name:"Сохранить черновик",exact:true}).click();
+    // The mutation refreshes the current query, then switches to working
+    // revisions. Changing a filter before that refresh settles aborts it.
+    await page.getByRole("heading",{name:/^Сохранено/}).waitFor();
     await page.getByLabel("Категория",{exact:true}).fill(suffix);
     const card=page.locator("section").filter({has:page.getByRole("heading",{name:title,exact:true})});
     await card.getByRole("button",{name:"Открыть статью"}).click();
     await page.getByRole("button",{name:"На ревью",exact:true}).click();
+    await page.getByRole("heading",{name:/^Сохранено/}).waitFor();
     const review=await r.newPage();await review.goto(base+"/#knowledge");
     await review.getByRole("button",{name:"Рабочие версии",exact:true}).click();
     await review.getByLabel("Категория",{exact:true}).fill(suffix);
     const reviewCard=review.locator("section").filter({has:review.getByRole("heading",{name:title,exact:true})});
     await reviewCard.getByRole("button",{name:"Открыть статью"}).click();
     await review.getByRole("button",{name:"Одобрить и опубликовать",exact:true}).click();
+    await review.getByRole("heading",{name:/^Сохранено/}).waitFor();
     await review.getByRole("button",{name:"Публикации",exact:true}).click();
     const view=await v.newPage();await view.goto(base+"/#knowledge");
     await view.getByLabel("Поиск статей",{exact:true}).fill(title);

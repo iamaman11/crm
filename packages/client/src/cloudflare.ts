@@ -58,7 +58,7 @@ export type { Quote } from "../gen/crm/sales/v2/quote_pb";
 export { QuoteStatus } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice } from "../gen/crm/catalog/v2/catalog_pb";
 export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback } from "../gen/crm/support/v2/case_pb";
-export type { HealthSnapshot, CustomerSuccessHistoryEntry } from "../gen/crm/customer_success/v2/customer_success_pb";
+export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb";
@@ -82,6 +82,7 @@ export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb";
 export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
+  StakeholderRole, CustomerReviewKind, RiskDecision,
 } from "../gen/crm/customer_success/v2/customer_success_pb";
 
 // One generated binary Connect client for the single Rust Worker.

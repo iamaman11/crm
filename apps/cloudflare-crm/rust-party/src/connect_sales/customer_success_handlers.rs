@@ -29,6 +29,8 @@ macro_rules! typed_call {
     }};
 }
 
+mod review_handlers;
+
 pub(super) struct CustomerSuccessV2Service {
     env: Arc<Env>,
     actor: access::Actor,
@@ -890,6 +892,91 @@ impl CustomerSuccessV2Service {
 
 #[allow(refining_impl_trait)]
 impl wire::CustomerSuccessService for CustomerSuccessV2Service {
+    #[worker::send]
+    async fn get_review_mutation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetReviewMutationRequest>,
+    ) -> ServiceResult<wire::GetReviewMutationResponse> {
+        self.get_review_mutation_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn evaluate_risk_playbook(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::EvaluateRiskPlaybookRequest>,
+    ) -> ServiceResult<wire::EvaluateRiskPlaybookResponse> {
+        self.evaluate_risk_playbook_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn list_risk_evaluations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListRiskEvaluationsRequest>,
+    ) -> ServiceResult<wire::ListRiskEvaluationsResponse> {
+        self.list_risk_evaluations_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn save_stakeholder_map(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveStakeholderMapRequest>,
+    ) -> ServiceResult<wire::SaveStakeholderMapResponse> {
+        self.save_stakeholder_map_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_stakeholder_maps(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListStakeholderMapsRequest>,
+    ) -> ServiceResult<wire::ListStakeholderMapsResponse> {
+        self.list_stakeholder_maps_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn save_customer_review(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveCustomerReviewRequest>,
+    ) -> ServiceResult<wire::SaveCustomerReviewResponse> {
+        self.save_customer_review_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_customer_reviews(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCustomerReviewsRequest>,
+    ) -> ServiceResult<wire::ListCustomerReviewsResponse> {
+        self.list_customer_reviews_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn save_risk_playbook(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveRiskPlaybookRequest>,
+    ) -> ServiceResult<wire::SaveRiskPlaybookResponse> {
+        self.save_risk_playbook_impl(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_risk_playbooks(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListRiskPlaybooksRequest>,
+    ) -> ServiceResult<wire::ListRiskPlaybooksResponse> {
+        self.list_risk_playbooks_impl(req.to_owned_message()).await
+    }
+
     #[worker::send]
     async fn create_success_plan(
         &self,
