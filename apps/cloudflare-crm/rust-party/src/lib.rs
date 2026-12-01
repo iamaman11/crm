@@ -317,6 +317,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                     "status": if schema_ok {"PASS"} else {"FAIL"},
                     "inventory_source": "sqlite_master",
                     "inventory_scope": "all_live_crm_tables",
+                    "source_parity": "EXTERNAL_PROTECTED_CI_CHECK_REQUIRED",
                     "observed": table_names.len(),
                     "tenant_scoped": tenant_columns.len(),
                     "global_tenant_root": if has_tenant_root {"PASS"} else {"FAIL"},
@@ -327,6 +328,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "tenant_reads": {
                     "status": if reads_ok {"PASS"} else {"FAIL"},
                     "scope": "verified_access_tenant",
+                    "probe_kind": "tenant_bound_exists",
                     "checked_tables": probe_rows.len(),
                     "expected_tables": probes.len(),
                     "tenant_root": if tenant_root_present {"PASS"} else {"FAIL"},
