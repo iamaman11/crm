@@ -204,41 +204,30 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
     if has_tenant_root {
         probes.push(("crm_tenants".into(), "id".into()));
     }
-    let probe_sql_valid = diagnostics::tenant_probe_sql(&probes).is_some();
+    let probe_sql_valid = probes.iter().all(|probe| {
+        diagnostics::tenant_probe_sql(std::slice::from_ref(probe)).is_some()
+    });
     let schema_ok = !table_names.is_empty()
         && has_tenant_root
         && unclassified_tables.is_empty()
         && probes.len() == table_names.len()
         && probe_sql_valid;
 
-    // Cloudflare D1 currently accepts at most five compound SELECT terms.
-    // Every probe is parameterized by the Access-verified tenant; EXISTS reads
-    // no record contents and an empty tenant table is still a successful query.
-    const TENANT_PROBE_BATCH_SIZE: usize = 5;
-    let mut probe_rows: Vec<TenantProbe> = Vec::new();
+    // Execute one tenant-bound statement per table in one D1 batch. This avoids
+    // compound SELECT limits and counts as one D1 request for the Worker invocation.
+    // Every statement is read-only and parameterized by the Access-verified tenant.
+    let mut statements = Vec::with_capacity(probes.len());
     let mut tenant_probe_ok = probe_sql_valid && !probes.is_empty();
     if tenant_probe_ok {
-        for chunk in probes.chunks(TENANT_PROBE_BATCH_SIZE) {
-            let Some(sql) = diagnostics::tenant_probe_sql(chunk) else {
+        for (table, column) in &probes {
+            let single_probe = [(table.clone(), column.clone())];
+            let Some(sql) = diagnostics::tenant_probe_sql(&single_probe) else {
                 tenant_probe_ok = false;
                 break;
             };
-            let bindings: Vec<JsValue> = chunk.iter().map(|_| JsValue::from_str(tenant)).collect();
-            let statement = match bind(&db, &sql, &bindings) {
-                Ok(statement) => statement,
-                Err(_) => {
-                    tenant_probe_ok = false;
-                    break;
-                }
-            };
-            match statement.all().await {
-                Ok(result) => match result.results::<TenantProbe>() {
-                    Ok(rows) => probe_rows.extend(rows),
-                    Err(_) => {
-                        tenant_probe_ok = false;
-                        break;
-                    }
-                },
+            let bindings = [JsValue::from_str(tenant)];
+            match bind(&db, &sql, &bindings) {
+                Ok(statement) => statements.push(statement),
                 Err(_) => {
                     tenant_probe_ok = false;
                     break;
@@ -246,6 +235,30 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
             }
         }
     }
+
+    let mut probe_rows: Vec<TenantProbe> = Vec::new();
+    if tenant_probe_ok {
+        match db.batch(statements).await {
+            Ok(results) if results.len() == probes.len() => {
+                for (result, (expected_table, _)) in results.into_iter().zip(probes.iter()) {
+                    let mut rows = match result.results::<TenantProbe>() {
+                        Ok(rows) => rows,
+                        Err(_) => {
+                            tenant_probe_ok = false;
+                            break;
+                        }
+                    };
+                    if rows.len() != 1 || rows[0].table_name.as_str() != expected_table.as_str() {
+                        tenant_probe_ok = false;
+                        break;
+                    }
+                    probe_rows.push(rows.remove(0));
+                }
+            }
+            _ => tenant_probe_ok = false,
+        }
+    }
+
     let expected_probe_names: std::collections::BTreeSet<String> =
         probes.iter().map(|(table, _)| table.clone()).collect();
     let observed_probe_names: std::collections::BTreeSet<String> = probe_rows
