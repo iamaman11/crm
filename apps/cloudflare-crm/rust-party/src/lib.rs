@@ -134,164 +134,139 @@ struct SchemaCount {
 }
 
 #[cfg(feature = "native")]
+#[derive(Deserialize)]
+struct SchemaTable {
+    name: String,
+}
+
+#[cfg(feature = "native")]
+#[derive(Deserialize)]
+struct TenantColumn {
+    table_name: String,
+    tenant_column: String,
+}
+
+#[cfg(feature = "native")]
+#[derive(Deserialize)]
+struct TenantProbe {
+    table_name: String,
+    tenant_visible: i64,
+}
+
+#[cfg(feature = "native")]
 async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Result<Response> {
     let tenant = &actor.tenant;
-    // A truthful live, read-only diagnostic: this probes the active Rust
-    // runtime and current D1 tables. CI/browser/Logs proof remains a separate
-    // protected release artifact, never an invented live health result.
-    const EXPECTED: &[&str] = &[
-        "crm_tenants",
-        "crm_users",
-        "crm_audit",
-        "crm_party_records",
-        "crm_party_receipts",
-        "crm_account_records",
-        "crm_account_receipts",
-        "crm_contact_point_records",
-        "crm_contact_point_receipts",
-        "crm_party_relationship_records",
-        "crm_party_relationship_receipts",
-        "crm_activity_automation_source_events",
-        "crm_activity_automation_rules",
-        "crm_activity_automation_rule_receipts",
-        "crm_activity_automation_rule_versions",
-        "crm_activity_automation_runs",
-        "crm_activity_task_records",
-        "crm_activity_task_receipts",
-        "crm_sales_deal_records",
-        "crm_sales_deal_receipts",
-        "crm_sales_pipeline_records",
-        "crm_sales_pipeline_receipts",
-        "crm_consent_records",
-        "crm_consent_receipts",
-        "crm_sales_link_delivery_records",
-        "crm_privacy_case_records",
-        "crm_privacy_case_receipts",
-        "crm_support_queues",
-        "crm_support_cases",
-        "crm_support_receipts",
-        "crm_support_case_events",
-        "crm_support_calendar_versions",
-        "crm_support_sla_policy_versions",
-        "crm_support_case_sla_events",
-        "crm_support_sla_receipts",
-        "crm_support_depth_receipts",
-        "crm_support_case_relationship_events",
-        "crm_support_swarm_events",
-        "crm_support_suggestion_events",
-        "crm_support_survey_versions",
-        "crm_support_feedback_responses",
-        "crm_party_import_receipts",
-        "crm_party_import_sources",
-        "crm_party_import_source_receipts",
-        "crm_party_source_identities",
-        "crm_enrichment_profiles",
-        "crm_enrichment_mappings",
-        "crm_enrichment_receipts",
-        "crm_knowledge_articles",
-        "crm_knowledge_revisions",
-        "crm_knowledge_receipts",
-        "crm_sales_quote_events",
-        "crm_order_records",
-        "crm_order_events",
-        "crm_order_receipts",
-    ];
+    // This is a live read-only inventory, not a second source of expected schema.
+    // CI remains responsible for source/migration/manifest parity evidence.
     let db = env.d1("DB")?;
-    let bindings: Vec<JsValue> = EXPECTED
-        .iter()
-        .map(|name| JsValue::from_str(name))
+    let table_inventory = bind(
+        &db,
+        "SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,4)='crm_' ORDER BY name",
+        &[],
+    )?
+    .all::<SchemaTable>()
+    .await?;
+    let table_names: Vec<String> = table_inventory
+        .results
+        .into_iter()
+        .map(|table| table.name)
         .collect();
-    let placeholders = EXPECTED.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let schema_query = format!(
-        "SELECT COUNT(*) AS present FROM sqlite_master WHERE type='table' AND name IN ({placeholders})"
-    );
-    let row = bind(&db, &schema_query, &bindings)?
-        .first::<SchemaCount>(None)
-        .await?;
-    let present = row.map_or(0, |value| value.present);
-    let schema_ok = present == EXPECTED.len() as i64;
-    let mut read_checks = serde_json::Map::new();
-    let mut reads_ok = schema_ok;
-    // Query each deployed UI owner's tenant scope directly, with real D1 reads.
-    // Zero records is a valid empty workspace, not a failed health check.
-    if schema_ok {
-        for (module, table, column) in [
-            ("parties", "crm_party_records", "tenant"),
-            ("accounts", "crm_account_records", "tenant"),
-            ("contact-points", "crm_contact_point_records", "tenant"),
-            (
-                "party-relationships",
-                "crm_party_relationship_records",
-                "tenant",
-            ),
-            ("activity-tasks", "crm_activity_task_records", "tenant"),
-            ("sales-deals", "crm_sales_deal_records", "tenant"),
-            ("sales-pipelines", "crm_sales_pipeline_records", "tenant"),
-            ("orders", "crm_order_records", "tenant"),
-            ("consents", "crm_consent_records", "tenant"),
-            (
-                "sales-activities-link",
-                "crm_sales_link_delivery_records",
-                "tenant",
-            ),
-            ("customer-privacy", "crm_privacy_case_records", "tenant"),
-            ("support-cases", "crm_support_cases", "tenant"),
-            (
-                "customer-enrichment-profiles",
-                "crm_enrichment_profiles",
-                "tenant",
-            ),
-            (
-                "customer-enrichment-mappings",
-                "crm_enrichment_mappings",
-                "tenant",
-            ),
-            ("knowledge", "crm_knowledge_revisions", "tenant"),
-        ] {
-            // Table and column names are compiled-in constants, not user input.
-            let query = format!("SELECT COUNT(*) AS present FROM {table} WHERE {column} = ?");
-            let count = match bind(&db, &query, &[JsValue::from_str(tenant)]) {
-                Ok(statement) => statement
-                    .first::<SchemaCount>(None)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|x| x.present),
-                Err(_) => None,
+
+    // Discover the tenant key from SQLite's live schema instead of maintaining
+    // a module/table allowlist. crm_tenants is the sole global root table.
+    let tenant_column_inventory = bind(
+        &db,
+        "SELECT m.name AS table_name, CASE MAX(CASE p.name WHEN 'tenant' THEN 2 WHEN 'tenant_id' THEN 1 ELSE 0 END) WHEN 2 THEN 'tenant' ELSE 'tenant_id' END AS tenant_column FROM sqlite_master AS m, pragma_table_info(m.name) AS p WHERE m.type='table' AND substr(m.name,1,4)='crm_' AND p.name IN ('tenant','tenant_id') GROUP BY m.name ORDER BY m.name",
+        &[],
+    )?
+    .all::<TenantColumn>()
+    .await?;
+    let mut tenant_columns = tenant_column_inventory.results;
+    // The tenant root is keyed by id, not by tenant/tenant_id.
+    tenant_columns.retain(|column| column.table_name != "crm_tenants");
+
+    let has_tenant_root = table_names.iter().any(|name| name == "crm_tenants");
+    let tenant_scoped_names: std::collections::BTreeSet<String> = tenant_columns
+        .iter()
+        .map(|column| column.table_name.clone())
+        .collect();
+    let unclassified_tables: Vec<String> = table_names
+        .iter()
+        .filter(|name| name.as_str() != "crm_tenants" && !tenant_scoped_names.contains(*name))
+        .cloned()
+        .collect();
+
+    let mut probes: Vec<(String, String)> = tenant_columns
+        .iter()
+        .map(|column| (column.table_name.clone(), column.tenant_column.clone()))
+        .collect();
+    if has_tenant_root {
+        probes.push(("crm_tenants".into(), "id".into()));
+    }
+    let probe_sql_valid = diagnostics::tenant_probe_sql(&probes).is_some();
+    let schema_ok = !table_names.is_empty()
+        && has_tenant_root
+        && unclassified_tables.is_empty()
+        && probes.len() == table_names.len()
+        && probe_sql_valid;
+
+    // Keep each D1 statement below conservative bind/compound-select limits.
+    // Every probe is parameterized by the Access-verified tenant; EXISTS reads
+    // no record contents and an empty tenant table is still a successful query.
+    const TENANT_PROBE_BATCH_SIZE: usize = 40;
+    let mut probe_rows: Vec<TenantProbe> = Vec::new();
+    let mut tenant_probe_ok = probe_sql_valid && !probes.is_empty();
+    if tenant_probe_ok {
+        for chunk in probes.chunks(TENANT_PROBE_BATCH_SIZE) {
+            let Some(sql) = diagnostics::tenant_probe_sql(chunk) else {
+                tenant_probe_ok = false;
+                break;
             };
-            if count.is_none() {
-                reads_ok = false;
+            let bindings: Vec<JsValue> = chunk
+                .iter()
+                .map(|_| JsValue::from_str(tenant))
+                .collect();
+            let statement = match bind(&db, &sql, &bindings) {
+                Ok(statement) => statement,
+                Err(_) => {
+                    tenant_probe_ok = false;
+                    break;
+                }
+            };
+            match statement.all::<TenantProbe>().await {
+                Ok(result) => probe_rows.extend(result.results),
+                Err(_) => {
+                    tenant_probe_ok = false;
+                    break;
+                }
             }
-            read_checks.insert(
-                module.into(),
-                json!({
-                    "status": if count.is_some() { "PASS" } else { "FAIL" },
-                    "visible_records": count,
-                    "scope": "verified_access_tenant"
-                }),
-            );
         }
     }
-    // Real audit-schema probe; if request_id is absent, the doctor must fail,
-    // even when all nine table names still exist.
-    let audit_trace = if schema_ok {
-        match bind(
-            &db,
-            "SELECT COUNT(request_id) AS present FROM crm_audit WHERE tenant_id = ?",
-            &[JsValue::from_str(tenant)],
-        ) {
-            Ok(statement) => statement
-                .first::<SchemaCount>(None)
-                .await
-                .ok()
-                .flatten()
-                .map(|x| x.present),
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-    let trace_ready = audit_trace.is_some();
+    let expected_probe_names: std::collections::BTreeSet<String> =
+        probes.iter().map(|(table, _)| table.clone()).collect();
+    let observed_probe_names: std::collections::BTreeSet<String> = probe_rows
+        .iter()
+        .map(|probe| probe.table_name.clone())
+        .collect();
+    tenant_probe_ok = tenant_probe_ok
+        && probe_rows.len() == probes.len()
+        && observed_probe_names == expected_probe_names;
+    let tenant_root_present = probe_rows
+        .iter()
+        .find(|probe| probe.table_name == "crm_tenants")
+        .is_some_and(|probe| probe.tenant_visible == 1);
+    let reads_ok = schema_ok && tenant_probe_ok && tenant_root_present;
+
+    // Check the audit column itself, not the current number of audit records.
+    let audit_request_id = bind(
+        &db,
+        "SELECT COUNT(*) AS present FROM pragma_table_info('crm_audit') WHERE name='request_id'",
+        &[],
+    )?
+    .first::<SchemaCount>(None)
+    .await?;
+    let trace_ready = audit_request_id.is_some_and(|value| value.present == 1);
+
     let worker_version = env
         .object_var::<Value>("CF_VERSION_METADATA")
         .ok()
@@ -307,10 +282,15 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
     }) && worker_version
         .as_deref()
         .is_some_and(|value| value.len() == 36);
-    // Inspect the actual registered Connect handlers, not another route list.
-    // The administrator can diagnose policy drift on the published binary;
-    // ordinary viewers retain the existing tenant health projection.
+
+    // Inspect the actual registered Connect handlers, not a parallel route list.
+    // Detailed paths/policies stay Admin-only; the aggregate owner inventory is safe
+    // to show to Viewer and is explicitly limited to registered RPC owners.
     let (rpc, policy_ok) = compiled_rpc_inventory(env, actor, request_id);
+    let module_inventory = rpc
+        .get("module_inventory")
+        .cloned()
+        .unwrap_or(Value::Null);
     let healthy = schema_ok && reads_ok && trace_ready && identity_ok && policy_ok;
     response(
         json!({
@@ -320,93 +300,42 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
             "rpc": if actor.role == "admin" {rpc} else {Value::Null},
             "source": source.unwrap_or_else(|| "NOT_AVAILABLE".into()),
             "worker_version": worker_version.unwrap_or_else(|| "NOT_AVAILABLE".into()),
-            "release": { "source_version": if identity_ok {"PASS"} else {"FAIL"},
+            "release": {
+                "source_version": if identity_ok {"PASS"} else {"FAIL"},
                 "traffic_percentage": "EXTERNAL_CLOUDFLARE_DEPLOYMENTS_CHECK_REQUIRED",
-                "native_only": true },
-            "access": {"status": "PASS", "check": "signed JWT and enrolled tenant",
-                "principal_scope": "verified_access_tenant"},
-            "database": {"status": if schema_ok && reads_ok && trace_ready { "PASS" } else { "FAIL" },
-                "tables": {"present": present, "expected": EXPECTED.len()},
-                "tenant_reads": read_checks.clone(),
-                "audit": {"request_id_column": if trace_ready { "PASS" } else { "FAIL" },
-                    "tenant_audit_rows_with_id": audit_trace }},
-            "modules": {
-                "crm.parties": {"read": read_checks.get("parties"), "business_owner": "original-crm-parties"},
-                "crm.customer-enrichment": {
-                    "provider_profiles":read_checks.get("customer-enrichment-profiles"),
-                    "mapping_versions":read_checks.get("customer-enrichment-mappings"),
-                    "business_owner":"original-crm-customer-enrichment",
-                    "ui":"REACT_CONFIG_CONNECTED",
-                    "profile_mapping_publication":"ORIGINAL_DOMAIN_D1",
-                    "provider_dispatch":"NOT_CONNECTED",
-                    "suggestion_application":"NOT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.customer-privacy": {"read":read_checks.get("customer-privacy"),
-                    "business_owner":"original-crm-customer-privacy",
-                    "ui":"REACT_INTAKE_CONNECTED",
-                    "draft_submit_cancel":"ORIGINAL_DOMAIN_D1",
-                    "subject_verification":"NOT_CONNECTED",
-                    "restriction_enforcement":"NOT_CONNECTED",
-                    "erasure_execution":"NOT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.support": {"read":read_checks.get("support-cases"),
-                    "business_owner":"original-crm-support",
-                    "api":"native-workers-rs", "ui":"REACT_CASE_MANAGEMENT_CONNECTED",
-                    "queues":"ORIGINAL_DOMAIN_D1", "case_history":"ORIGINAL_DOMAIN_D1",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.customer-data-operations": {"read":read_checks.get("parties"),
-                    "business_owner":"original-crm-customer-data-operations",
-                    "api":"ADMIN_BOUNDED_PARTY_CSV", "ui":"REACT_EXPORT",
-                    "scope":"MAX_100_PARTIES_FAIL_CLOSED",
-                    "export_job":"NOT_CONNECTED", "import":"BOUNDED_ATOMIC_CREATE_ONLY_CSV"},
-                "crm.data-quality": {"read":read_checks.get("parties"),
-                    "business_owner":"original-crm-data-quality",
-                    "api":"READ_ONLY_PARTY_NAME_RULES", "ui":"READ_ONLY_NAME_REVIEW",
-                    "rule_set":"BUILTIN_V1_NOT_TENANT_PERSISTED",
-                    "findings":"NOT_CONNECTED", "completeness_score":"NOT_CONNECTED"},
-                "crm.identity-resolution": {"read":read_checks.get("parties"),
-                    "business_owner":"original-crm-identity-resolution",
-                    "api":"READ_ONLY_PARTY_COMPARISON", "ui":"READ_ONLY_COMPARISON",
-                    "candidate_search":"READ_ONLY_EXACT_RECORDED_EMAIL", "match_evidence":"NOT_CONNECTED",
-                    "merge":"NOT_CONNECTED"},
-                "crm.sales-activities-link": {"read":read_checks.get("sales-activities-link"),
-                    "business_owner":"original-crm-sales-activities-link",
-                    "api":"native-workers-rs","delivery":"SYNCHRONOUS_ATOMIC_D1",
-                    "ui":"INTERNAL_LINK_NO_SCREEN",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.consents": {"read":read_checks.get("consents"),
-                    "business_owner":"original-crm-consents","api":"native-workers-rs",
-                    "ui":"REACT_CONNECTED","grant_evidence":"SIGNED_SELF_VERIFIED_EMAIL_ONLY",
-                    "operator_suppressions":"ENABLED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.sales": {"read":read_checks.get("sales-deals"),
-                    "business_owner":"original-crm-sales", "api":"native-workers-rs",
-                    "ui":"REACT_CONNECTED", "account":"ORIGINAL_DOMAIN_D1",
-                    "primary_contact":"NOT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.activities": {"read":read_checks.get("activity-tasks"),
-                    "business_owner":"original-crm-activities", "api":"native-workers-rs",
-                    "ui":"REACT_CONNECTED","completion":"ORIGINAL_DOMAIN",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.party-relationships": {"read":read_checks.get("party-relationships"),
-                    "business_owner":"original-crm-party-relationships",
-                    "api":"native-workers-rs", "ui":"REACT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.contact-points": {"read":read_checks.get("contact-points"),
-                    "business_owner":"original-crm-contact-points",
-                    "api":"native-workers-rs", "ui":"REACT_CONNECTED",
-                    "verification":"TRUSTED_EVIDENCE_NOT_CONNECTED",
-                    "consent":"SEPARATE_DOMAIN_NOT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.customer-accounts": {"read":read_checks.get("accounts"),
-                    "business_owner":"original-crm-customer-accounts",
-                    "api":"native-workers-rs", "ui":"REACT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"},
-                "crm.account-overview": {"read": "owner_composition_on_one_d1",
-                    "business_owner":"native-worker-read-projection",
-                    "ui":"REACT_CONNECTED",
-                    "functional_cycle":"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"}
+                "native_only": true
             },
+            "access": {
+                "status": "PASS",
+                "check": "signed JWT and enrolled tenant",
+                "principal_scope": "verified_access_tenant"
+            },
+            "database": {
+                "status": if schema_ok && reads_ok && trace_ready {"PASS"} else {"FAIL"},
+                "tables": {
+                    "status": if schema_ok {"PASS"} else {"FAIL"},
+                    "inventory_source": "sqlite_master",
+                    "inventory_scope": "all_live_crm_tables",
+                    "observed": table_names.len(),
+                    "tenant_scoped": tenant_columns.len(),
+                    "global_tenant_root": if has_tenant_root {"PASS"} else {"FAIL"},
+                    "unclassified_count": unclassified_tables.len(),
+                    "unclassified": if actor.role == "admin" {json!(unclassified_tables)} else {json!([])},
+                    "names": if actor.role == "admin" {json!(table_names)} else {Value::Null}
+                },
+                "tenant_reads": {
+                    "status": if reads_ok {"PASS"} else {"FAIL"},
+                    "scope": "verified_access_tenant",
+                    "checked_tables": probe_rows.len(),
+                    "expected_tables": probes.len(),
+                    "tenant_root": if tenant_root_present {"PASS"} else {"FAIL"},
+                    "unclassified_count": unclassified_tables.len()
+                },
+                "audit": {
+                    "request_id_column": if trace_ready {"PASS"} else {"FAIL"}
+                }
+            },
+            "modules": module_inventory,
             "functional_cycle": {
                 "browser_buttons": "EXTERNAL_PROTECTED_CI_CHECK_REQUIRED",
                 "crud_writes": "EXTERNAL_PROTECTED_CI_CHECK_REQUIRED",
@@ -414,11 +343,11 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                 "cloudflare_logs": "EXTERNAL_PROTECTED_CI_CHECK_REQUIRED"
             }
         }),
-        if healthy { 200 } else { 503 },
+        if healthy {200} else {503},
     )
 }
 
-// The only handwritten RPC activation and authorization table.
+// The only handwritten RPC activation and authorization table.// The only handwritten RPC activation and authorization table.
 // Paths are exact: a newly generated method is denied until explicitly classified.
 // CI compares this table against compiled Buf descriptors, registered Rust traits
 // and signed workerd evidence. HTTP POST does not imply write permission.
@@ -2153,11 +2082,21 @@ fn compiled_rpc_inventory(env: Env, actor: &access::Actor, request_id: &str) -> 
         && owners.len() == methods.len()
         && methods.iter().all(|path| owners.contains_key(path))
         && rpc_policy("/crm.unregistered.v1.Service/Unknown").is_none();
+    let owner_counts = diagnostics::module_owner_counts(&owners);
+    let registered_rpc_methods = methods.len();
+    let registered_owner_count = owner_counts.len();
     (
         json!({
             "registered_methods": methods,
             "method_owners": owners,
             "policies": RPC_POLICIES,
+            "module_inventory": {
+                "source": "compiled_connect_router.method_owners",
+                "scope": "registered_rpc_owners_only",
+                "registered_owner_count": registered_owner_count,
+                "registered_rpc_methods": registered_rpc_methods,
+                "registered_methods_by_owner": owner_counts
+            },
             "compiled_policy_check": policy_ok
         }),
         policy_ok,

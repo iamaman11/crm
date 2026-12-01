@@ -377,9 +377,91 @@ pub(super) fn wire_write_error(
     ))
 }
 
+/// Build a single read-only tenant probe statement from identifiers discovered
+/// in the live CRM schema. Only the two supported tenant keys and the global
+/// tenant root are allowed; caller-controlled SQL identifiers are never accepted.
+pub(super) fn tenant_probe_sql(probes: &[(String, String)]) -> Option<String> {
+    if probes.is_empty() {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut statements = Vec::with_capacity(probes.len());
+    for (table, column) in probes {
+        let safe_table = table.starts_with("crm_")
+            && table
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        let safe_column = matches!(column.as_str(), "tenant" | "tenant_id")
+            || (table == "crm_tenants" && column == "id");
+        if !safe_table || !safe_column || !seen.insert(table.as_str()) {
+            return None;
+        }
+        statements.push(format!(
+            "SELECT '{table}' AS table_name, EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\" = ? LIMIT 1) AS tenant_visible"
+        ));
+    }
+    Some(statements.join(" UNION ALL "))
+}
+
+/// Count the owners that are actually attached to registered Connect methods.
+pub(super) fn module_owner_counts(
+    owners: &std::collections::BTreeMap<String, &'static str>,
+) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for owner in owners.values() {
+        *counts.entry(*owner).or_insert(0) += 1;
+    }
+    counts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_tenant_probe_sql_is_parameterized_and_uses_one_probe_per_table() {
+        let probes = vec![
+            ("crm_party_records".to_owned(), "tenant".to_owned()),
+            ("crm_audit".to_owned(), "tenant_id".to_owned()),
+            ("crm_tenants".to_owned(), "id".to_owned()),
+        ];
+        let sql = tenant_probe_sql(&probes).unwrap();
+        assert_eq!(sql.matches(" = ? LIMIT 1").count(), 3);
+        assert!(sql.contains("FROM \"crm_party_records\" WHERE \"tenant\" = ?"));
+        assert!(sql.contains("FROM \"crm_audit\" WHERE \"tenant_id\" = ?"));
+        assert!(sql.contains("FROM \"crm_tenants\" WHERE \"id\" = ?"));
+    }
+
+    #[test]
+    fn doctor_tenant_probe_sql_rejects_untrusted_or_duplicate_identifiers() {
+        assert!(tenant_probe_sql(&[]).is_none());
+        assert!(tenant_probe_sql(&[(
+            "crm_party_records; DROP TABLE crm_users".to_owned(),
+            "tenant".to_owned(),
+        )]).is_none());
+        assert!(tenant_probe_sql(&[(
+            "crm_party_records".to_owned(),
+            "tenant; DROP TABLE crm_users".to_owned(),
+        )]).is_none());
+        assert!(tenant_probe_sql(&[
+            ("crm_party_records".to_owned(), "tenant".to_owned()),
+            ("crm_party_records".to_owned(), "tenant_id".to_owned()),
+        ]).is_none());
+    }
+
+    #[test]
+    fn module_owner_inventory_counts_only_registered_method_owners() {
+        let owners = std::collections::BTreeMap::from([
+            ("/crm.parties.v3.PartyService/GetParty".to_owned(), "crm.parties"),
+            ("/crm.parties.v3.PartyService/ListParties".to_owned(), "crm.parties"),
+            ("/crm.sales.v2.DealService/GetDeal".to_owned(), "crm.sales"),
+        ]);
+        let counts = module_owner_counts(&owners);
+        assert_eq!(counts.get("crm.parties"), Some(&2));
+        assert_eq!(counts.get("crm.sales"), Some(&1));
+        assert_eq!(counts.len(), 2);
+        assert_eq!(counts.values().sum::<usize>(), owners.len());
+    }
 
     #[test]
     fn sdk_categories_preserve_the_connect_code() {

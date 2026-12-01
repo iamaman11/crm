@@ -125,12 +125,67 @@ try{
   assert.equal(record(diagnostic.database).status,"PASS");
   assert.equal(doctor.status,record(diagnostic.release).source_version==="PASS"?200:503);
   assert.equal(record(diagnostic.rpc).compiled_policy_check,true);
+
+  // The live doctor must enumerate every CRM table and tenant scope in this
+  // isolated D1, rather than passing a stale hard-coded subset.
+  const tableCountRow=record(await db.prepare(
+    "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND substr(name,1,4)='crm_'"
+  ).first());
+  const tenantTableCountRow=record(await db.prepare(
+    "SELECT COUNT(DISTINCT m.name) AS n FROM sqlite_master AS m, pragma_table_info(m.name) AS p WHERE m.type='table' AND substr(m.name,1,4)='crm_' AND p.name IN ('tenant','tenant_id')"
+  ).first());
+  const database=record(diagnostic.database);
+  const tables=record(database.tables);
+  const tenantReads=record(database.tenant_reads);
+  assert.equal(tables.inventory_scope,"all_live_crm_tables");
+  assert.equal(tables.observed,tableCountRow.n);
+  assert.equal(tables.tenant_scoped,tenantTableCountRow.n);
+  assert.equal(tables.unclassified_count,0);
+  assert.equal(tables.global_tenant_root,"PASS");
+  assert.equal(tenantReads.status,"PASS");
+  assert.equal(tenantReads.checked_tables,tableCountRow.n);
+  assert.equal(tenantReads.expected_tables,tableCountRow.n);
+  assert.equal(tenantReads.tenant_root,"PASS");
+
+  // Module summaries are derived from actual compiled MethodOwners, not a
+  // stale manually maintained capability/status list.
+  const moduleInventory=record(diagnostic.modules);
+  const methodOwners=record(record(diagnostic.rpc).method_owners);
+  const expectedOwnerCounts: Record<string,number>={};
+  for(const owner of Object.values(methodOwners)){
+    const id=string(owner);
+    expectedOwnerCounts[id]=(expectedOwnerCounts[id]??0)+1;
+  }
+  assert.equal(moduleInventory.source,"compiled_connect_router.method_owners");
+  assert.equal(moduleInventory.scope,"registered_rpc_owners_only");
+  assert.equal(moduleInventory.registered_rpc_methods,Object.keys(methodOwners).length);
+  assert.equal(moduleInventory.registered_owner_count,Object.keys(expectedOwnerCounts).length);
+  assert.deepEqual(record(moduleInventory.registered_methods_by_owner),expectedOwnerCounts);
+
+  // A new CRM table without a recognized tenant key must fail closed.
+  await db.prepare("CREATE TABLE crm_doctor_probe_unscoped (id TEXT PRIMARY KEY)").run();
+  const unscopedDoctor=await worker.fetch("/api/doctor",{
+    headers:{"cf-access-jwt-assertion":token(admin)}
+  });
+  assert.equal(unscopedDoctor.status,503);
+  const unscopedDiagnostic=record(await unscopedDoctor.json());
+  assert.deepEqual(record(record(unscopedDiagnostic.database).tables).unclassified,
+    ["crm_doctor_probe_unscoped"]);
+  await db.prepare("DROP TABLE crm_doctor_probe_unscoped").run();
+  const recoveredDoctor=await worker.fetch("/api/doctor",{
+    headers:{"cf-access-jwt-assertion":token(admin)}
+  });
+  assert.equal(recoveredDoctor.status,200);
+  assert.equal(record(record(await recoveredDoctor.json()).database).status,"PASS");
   const runtime=record(JSON.parse(readFileSync(string(process.env.CRM_RPC_RUNTIME_PROOF),"utf8")));
   assert.equal(runtime.source_sha,sha);
   assert.equal(runtime.result,"PASS");
   assert.deepEqual(diagnostic.rpc,runtime.rpc,"production and fully tested router/policy/owners must match");
   const viewerDoctor=await worker.fetch("/api/doctor",{headers:{"cf-access-jwt-assertion":token(viewer)}});
-  assert.equal(record(await viewerDoctor.json()).rpc,null);
+  const viewerDiagnostic=record(await viewerDoctor.json());
+  assert.equal(viewerDiagnostic.rpc,null);
+  assert.deepEqual(viewerDiagnostic.modules,moduleInventory,
+    "Viewer may see safe aggregate owner inventory but not method paths or policy");
   providerStatus=503;
   await call("/api/session",token(admin,{},privateKey,{kid:"provider-unavailable"}),401);
   assert.equal(jwksRequests,initial+4,
