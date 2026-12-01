@@ -53,6 +53,31 @@ export function targetMethods(available){
  return [...available].filter(([,definition])=>isActiveProtoFile(definition.file))
   .map(([path])=>path).sort();
 }
+
+function requireMatchingPaths(label,actual,expected,bound){
+ if(!Array.isArray(actual))fail(label+": expected an array of RPC paths");
+ const seen=new Set();
+ const duplicates=new Set();
+ for(const path of actual){
+  if(typeof path!=="string")fail(label+": expected a string RPC path");
+  if(seen.has(path))duplicates.add(path);
+  seen.add(path);
+ }
+ const required=new Set(expected);
+ const differences=[];
+ for(const [kind,paths] of [
+  ["missing",required.difference(seen)],
+  ["unexpected",seen.difference(required)],
+  ["duplicate",duplicates],
+ ]){
+  for(const path of [...paths].sort()){
+   const owner=bound.get(path)?.module_id;
+   differences.push(kind+" "+path+(owner?" (owner: "+owner+")":""));
+  }
+ }
+ if(differences.length)fail(label+": "+differences.join("; "));
+}
+
 export function validateRuntime(sourceSha,available,bound,evidence){
  if(evidence?.result!=="PASS")
   fail("executed workerd evidence required");
@@ -61,17 +86,14 @@ export function validateRuntime(sourceSha,available,bound,evidence){
   fail("native-ci feature evidence required");
  const rpc=evidence.rpc;
  if(rpc?.compiled_policy_check!==true)fail("compiled policy check failed");
+ const expected=targetMethods(available);
+ requireMatchingPaths("compiled router registration vs active Buf descriptors",
+  rpc.registered_methods,expected,bound);
  const registered=new Set(rpc.registered_methods);
- if(!registered.size||registered.size!==rpc.registered_methods.length)
-  fail("empty or duplicate registered methods");
+ if(!registered.size)fail("empty registered methods");
  const policies=new Map(rpc.policies);
  if(policies.size!==rpc.policies.length)fail("duplicate compiled policy");
  const success=new Set(evidence.successful_rpc_calls);
- const equalPaths=(actual,expected,label)=>{
-  if(!Array.isArray(actual)||actual.length!==new Set(actual).size||
-     JSON.stringify([...actual].sort())!==JSON.stringify([...expected].sort()))
-   fail(label+" differs from compiled methods/policy");
- };
  for(const path of registered){
   if(!available.has(path))fail("registered RPC absent from Buf descriptor "+path);
   if(!bound.has(path))fail("registered RPC absent from canonical module.yaml binding "+path);
@@ -92,15 +114,16 @@ export function validateRuntime(sourceSha,available,bound,evidence){
  }
  for(const path of policies.keys())if(!registered.has(path))fail("policy without registered RPC "+path);
  for(const path of success)if(!registered.has(path))fail("executed RPC without registration "+path);
- const expected=targetMethods(available);
- if(expected.length!==registered.size||expected.some(path=>!registered.has(path)))
-  fail("full contract differs from registered methods");
- equalPaths(evidence.committed_rpc_calls,expected.filter(path=>
-   available.get(path).idempotency===MethodOptions_IdempotencyLevel.IDEMPOTENT),"typed write receipt coverage");
- equalPaths(evidence.unauthenticated_denials,registered,"authentication denial coverage");
- equalPaths(evidence.viewer_denials,[...policies].filter(([,rule])=>
-   rule.permission==="Write"||rule.permission==="AdminRead").map(([path])=>path),"permission denial coverage");
- equalPaths(Object.keys(rpc.method_owners),registered,"compiled ownership");
+ requireMatchingPaths("typed write receipt coverage vs idempotent Buf methods",
+  evidence.committed_rpc_calls,expected.filter(path=>
+   available.get(path).idempotency===MethodOptions_IdempotencyLevel.IDEMPOTENT),bound);
+ requireMatchingPaths("authentication denial coverage vs registered methods",
+  evidence.unauthenticated_denials,registered,bound);
+ requireMatchingPaths("permission denial coverage vs compiled Write/AdminRead policy",
+  evidence.viewer_denials,[...policies].filter(([,rule])=>
+   rule.permission==="Write"||rule.permission==="AdminRead").map(([path])=>path),bound);
+ requireMatchingPaths("compiled ownership vs registered methods",
+  Object.keys(rpc.method_owners),registered,bound);
  return {registered:[...registered].sort()};
 }
 export function run(){

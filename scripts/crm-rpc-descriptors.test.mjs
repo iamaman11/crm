@@ -50,7 +50,22 @@ reject("missing policy fails",r=>{r.evidence.rpc.policies=[];},/permission denia
 reject("unregistered policy fails",r=>{
  r.evidence.rpc.policies.push(["/crm.missing.v1.Service/Method",{permission:"Read"}]);
 },/policy without registered RPC/);
-reject("a successful response alone cannot prove a write",r=>{r.evidence.committed_rpc_calls.pop();},/typed write receipt coverage/);
+test("receipt coverage identifies missing, unexpected and duplicate calls with their manifest owners",()=>{
+ const input=fixture();
+ const receipts=input.evidence.committed_rpc_calls;
+ const missing=receipts.pop();
+ const duplicate=receipts[0];
+ receipts.push(path,duplicate,duplicate);
+ const owners=input.evidence.rpc.method_owners;
+ assert.throws(()=>verify(input),{message:"CRM_RPC_DESCRIPTOR_VIOLATION: "+
+  "typed write receipt coverage vs idempotent Buf methods: "+
+  "missing "+missing+" (owner: "+owners[missing]+"); "+
+  "unexpected "+path+" (owner: crm.parties); "+
+  "duplicate "+duplicate+" (owner: "+owners[duplicate]+")"});
+});
+reject("absent receipt evidence identifies the evidence category",r=>{
+ delete r.evidence.committed_rpc_calls;
+},/typed write receipt coverage vs idempotent Buf methods: expected an array of RPC paths/);
 reject("missing successful call fails",r=>{r.evidence.successful_rpc_calls=[];},/missing successful executed call/);
 reject("manual request type cannot override Buf",r=>{
  r.report.modules.find(m=>m.module_id==="crm.parties").rpc_bindings.find(b=>b.path===path).request="wrong";
@@ -67,12 +82,22 @@ reject("swapping Party and Account bindings between linked modules fails",r=>{
 reject("unlinked owner fails",r=>{
  r.report.modules.find(m=>m.module_id==="crm.parties").linked=false;
 },/owner is not linked/);
-reject("duplicate registration fails",r=>{r.evidence.rpc.registered_methods.push(path);},/duplicate registered/);
+test("router mismatch identifies a missing registration and an unexpected RPC without a known owner",()=>{
+ const input=fixture();
+ const methods=input.evidence.rpc.registered_methods;
+ const extra="/crm.unknown.v2.Service/Extra";
+ methods[methods.indexOf(path)]=extra;
+ assert.throws(()=>verify(input),{message:"CRM_RPC_DESCRIPTOR_VIOLATION: "+
+  "compiled router registration vs active Buf descriptors: missing "+path+
+  " (owner: crm.parties); unexpected "+extra});
+});
+reject("duplicate registration names the method and owner",r=>{r.evidence.rpc.registered_methods.push(path);},
+ /duplicate \/crm\.parties\.v3\.PartyService\/GetParty \(owner: crm\.parties\)/);
 reject("missing method fails even if policy and calls omit it",r=>{
  r.evidence.rpc.registered_methods=r.evidence.rpc.registered_methods.filter(p=>p!==path);
  r.evidence.rpc.policies=r.evidence.rpc.policies.filter(([p])=>p!==path);
  r.evidence.successful_rpc_calls=r.evidence.successful_rpc_calls.filter(p=>p!==path);
-},/authentication denial coverage|full contract differs/);
+},/compiled router registration vs active Buf descriptors: missing/);
 
 reject("read method cannot acquire a mutation policy",r=>{r.evidence.rpc.policies.find(([p])=>p===path)[1].permission="Write";},/permission denial coverage|policy effect differs from Protobuf/);
 reject("missing unauthenticated scenario fails",r=>{r.evidence.unauthenticated_denials.pop();},/authentication denial coverage/);
@@ -87,6 +112,7 @@ test("future v4 and v10 RPCs must enter the required scope without a registry ed
   const input=fixture();
   assert.throws(()=>validateBindings(input.report,extended),/active RPC absent from canonical module.yaml binding/);
   input.report.modules.find(module=>module.module_id==="crm.parties").rpc_bindings.push({path:future});
-  assert.throws(()=>verify(input,extended),/full contract differs/);
+  assert.throws(()=>verify(input,extended),{message:"CRM_RPC_DESCRIPTOR_VIOLATION: "+
+   "compiled router registration vs active Buf descriptors: missing "+future+" (owner: crm.parties)"});
  }
 });
