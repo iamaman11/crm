@@ -17,6 +17,7 @@ import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../pack
 import type { MutationReceipt } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { decodeFixtureDetail } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records, string } from "../../scripts/json-boundary.mts";
+import {canonicalCrmSchema,crmTableSetDigest} from "../../scripts/schema-inventory.mts";
 
 const root=dirname(dirname(fileURLToPath(import.meta.url)));
 const sha=string(process.env.CRM_SOURCE_SHA);
@@ -68,7 +69,8 @@ assert.equal(config.d1_databases[0].database_id,"00000000-0000-4000-8000-0000000
 assert.equal(config.main,"./build/index.js");
 const harness=createTestHarness({
   root,
-  workers:[{configPath,vars:{GIT_SHA:sha,CRM_CI_LOCAL_ONLY:"no"}}],
+  workers:[{configPath,vars:{GIT_SHA:sha,CRM_CI_LOCAL_ONLY:"no",
+    CRM_SCHEMA_TABLES_SHA256:crmTableSetDigest(canonicalCrmSchema(join(root,"../migrations")))}}],
 });
 try{
   await harness.listen();
@@ -141,6 +143,7 @@ try{
   const tenantReads=record(database.tenant_reads);
   assert.equal(tables.inventory_scope,"all_live_crm_tables");
   assert.equal(tables.source_parity,"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED");
+  assert.equal(tables.table_set_parity,"PASS");
   assert.equal(tables.observed,tableCountRow.n);
   assert.equal(tables.tenant_scoped,tenantTableCountRow.n);
   assert.equal(tables.unclassified_count,0);
@@ -178,6 +181,7 @@ try{
   assert.equal(unscopedDatabase.status,"FAIL");
   assert.equal(unscopedTables.status,"FAIL");
   assert.equal(unscopedTables.unclassified_count,1);
+  assert.equal(unscopedTables.table_set_parity,"FAIL");
   assert.deepEqual(unscopedTables.unclassified,["crm_doctor_probe_unscoped"]);
   await db.prepare("DROP TABLE crm_doctor_probe_unscoped").run();
   const droppedTable=record(await db.prepare(
@@ -192,6 +196,7 @@ try{
   const recoveredRelease=record(recoveredDiagnostic.release);
   assert.equal(recoveredDatabase.status,"PASS");
   assert.equal(record(recoveredDatabase.tables).status,"PASS");
+  assert.equal(record(recoveredDatabase.tables).table_set_parity,"PASS");
   assert.equal(record(recoveredDatabase.tenant_reads).status,"PASS");
   assert.equal(recoveredRelease.source_version,baselineRelease.source_version);
   assert.equal(
@@ -199,6 +204,32 @@ try{
     doctor.status,
     "removing the negative fixture must restore the pre-fixture doctor status; local artifacts may lack Cloudflare version metadata"
   );
+  // Removing a required table must fail even when every remaining table has
+  // a valid tenant key. Rename only in the isolated local fixture, then restore.
+  await db.prepare("ALTER TABLE crm_support_feedback_responses RENAME TO doctor_probe_hidden_feedback").run();
+  try{
+    const missingDoctor=await worker.fetch("/api/doctor",{
+      headers:{"cf-access-jwt-assertion":token(admin)}
+    });
+    assert.equal(missingDoctor.status,503);
+    const missingDatabase=record(record(await missingDoctor.json()).database);
+    const missingTables=record(missingDatabase.tables);
+    assert.equal(missingDatabase.status,"FAIL");
+    assert.equal(missingTables.status,"FAIL");
+    assert.equal(missingTables.table_set_parity,"FAIL");
+    assert.equal(missingTables.unclassified_count,0);
+    assert.equal(missingTables.observed,Number(tableCountRow.n)-1);
+  }finally{
+    await db.prepare("ALTER TABLE doctor_probe_hidden_feedback RENAME TO crm_support_feedback_responses").run();
+  }
+  const restoredDoctor=await worker.fetch("/api/doctor",{
+    headers:{"cf-access-jwt-assertion":token(admin)}
+  });
+  assert.equal(restoredDoctor.status,doctor.status);
+  const restoredDatabase=record(record(await restoredDoctor.json()).database);
+  assert.equal(restoredDatabase.status,"PASS");
+  assert.equal(record(restoredDatabase.tables).table_set_parity,"PASS");
+
   const runtime=record(JSON.parse(readFileSync(string(process.env.CRM_RPC_RUNTIME_PROOF),"utf8")));
   assert.equal(runtime.source_sha,sha);
   assert.equal(runtime.result,"PASS");

@@ -5,6 +5,7 @@ import {
 } from "@ultimate-crm/client/cloudflare";
 import type {Order} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
+import {moneyText} from "./money";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
 function statusLabel(status:OrderStatus):string {
@@ -27,6 +28,10 @@ function operationStatusLabel(status:OrderOperationStatus):string {
     case OrderOperationStatus.REJECTED:return "отклонено";
     default:return "неизвестно";
   }
+}
+// Display the immutable Quote snapshot using its own authoritative currency precision.
+function orderMoney(calculation:Order["quoteCalculation"],amount:NonNullable<Order["quoteCalculation"]>["netAmount"]):string {
+  return calculation?moneyText(amount,new Map([[calculation.currencyCode,calculation.currencyPrecision]])):"—";
 }
 export function OrdersScreen() {
   const list=useQuery(useCallback(async(signal:AbortSignal)=>
@@ -85,7 +90,7 @@ export function OrdersScreen() {
     <QueryNotice query={list}/>
     {list.data?.orders.map(order=><Card key={order.orderId} title={order.orderId}>
       <p>{statusLabel(order.status)} · версия {order.version.toString()} · Quote {order.quoteId} / редакция {order.quoteRevision.toString()}</p>
-      <p>Клиент: {order.accountId||"—"} · Сумма: {order.quoteCalculation?.netAmount?.minorUnits.toString()??"—"} {order.quoteCalculation?.currencyCode??""}</p>
+      <p>Клиент: {order.accountId||"—"} · Сумма: {orderMoney(order.quoteCalculation,order.quoteCalculation?.netAmount)}</p>
       <Button variant="secondary" disabled={busy} onClick={()=>void open(order.orderId)}>Открыть заказ {order.orderId}</Button>
     </Card>)}
     {selected&&<Card title={"Заказ "+selected.orderId}>
@@ -98,10 +103,10 @@ export function OrdersScreen() {
       {selected.cancellationReason&&<p>Причина отмены: {selected.cancellationReason}</p>}
       <h3>Снимок состава и цен</h3>
       {selected.quoteCalculation?.lines.map((line,index)=><p key={index}>
-        {line.itemName} · {line.quantity} · {line.netAmount?.minorUnits.toString()} {line.netAmount?.currencyCode}
+        {line.itemName} · {line.quantity} · {orderMoney(selected.quoteCalculation,line.netAmount)}
         · Catalog {line.catalogItemVersionId} · Price Book {line.priceBookVersionId}
       </p>)}
-      <p>Итого: {selected.quoteCalculation?.netAmount?.minorUnits.toString()} {selected.quoteCalculation?.currencyCode}</p>
+      <p>Итого: {orderMoney(selected.quoteCalculation,selected.quoteCalculation?.netAmount)}</p>
       {selected.operations.map(op=><p key={op.operationId}>
         {operationLabel(op.kind)} {op.operationId}: {operationStatusLabel(op.status)}
         {" · запросил "+op.requestedBy+" · "+dateText(op.requestedAt)}

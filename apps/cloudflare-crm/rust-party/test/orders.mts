@@ -179,6 +179,17 @@ export async function verifyOrders(f:Fixture){
 async function verifyOrdersBrowser(f:Fixture){
   const browser=await chromium.launch({headless:true});
   const orderId="order-browser-"+randomUUID();
+  // The accepted fixture has 14 USD minor units total and 4 before charges.
+  // Assert the visible decimal projection, not the raw integer or a UI-derived total.
+  const assertListMoney=async(page:import("playwright").Page)=>{
+    await page.getByText("Клиент: "+f.accountId+" · Сумма: 0.14 USD",{exact:true}).first().waitFor();
+    assert.equal(await page.getByText("Клиент: "+f.accountId+" · Сумма: 14 USD",{exact:true}).count(),0);
+  };
+  const assertDetailMoney=async(page:import("playwright").Page)=>{
+    await page.getByText("Итого: 0.14 USD",{exact:true}).waitFor();
+    await page.getByText(/^Quote fixture · 1 · 0\.04 USD\s*· Catalog /).waitFor();
+    assert.equal(await page.getByText("Итого: 14 USD",{exact:true}).count(),0);
+  };
   try{
     const adminContext=await browser.newContext({
       extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"
@@ -205,8 +216,10 @@ async function verifyOrdersBrowser(f:Fixture){
       assert.ok(createResponse.headers()["x-request-id"]);
       const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
       await openButton.waitFor({timeout:30000});
+      await assertListMoney(page);
       await openButton.click();
       await page.getByText("Принятый Quote: "+f.browserQuoteId,{exact:false}).waitFor();
+      await assertDetailMoney(page);
       await page.getByRole("button",{name:"Запросить исполнение",exact:true}).waitFor();
       const handoffPending=page.waitForResponse(r=>
         r.url().endsWith("/crm.orders.v2.OrderService/RequestFulfillment")&&r.request().method()==="POST");
@@ -233,8 +246,10 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.reload();
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       await reloadList;
+      await assertListMoney(page);
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
       await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await assertDetailMoney(page);
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
     }finally{await adminContext.close();}
@@ -250,10 +265,12 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       assert.equal((await list).status(),200);
       await page.waitForLoadState("networkidle");
+      await assertListMoney(page);
       assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
         "Viewer must not see the Order creation action");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
       await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await assertDetailMoney(page);
       assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);
     }finally{await viewerContext.close();}

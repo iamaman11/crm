@@ -10,6 +10,7 @@ import {createTestHarness} from "wrangler";
 import type {TestHarness,WorkerHandle} from "wrangler";
 import {record, records, string, strings} from "../../scripts/json-boundary.mts";
 import {formatRpcFailure,readRpcError} from "../../scripts/rpc-error-response.mts";
+import {canonicalCrmSchema,crmTableSetDigest} from "../../scripts/schema-inventory.mts";
 import {decodeDomainErrorDetail,decodeRpcOutput} from "../../../../packages/client/test/cloudflare-binary-rpc-fixture.ts";
 
 // Each native subtest owns its own harness, fixture D1, signed identity and evidence.
@@ -156,7 +157,8 @@ assert.equal(record(config.vars).CRM_CI_LOCAL_ONLY,"yes");
 // authentication keys into the Worker or bypass its normal JWKS fetch.
 const testHarness=createTestHarness({
  root:cwd,
- workers:[{configPath,vars:{GIT_SHA:sourceSha}}]
+ workers:[{configPath,vars:{GIT_SHA:sourceSha,
+   CRM_SCHEMA_TABLES_SHA256:crmTableSetDigest(canonicalCrmSchema(join(cwd,"../migrations")))}}]
 });
 let jwksRequests=0;
 const fetchOriginal=globalThis.fetch.bind(globalThis);

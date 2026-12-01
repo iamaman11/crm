@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {basename,join,relative} from "node:path";
 import {spawnSync} from "node:child_process";
-import {DatabaseSync} from "node:sqlite";
+import {canonicalCrmSchema,crmSchemaInventorySql,crmTableSetDigest} from "./schema-inventory.mts";
 import {isRecord, record as jsonRecord, records, string, strings, number} from "./json-boundary.mts";
 import {
   verifyAnonymousDenial,
@@ -138,12 +138,14 @@ async function version(){
 async function bindings(deployedVersion: string){
   // The script settings endpoint reports the latest uploaded version, not the active deployment.
   const b=records(jsonRecord(jsonRecord(await cf(worker+"/versions/"+deployedVersion)).resources).bindings);
-  return{sha:string(b.find(x=>x.name==="GIT_SHA")?.text),db:string(b.find(x=>x.name==="DB")?.id)};
+  const tableDigest=b.find(x=>x.name==="CRM_SCHEMA_TABLES_SHA256")?.text;
+  return{sha:string(b.find(x=>x.name==="GIT_SHA")?.text),db:string(b.find(x=>x.name==="DB")?.id),
+    schema_tables_sha256:typeof tableDigest==="string"?tableDigest:null};
 }
 // Cloudflare deployments, version metadata and the public edge can converge
 // separately after Wrangler deploy. Never treat the first old-version read
 // as a final release result; read back the exact source and binding.
-async function waitForDeployment(previousVersion: string,expectedSha: string,stage: string){
+async function waitForDeployment(previousVersion: string,expectedSha: string,expectedTableDigest: string,stage: string){
   const start=Date.now(),deadline=start+60000;
   let observed: object={version:null,sha:null,db:null},attempts=0;
   for(;;){
@@ -153,7 +155,7 @@ async function waitForDeployment(previousVersion: string,expectedSha: string,sta
       const b=await bindings(current);
       observed={version:current,sha:b.sha||null,db:b.db||null};
       if(current!==previousVersion&&
-          b.sha===expectedSha&&b.db===database){
+          b.sha===expectedSha&&b.db===database&&b.schema_tables_sha256===expectedTableDigest){
         console.log(JSON.stringify({event:"crm.deployment-readback",
           stage,result:"PASS",worker_version:current,
           source:expectedSha,attempts,elapsed_ms:Date.now()-start}));
@@ -285,23 +287,17 @@ async function deploy(){
   assert.deepEqual(await query("SELECT * FROM crm_tenants ORDER BY id"),tenants);
   assert.deepEqual(await query("PRAGMA foreign_key_check"),[]);
   // SQLite compiles the committed schema; no SQL source parser or second table registry.
-  const canonical=new DatabaseSync(":memory:");
-  let expected;
-  const inventory="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND tbl_name LIKE 'crm_%' ORDER BY type,name";
-  try{
-    for(const name of readdirSync("apps/cloudflare-crm/migrations").filter(name=>name.endsWith(".sql")).sort())
-      canonical.exec(readFileSync("apps/cloudflare-crm/migrations/"+name,"utf8"));
-    expected=canonical.prepare(inventory).all().map(row=>({...row}));
-  }finally{canonical.close();}
-  assert.deepEqual(await query(inventory),expected,"Live D1 must have the exact canonical schema");
+  const expected=canonicalCrmSchema("apps/cloudflare-crm/migrations");
+  assert.deepEqual(await query(crmSchemaInventorySql),expected,"Live D1 must have the exact canonical schema");
+  const tableDigest=crmTableSetDigest(expected);
   if(resetPending)for(const table of expected.filter(x=>x.type==="table")){
     const name=string(table.name);
     if(["crm_users","crm_tenants"].includes(name))continue;
     assert.match(name,/^[a-z_][a-z0-9_]*$/);
     assert.equal((await query("SELECT COUNT(*) AS n FROM "+name))[0]?.n,0,"Reset left business data");
   }
-  cmd("wrangler","deploy","--var","GIT_SHA:"+sha);
-  const newVersion=await waitForDeployment(oldVersion,sha,"deploy");
+  cmd("wrangler","deploy","--var","GIT_SHA:"+sha,"--var","CRM_SCHEMA_TABLES_SHA256:"+tableDigest);
+  const newVersion=await waitForDeployment(oldVersion,sha,tableDigest,"deploy");
   // Read the settings returned by Cloudflare, not an assumed Wrangler default.
   // Do not reopen public entry if trace privacy differs from committed config.
   const traceSettings=verifyTracePrivacySettings(jsonRecord(await cf(worker+"/settings")).observability);
@@ -311,7 +307,7 @@ async function deploy(){
   // availability. Require the same endpoint to reject anonymous requests.
   await verifyAnonymousDenial(url+"/api/version");
   record("deployed.json",{git_sha:sha,worker_version:newVersion,d1_database:database,rust,
-    trace_settings:traceSettings,started_at:startedAt,result:"E2E_PENDING"});
+    schema_tables_sha256:tableDigest,trace_settings:traceSettings,started_at:startedAt,result:"E2E_PENDING"});
   console.log(JSON.stringify({event:"crm.deploy",sha,result:"E2E_PENDING",version:newVersion}));
 }
 async function confirmClosed(){
@@ -475,7 +471,9 @@ async function verifyData(){
   assert.equal(deployed.git_sha,sha);
   const liveVersion=await version(),liveBindings=await bindings(liveVersion);
   assert.equal(liveVersion,deployed.worker_version);
-  assert.deepEqual(liveBindings,{sha,db:database});
+  const tableDigest=crmTableSetDigest(canonicalCrmSchema("apps/cloudflare-crm/migrations"));
+  assert.equal(deployed.schema_tables_sha256,tableDigest);
+  assert.deepEqual(liveBindings,{sha,db:database,schema_tables_sha256:tableDigest});
   const traceSettings=verifyTracePrivacySettings(jsonRecord(await cf(worker+"/settings")).observability);
   assert.deepEqual(deployed.trace_settings,traceSettings);
   // Release smoke is NOT Gate B. Detailed 68-checkpoint browser/owner regressions
@@ -584,7 +582,7 @@ async function verifyData(){
   });
   assert.equal(verifiedD1,2,"Both published mutations require native D1 spans");
   assert.equal(await version(),liveVersion,"Deployment changed during release smoke");
-  assert.deepEqual(await bindings(liveVersion),{sha,db:database});
+  assert.deepEqual(await bindings(liveVersion),{sha,db:database,schema_tables_sha256:tableDigest});
   await waitForPublicSha(sha,"final");
   record("accepted.json",{result:"PASS",git_sha:sha,worker_version:liveVersion,
     d1_database:database,features:["native","published-smoke"],traffic_percentage:100,

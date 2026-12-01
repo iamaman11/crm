@@ -403,6 +403,16 @@ pub(super) fn tenant_probe_sql(probes: &[(String, String)]) -> Option<String> {
     Some(statements.join(" UNION ALL "))
 }
 
+/// Compare the live ordered table names to the canonical release table-set digest.
+/// Names are restricted to ASCII CRM identifiers by the tenant probe validator.
+pub(super) fn table_set_matches(names: &[String], expected: Option<&str>) -> bool {
+    use sha2::{Digest, Sha256};
+    let mut sorted = names.to_vec();
+    sorted.sort_unstable();
+    let digest = format!("{:x}", Sha256::digest(sorted.join("\n").as_bytes()));
+    expected == Some(digest.as_str())
+}
+
 /// Count the owners that are actually attached to registered Connect methods.
 pub(super) fn module_owner_counts(
     owners: &std::collections::BTreeMap<String, &'static str>,
@@ -456,6 +466,20 @@ mod tests {
             ])
             .is_none()
         );
+    }
+
+    #[test]
+    fn doctor_table_set_requires_the_release_digest() {
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(b"crm_audit\ncrm_tenants"));
+        let names = vec!["crm_tenants".into(), "crm_audit".into()];
+        assert!(table_set_matches(&names, Some(&digest)));
+        assert!(!table_set_matches(&names, None));
+        assert!(!table_set_matches(&["crm_tenants".into()], Some(&digest)));
+        assert!(!table_set_matches(
+            &["crm_tenants".into(), "crm_other".into()],
+            Some(&digest)
+        ));
     }
 
     #[test]

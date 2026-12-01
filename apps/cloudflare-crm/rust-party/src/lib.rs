@@ -156,8 +156,8 @@ struct TenantProbe {
 #[cfg(feature = "native")]
 async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Result<Response> {
     let tenant = &actor.tenant;
-    // This is a live read-only inventory, not a second source of expected schema.
-    // CI remains responsible for source/migration/manifest parity evidence.
+    // The existing release gate derives the expected table set from canonical migrations.
+    // Full DDL parity (columns, indexes, views, triggers) remains a protected release check.
     let db = env.d1("DB")?;
     let table_inventory = bind(
         &db,
@@ -207,7 +207,14 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
     let probe_sql_valid = probes
         .iter()
         .all(|probe| diagnostics::tenant_probe_sql(std::slice::from_ref(probe)).is_some());
+    let expected_table_digest = env
+        .var("CRM_SCHEMA_TABLES_SHA256")
+        .ok()
+        .map(|value| value.to_string());
+    let table_set_ok =
+        diagnostics::table_set_matches(&table_names, expected_table_digest.as_deref());
     let schema_ok = !table_names.is_empty()
+        && table_set_ok
         && has_tenant_root
         && unclassified_tables.is_empty()
         && probes.len() == table_names.len()
@@ -331,6 +338,7 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                     "inventory_source": "sqlite_master",
                     "inventory_scope": "all_live_crm_tables",
                     "source_parity": "EXTERNAL_PROTECTED_CI_CHECK_REQUIRED",
+                    "table_set_parity": if table_set_ok {"PASS"} else {"FAIL"},
                     "observed": table_names.len(),
                     "tenant_scoped": tenant_columns.len(),
                     "global_tenant_root": if has_tenant_root {"PASS"} else {"FAIL"},
