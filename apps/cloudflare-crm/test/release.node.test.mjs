@@ -6,12 +6,15 @@ import {mkdtempSync,mkdirSync,copyFileSync,writeFileSync,readFileSync,rmSync,exi
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {canonicalCrmSchema,crmTableSetDigest} from "../scripts/schema-inventory.mts";
+const schemaDigest=crmTableSetDigest(canonicalCrmSchema(fileURLToPath(new URL("../migrations/",import.meta.url))));
 const sha="a".repeat(40),previous="b".repeat(40),database="35fc7ee9-9710-485f-8fb3-f5a398b229b4";
 const requestId="11111111-1111-4111-8111-111111111111";
 async function subprocessEntry(){
  const {default:assert}=await import("node:assert/strict");
  const {writeFileSync,readFileSync,readdirSync}=await import("node:fs");
- const {mode,variant,sha,database,audit,requestId,rpcPath,fixtureRequests,fixtureWrites}=JSON.parse(process.env.CRM_RELEASE_TEST_FIXTURE);
+ const {mode,variant,sha,database,audit,requestId,rpcPath,fixtureRequests,fixtureWrites,schemaDigest}=JSON.parse(process.env.CRM_RELEASE_TEST_FIXTURE);
  const posts=[];
  const nfcLegacy=variant==="nfc-migration"||variant==="nfc-noncanonical";
  let enabled=mode==="deploy",migrated=variant!=="migration-fails"&&!nfcLegacy,published=false,edgeAttempts=0,role="viewer";
@@ -53,7 +56,7 @@ async function subprocessEntry(){
        }
        migrated=true;
      }else{
-       assert.deepEqual(args,["wrangler","deploy","--var","GIT_SHA:"+sha]);
+       assert.deepEqual(args,["wrangler","deploy","--var","GIT_SHA:"+sha,"--var","CRM_SCHEMA_TABLES_SHA256:"+schemaDigest]);
        assert.equal(migrated,true);published=true;
      }
      return{status:0};
@@ -115,7 +118,8 @@ async function subprocessEntry(){
    }});
    if(path.endsWith("/versions/version-new"))return wrap({resources:{bindings:[
      {name:"GIT_SHA",text:variant==="unrelated"?"c".repeat(40):sha},
-     {name:"DB",id:variant==="wrong-database"?"other":database}]}});
+     {name:"DB",id:variant==="wrong-database"?"other":database},
+     ...(variant==="missing-schema-digest"?[]:[{name:"CRM_SCHEMA_TABLES_SHA256",text:variant==="wrong-schema-digest"?"0".repeat(64):schemaDigest}])]}});
    if(path.endsWith("/subdomain")){
      if(mode==="deploy"){
        if(options.method==="POST"){
@@ -274,11 +278,13 @@ function run(mode,variant="valid"){
  const dir=mkdtempSync(join(tmpdir(),"crm-release-test-"));
  const app=join(dir,"apps/cloudflare-crm"),out=join(app,".release");
  mkdirSync(out,{recursive:true});mkdirSync(join(app,"e2e-evidence"));
- for(const name of ["deploy.mts","release-readback.mts","native-telemetry.mts","json-boundary.mts"])
+ for(const name of ["deploy.mts","release-readback.mts","native-telemetry.mts","json-boundary.mts","schema-inventory.mts"])
    copyFileSync(new URL("../scripts/"+name,import.meta.url),join(dir,name));
+ cpSync(new URL("../migrations/",import.meta.url),join(app,"migrations"),{recursive:true});
  const save=(path,value)=>writeFileSync(path,JSON.stringify(value));
  if(variant!=="no-checkpoint"&&mode!=="deploy")save(join(out,"checkpoint.json"),{git_sha:sha,previous_sha:previous,d1_database:database});
  save(join(out,"deployed.json"),{git_sha:sha,worker_version:"version-new",started_at:1,
+   schema_tables_sha256:schemaDigest,
    trace_settings:{traces_enabled:true,query_string_redacted:true,logs_enabled:true,
      invocation_logs_enabled:false,trace_sampling_rate:1}});
  if(mode==="verify-data")save(join(out,"e2e-tenants.json"),{tenant_a:"fixture-a",actor_a:"service:synthetic.access"});
@@ -288,7 +294,6 @@ function run(mode,variant="valid"){
  if(mode==="deploy"){
    rmSync(join(out,"deployed.json"));
    copyFileSync(new URL("../wrangler.jsonc",import.meta.url),join(app,"wrangler.jsonc"));
-   cpSync(new URL("../migrations/",import.meta.url),join(app,"migrations"),{recursive:true});
    mkdirSync(join(app,"rust-party/build"),{recursive:true});mkdirSync(join(app,"dist"));
    writeFileSync(join(app,"rust-party/build/index.js"),"synthetic wrapper");
    writeFileSync(join(app,"rust-party/build/index_bg.wasm"),"synthetic wasm");
@@ -358,7 +363,7 @@ function run(mode,variant="valid"){
        GITHUB_RUN_ID:"123",GITHUB_RUN_ATTEMPT:"1",
        CLOUDFLARE_ACCOUNT_ID:"5bd5e1e1e813f061afc259e91334262d",CRM_D1_DATABASE_ID:database,
        CLOUDFLARE_API_TOKEN:"synthetic-token",CRM_E2E_A_CLIENT_ID:"synthetic.access",CRM_E2E_A_CLIENT_SECRET:"synthetic-secret",
-       CRM_RELEASE_TEST_FIXTURE:JSON.stringify({mode,variant,sha,database,audit,requestId,rpcPath,fixtureRequests:smokeRequests,fixtureWrites:smokeWrites})}});
+       CRM_RELEASE_TEST_FIXTURE:JSON.stringify({mode,variant,sha,database,audit,requestId,rpcPath,schemaDigest,fixtureRequests:smokeRequests,fixtureWrites:smokeWrites})}});
    // A killed/overflowed child is a harness error, never a release refusal.
    if(result.error)throw result.error;
    assert.equal(result.signal,null,"Release fixture subprocess terminated by signal");
@@ -532,6 +537,22 @@ test("unchanged D1 ledger keeps public entry online and signed version checks Ac
  assert.equal(result.posts.filter(path=>path.endsWith("/subdomain")).length,1,
    "Code-only release must not stop public entry before deployment");
 });
+for(const variant of ["missing-schema-digest","wrong-schema-digest"]){
+ test("deployment refuses to reopen entry with "+variant,()=>{
+   const result=run("deploy",variant);
+   assert.notEqual(result.status,0);
+   assert.equal(result.deployed,false);
+   assert.equal(result.state.published,true);
+   assert.equal(result.posts.filter(p=>p.endsWith("/subdomain")).length,0);
+   assert.match(result.error,/CRM deployment readback mismatch/);
+ });
+ test("release validator rejects "+variant,()=>{
+   const result=run("verify-data",variant);
+   assert.notEqual(result.status,0);
+   assert.equal(result.accepted,false);
+   assert.equal(result.state.telemetryAttempts,0);
+ });
+}
 test("rebuilding the same SHA waits for the new active Worker version",()=>{
  const result=run("deploy","repeat-sha");
  assert.equal(result.status,0,result.error);
