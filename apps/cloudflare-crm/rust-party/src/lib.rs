@@ -164,10 +164,10 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,4)='crm_' ORDER BY name",
         &[],
     )?
-    .all::<SchemaTable>()
+    .all()
     .await?;
     let table_names: Vec<String> = table_inventory
-        .results
+        .results::<SchemaTable>()?
         .into_iter()
         .map(|table| table.name)
         .collect();
@@ -180,9 +180,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         "SELECT m.name AS table_name, CASE MAX(CASE p.name WHEN 'tenant' THEN 2 WHEN 'tenant_id' THEN 1 ELSE 0 END) WHEN 2 THEN 'tenant' ELSE 'tenant_id' END AS tenant_column FROM sqlite_master AS m, pragma_table_info(m.name) AS p WHERE m.type='table' AND substr(m.name,1,4)='crm_' AND p.name IN ('tenant','tenant_id') GROUP BY m.name ORDER BY m.name",
         &[],
     )?
-    .all::<TenantColumn>()
+    .all()
     .await?;
-    let mut tenant_columns = tenant_column_inventory.results;
+    let mut tenant_columns = tenant_column_inventory.results::<TenantColumn>()?;
     // The tenant root is keyed by id, not by tenant/tenant_id.
     tenant_columns.retain(|column| column.table_name != "crm_tenants");
 
@@ -231,8 +231,14 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
                     break;
                 }
             };
-            match statement.all::<TenantProbe>().await {
-                Ok(result) => probe_rows.extend(result.results),
+            match statement.all().await {
+                Ok(result) => match result.results::<TenantProbe>() {
+                    Ok(rows) => probe_rows.extend(rows),
+                    Err(_) => {
+                        tenant_probe_ok = false;
+                        break;
+                    }
+                },
                 Err(_) => {
                     tenant_probe_ok = false;
                     break;
