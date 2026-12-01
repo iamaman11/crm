@@ -189,6 +189,40 @@ export async function verifySalesQuotes(f:Fixture) {
     "tenant-a",approvalRaceId
   );
   assert.equal(Number(approvalAudit[0]?.n),3);
+  // Create both accepted Order source Quotes while Catalog configuration v1 is
+  // still current. Later Catalog edits must not reprice their immutable snapshots.
+  const cancellationQuoteId="quote-order-cancel-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
+    quoteId:cancellationQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
+    expiresAt:draft.expiresAt,precondition:key()
+  });
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:cancellationQuoteId,precondition:pre(1n)});
+  const cancellationApproval=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
+    quoteId:cancellationQuoteId,precondition:pre(2n)
+  });
+  assert.equal(cancellationApproval.body.quote?.status,QuoteStatus.APPROVED);
+  const cancellationAcceptance=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:cancellationQuoteId,source:"email",evidenceRef:"orders-cancel-evidence-"+randomUUID(),
+    occurredAt:ts(Date.now()),precondition:pre(3n)
+  });
+  assert.equal(cancellationAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
+
+  const browserQuoteId="quote-order-browser-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
+    quoteId:browserQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
+    expiresAt:draft.expiresAt,precondition:key()
+  });
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:browserQuoteId,precondition:pre(1n)});
+  const browserApproval=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
+    quoteId:browserQuoteId,precondition:pre(2n)
+  });
+  assert.equal(browserApproval.body.quote?.status,QuoteStatus.APPROVED);
+  const browserAcceptance=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:browserQuoteId,source:"email",evidenceRef:"orders-browser-evidence-"+randomUUID(),
+    occurredAt:ts(Date.now()),precondition:pre(3n)
+  });
+  assert.equal(browserAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
+
   const configurationVersion2="quote-config-v2-"+randomUUID();
   const configV2=await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,{
     configurationId,versionId:configurationVersion2,itemId,itemVersionId:itemVersion,optionGroups,bundles,rules,precondition:pre(1n)
@@ -247,41 +281,6 @@ export async function verifySalesQuotes(f:Fixture) {
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
   await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,itemSku:item.sku,configurationId,configurationVersionId:configurationVersion2});
-
-  // Reserve two independent accepted Quote snapshots before publishing a newer
-  // Catalog version. Their later Order conversions must retain the accepted
-  // historical prices rather than being blocked by post-acceptance Catalog edits.
-  const cancellationQuoteId="quote-order-cancel-"+randomUUID();
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
-    quoteId:cancellationQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
-    expiresAt:draft.expiresAt,precondition:key()
-  });
-  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:cancellationQuoteId,precondition:pre(1n)});
-  const cancellationApproval=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
-    quoteId:cancellationQuoteId,precondition:pre(2n)
-  });
-  assert.equal(cancellationApproval.body.quote?.status,QuoteStatus.APPROVED);
-  const cancellationAcceptance=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
-    quoteId:cancellationQuoteId,source:"email",evidenceRef:"orders-cancel-evidence-"+randomUUID(),
-    occurredAt:ts(Date.now()),precondition:pre(3n)
-  });
-  assert.equal(cancellationAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
-
-  const browserQuoteId="quote-order-browser-"+randomUUID();
-  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
-    quoteId:browserQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
-    expiresAt:draft.expiresAt,precondition:key()
-  });
-  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:browserQuoteId,precondition:pre(1n)});
-  const browserApproval=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
-    quoteId:browserQuoteId,precondition:pre(2n)
-  });
-  assert.equal(browserApproval.body.quote?.status,QuoteStatus.APPROVED);
-  const browserAcceptance=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,{
-    quoteId:browserQuoteId,source:"email",evidenceRef:"orders-browser-evidence-"+randomUUID(),
-    occurredAt:ts(Date.now()),precondition:pre(3n)
-  });
-  assert.equal(browserAcceptance.body.quote?.status,QuoteStatus.ACCEPTED);
 
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
