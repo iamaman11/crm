@@ -134,7 +134,6 @@ pub(super) enum AcceptedQuoteLookup {
     Accepted(Box<AcceptedQuoteCapability>),
 }
 
-
 fn text(s: &str) -> JsValue {
     JsValue::from_str(s)
 }
