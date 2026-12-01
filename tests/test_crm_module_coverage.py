@@ -87,7 +87,26 @@ lifecycle:
         support = next(row for row in report["modules"] if row["module_id"] == "crm.support")
         self.assertTrue(support["linked"], "Support owner must be linked into the one Worker")
         support_paths = {binding["path"] for binding in support["rpc_bindings"]}
-        self.assertEqual(len(support_paths), 26)
+        depth_paths = {
+            "/crm.support.v2.CaseDepthService/GetCaseDepthReceipt",
+            "/crm.support.v2.CaseDepthService/SetCaseRelationship",
+            "/crm.support.v2.CaseDepthService/ListCaseRelationships",
+            "/crm.support.v2.CaseDepthService/ChangeCaseSwarm",
+            "/crm.support.v2.CaseDepthService/ListCaseSwarmEvents",
+            "/crm.support.v2.CaseDepthService/RecordKnowledgeSuggestion",
+            "/crm.support.v2.CaseDepthService/ListKnowledgeSuggestionEvents",
+            "/crm.support.v2.CaseDepthService/SaveFeedbackSurvey",
+            "/crm.support.v2.CaseDepthService/ListFeedbackSurveys",
+            "/crm.support.v2.CaseDepthService/CaptureCaseFeedback",
+            "/crm.support.v2.CaseDepthService/ListCaseFeedback",
+            "/crm.support.v2.CaseDepthService/RecordKnowledgeOutcome",
+            "/crm.support.v2.CaseDepthService/SearchCaseKnowledge",
+            "/crm.support.v2.CaseDepthService/GetDeflectionMetrics",
+        }
+        self.assertEqual(len(support_paths), 26 + len(depth_paths))
+        self.assertEqual({p for p in support_paths
+                          if p.startswith("/crm.support.v2.CaseDepthService/")},
+                         depth_paths)
         self.assertIn("/crm.support.v2.SlaService/EscalateCase", support_paths)
         self.assertIn("/crm.support.v2.CaseService/ListCaseEvents", support_paths)
 

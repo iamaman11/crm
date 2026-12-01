@@ -24,7 +24,7 @@ import { CustomerDataOperationsSourceService, CustomerDataOperationsService, Cus
 import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
 import { QuoteService } from "../gen/crm/sales/v2/quote_pb";
 import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
-import { CaseService, SlaService } from "../gen/crm/support/v2/case_pb";
+import { CaseDepthService, CaseService, SlaService } from "../gen/crm/support/v2/case_pb";
 import { CustomerSuccessService } from "../gen/crm/customer_success/v2/customer_success_pb";
 
 export type { Party } from "../gen/crm/parties/v3/party_pb";
@@ -57,7 +57,7 @@ export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceF
 export type { Quote } from "../gen/crm/sales/v2/quote_pb";
 export { QuoteStatus } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice } from "../gen/crm/catalog/v2/catalog_pb";
-export type { Case, SupportQueue } from "../gen/crm/support/v2/case_pb";
+export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback } from "../gen/crm/support/v2/case_pb";
 export type { HealthSnapshot, CustomerSuccessHistoryEntry } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb";
@@ -119,6 +119,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     support: createClient(CaseService, transport),
     customerSuccess: createClient(CustomerSuccessService, transport),
     supportSla: createClient(SlaService, transport),
+    supportDepth: createClient(CaseDepthService, transport),
     knowledge: createClient(KnowledgeService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
     decodeError: decodeCrmError,

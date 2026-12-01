@@ -3,6 +3,7 @@ syntax = "proto3";
 package crm.support.v2;
 
 import "crm/core/v2/operation.proto";
+import "crm/knowledge/v2/article.proto";
 import "google/protobuf/timestamp.proto";
 
 enum CaseStatus {
@@ -530,5 +531,298 @@ service SlaService {
   }
   rpc EscalateCase(EscalateCaseRequest) returns (EscalateCaseResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+}
+
+// Wave 4: Support-owned case history and manual feedback.
+message CaseRelationship {
+  string case_id = 1;
+  string related_case_id = 2;
+  string kind = 3;
+  int64 version = 4;
+  int64 case_version = 5;
+  int64 related_case_version = 6;
+  bool active = 7;
+  string reason = 8;
+  string actor = 9;
+  google.protobuf.Timestamp occurred_at = 10;
+  string request_id = 11;
+}
+
+message SetCaseRelationshipRequest {
+  string case_id = 1;
+  string related_case_id = 2;
+  string kind = 3;
+  int64 case_version = 4;
+  int64 related_case_version = 5;
+  bool active = 6;
+  string reason = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+
+message SetCaseRelationshipResponse {
+  CaseRelationship record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListCaseRelationshipsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListCaseRelationshipsResponse {
+  repeated CaseRelationship records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message CaseSwarmEvent {
+  string case_id = 1;
+  int64 version = 2;
+  int64 case_version = 3;
+  string kind = 4;
+  string participant_identity = 5;
+  string team_id = 6;
+  string role = 7;
+  string reason = 8;
+  string next_action = 9;
+  optional string task_id = 10;
+  string actor = 11;
+  google.protobuf.Timestamp occurred_at = 12;
+  string request_id = 13;
+}
+
+message ChangeCaseSwarmRequest {
+  string case_id = 1;
+  int64 case_version = 2;
+  string kind = 3;
+  string participant_identity = 4;
+  string team_id = 5;
+  string role = 6;
+  string reason = 7;
+  string next_action = 8;
+  optional string task_id = 9;
+  crm.core.v2.MutationPrecondition precondition = 10;
+}
+
+message ChangeCaseSwarmResponse {
+  CaseSwarmEvent record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListCaseSwarmEventsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListCaseSwarmEventsResponse {
+  repeated CaseSwarmEvent records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message KnowledgeSuggestionEvent {
+  string case_id = 1;
+  string suggestion_id = 2;
+  int64 version = 3;
+  int64 case_version = 4;
+  string article_id = 5;
+  string revision_id = 6;
+  string locale = 7;
+  string title = 8;
+  string outcome = 9;
+  string actor = 10;
+  google.protobuf.Timestamp occurred_at = 11;
+  string request_id = 12;
+}
+
+message RecordKnowledgeSuggestionRequest {
+  string case_id = 1;
+  string suggestion_id = 2;
+  int64 case_version = 3;
+  string article_id = 4;
+  string revision_id = 5;
+  string locale = 6;
+  string query = 7;
+  string search_page_token = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+
+message RecordKnowledgeSuggestionResponse {
+  KnowledgeSuggestionEvent record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListKnowledgeSuggestionEventsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListKnowledgeSuggestionEventsResponse {
+  repeated KnowledgeSuggestionEvent records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message FeedbackSurvey {
+  string survey_id = 1;
+  int64 version = 2;
+  string kind = 3;
+  string question = 4;
+  bool active = 5;
+  string actor = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+  string request_id = 8;
+}
+
+message SaveFeedbackSurveyRequest {
+  string survey_id = 1;
+  string kind = 2;
+  string question = 3;
+  bool active = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message SaveFeedbackSurveyResponse {
+  FeedbackSurvey record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListFeedbackSurveysRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+
+message ListFeedbackSurveysResponse {
+  repeated FeedbackSurvey records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message CaseFeedback {
+  string survey_id = 1;
+  int64 survey_version = 2;
+  string case_id = 3;
+  int64 case_version = 4;
+  string respondent_key = 5;
+  int32 score = 6;
+  string comment = 7;
+  string consent_evidence = 8;
+  string actor = 9;
+  google.protobuf.Timestamp occurred_at = 10;
+  string request_id = 11;
+}
+
+message CaptureCaseFeedbackRequest {
+  string survey_id = 1;
+  int64 survey_version = 2;
+  string case_id = 3;
+  int64 case_version = 4;
+  string respondent_key = 5;
+  int32 score = 6;
+  string comment = 7;
+  string consent_evidence = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+
+message CaptureCaseFeedbackResponse {
+  CaseFeedback record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListCaseFeedbackRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListCaseFeedbackResponse {
+  repeated CaseFeedback records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message RecordKnowledgeOutcomeRequest {
+  string case_id = 1;
+  string suggestion_id = 2;
+  int64 case_version = 3;
+  string outcome = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message RecordKnowledgeOutcomeResponse {
+  KnowledgeSuggestionEvent record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message SearchCaseKnowledgeRequest {
+  string case_id = 1;
+  string query = 2;
+  string locale = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+
+message SearchCaseKnowledgeResponse {
+  repeated crm.knowledge.v2.ArticleRevision revisions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetDeflectionMetricsRequest {}
+
+message GetDeflectionMetricsResponse {
+  int64 suggested = 1;
+  int64 solved = 2;
+  int64 case_needed = 3;
+}
+
+message GetCaseDepthReceiptRequest {
+  string resource_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetCaseDepthReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
+service CaseDepthService {
+  rpc GetCaseDepthReceipt(GetCaseDepthReceiptRequest) returns (GetCaseDepthReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetCaseRelationship(SetCaseRelationshipRequest) returns (SetCaseRelationshipResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseRelationships(ListCaseRelationshipsRequest) returns (ListCaseRelationshipsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ChangeCaseSwarm(ChangeCaseSwarmRequest) returns (ChangeCaseSwarmResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseSwarmEvents(ListCaseSwarmEventsRequest) returns (ListCaseSwarmEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RecordKnowledgeSuggestion(RecordKnowledgeSuggestionRequest) returns (RecordKnowledgeSuggestionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListKnowledgeSuggestionEvents(ListKnowledgeSuggestionEventsRequest) returns (ListKnowledgeSuggestionEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveFeedbackSurvey(SaveFeedbackSurveyRequest) returns (SaveFeedbackSurveyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListFeedbackSurveys(ListFeedbackSurveysRequest) returns (ListFeedbackSurveysResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CaptureCaseFeedback(CaptureCaseFeedbackRequest) returns (CaptureCaseFeedbackResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseFeedback(ListCaseFeedbackRequest) returns (ListCaseFeedbackResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RecordKnowledgeOutcome(RecordKnowledgeOutcomeRequest) returns (RecordKnowledgeOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SearchCaseKnowledge(SearchCaseKnowledgeRequest) returns (SearchCaseKnowledgeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetDeflectionMetrics(GetDeflectionMetricsRequest) returns (GetDeflectionMetricsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
