@@ -38,8 +38,23 @@ export async function verifyOrders(f:Fixture){
   assert.equal(created.body.order?.quoteRevision,1n);
   assert.equal(created.body.order?.accountId,accountId);
   assert.equal(created.body.order?.quoteAcceptance?.recordedBy,"native-a@example.test");
-  assert.equal(created.body.order?.quoteCalculation?.netAmount?.minorUnits,4n);
-  assert.equal(created.body.order?.quoteCalculation?.lines[0]?.catalogItemVersionId.startsWith("quote-iv-"),true);
+  const orderCalculation=created.body.order?.quoteCalculation;
+  assert.equal(orderCalculation?.grossAmount?.minorUnits,5n);
+  assert.equal(orderCalculation?.discountAmount?.minorUnits,1n);
+  assert.equal(orderCalculation?.netAmount?.minorUnits,14n);
+  assert.equal(orderCalculation?.chargesAmount?.minorUnits,10n);
+  assert.equal(orderCalculation?.taxAmount?.minorUnits,8n);
+  assert.equal(orderCalculation?.feeAmount?.minorUnits,2n);
+  assert.equal(orderCalculation?.lines[0]?.chargeAmount?.minorUnits,10n);
+  assert.equal(orderCalculation?.lines[0]?.totalAmount?.minorUnits,14n);
+  assert.equal(orderCalculation?.lines[0]?.charges.length,2);
+  assert.ok(orderCalculation?.lines[0]?.charges.some(charge=>
+    charge.sourceReference==="tax-policy-v1"&&charge.amount?.minorUnits===8n
+  ),"Order preserves governed tax source and evidence");
+  assert.ok(orderCalculation?.lines[0]?.charges.some(charge=>
+    charge.sourceReference==="fee-source-v1"&&charge.amount?.minorUnits===2n
+  ),"Order preserves source-backed fee evidence");
+  assert.equal(orderCalculation?.lines[0]?.catalogItemVersionId.startsWith("quote-iv-"),true);
   assert.equal((await fixtureRpc(dispatch,rpc.createOrder,admin,create)).body.receipt?.replayed,true,
     "same idempotency key replays the original Order");
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
@@ -52,6 +67,9 @@ export async function verifyOrders(f:Fixture){
     "Order is isolated to the signed tenant");
   const read=await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId});
   assert.equal(read.body.order?.quoteCalculation?.lines[0]?.priceBookVersionId.startsWith("quote-bv-"),true);
+  assert.equal(read.body.order?.quoteCalculation?.chargesAmount?.minorUnits,10n);
+  assert.equal(read.body.order?.quoteCalculation?.lines[0]?.charges.length,2,
+    "full charge evidence survives Order persistence and reload");
   assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,{page:{pageSize:20}})).body.orders.length,0);
 
   const changed=await fixtureRpc(dispatch,rpc.changeOrder,admin,{
