@@ -140,7 +140,9 @@ fn stored_time(value: &str) -> std::result::Result<Timestamp, ConnectError> {
         .map_err(|_| ConnectError::internal("SALES_QUOTE_TIME_CORRUPT"))
 }
 
-fn configuration_wire(value: &QuoteConfigurationSnapshot) -> wire::QuoteConfigurationSnapshot {
+pub(super) fn configuration_wire(
+    value: &QuoteConfigurationSnapshot,
+) -> wire::QuoteConfigurationSnapshot {
     wire::QuoteConfigurationSnapshot {
         configuration_id: value.configuration_id.clone(),
         configuration_version_id: value.configuration_version_id.clone(),

@@ -49,14 +49,15 @@ export function OrdersScreen() {
   const [cancelReason,setCancelReason]=useState("");
   const [fulfillmentReference,setFulfillmentReference]=useState("");
   const [cancellationReference,setCancellationReference]=useState("");
+  const refreshOrder=async(id:string)=>{
+    setSelected((await api.orders.getOrder({orderId:id})).order);
+    await list.reload();
+  };
   const mutation=useMutation({
     storageKey:"crm.orders.pending.v1",
     lookup:async({resourceId,key},signal)=>
       (await api.orders.getOrder({orderId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
-    refresh:async()=>{
-      await list.reload();
-      if(selected)setSelected((await api.orders.getOrder({orderId:selected.orderId})).order);
-    }
+    refresh:({resourceId})=>refreshOrder(resourceId)
   });
   const busy=mutation.busy||mutation.pending;
   const open=async(id:string)=>{
@@ -67,10 +68,7 @@ export function OrdersScreen() {
     op.kind===OrderOperationKind.FULFILLMENT&&op.status===OrderOperationStatus.REQUESTED):undefined;
   const pendingCancellation=selected?[...selected.operations].reverse().find(op=>
     op.kind===OrderOperationKind.CANCELLATION&&op.status===OrderOperationStatus.REQUESTED):undefined;
-  const refreshSelected=async()=>{
-    await list.reload();
-    if(selected)setSelected((await api.orders.getOrder({orderId:selected.orderId})).order);
-  };
+  const refreshSelected=()=>selected?refreshOrder(selected.orderId):list.reload();
   return <>
     <PageHeader title="Заказы" description="Заказ создаётся только из принятой клиентом редакции Quote. Исполнение и отмена сверяются по явным подтверждениям."/>
     {canWrite&&<Card title="Создать заказ из принятого предложения">

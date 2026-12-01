@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {OrderService,OrderOperationOutcome,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {QuoteService} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={
@@ -39,6 +40,9 @@ export async function verifyOrders(f:Fixture){
   assert.equal(created.body.order?.accountId,accountId);
   assert.equal(created.body.order?.quoteAcceptance?.recordedBy,"native-a@example.test");
   const orderCalculation=created.body.order?.quoteCalculation;
+  const accepted=await fixtureRpc(dispatch,QuoteService.method.getQuote,admin,{quoteId:f.acceptedQuoteId,revision:1n});
+  assert.deepEqual(orderCalculation?.lines[0]?.configuration,accepted.body.quote?.calculation?.lines[0]?.configuration,
+    "Order exposes the complete configuration of the accepted Quote revision");
   assert.equal(orderCalculation?.grossAmount?.minorUnits,5n);
   assert.equal(orderCalculation?.discountAmount?.minorUnits,1n);
   assert.equal(orderCalculation?.netAmount?.minorUnits,14n);
@@ -79,19 +83,28 @@ export async function verifyOrders(f:Fixture){
     ["cpu-x86","os-linux"],"pinned configuration survives Order persistence and reload");
   assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,{page:{pageSize:20}})).body.orders.length,0);
 
-  const changed=await fixtureRpc(dispatch,rpc.changeOrder,admin,{
+  const changeInput={
     orderId,reason:"Customer supplied purchase order",customerReference:"PO-2026-001",
     requestedDeliveryAt:ts(Date.now()+86_400_000),precondition:pre(1n)
-  });
+  };
+  const changed=await fixtureRpc(dispatch,rpc.changeOrder,admin,changeInput);
   assert.equal(changed.body.order?.version,2n);
+  assert.equal(changed.body.receipt?.resourceVersion,2n);
   assert.equal(changed.body.order?.customerReference,"PO-2026-001");
   const race=await Promise.all([
     fixtureRpcRace(dispatch,rpc.changeOrder,admin,{orderId,reason:"Revision A",customerReference:"PO-A",precondition:pre(2n)}),
     fixtureRpcRace(dispatch,rpc.changeOrder,admin,{orderId,reason:"Revision B",customerReference:"PO-B",precondition:pre(2n)})
   ]);
   assert.deepEqual(race.map(r=>r.status).sort(),[200,409],"concurrent changes are protected by CAS");
-  const afterRace=(await fixtureRpc(dispatch,rpc.getOrder,admin,{orderId})).body.order;
-  assert.equal(afterRace?.version,3n);
+  const lookup=await fixtureRpc(dispatch,rpc.getOrder,admin,{orderId,receiptIdempotencyKey:changeInput.precondition.idempotencyKey});
+  assert.equal(lookup.body.order?.version,3n);
+  assert.equal(lookup.body.confirmedMutation?.resourceVersion,2n);
+  assert.equal(lookup.body.confirmedMutation?.originalRequestId,changed.body.receipt?.requestId);
+  const replay=await fixtureRpc(dispatch,rpc.changeOrder,admin,changeInput);
+  assert.equal(replay.body.receipt?.replayed,true);
+  assert.equal(replay.body.receipt?.originalRequestId,changed.body.receipt?.requestId);
+  assert.equal(replay.body.receipt?.resourceVersion,2n);
+  assert.deepEqual(replay.body.order,changed.body.order);
 
   const fulfillmentId="fulfillment-"+randomUUID();
   const handoffInput={orderId,operationId:fulfillmentId,precondition:pre(3n)};
@@ -220,13 +233,40 @@ async function verifyOrdersBrowser(f:Fixture){
       await openButton.click();
       await page.getByText("Принятый Quote: "+f.browserQuoteId,{exact:false}).waitFor();
       await assertDetailMoney(page);
+      // Let the real Worker commit, then drop only its acknowledgement to the browser.
+      const changeRoute="**"+fixtureRpcPath(OrderService.method.changeOrder);
+      const committedIds:string[]=[];
+      await page.route(changeRoute,async route=>{
+        const response=await route.fetch();
+        committedIds.push(response.headers()["x-request-id"]??"");
+        await route.abort("failed");
+      });
+      await page.getByLabel("Причина изменения",{exact:true}).fill("Подтверждена поставка");
+      await page.getByLabel("Номер заказа клиента",{exact:true}).fill("PO-RECOVERY");
+      await page.getByRole("button",{name:"Сохранить изменение",exact:true}).click();
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      const confirmed=page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\. Версия при записи: 2\./});
+      await confirmed.waitFor();
+      await page.getByText("Подтверждён · версия 2",{exact:true}).waitFor();
+      await page.getByText(/Заказ клиента: PO-RECOVERY/).waitFor();
+      assert.equal(committedIds.length,1,"receipt lookup must not resend ChangeOrder");
+      assert.ok(committedIds[0]);
+      assert.ok((await confirmed.innerText()).includes(committedIds[0]));
+      assert.deepEqual(await f.sql(
+        "SELECT e.request_id,r.original_request_id,a.request_id AS audit_id FROM crm_order_events e JOIN crm_order_receipts r ON r.tenant=e.tenant AND r.key=e.idempotency_key JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=? AND e.action='change'",
+        "tenant-a",orderId
+      ),[{request_id:committedIds[0],original_request_id:committedIds[0],audit_id:committedIds[0]}]);
+      await page.unroute(changeRoute);
       await page.getByRole("button",{name:"Запросить исполнение",exact:true}).waitFor();
       const handoffPending=page.waitForResponse(r=>
         r.url().endsWith("/crm.orders.v2.OrderService/RequestFulfillment")&&r.request().method()==="POST");
       await page.getByRole("button",{name:"Запросить исполнение",exact:true}).click();
       const handoff=await handoffPending;
       assert.equal(handoff.status(),200);
-      await page.getByText("Ожидает подтверждения исполнения · версия 2",{exact:true}).waitFor();
+      await page.getByText("Ожидает подтверждения исполнения · версия 3",{exact:true}).waitFor();
       const sourceReference="browser-warehouse-"+randomUUID();
       await page.getByLabel("Ссылка на подтверждение склада / исполнителя",{exact:true}).fill(sourceReference);
       const outcomePending=page.waitForResponse(r=>
@@ -236,7 +276,7 @@ async function verifyOrdersBrowser(f:Fixture){
       assert.equal(outcome.status(),200);
       const outcomeRequestId=outcome.headers()["x-request-id"];
       assert.ok(outcomeRequestId);
-      await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Источник: manual",{exact:false}).waitFor();
       await page.getByText("Оператор: native-a@example.test",{exact:false}).waitFor();
@@ -248,7 +288,7 @@ async function verifyOrdersBrowser(f:Fixture){
       await reloadList;
       await assertListMoney(page);
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       await assertDetailMoney(page);
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
@@ -269,7 +309,7 @@ async function verifyOrdersBrowser(f:Fixture){
       assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
         "Viewer must not see the Order creation action");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText("Исполнен · версия 3",{exact:true}).waitFor();
+      await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       await assertDetailMoney(page);
       assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);

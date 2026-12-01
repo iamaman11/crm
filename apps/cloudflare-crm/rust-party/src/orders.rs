@@ -216,13 +216,13 @@ fn status_name(status: OrderStatus) -> &'static str {
 
 async fn append(
     ctx: &Context<'_>,
-    order: &Order,
+    order: Order,
     expected: i64,
     action: &str,
     digest: &str,
 ) -> WriteResult<Saved> {
     let quote_snapshot = encode(&order.quote).map_err(|_| decode_failed())?;
-    let snapshot = encode(order).map_err(|_| decode_failed())?;
+    let snapshot = encode(&order).map_err(|_| decode_failed())?;
     let write=bind(ctx.db,
         "INSERT INTO crm_order_events(tenant,order_id,version,action,actor,request_id,occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_events WHERE tenant=? AND order_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_events WHERE tenant=? AND idempotency_key=?)",
         &[text(&ctx.actor.tenant),text(&order.order_id),number(order.version),text(action),text(&ctx.actor.identity),
@@ -233,20 +233,13 @@ async fn append(
         .run().await;
     match d1_write::confirm(write, prior(ctx), "ORDERS_VERSION_CONFLICT", UNCONFIRMED).await? {
         Confirmation::Replayed(receipt) => replay(receipt, digest),
-        Confirmation::Applied => {
-            let saved = load(ctx.db, &ctx.actor.tenant, &order.order_id)
-                .await
-                .map_err(read_failed)?
-                .ok_or(MutationFailure::CommitUnconfirmed {
-                    code: UNCONFIRMED,
-                    reason: ReceiptUncertainty::NotFound,
-                })?;
-            Ok(Saved {
-                order: saved,
-                replayed: false,
-                original_request_id: None,
-            })
-        }
+        // The event and receipt contain this exact snapshot. Another writer
+        // can already have advanced the mutable head by the time we respond.
+        Confirmation::Applied => Ok(Saved {
+            order,
+            replayed: false,
+            original_request_id: None,
+        }),
     }
 }
 
@@ -337,7 +330,7 @@ pub(super) async fn create(
     if order.account_id != account_id {
         return Err(conflict("ORDERS_ACCOUNT_IDENTITY_MISMATCH"));
     }
-    append(ctx, &order, 0, "create", &digest).await
+    append(ctx, order, 0, "create", &digest).await
 }
 
 pub(super) async fn mutate<T: Serialize, F>(
@@ -372,5 +365,5 @@ where
         return Err(conflict("ORDERS_VERSION_CONFLICT"));
     }
     apply(&mut order, expected).map_err(domain)?;
-    append(ctx, &order, expected, action, &digest).await
+    append(ctx, order, expected, action, &digest).await
 }

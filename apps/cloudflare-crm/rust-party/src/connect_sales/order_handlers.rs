@@ -1,10 +1,11 @@
 //! Binary Connect projection for the independent Orders owner.
+use super::sales_quote_handlers::configuration_wire;
 use super::*;
 use crate::{accounts, diagnostics, now_nanos, orders as owner, sales_quotes};
 use crm_orders::{OperationKind, OperationOutcome, OperationStatus, Order, OrderStatus};
 use crm_sales::quotes::{
     QuoteCalculation, QuoteCharge, QuoteChargeKind as DomainQuoteChargeKind,
-    QuoteChargeSourceKind as DomainQuoteChargeSourceKind, QuoteConfigurationSnapshot,
+    QuoteChargeSourceKind as DomainQuoteChargeSourceKind,
 };
 use proto::crm::orders::v2 as wire;
 
@@ -59,31 +60,6 @@ fn money(value: &str, currency: &str) -> std::result::Result<core_v2::ExactMoney
 }
 fn instant(value: i64) -> Timestamp {
     ContactPointV2Service::timestamp(value)
-}
-fn configuration_wire(value: &QuoteConfigurationSnapshot) -> sale_wire::QuoteConfigurationSnapshot {
-    sale_wire::QuoteConfigurationSnapshot {
-        configuration_id: value.configuration_id.clone(),
-        configuration_version_id: value.configuration_version_id.clone(),
-        configuration_version_number: value.configuration_version_number,
-        catalog_item_id: value.catalog_item_id.clone(),
-        catalog_item_version_id: value.catalog_item_version_id.clone(),
-        family: value.family.clone(),
-        category: value.category.clone(),
-        selected_option_ids: value.selected_option_ids.clone(),
-        selected_bundle_ids: value.selected_bundle_ids.clone(),
-        selected_options: value
-            .selected_options
-            .iter()
-            .map(|option| sale_wire::QuoteConfigurationOptionSnapshot {
-                group_id: option.group_id.clone(),
-                group_label: option.group_label.clone(),
-                option_id: option.option_id.clone(),
-                option_label: option.option_label.clone(),
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    }
 }
 
 fn quote_charge_total(charges: &[QuoteCharge]) -> std::result::Result<i64, ConnectError> {

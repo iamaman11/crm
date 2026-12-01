@@ -255,7 +255,8 @@ export function useMutation(recovery?:RecoveryOptions) {
         return;
       }
       const cleared=clearPending();
-      const saved="Сохранено ранее. Подтверждение найдено. Исходная запись: "+receipt.originalRequestId+
+      const saved="Сохранено ранее. Подтверждение найдено. Версия при записи: "+receipt.resourceVersion.toString()+
+        ". Исходная запись: "+receipt.originalRequestId+
         " Запрос проверки: "+receipt.requestId+(cleared?"":" Не удалось удалить отметку восстановления.");
       if(cleared)setKey(newId());
       let feedback:MutationFeedback={tone:cleared?"success":"warning",text:saved};
