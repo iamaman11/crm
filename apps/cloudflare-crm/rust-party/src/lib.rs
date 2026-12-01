@@ -211,10 +211,10 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         && probes.len() == table_names.len()
         && probe_sql_valid;
 
-    // Keep each D1 statement below conservative bind/compound-select limits.
+    // Cloudflare D1 currently accepts at most five compound SELECT terms.
     // Every probe is parameterized by the Access-verified tenant; EXISTS reads
     // no record contents and an empty tenant table is still a successful query.
-    const TENANT_PROBE_BATCH_SIZE: usize = 40;
+    const TENANT_PROBE_BATCH_SIZE: usize = 5;
     let mut probe_rows: Vec<TenantProbe> = Vec::new();
     let mut tenant_probe_ok = probe_sql_valid && !probes.is_empty();
     if tenant_probe_ok {
