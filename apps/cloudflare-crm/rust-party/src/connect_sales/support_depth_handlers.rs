@@ -199,7 +199,81 @@ impl CaseDepthV2Service {
         }
         Ok(())
     }
-}
+
+    async fn check_swarm_access(
+        &self,
+        participant_identity: &str,
+        team_id: &str,
+        kind: &str,
+    ) -> Checked<()> {
+        let service = MemberV2Service {
+            env: Arc::clone(&self.env),
+            actor: self.actor.clone(),
+            request_id: self.request_id.clone(),
+        };
+        let member_message = member_wire::GetMemberRequest {
+            email: participant_identity.to_owned(),
+            ..Default::default()
+        };
+        let member_body = Bytes::from(Message::encode_to_vec(&member_message));
+        let member_view = member_wire::GetMemberRequest::decode_view(&member_body)
+            .map_err(|_| ConnectError::internal("SUPPORT_ACCESS_MEMBER_REQUEST_INVALID"))?;
+        let member_request =
+            ServiceRequest::<member_wire::GetMemberRequest>::from_parts(&member_view, &member_body);
+        let member_response = member_wire::MemberService::get_member(
+            &service,
+            RequestContext::new(Default::default()),
+            member_request,
+        )
+        .await?;
+        let member = member_response
+            .body
+            .member
+            .as_option()
+            .ok_or_else(|| ConnectError::not_found("ACCESS_MEMBER_NOT_FOUND"))?;
+        if !member.active && kind != "leave" {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "SUPPORT_SWARM_PARTICIPANT_INACTIVE",
+            ));
+        }
+        if kind == "join" {
+            let team_message = member_wire::GetTeamRequest {
+                team_id: team_id.to_owned(),
+                ..Default::default()
+            };
+            let team_body = Bytes::from(Message::encode_to_vec(&team_message));
+            let team_view = member_wire::GetTeamRequest::decode_view(&team_body)
+                .map_err(|_| ConnectError::internal("SUPPORT_ACCESS_TEAM_REQUEST_INVALID"))?;
+            let team_request =
+                ServiceRequest::<member_wire::GetTeamRequest>::from_parts(&team_view, &team_body);
+            let team_response = member_wire::MemberService::get_team(
+                &service,
+                RequestContext::new(Default::default()),
+                team_request,
+            )
+            .await?;
+            let team = team_response
+                .body
+                .team
+                .as_option()
+                .ok_or_else(|| ConnectError::not_found("ACCESS_TEAM_NOT_FOUND"))?;
+            if !team.active
+                || !team
+                    .member_emails
+                    .iter()
+                    .any(|email| email == participant_identity)
+            {
+                return Err(ConnectError::new(
+                    connectrpc::error::ErrorCode::Aborted,
+                    "SUPPORT_SWARM_TEAM_MEMBERSHIP_INVALID",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+ }
 
 fn page_offset(cursor: &str) -> Checked<i64> {
     if cursor.is_empty() {
@@ -481,6 +555,8 @@ impl wire::CaseDepthService for CaseDepthV2Service {
         {
             return Err(ConnectError::invalid_argument("SUPPORT_SWARM_KIND_INVALID"));
         }
+        self.check_swarm_access(&input.participant_identity, &input.team_id, &input.kind)
+            .await?;
         if let Some(task_id) = input.task_id.as_deref() {
             self.check_task(task_id, &case).await?;
         }

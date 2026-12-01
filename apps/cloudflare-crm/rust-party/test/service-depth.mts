@@ -66,7 +66,10 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
 
   const join={caseId,caseVersion:1n,kind:"join",participantIdentity:identity,teamId,role:"expert",reason:"Expert consultation",nextAction:"",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,viewer,join)).status,403);
-  assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...join,participantIdentity:foreignIdentity,precondition:pre()})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...join,participantIdentity:foreignIdentity,precondition:pre()})).status,404,
+    "foreign-tenant participant is not visible through Access GetMember");
+  assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...join,participantIdentity:viewer,precondition:pre()})).status,409,
+    "an active Access member outside the selected team cannot join the swarm");
   const joined=(await fixtureRpc(dispatch,d.changeCaseSwarm,admin,join)).body;
   assert.equal(joined.record?.version,1n);
   assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,join)).body.receipt?.replayed,true);

@@ -244,6 +244,10 @@ provides:
   ui_extensions: []
 consumes:
   capabilities:
+    - id: access.membership.get
+      version: 2.0.0
+    - id: access.team.get
+      version: 2.0.0
     - id: knowledge.article.search_articles
       version: 2.0.0
     - id: activities.task.get
