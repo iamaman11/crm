@@ -272,8 +272,7 @@ impl CaseDepthV2Service {
         }
         Ok(())
     }
-
- }
+}
 
 fn page_offset(cursor: &str) -> Checked<i64> {
     if cursor.is_empty() {
