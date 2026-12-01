@@ -138,11 +138,13 @@ try{
   const tables=record(database.tables);
   const tenantReads=record(database.tenant_reads);
   assert.equal(tables.inventory_scope,"all_live_crm_tables");
+  assert.equal(tables.source_parity,"EXTERNAL_PROTECTED_CI_CHECK_REQUIRED");
   assert.equal(tables.observed,tableCountRow.n);
   assert.equal(tables.tenant_scoped,tenantTableCountRow.n);
   assert.equal(tables.unclassified_count,0);
   assert.equal(tables.global_tenant_root,"PASS");
   assert.equal(tenantReads.status,"PASS");
+  assert.equal(tenantReads.probe_kind,"tenant_bound_exists");
   assert.equal(tenantReads.checked_tables,tableCountRow.n);
   assert.equal(tenantReads.expected_tables,tableCountRow.n);
   assert.equal(tenantReads.tenant_root,"PASS");
@@ -186,6 +188,9 @@ try{
   assert.equal(viewerDiagnostic.rpc,null);
   assert.deepEqual(viewerDiagnostic.modules,moduleInventory,
     "Viewer may see safe aggregate owner inventory but not method paths or policy");
+  const viewerTables=record(record(viewerDiagnostic.database).tables);
+  assert.equal(viewerTables.names,null);
+  assert.deepEqual(viewerTables.unclassified,[]);
   providerStatus=503;
   await call("/api/session",token(admin,{},privateKey,{kid:"provider-unavailable"}),401);
   assert.equal(jwksRequests,initial+4,
