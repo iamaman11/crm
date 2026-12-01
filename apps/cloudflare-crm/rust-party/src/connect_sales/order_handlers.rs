@@ -60,9 +60,7 @@ fn money(value: &str, currency: &str) -> std::result::Result<core_v2::ExactMoney
 fn instant(value: i64) -> Timestamp {
     ContactPointV2Service::timestamp(value)
 }
-fn configuration_wire(
-    value: &QuoteConfigurationSnapshot,
-) -> sale_wire::QuoteConfigurationSnapshot {
+fn configuration_wire(value: &QuoteConfigurationSnapshot) -> sale_wire::QuoteConfigurationSnapshot {
     sale_wire::QuoteConfigurationSnapshot {
         configuration_id: value.configuration_id.clone(),
         configuration_version_id: value.configuration_version_id.clone(),
