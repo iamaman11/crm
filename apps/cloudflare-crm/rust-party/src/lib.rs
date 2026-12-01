@@ -172,8 +172,9 @@ async fn native_doctor(env: Env, actor: &access::Actor, request_id: &str) -> Res
         .map(|table| table.name)
         .collect();
 
-    // Discover the tenant key from SQLite's live schema instead of maintaining
-    // a module/table allowlist. crm_tenants is the sole global root table.
+    // Discover tenant keys from SQLite's live schema instead of maintaining
+    // a module/table allowlist. crm_tenants is the only globally keyed table;
+    // any future global CRM table must be explicitly classified before it can pass.
     let tenant_column_inventory = bind(
         &db,
         "SELECT m.name AS table_name, CASE MAX(CASE p.name WHEN 'tenant' THEN 2 WHEN 'tenant_id' THEN 1 ELSE 0 END) WHEN 2 THEN 'tenant' ELSE 'tenant_id' END AS tenant_column FROM sqlite_master AS m, pragma_table_info(m.name) AS p WHERE m.type='table' AND substr(m.name,1,4)='crm_' AND p.name IN ('tenant','tenant_id') GROUP BY m.name ORDER BY m.name",
