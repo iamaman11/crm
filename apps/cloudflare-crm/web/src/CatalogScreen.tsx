@@ -529,7 +529,7 @@ export function CatalogScreen() {
       <h2>Конфигурации продуктов</h2>
       <p className={styles.hint}>Каждая конфигурация привязана к точной опубликованной версии товара, его семейству и категории. Группы, bundles, зависимости и совместимость сохраняются как неизменяемые версии.</p>
       <label>Товар для конфигурации
-        <select value={selectedItem?.itemId??""} onChange={event=>{
+        <select aria-label="Товар для конфигурации" value={selectedItem?.itemId??""} onChange={event=>{
           const item=items.find(value=>value.itemId===event.target.value);
           if(item)selectItem(item);
         }}>

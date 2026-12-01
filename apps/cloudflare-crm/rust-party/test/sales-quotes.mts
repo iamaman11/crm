@@ -295,11 +295,23 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       assert.equal(filteredItemsResponse.status(),200,"Catalog fixture search must succeed");
       assert.equal(filteredItemsResponse.headers()["x-crm-source-sha"],f.sourceSha);
       const itemSelector=catalogPage.getByLabel("Товар для конфигурации",{exact:true});
-      await itemSelector.locator("option").filter({hasText:catalog.itemVersion})
-        .waitFor({state:"attached",timeout:15000});
-      assert.ok(await itemSelector.locator("option").count()>0,
-        "Catalog search must expose the exact fixture SKU: "+catalog.itemSku);
+      const fixtureOption=itemSelector.locator('option[value="'+catalog.itemId+'"]');
+      try {
+        await fixtureOption.waitFor({state:"attached",timeout:15000});
+      } catch(error) {
+        console.error(JSON.stringify({
+          event:"crm.native.cpq-browser.catalog-item-not-visible",
+          expected_item_id:catalog.itemId,expected_item_version:catalog.itemVersion,
+          sku:catalog.itemSku,
+          options:await itemSelector.locator("option").allTextContents().catch(()=>[])
+        }));
+        throw error;
+      }
+      assert.equal(await fixtureOption.count(),1,"Exactly one fixture item must be exposed");
+      assert.ok((await fixtureOption.textContent())?.includes(catalog.itemVersion),
+        "The fixture option must expose the exact published item version");
       await itemSelector.selectOption(catalog.itemId);
+      assert.equal(await itemSelector.inputValue(),catalog.itemId);
       console.log(JSON.stringify({event:"crm.native.cpq-browser.catalog-item-selected",item_id:catalog.itemId,source_sha:f.sourceSha}));
       const configurationButton=catalogPage.getByRole("button").filter({hasText:catalog.configurationVersionId});
       try {
@@ -332,8 +344,7 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       await catalogPage.getByLabel("Bundle IDs (через запятую)",{exact:true}).fill("bundle-linux-x86");
       await validate("cpu-x86,os-linux");
       await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
-      await catalogPage.getByText(catalog.configurationVersionId,{exact:false}).waitFor();
-      await catalogPage.getByText(catalog.itemVersion,{exact:false}).waitFor();
+      await catalogPage.getByText("Проверенная версия: "+catalog.configurationVersionId+" · товар: "+catalog.itemVersion,{exact:true}).waitFor();
     } finally {await catalogContext.close();}
     const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
     const open=async(token:string)=>{
