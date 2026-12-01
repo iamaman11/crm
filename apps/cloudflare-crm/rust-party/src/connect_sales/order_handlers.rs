@@ -4,7 +4,7 @@ use crate::{accounts, diagnostics, now_nanos, orders as owner, sales_quotes};
 use crm_orders::{OperationKind, OperationOutcome, OperationStatus, Order, OrderStatus};
 use crm_sales::quotes::{
     QuoteCalculation, QuoteCharge, QuoteChargeKind as DomainQuoteChargeKind,
-    QuoteChargeSourceKind as DomainQuoteChargeSourceKind,
+    QuoteChargeSourceKind as DomainQuoteChargeSourceKind, QuoteConfigurationSnapshot,
 };
 use proto::crm::orders::v2 as wire;
 
@@ -60,6 +60,34 @@ fn money(value: &str, currency: &str) -> std::result::Result<core_v2::ExactMoney
 fn instant(value: i64) -> Timestamp {
     ContactPointV2Service::timestamp(value)
 }
+fn configuration_wire(
+    value: &QuoteConfigurationSnapshot,
+) -> sale_wire::QuoteConfigurationSnapshot {
+    sale_wire::QuoteConfigurationSnapshot {
+        configuration_id: value.configuration_id.clone(),
+        configuration_version_id: value.configuration_version_id.clone(),
+        configuration_version_number: value.configuration_version_number,
+        catalog_item_id: value.catalog_item_id.clone(),
+        catalog_item_version_id: value.catalog_item_version_id.clone(),
+        family: value.family.clone(),
+        category: value.category.clone(),
+        selected_option_ids: value.selected_option_ids.clone(),
+        selected_bundle_ids: value.selected_bundle_ids.clone(),
+        selected_options: value
+            .selected_options
+            .iter()
+            .map(|option| sale_wire::QuoteConfigurationOptionSnapshot {
+                group_id: option.group_id.clone(),
+                group_label: option.group_label.clone(),
+                option_id: option.option_id.clone(),
+                option_label: option.option_label.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 fn quote_charge_total(charges: &[QuoteCharge]) -> std::result::Result<i64, ConnectError> {
     let total = charges.iter().try_fold(0i128, |total, charge| {
         let amount = charge
@@ -111,6 +139,7 @@ fn calculation(
         .iter()
         .map(|line| {
             let p = &line.price;
+            let configuration = p.configuration.as_ref().map(configuration_wire);
             let charge_amount = quote_charge_total(&line.charges)?;
             let line_net = line
                 .net_minor
@@ -148,6 +177,7 @@ fn calculation(
                 segment_id: p.segment_id.clone(),
                 channel_id: p.channel_id.clone(),
                 match_explanation: p.match_explanation.clone(),
+                configuration: configuration.into(),
                 charges,
                 charge_amount: Some(money(&charge_amount.to_string(), currency)?).into(),
                 total_amount: Some(money(&total_amount.to_string(), currency)?).into(),

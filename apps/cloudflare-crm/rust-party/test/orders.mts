@@ -48,6 +48,11 @@ export async function verifyOrders(f:Fixture){
   assert.equal(orderCalculation?.lines[0]?.chargeAmount?.minorUnits,10n);
   assert.equal(orderCalculation?.lines[0]?.totalAmount?.minorUnits,14n);
   assert.equal(orderCalculation?.lines[0]?.charges.length,2);
+  assert.ok(orderCalculation?.lines[0]?.configuration?.configurationVersionId.startsWith("quote-config-v1-"));
+  assert.deepEqual(orderCalculation?.lines[0]?.configuration?.selectedOptionIds,["cpu-x86","os-linux"]);
+  assert.deepEqual(orderCalculation?.lines[0]?.configuration?.selectedBundleIds,["bundle-linux-x86"]);
+  assert.deepEqual(orderCalculation?.lines[0]?.configuration?.selectedOptions.map(option=>option.optionId),
+    ["cpu-x86","os-linux"]);
   assert.ok(orderCalculation?.lines[0]?.charges.some(charge=>
     charge.sourceReference==="tax-policy-v1"&&charge.amount?.minorUnits===8n
   ),"Order preserves governed tax source and evidence");
@@ -70,6 +75,8 @@ export async function verifyOrders(f:Fixture){
   assert.equal(read.body.order?.quoteCalculation?.chargesAmount?.minorUnits,10n);
   assert.equal(read.body.order?.quoteCalculation?.lines[0]?.charges.length,2,
     "full charge evidence survives Order persistence and reload");
+  assert.deepEqual(read.body.order?.quoteCalculation?.lines[0]?.configuration?.selectedOptionIds,
+    ["cpu-x86","os-linux"],"pinned configuration survives Order persistence and reload");
   assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,{page:{pageSize:20}})).body.orders.length,0);
 
   const changed=await fixtureRpc(dispatch,rpc.changeOrder,admin,{
