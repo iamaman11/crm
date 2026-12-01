@@ -2,7 +2,10 @@
 use super::*;
 use crate::{accounts, diagnostics, now_nanos, orders as owner, sales_quotes};
 use crm_orders::{OperationKind, OperationOutcome, OperationStatus, Order, OrderStatus};
-use crm_sales::quotes::QuoteCalculation;
+use crm_sales::quotes::{
+    QuoteCalculation, QuoteCharge, QuoteChargeKind as DomainQuoteChargeKind,
+    QuoteChargeSourceKind as DomainQuoteChargeSourceKind,
+};
 use proto::crm::orders::v2 as wire;
 
 #[derive(Clone)]
@@ -57,6 +60,48 @@ fn money(value: &str, currency: &str) -> std::result::Result<core_v2::ExactMoney
 fn instant(value: i64) -> Timestamp {
     ContactPointV2Service::timestamp(value)
 }
+fn quote_charge_total(charges: &[QuoteCharge]) -> std::result::Result<i64, ConnectError> {
+    let total = charges.iter().try_fold(0i128, |total, charge| {
+        let amount = charge
+            .amount_minor
+            .parse::<i64>()
+            .map_err(|_| ConnectError::internal("ORDERS_QUOTE_CHARGE_CORRUPT"))?;
+        total
+            .checked_add(i128::from(amount))
+            .ok_or_else(|| ConnectError::internal("ORDERS_QUOTE_CHARGE_OVERFLOW"))
+    })?;
+    i64::try_from(total).map_err(|_| ConnectError::internal("ORDERS_QUOTE_CHARGE_OVERFLOW"))
+}
+
+fn quote_charge_wire(
+    value: &QuoteCharge,
+) -> std::result::Result<sale_wire::QuoteChargeSnapshot, ConnectError> {
+    Ok(sale_wire::QuoteChargeSnapshot {
+        charge_id: value.charge_id.clone(),
+        label: value.label.clone(),
+        kind: match value.kind {
+            DomainQuoteChargeKind::Tax => sale_wire::QuoteChargeKind::QUOTE_CHARGE_KIND_TAX,
+            DomainQuoteChargeKind::Fee => sale_wire::QuoteChargeKind::QUOTE_CHARGE_KIND_FEE,
+        }
+        .into(),
+        amount: Some(money(&value.amount_minor, &value.currency_code)?).into(),
+        source_kind: match value.source_kind {
+            DomainQuoteChargeSourceKind::GovernedInput => {
+                sale_wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_GOVERNED_INPUT
+            }
+            DomainQuoteChargeSourceKind::SourceBackedResult => {
+                sale_wire::QuoteChargeSourceKind::QUOTE_CHARGE_SOURCE_KIND_SOURCE_BACKED_RESULT
+            }
+        }
+        .into(),
+        source_reference: value.source_reference.clone(),
+        source_version: value.source_version,
+        evidence_ref: value.evidence_ref.clone(),
+        rounding_policy: value.rounding_policy.clone(),
+        ..Default::default()
+    })
+}
+
 fn calculation(
     value: &QuoteCalculation,
 ) -> std::result::Result<sale_wire::QuoteCalculation, ConnectError> {
@@ -66,6 +111,19 @@ fn calculation(
         .iter()
         .map(|line| {
             let p = &line.price;
+            let charge_amount = quote_charge_total(&line.charges)?;
+            let line_net = line
+                .net_minor
+                .parse::<i64>()
+                .map_err(|_| ConnectError::internal("ORDERS_MONEY_CORRUPT"))?;
+            let total_amount = line_net
+                .checked_add(charge_amount)
+                .ok_or_else(|| ConnectError::internal("ORDERS_MONEY_OVERFLOW"))?;
+            let charges = line
+                .charges
+                .iter()
+                .map(quote_charge_wire)
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
             Ok(sale_wire::QuoteLineSnapshot {
                 catalog_item_id: p.catalog_item_id.clone(),
                 catalog_item_version_id: p.catalog_item_version_id.clone(),
@@ -90,6 +148,9 @@ fn calculation(
                 segment_id: p.segment_id.clone(),
                 channel_id: p.channel_id.clone(),
                 match_explanation: p.match_explanation.clone(),
+                charges,
+                charge_amount: Some(money(&charge_amount.to_string(), currency)?).into(),
+                total_amount: Some(money(&total_amount.to_string(), currency)?).into(),
                 ..Default::default()
             })
         })
@@ -106,6 +167,9 @@ fn calculation(
         gross_amount: Some(money(&value.gross_minor, currency)?).into(),
         discount_amount: Some(money(&value.discount_minor, currency)?).into(),
         net_amount: Some(money(&value.net_minor, currency)?).into(),
+        charges_amount: Some(money(&value.charges_minor, currency)?).into(),
+        tax_amount: Some(money(&value.tax_minor, currency)?).into(),
+        fee_amount: Some(money(&value.fee_minor, currency)?).into(),
         lines,
         ..Default::default()
     })
