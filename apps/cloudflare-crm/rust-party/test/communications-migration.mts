@@ -271,6 +271,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   await sql(
     "INSERT INTO crm_telegram_outbox (" +
       "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
+      "reply_grant_version,reply_team_version,session_generation,session_lease_owner," +
       "session_lease_generation,idempotency_key,random_id,payload_digest,body_ciphertext," +
       "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
       "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
