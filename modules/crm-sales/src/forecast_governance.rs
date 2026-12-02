@@ -293,12 +293,18 @@ impl ForecastRevision {
                     && self.actor == self.submitted_by
                     && self.changed_at == self.submitted_at
                     && self.decision_reason.is_empty() => {}
-            ForecastDecision::InReview | ForecastDecision::Approved | ForecastDecision::Rejected
-                if self.version > self.submission_version
+            ForecastDecision::InReview
+                if self.version - self.submission_version == 1
+                    && self.reviewer.as_deref() == Some(self.actor.as_str())
+                    && note(&self.decision_reason, 1000) => {}
+            ForecastDecision::Approved | ForecastDecision::Rejected
+                if self.version - self.submission_version == 2
                     && self.reviewer.as_deref() == Some(self.actor.as_str())
                     && note(&self.decision_reason, 1000) => {}
             ForecastDecision::Superseded
-                if self.version > self.submission_version
+                if ((self.version - self.submission_version == 1 && self.reviewer.is_none())
+                    || ((2..=3).contains(&(self.version - self.submission_version))
+                        && self.reviewer.is_some()))
                     && note(&self.decision_reason, 1000) => {}
             _ => return Err(invalid("SALES_FORECAST_REVISION_INVALID")),
         }
@@ -415,5 +421,41 @@ mod tests {
         let mut invalid = input(report());
         invalid.adjustments[0].adjustment_minor_units = "01".into();
         assert!(ForecastRevision::submit(None, None, invalid, "author", 2).is_err());
+    }
+
+    #[test]
+    fn rejection_and_forged_decision_versions() {
+        let submitted =
+            ForecastRevision::submit(None, None, input(report()), "author", 2).unwrap();
+        let reviewed = submitted
+            .clone()
+            .transition(1, ForecastAction::Review, "reviewer", "check".into(), 3)
+            .unwrap();
+        assert!(
+            reviewed
+                .clone()
+                .transition(2, ForecastAction::Reject, "other", "no".into(), 4)
+                .is_err()
+        );
+        let rejected = reviewed
+            .clone()
+            .transition(2, ForecastAction::Reject, "reviewer", "no".into(), 4)
+            .unwrap();
+        assert_eq!(rejected.status, ForecastDecision::Rejected);
+        assert_eq!(rejected.version, 3);
+        let mut forged = reviewed.clone();
+        forged.status = ForecastDecision::Approved;
+        assert!(forged.validate().is_err());
+        let mut forged = rejected.clone();
+        forged.version = 4;
+        assert!(forged.validate().is_err());
+        let superseded = submitted
+            .transition(1, ForecastAction::Supersede, "author", "replace".into(), 3)
+            .unwrap();
+        assert!(superseded.validate().is_ok());
+        let next =
+            ForecastRevision::submit(Some(&rejected), Some(3), input(report()), "author", 5)
+                .unwrap();
+        assert_eq!(next.submission_version, 4);
     }
 }
