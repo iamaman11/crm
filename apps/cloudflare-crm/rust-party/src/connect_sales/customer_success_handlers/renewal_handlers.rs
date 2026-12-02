@@ -1021,7 +1021,9 @@ impl CustomerSuccessV2Service {
             let record: RenewalCoordination = serde_json::from_str(&value.state)
                 .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_INVALID"))?;
             if record.version != value.version {
-                return Err(ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_INVALID"));
+                return Err(ConnectError::internal(
+                    "CUSTOMER_SUCCESS_RENEWAL_HISTORY_INVALID",
+                ));
             }
             let occurred_at = value.occurred_at.parse::<i64>().map_err(|_| {
                 ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_TIME_INVALID")
