@@ -9,11 +9,21 @@ use serde::{Deserialize, Serialize};
 pub const MODULE_ID: &str = "crm.contracts";
 
 fn invalid(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::InvalidArgument, false, "Invalid contract input.")
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid contract input.",
+    )
 }
 
 fn conflict(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::Conflict, false, "Contract state or source has changed.")
+    SdkError::new(
+        code,
+        ErrorCategory::Conflict,
+        false,
+        "Contract state or source has changed.",
+    )
 }
 
 fn id(value: &str) -> Result<String, SdkError> {
@@ -45,13 +55,29 @@ pub struct Terms {
 
 impl Terms {
     pub fn validate(self) -> Result<Self, SdkError> {
-        if self.effective_from <= 0 || self.expires_at <= self.effective_from || self.obligations.len() > 100 {
+        if self.effective_from <= 0
+            || self.expires_at <= self.effective_from
+            || self.obligations.len() > 100
+        {
             return Err(invalid("CONTRACTS_EFFECTIVE_INTERVAL_INVALID"));
         }
         let terms = required(&self.terms, 16000)?;
-        let obligations = self.obligations.iter().map(|v| required(v, 2000)).collect::<Result<Vec<_>, _>>()?;
-        let renewal_reference = self.renewal_reference.as_deref().map(|v| required(v, 254)).transpose()?;
-        Ok(Self { terms, obligations, renewal_reference, ..self })
+        let obligations = self
+            .obligations
+            .iter()
+            .map(|v| required(v, 2000))
+            .collect::<Result<Vec<_>, _>>()?;
+        let renewal_reference = self
+            .renewal_reference
+            .as_deref()
+            .map(|v| required(v, 254))
+            .transpose()?;
+        Ok(Self {
+            terms,
+            obligations,
+            renewal_reference,
+            ..self
+        })
     }
 }
 
@@ -101,25 +127,45 @@ pub struct Contract {
 }
 
 impl Contract {
-    pub fn validate_source(source: &Order, order_id: &str, expected: i64, account_id: &str) -> Result<(), SdkError> {
+    pub fn validate_source(
+        source: &Order,
+        order_id: &str,
+        expected: i64,
+        account_id: &str,
+    ) -> Result<(), SdkError> {
         id(order_id)?;
         id(account_id)?;
         if expected < 1 || source.order_id != order_id || source.version != expected {
             return Err(conflict("CONTRACTS_SOURCE_VERSION_MISMATCH"));
         }
-        if !matches!(source.status, OrderStatus::Confirmed | OrderStatus::Fulfilled) {
+        if !matches!(
+            source.status,
+            OrderStatus::Confirmed | OrderStatus::Fulfilled
+        ) {
             return Err(conflict("CONTRACTS_SOURCE_INELIGIBLE"));
         }
-        if source.account_id.as_deref() != Some(account_id) || source.quote.quote.calculation.lines.iter().any(|line| {
-            line.price.customer_account_id.as_deref().is_some_and(|id| id != account_id)
-        }) {
+        if source.account_id.as_deref() != Some(account_id)
+            || source.quote.quote.calculation.lines.iter().any(|line| {
+                line.price
+                    .customer_account_id
+                    .as_deref()
+                    .is_some_and(|id| id != account_id)
+            })
+        {
             return Err(conflict("CONTRACTS_SOURCE_ACCOUNT_MISMATCH"));
         }
         source.quote.validate()?;
         Ok(())
     }
 
-    pub fn create(contract_id: &str, source: Order, expected: i64, account_id: &str, terms: Terms, now: i64) -> Result<Self, SdkError> {
+    pub fn create(
+        contract_id: &str,
+        source: Order,
+        expected: i64,
+        account_id: &str,
+        terms: Terms,
+        now: i64,
+    ) -> Result<Self, SdkError> {
         let contract_id = id(contract_id)?;
         Self::validate_source(&source, &source.order_id, expected, account_id)?;
         if now <= 0 || now < source.updated_at_unix_nanos {
@@ -127,9 +173,18 @@ impl Contract {
         }
         let terms = terms.validate()?;
         Ok(Self {
-            contract_id, source, version: 1,
-            revisions: vec![Revision { version: 1, terms, reason: "initial".into() }],
-            execution: None, termination: None, created_at: now, updated_at: now,
+            contract_id,
+            source,
+            version: 1,
+            revisions: vec![Revision {
+                version: 1,
+                terms,
+                reason: "initial".into(),
+            }],
+            execution: None,
+            termination: None,
+            created_at: now,
+            updated_at: now,
         })
     }
 
@@ -140,15 +195,30 @@ impl Contract {
         if now <= 0 || now < self.updated_at {
             return Err(invalid("CONTRACTS_TIME_INVALID"));
         }
-        self.version.checked_add(1).ok_or_else(|| conflict("CONTRACTS_VERSION_EXHAUSTED"))
+        self.version
+            .checked_add(1)
+            .ok_or_else(|| conflict("CONTRACTS_VERSION_EXHAUSTED"))
     }
 
-    pub fn execute(&mut self, expected: i64, reference: &str, actor: &str, now: i64) -> Result<(), SdkError> {
+    pub fn execute(
+        &mut self,
+        expected: i64,
+        reference: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
-        if self.execution.is_some() || self.termination.is_some() || now >= self.latest_terms()?.expires_at {
+        if self.execution.is_some()
+            || self.termination.is_some()
+            || now >= self.latest_terms()?.expires_at
+        {
             return Err(conflict("CONTRACTS_EXECUTION_STATE_CONFLICT"));
         }
-        let execution = Execution { reference: required(reference, 254)?, recorded_by: required(actor, 254)?, recorded_at: now };
+        let execution = Execution {
+            reference: required(reference, 254)?,
+            recorded_by: required(actor, 254)?,
+            recorded_at: now,
+        };
         self.execution = Some(execution);
         self.version = version;
         self.updated_at = now;
@@ -156,34 +226,64 @@ impl Contract {
     }
 
     pub fn latest_terms(&self) -> Result<&Terms, SdkError> {
-        self.revisions.last().map(|v| &v.terms).ok_or_else(|| conflict("CONTRACTS_TERMS_MISSING"))
+        self.revisions
+            .last()
+            .map(|v| &v.terms)
+            .ok_or_else(|| conflict("CONTRACTS_TERMS_MISSING"))
     }
 
-    pub fn amend(&mut self, expected: i64, terms: Terms, reason: &str, now: i64) -> Result<(), SdkError> {
+    pub fn amend(
+        &mut self,
+        expected: i64,
+        terms: Terms,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
         let terms = terms.validate()?;
         let previous = self.latest_terms()?;
-        if self.execution.is_none() || self.termination.is_some() || now >= previous.expires_at
-            || terms.effective_from < now || terms.effective_from <= previous.effective_from
-            || terms.effective_from > previous.expires_at {
+        if self.execution.is_none()
+            || self.termination.is_some()
+            || now >= previous.expires_at
+            || terms.effective_from < now
+            || terms.effective_from <= previous.effective_from
+            || terms.effective_from > previous.expires_at
+        {
             return Err(conflict("CONTRACTS_AMENDMENT_INTERVAL_CONFLICT"));
         }
         let reason = required(reason, 1000)?;
-        self.revisions.push(Revision { version, terms, reason });
+        self.revisions.push(Revision {
+            version,
+            terms,
+            reason,
+        });
         self.version = version;
         self.updated_at = now;
         Ok(())
     }
 
-    pub fn terminate(&mut self, expected: i64, effective_at: i64, reason: &str, now: i64) -> Result<(), SdkError> {
+    pub fn terminate(
+        &mut self,
+        expected: i64,
+        effective_at: i64,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
         let previous = self.latest_terms()?;
-        if self.execution.is_none() || self.termination.is_some() || effective_at < now
-            || effective_at < previous.effective_from || effective_at >= previous.expires_at {
+        if self.execution.is_none()
+            || self.termination.is_some()
+            || effective_at < now
+            || effective_at < previous.effective_from
+            || effective_at >= previous.expires_at
+        {
             return Err(conflict("CONTRACTS_TERMINATION_INTERVAL_CONFLICT"));
         }
         let reason = required(reason, 1000)?;
-        self.termination = Some(Termination { effective_at, reason });
+        self.termination = Some(Termination {
+            effective_at,
+            reason,
+        });
         self.version = version;
         self.updated_at = now;
         Ok(())
@@ -197,7 +297,11 @@ impl Contract {
         if self.execution.as_ref().is_none_or(|e| e.recorded_at > at) {
             return EffectiveState::Draft;
         }
-        if self.termination.as_ref().is_some_and(|v| at >= v.effective_at) {
+        if self
+            .termination
+            .as_ref()
+            .is_some_and(|v| at >= v.effective_at)
+        {
             return EffectiveState::Terminated;
         }
         match self.terms_as_of(at) {
@@ -255,9 +359,29 @@ mod tests {
 
     #[test]
     fn terms_intervals_are_half_open_and_text_is_bounded() {
-        let terms = Terms { effective_from: 10, expires_at: 20, terms: " terms ".into(), obligations: vec!["delivery".into()], renewal_reference: None };
+        let terms = Terms {
+            effective_from: 10,
+            expires_at: 20,
+            terms: " terms ".into(),
+            obligations: vec!["delivery".into()],
+            renewal_reference: None,
+        };
         assert_eq!(terms.clone().validate().unwrap().terms, "terms");
-        assert!(Terms { expires_at: 10, ..terms.clone() }.validate().is_err());
-        assert!(Terms { terms: " ".into(), ..terms }.validate().is_err());
+        assert!(
+            Terms {
+                expires_at: 10,
+                ..terms.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Terms {
+                terms: " ".into(),
+                ..terms
+            }
+            .validate()
+            .is_err()
+        );
     }
 }
