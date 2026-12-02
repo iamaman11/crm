@@ -19,7 +19,7 @@ export async function verifyServiceRoutingUpgrade(cwd:string){
   const names=readdirSync(source).filter(name=>name.endsWith(".sql")).sort();
   const index=names.indexOf(target);
   assert.equal(index,57,"0060 must follow exactly the frozen 0001–0057 migration set");
-  const frozenNames=names.filter(name=>/^\\d{4}_/.test(name)&&Number(name.slice(0,4))>=1&&Number(name.slice(0,4))<=57);
+  const frozenNames=names.filter(name=>/^\d{4}_/.test(name)&&Number(name.slice(0,4))>=1&&Number(name.slice(0,4))<=57);
   assert.equal(frozenNames.length,57,"all frozen migrations 0001–0057 must be present exactly once");
   assert.deepEqual(frozenNames,names.slice(0,index));
   mkdirSync(migrations);
