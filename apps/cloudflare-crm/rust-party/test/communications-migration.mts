@@ -26,6 +26,31 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "INSERT INTO crm_users (email,tenant_id,role,active) VALUES (?,?,?,?)",
     teamMemberIdentity, "tenant-a", "viewer", 1,
   );
+  const inactiveOwner = "inactive-owner-" + accountId + "@example.test";
+  await sql(
+    "INSERT INTO crm_users (email,tenant_id,role,active) VALUES (?,?,?,?)",
+    inactiveOwner, "tenant-a", "viewer", 0,
+  );
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_accounts (" +
+      "tenant,account_id,owner_identity,expected_telegram_user_id,mode,status," +
+      "session_generation,lease_generation,version,created_at,updated_at," +
+      "created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "telegram-invalid-owner-" + accountId, inactiveOwner, null,
+    "shared", "pending_qr", 1, 0, 1, 90, 90, identity, identity,
+    requestId("inactive-owner"),
+  ));
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_accounts (" +
+      "tenant,account_id,owner_identity,expected_telegram_user_id,mode," +
+      "assignment_kind,assignment_id,status,session_generation,lease_generation," +
+      "version,created_at,updated_at,created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "telegram-invalid-team-" + accountId, identity, null,
+    "personal", "team", "missing-team-" + accountId, "pending_qr",
+    1, 0, 1, 90, 90, identity, identity, requestId("inactive-assignment"),
+  ));
 
   await sql(
     "INSERT INTO crm_telegram_accounts (" +
@@ -229,6 +254,15 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "tenant-a", permitId, conversationId, inboundMessageId, "customer_support",
     "active", 140, 1_000, 1, "inbound_message", requestId("reply-permit"),
   );
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_account_grants (" +
+      "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
+      "created_at,updated_at,created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "telegram-grant-inactive-" + accountId, accountId,
+    "employee", "missing-member-" + accountId + "@example.test", "read",
+    "active", 1, 144, 144, identity, identity, requestId("inactive-grant-subject"),
+  ));
   await sql(
     "INSERT INTO crm_telegram_account_grants (" +
       "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
