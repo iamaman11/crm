@@ -103,10 +103,26 @@ lifecycle:
             "/crm.support.v2.CaseDepthService/SearchCaseKnowledge",
             "/crm.support.v2.CaseDepthService/GetDeflectionMetrics",
         }
-        self.assertEqual(len(support_paths), 26 + len(depth_paths))
+        routing_paths = {
+            "/crm.support.v2.SupportRoutingService/SaveSupportSkill",
+            "/crm.support.v2.SupportRoutingService/ListSupportSkills",
+            "/crm.support.v2.SupportRoutingService/SetMemberRoutingProfile",
+            "/crm.support.v2.SupportRoutingService/ListMemberRoutingProfiles",
+            "/crm.support.v2.SupportRoutingService/SaveQueueRoutingPolicy",
+            "/crm.support.v2.SupportRoutingService/GetQueueRoutingPolicy",
+            "/crm.support.v2.SupportRoutingService/GetQueueWorkload",
+            "/crm.support.v2.SupportRoutingService/PreviewCaseRouting",
+            "/crm.support.v2.SupportRoutingService/DispatchCaseRouting",
+            "/crm.support.v2.SupportRoutingService/ListCaseRoutingHistory",
+            "/crm.support.v2.SupportRoutingService/GetRoutingReceipt",
+        }
+        self.assertEqual(len(support_paths), 26 + len(depth_paths) + len(routing_paths))
         self.assertEqual({p for p in support_paths
                           if p.startswith("/crm.support.v2.CaseDepthService/")},
                          depth_paths)
+        self.assertEqual({p for p in support_paths
+                          if p.startswith("/crm.support.v2.SupportRoutingService/")},
+                         routing_paths)
         self.assertIn("/crm.support.v2.SlaService/EscalateCase", support_paths)
         self.assertIn("/crm.support.v2.CaseService/ListCaseEvents", support_paths)
 
