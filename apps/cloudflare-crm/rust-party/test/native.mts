@@ -32,6 +32,8 @@ import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
+import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
+import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -257,10 +259,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
- await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
+ const customerSuccessContext=await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
+ await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,saleCreate,...customerSuccessContext});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
  await verifyServiceDepthUpgrade(cwd);
+ await verifyCustomerSuccessRenewalUpgrade(cwd);
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{

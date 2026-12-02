@@ -624,6 +624,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Создать план",exact:true}),CustomerSuccessService.method.createSuccessPlan);
    const successPlanId=await firstId("crm_customer_success_plans","name",successPlanName);
    await page.getByRole("heading",{name:"План успеха",exact:true}).waitFor();
+   await page.getByLabel("Статус плана",{exact:true}).selectOption({label:"Активен"});
+   await mutation(page.getByRole("button",{name:"Сохранить план",exact:true}),CustomerSuccessService.method.updateSuccessPlan);
    await page.getByLabel("Название контрольного этапа",{exact:true}).fill(successMilestoneTitle);
    await page.getByLabel("Ответственный",{exact:true}).fill(adminIdentity);
    await mutation(page.getByRole("button",{name:"Добавить этап",exact:true}),CustomerSuccessService.method.createOnboardingMilestone);
@@ -647,7 +649,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(number(record((await sql(
      "SELECT COUNT(*) AS n FROM crm_customer_success_events WHERE tenant=? AND plan_id=?",
      tenantA,successPlanId,
-   ))[0]).n),4,"plan and milestone history must be immutable and versioned");
+   ))[0]).n),5,"plan activation and milestone history must be immutable and versioned");
 
    const tasksBeforeHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    await mutation(page.getByRole("button",{name:"Обновить Health Score",exact:true}),CustomerSuccessService.method.refreshHealth);
@@ -662,6 +664,44 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(renewal.renewal_date_epoch_days,Math.floor(Date.parse("2030-06-01T00:00:00Z")/86_400_000));
    assert.equal(renewal.renewal_stage,"review");
    assert.equal(renewal.renewal_risk,"none");
+
+   const renewalSnapshotId=String(snapshots[0]?.id);
+   const renewalEditor=page.locator(".crm-renewal-editor");
+   await renewalEditor.getByLabel("Тип сигнала",{exact:true}).selectOption({label:"Health snapshot"});
+   await renewalEditor.getByLabel("ID источника (для Risk: playbookId:snapshotId)",{exact:true}).fill(renewalSnapshotId);
+   await renewalEditor.getByLabel("Версия источника",{exact:true}).fill("1");
+   await mutation(renewalEditor.getByRole("button",{name:"Создать координацию",exact:true}),
+     CustomerSuccessService.method.createRenewalCoordination);
+   const renewalRecordId=await firstId("crm_customer_success_renewal_records","source_id",renewalSnapshotId);
+   const renewalRow=record((await sql(
+     "SELECT id,plan_id,account_id,source_kind,source_version,decision,linked_deal_id,version FROM crm_customer_success_renewal_records WHERE tenant=? AND id=?",
+     tenantA,renewalRecordId,
+   ))[0]);
+   assert.equal(renewalRow.plan_id,successPlanId);
+   assert.equal(renewalRow.account_id,accountId);
+   assert.equal(renewalRow.source_kind,"health_snapshot");
+   assert.equal(renewalRow.source_version,1);
+   assert.equal(renewalRow.decision,"open");
+   assert.equal(renewalRow.linked_deal_id,null);
+   assert.equal(renewalRow.version,1);
+   assert.equal(number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=?",
+     tenantA,renewalRecordId,
+   ))[0]).n),1);
+   assert.equal(number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_renewal_receipts WHERE tenant=? AND resource_id=?",
+     tenantA,renewalRecordId,
+   ))[0]).n),1);
+   await reloadDocument();
+   await page.getByRole("heading",{name:"Успех клиента",exact:true}).waitFor();
+   await expect(page.getByText(renewalSnapshotId)).toBeVisible();
+   await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Без связи"});
+   await expect(page.getByText(renewalSnapshotId)).toBeVisible();
+   await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Связанные"});
+   await expect(page.getByText("В очереди пока нет записей.",{exact:true})).toBeVisible();
+   await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Все"});
+   await expect(page.getByText(renewalSnapshotId)).toBeVisible();
+   checkpoint("Customer Success renewal coordination create, link filter and reload readback");
    const receiptCount=number(record((await sql(
      "SELECT COUNT(*) AS n FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
      "(r.resource_kind='plan' AND r.resource_id=?) OR "+
@@ -3801,6 +3841,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(deniedPage.getByRole("button",{name:"Создать план",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Обновить Health Score",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Создать follow-up Task",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Создать координацию",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Сохранить изменения",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Создать Follow-up через Activities",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByText(renewalSnapshotId)).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Stakeholder Maps",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Risk Playbooks",exact:true})).toBeVisible();
