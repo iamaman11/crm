@@ -109,6 +109,11 @@ record_id!(
     "party_id"
 );
 record_id!(
+    ContactPointReference,
+    "COMMUNICATIONS_CONTACT_POINT_REFERENCE_INVALID",
+    "contact_point_id"
+);
+record_id!(
     SessionReference,
     "COMMUNICATIONS_SESSION_REFERENCE_INVALID",
     "session_ref"
@@ -322,6 +327,7 @@ impl TelegramAccount {
         self.require_time(occurred_at_unix_nanos)?;
         if self.status != AccountStatus::ReauthRequired
             || self.telegram_user_id != Some(telegram_user_id)
+            || self.session_ref.is_some()
             || session_key_version == 0
         {
             return Err(conflict(
@@ -352,9 +358,27 @@ impl TelegramAccount {
             self.session_generation,
             "COMMUNICATIONS_SESSION_GENERATION_OVERFLOW",
         )?;
+        self.status = AccountStatus::ReauthRequired;
+        self.advance_version(occurred_at_unix_nanos)
+    }
+
+    /// Called only after the encrypted old session object has been deleted
+    /// (or securely quarantined) in the external session store.
+    pub fn complete_session_cleanup(
+        &mut self,
+        expected_version: i64,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_version(expected_version)?;
+        self.require_time(occurred_at_unix_nanos)?;
+        if self.status != AccountStatus::ReauthRequired || self.session_ref.is_none() {
+            return Err(conflict(
+                "COMMUNICATIONS_SESSION_CLEANUP_CONFLICT",
+                "only a reauthentication-required account with a retained old session can be cleaned",
+            ));
+        }
         self.session_ref = None;
         self.session_key_version = None;
-        self.status = AccountStatus::ReauthRequired;
         self.advance_version(occurred_at_unix_nanos)
     }
 
@@ -372,7 +396,7 @@ impl TelegramAccount {
                 self.status,
                 AccountStatus::Active
                     | AccountStatus::SyncGap
-                    | AccountStatus::PendingIdentityReview
+                    | AccountStatus::PendingIdentityReview | AccountStatus::ReauthRequired
             )
         {
             return Err(conflict(
@@ -727,6 +751,7 @@ pub struct Conversation {
     account_id: TelegramAccountId,
     peer_user_id: TelegramUserId,
     party_ref: Option<PartyReference>,
+    contact_point_ref: Option<ContactPointReference>,
     status: ConversationStatus,
     created_at_unix_nanos: i64,
     updated_at_unix_nanos: i64,
@@ -764,6 +789,7 @@ impl Conversation {
             account_id: account.account_id.clone(),
             peer_user_id,
             party_ref: None,
+            contact_point_ref: None,
             status: ConversationStatus::Open,
             created_at_unix_nanos: occurred_at_unix_nanos,
             updated_at_unix_nanos: occurred_at_unix_nanos,
@@ -771,21 +797,28 @@ impl Conversation {
         })
     }
 
-    pub fn link_party(
+    /// Links the Telegram peer to a canonical Party and its Messaging
+    /// ContactPoint. The Worker must verify both refs through their owners
+    /// before invoking this mutation.
+    pub fn link_customer(
         &mut self,
         expected_version: i64,
         party_ref: PartyReference,
+        contact_point_ref: ContactPointReference,
         occurred_at_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         self.require_update(expected_version, occurred_at_unix_nanos)?;
-        if self.party_ref.as_ref() == Some(&party_ref) {
+        if self.party_ref.as_ref() == Some(&party_ref)
+            && self.contact_point_ref.as_ref() == Some(&contact_point_ref)
+        {
             return Err(invalid(
-                "COMMUNICATIONS_PARTY_LINK_UNCHANGED",
-                "party_ref",
-                "party link is unchanged",
+                "COMMUNICATIONS_CUSTOMER_LINK_UNCHANGED",
+                "contact_point_ref",
+                "customer and messaging contact point are unchanged",
             ));
         }
         self.party_ref = Some(party_ref);
+        self.contact_point_ref = Some(contact_point_ref);
         self.advance(occurred_at_unix_nanos)
     }
 
@@ -844,6 +877,9 @@ impl Conversation {
     }
     pub fn party_ref(&self) -> Option<&PartyReference> {
         self.party_ref.as_ref()
+    }
+    pub fn contact_point_ref(&self) -> Option<&ContactPointReference> {
+        self.contact_point_ref.as_ref()
     }
     pub const fn status(&self) -> ConversationStatus {
         self.status
@@ -1010,29 +1046,36 @@ impl Message {
         account: &TelegramAccount,
         conversation: &Conversation,
         permit: &ReplyPermit,
-        provider_message_id: i64,
-        actor_identity: ActorIdentity,
-        actor_membership_version: i64,
-        body: EncryptedBody,
+        outbox: &OutboxItem,
         occurred_at_unix_nanos: i64,
+        recorded_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
+        let provider_message_id = outbox.provider_message_id.ok_or_else(|| {
+            conflict(
+                "COMMUNICATIONS_REPLY_NOT_ACCEPTED",
+                "accepted outbox item has no Telegram message ID",
+            )
+        })?;
         validate_message_identity(
             provider_message_id,
             occurred_at_unix_nanos,
-            occurred_at_unix_nanos,
+            recorded_at_unix_nanos,
         )?;
-        if account.status != AccountStatus::Active
+        if outbox.state != OutboxState::AcceptedByTelegram
+            || outbox.tenant_id != conversation.tenant_id
+            || outbox.account_id != account.account_id
+            || outbox.conversation_id != conversation.conversation_id
+            || outbox.reply_permit_id != permit.permit_id
+            || outbox.consent_decision != ConsentReplyDecision::Clear
+            || outbox.consent_checked_at_unix_nanos > occurred_at_unix_nanos
             || account.tenant_id != conversation.tenant_id
             || account.account_id != conversation.account_id
-            || conversation.status != ConversationStatus::Open
-            || permit.conversation_id != conversation.conversation_id
             || permit.tenant_id != conversation.tenant_id
-            || !permit.is_active_at(occurred_at_unix_nanos)
-            || actor_membership_version <= 0
+            || permit.conversation_id != conversation.conversation_id
         {
             return Err(conflict(
-                "COMMUNICATIONS_REPLY_NOT_AUTHORIZED",
-                "account, conversation, reply permit or membership is not active",
+                "COMMUNICATIONS_REPLY_NOT_ACCEPTED",
+                "CRM reply must originate from the accepted outbox item for this account, conversation and permit",
             ));
         }
         let sender_user_id = account.telegram_user_id.ok_or_else(|| {
@@ -1049,13 +1092,13 @@ impl Message {
             sender_user_id,
             direction: MessageDirection::Outbound,
             origin: MessageOrigin::CrmReply,
-            actor_identity: Some(actor_identity),
-            actor_membership_version: Some(actor_membership_version),
-            reply_permit_id: Some(permit.permit_id.clone()),
-            body: Some(body),
+            actor_identity: Some(outbox.actor_identity.clone()),
+            actor_membership_version: Some(outbox.actor_membership_version),
+            reply_permit_id: Some(outbox.reply_permit_id.clone()),
+            body: Some(outbox.body.clone()),
             state: MessageState::AcceptedByTelegram,
             occurred_at_unix_nanos,
-            recorded_at_unix_nanos: occurred_at_unix_nanos,
+            recorded_at_unix_nanos,
             edited_at_unix_nanos: None,
             deleted_at_unix_nanos: None,
             version: 1,
