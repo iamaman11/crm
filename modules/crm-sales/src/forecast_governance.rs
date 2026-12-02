@@ -5,11 +5,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 fn invalid(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::InvalidArgument, false, "Invalid forecast submission.")
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid forecast submission.",
+    )
 }
 
 fn number(value: &str) -> Result<i128, SdkError> {
-    let n: i128 = value.parse().map_err(|_| invalid("SALES_FORECAST_AMOUNT_INVALID"))?;
+    let n: i128 = value
+        .parse()
+        .map_err(|_| invalid("SALES_FORECAST_AMOUNT_INVALID"))?;
     if n.to_string() != value {
         return Err(invalid("SALES_FORECAST_AMOUNT_INVALID"));
     }
@@ -102,10 +109,13 @@ pub fn forecast_scenarios(
         });
     }
     let total = |name| -> Result<i128, SdkError> {
-        number(&scenarios.iter()
-            .find(|s| s.adjustment.name == name)
-            .ok_or_else(|| invalid("SALES_FORECAST_SCENARIOS_REQUIRED"))?
-            .total_minor_units_times_basis_points)
+        number(
+            &scenarios
+                .iter()
+                .find(|s| s.adjustment.name == name)
+                .ok_or_else(|| invalid("SALES_FORECAST_SCENARIOS_REQUIRED"))?
+                .total_minor_units_times_basis_points,
+        )
     };
     if total("commit")? > total("best_case")? {
         return Err(invalid("SALES_FORECAST_SCENARIO_ORDER"));
@@ -145,14 +155,18 @@ impl ForecastRevision {
     ) -> Result<Self, SdkError> {
         let version = crate::territories::next_version(prior.map(|p| p.version), expected)?;
         let source = input.source;
-        if !source.quota.published || source.quota.archived
+        if !source.quota.published
+            || source.quota.archived
             || source.quota.currency_code != input.currency_code
         {
             return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
         }
         if let Some(p) = prior {
             p.validate()?;
-            if !matches!(p.status, ForecastDecision::Rejected | ForecastDecision::Superseded)
+            if !matches!(
+                p.status,
+                ForecastDecision::Rejected | ForecastDecision::Superseded
+            )
                 || source.compare(&p.source)?.0 != ComparisonStatus::Comparable
                 || number(&source.captured_at)? < number(&p.source.captured_at)?
                 || number(&source.event_sequence)? < number(&p.source.event_sequence)?
@@ -197,8 +211,14 @@ impl ForecastRevision {
         if !note(&reason, 1000) || i128::from(now) < number(&self.changed_at)? {
             return Err(invalid("SALES_FORECAST_DECISION_INVALID"));
         }
-        if matches!(action, ForecastAction::Review | ForecastAction::Approve | ForecastAction::Reject)
-            && (actor == self.submitted_by || actor.starts_with("service:"))
+        if matches!(
+            action,
+            ForecastAction::Review | ForecastAction::Approve | ForecastAction::Reject
+        ) && (actor == self.submitted_by
+            || actor.starts_with("service:")
+            || (matches!(action, ForecastAction::Approve | ForecastAction::Reject)
+                && self.reviewer.as_deref().is_some_and(|reviewer| reviewer != actor)))
+        
         {
             return Err(SdkError::new(
                 "SALES_FORECAST_REVIEWER_DENIED",
@@ -213,17 +233,27 @@ impl ForecastRevision {
                 ForecastDecision::InReview
             }
             (ForecastDecision::InReview, ForecastAction::Approve)
-                if self.reviewer.as_deref() == Some(actor) => ForecastDecision::Approved,
+                if self.reviewer.as_deref() == Some(actor) =>
+            {
+                ForecastDecision::Approved
+            }
             (ForecastDecision::InReview, ForecastAction::Reject)
-                if self.reviewer.as_deref() == Some(actor) => ForecastDecision::Rejected,
-            (ForecastDecision::Submitted | ForecastDecision::InReview | ForecastDecision::Approved,
-                ForecastAction::Supersede) => ForecastDecision::Superseded,
-            _ => return Err(SdkError::new(
-                "SALES_FORECAST_TRANSITION_CONFLICT",
-                ErrorCategory::Conflict,
-                false,
-                "Forecast decision is not available in this state.",
-            )),
+                if self.reviewer.as_deref() == Some(actor) =>
+            {
+                ForecastDecision::Rejected
+            }
+            (
+                ForecastDecision::Submitted | ForecastDecision::InReview | ForecastDecision::Approved,
+                ForecastAction::Supersede,
+            ) => ForecastDecision::Superseded,
+            _ => {
+                return Err(SdkError::new(
+                    "SALES_FORECAST_TRANSITION_CONFLICT",
+                    ErrorCategory::Conflict,
+                    false,
+                    "Forecast decision is not available in this state.",
+                ));
+            }
         };
         self.version = version;
         self.actor = actor.to_owned();
@@ -235,9 +265,12 @@ impl ForecastRevision {
 
     pub fn validate(&self) -> Result<(), SdkError> {
         self.source.validate()?;
-        let scenarios = forecast_scenarios(&self.source,
-            self.scenarios.iter().map(|s| s.adjustment.clone()).collect())?;
-        if !self.source.quota.published || self.source.quota.archived
+        let scenarios = forecast_scenarios(
+            &self.source,
+            self.scenarios.iter().map(|s| s.adjustment.clone()).collect(),
+        )?;
+        if !self.source.quota.published
+            || self.source.quota.archived
             || scenarios != self.scenarios
             || self.version < self.submission_version
             || self.submission_version < 1
@@ -273,8 +306,8 @@ impl ForecastRevision {
     }
 
     pub fn decode(raw: &str) -> Result<Self, SdkError> {
-        let value: Self = serde_json::from_str(raw)
-            .map_err(|_| invalid("SALES_FORECAST_REVISION_INVALID"))?;
+        let value: Self =
+            serde_json::from_str(raw).map_err(|_| invalid("SALES_FORECAST_REVISION_INVALID"))?;
         value.validate()?;
         Ok(value)
     }
