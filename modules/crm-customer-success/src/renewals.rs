@@ -2,7 +2,7 @@
 //!
 //! The aggregate belongs to Customer Success. Sales Deals are referenced by an
 //! immutable, typed snapshot; their current status is read independently.
-use crate::domain::{RenewalReadiness, SalesDealStatus, SuccessPlan, HealthSnapshot};
+use crate::domain::{HealthSnapshot, RenewalReadiness, SalesDealStatus, SuccessPlan};
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,7 +17,11 @@ pub enum RenewalOpportunityKind {
 
 impl RenewalOpportunityKind {
     pub fn as_str(self) -> &'static str {
-        match self { Self::Renewal => "renewal", Self::Expansion => "expansion", Self::Churn => "churn" }
+        match self {
+            Self::Renewal => "renewal",
+            Self::Expansion => "expansion",
+            Self::Churn => "churn",
+        }
     }
 }
 
@@ -73,8 +77,16 @@ impl RenewalDecision {
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::NoGo | Self::Renewed | Self::NotRenewing |
-            Self::Expanded | Self::NotExpanded | Self::Churned | Self::Retained)
+        matches!(
+            self,
+            Self::NoGo
+                | Self::Renewed
+                | Self::NotRenewing
+                | Self::Expanded
+                | Self::NotExpanded
+                | Self::Churned
+                | Self::Retained
+        )
     }
 }
 
@@ -91,7 +103,9 @@ impl RenewalDealSnapshot {
     pub fn validate(&self) -> Result<(), SdkError> {
         renewal_id(&self.deal_id, "CUSTOMER_SUCCESS_RENEWAL_DEAL_ID_INVALID")?;
         if self.version <= 0 || self.updated_at_unix_nanos < 0 {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_DEAL_SNAPSHOT_INVALID"));
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_DEAL_SNAPSHOT_INVALID",
+            ));
         }
         Ok(())
     }
@@ -168,68 +182,130 @@ impl RenewalCoordination {
     /// the key: a changed source version is a new signal and must explicitly
     /// supersede the prior coordination record.
     pub fn deterministic_id(command: &CreateRenewalCoordination) -> Result<String, SdkError> {
-        let tenant = renewal_text(&command.tenant_id, 160, "CUSTOMER_SUCCESS_RENEWAL_TENANT_INVALID")?;
+        let tenant = renewal_text(
+            &command.tenant_id,
+            160,
+            "CUSTOMER_SUCCESS_RENEWAL_TENANT_INVALID",
+        )?;
         let plan = renewal_id(&command.plan_id, "CUSTOMER_SUCCESS_RENEWAL_PLAN_ID_INVALID")?;
         let source = renewal_source_id(&command.source_id)?;
-        if command.source_version <= 0 || command.period_start_epoch_day < 0
-            || command.period_end_epoch_day < command.period_start_epoch_day {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_SOURCE_PERIOD_INVALID"));
+        if command.source_version <= 0
+            || command.period_start_epoch_day < 0
+            || command.period_end_epoch_day < command.period_start_epoch_day
+        {
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_SOURCE_PERIOD_INVALID",
+            ));
         }
         let identity = serde_json::to_vec(&(
-            tenant, plan, command.opportunity_kind, command.source_kind, source,
-            command.source_version, command.period_start_epoch_day, command.period_end_epoch_day,
-        )).map_err(|_| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_IDENTITY_INVALID"))?;
+            tenant,
+            plan,
+            command.opportunity_kind,
+            command.source_kind,
+            source,
+            command.source_version,
+            command.period_start_epoch_day,
+            command.period_end_epoch_day,
+        ))
+        .map_err(|_| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_IDENTITY_INVALID"))?;
         let digest = Sha256::digest(identity);
-        let suffix = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let suffix = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
         Ok(format!("renewal-{suffix}"))
     }
 
     pub fn create(command: CreateRenewalCoordination) -> Result<Self, SdkError> {
-        let tenant_id = renewal_text(&command.tenant_id, 160, "CUSTOMER_SUCCESS_RENEWAL_TENANT_INVALID")?;
+        let tenant_id = renewal_text(
+            &command.tenant_id,
+            160,
+            "CUSTOMER_SUCCESS_RENEWAL_TENANT_INVALID",
+        )?;
         let plan_id = renewal_id(&command.plan_id, "CUSTOMER_SUCCESS_RENEWAL_PLAN_ID_INVALID")?;
-        let account_id = renewal_id(&command.account_id, "CUSTOMER_SUCCESS_RENEWAL_ACCOUNT_ID_INVALID")?;
-        if command.account_version <= 0 || command.plan_version <= 0 || command.source_version <= 0 {
+        let account_id = renewal_id(
+            &command.account_id,
+            "CUSTOMER_SUCCESS_RENEWAL_ACCOUNT_ID_INVALID",
+        )?;
+        if command.account_version <= 0 || command.plan_version <= 0 || command.source_version <= 0
+        {
             return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_VERSION_INVALID"));
         }
-        if command.period_start_epoch_day < 0 || command.period_end_epoch_day < command.period_start_epoch_day
-            || command.due_date_epoch_day < 0 {
+        if command.period_start_epoch_day < 0
+            || command.period_end_epoch_day < command.period_start_epoch_day
+            || command.due_date_epoch_day < 0
+        {
             return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_PERIOD_INVALID"));
         }
         let source_id = renewal_source_id(&command.source_id)?;
-        let owner_identity = renewal_text(&command.owner_identity, 254, "CUSTOMER_SUCCESS_RENEWAL_OWNER_INVALID")?;
-        let next_action = renewal_text(&command.next_action, 500, "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED")?;
+        let owner_identity = renewal_text(
+            &command.owner_identity,
+            254,
+            "CUSTOMER_SUCCESS_RENEWAL_OWNER_INVALID",
+        )?;
+        let next_action = renewal_text(
+            &command.next_action,
+            500,
+            "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED",
+        )?;
         let reason = renewal_optional(command.reason, 2000)?;
         let evidence = renewal_optional(command.evidence, 4000)?;
         let linked_deal_snapshot = command.linked_deal_snapshot;
-        if let Some(snapshot) = &linked_deal_snapshot { snapshot.validate()?; }
-        let supersedes_record_id = command.supersedes_record_id
+        if let Some(snapshot) = &linked_deal_snapshot {
+            snapshot.validate()?;
+        }
+        let supersedes_record_id = command
+            .supersedes_record_id
             .map(|value| renewal_id(&value, "CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_ID_INVALID"))
             .transpose()?;
         let record_id = Self::deterministic_id(&CreateRenewalCoordination {
-            tenant_id: tenant_id.clone(), plan_id: plan_id.clone(), account_id: account_id.clone(),
-            account_version: command.account_version, plan_version: command.plan_version,
-            opportunity_kind: command.opportunity_kind, source_kind: command.source_kind,
-            source_id: source_id.clone(), source_version: command.source_version,
+            tenant_id: tenant_id.clone(),
+            plan_id: plan_id.clone(),
+            account_id: account_id.clone(),
+            account_version: command.account_version,
+            plan_version: command.plan_version,
+            opportunity_kind: command.opportunity_kind,
+            source_kind: command.source_kind,
+            source_id: source_id.clone(),
+            source_version: command.source_version,
             period_start_epoch_day: command.period_start_epoch_day,
             period_end_epoch_day: command.period_end_epoch_day,
-            due_date_epoch_day: command.due_date_epoch_day, owner_identity: owner_identity.clone(),
-            decision: command.decision, next_action: next_action.clone(), reason: reason.clone(),
-            evidence: evidence.clone(), linked_deal_snapshot: linked_deal_snapshot.clone(),
+            due_date_epoch_day: command.due_date_epoch_day,
+            owner_identity: owner_identity.clone(),
+            decision: command.decision,
+            next_action: next_action.clone(),
+            reason: reason.clone(),
+            evidence: evidence.clone(),
+            linked_deal_snapshot: linked_deal_snapshot.clone(),
             supersedes_record_id: supersedes_record_id.clone(),
             occurred_at_unix_nanos: command.occurred_at_unix_nanos,
         })?;
         if supersedes_record_id.as_deref() == Some(record_id.as_str()) {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_CANNOT_SUPERSEDE_SELF"));
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_CANNOT_SUPERSEDE_SELF",
+            ));
         }
         let record = Self {
-            record_id, plan_id, account_id, account_version: command.account_version,
-            plan_version: command.plan_version, opportunity_kind: command.opportunity_kind,
-            source_kind: command.source_kind, source_id, source_version: command.source_version,
+            record_id,
+            plan_id,
+            account_id,
+            account_version: command.account_version,
+            plan_version: command.plan_version,
+            opportunity_kind: command.opportunity_kind,
+            source_kind: command.source_kind,
+            source_id,
+            source_version: command.source_version,
             period_start_epoch_day: command.period_start_epoch_day,
             period_end_epoch_day: command.period_end_epoch_day,
-            due_date_epoch_day: command.due_date_epoch_day, owner_identity,
-            decision: command.decision, next_action, reason, evidence, linked_deal_snapshot,
-            supersedes_record_id, version: 1,
+            due_date_epoch_day: command.due_date_epoch_day,
+            owner_identity,
+            decision: command.decision,
+            next_action,
+            reason,
+            evidence,
+            linked_deal_snapshot,
+            supersedes_record_id,
+            version: 1,
             created_at_unix_nanos: command.occurred_at_unix_nanos,
             updated_at_unix_nanos: command.occurred_at_unix_nanos,
         };
@@ -255,43 +331,70 @@ impl RenewalCoordination {
             && self.next_action == other.next_action
             && self.reason == other.reason
             && self.evidence == other.evidence
-            && self.linked_deal_snapshot.as_ref().map(|value| value.deal_id.as_str())
-                == other.linked_deal_snapshot.as_ref().map(|value| value.deal_id.as_str())
+            && self
+                .linked_deal_snapshot
+                .as_ref()
+                .map(|value| value.deal_id.as_str())
+                == other
+                    .linked_deal_snapshot
+                    .as_ref()
+                    .map(|value| value.deal_id.as_str())
             && self.supersedes_record_id == other.supersedes_record_id
     }
 
     pub fn apply_update(&mut self, command: UpdateRenewalCoordination) -> Result<(), SdkError> {
         if command.expected_version != self.version {
-            return Err(renewal_conflict("CUSTOMER_SUCCESS_RENEWAL_VERSION_CONFLICT"));
+            return Err(renewal_conflict(
+                "CUSTOMER_SUCCESS_RENEWAL_VERSION_CONFLICT",
+            ));
         }
         if command.current_plan_version != self.plan_version
-            || command.current_account_version != self.account_version {
-            return Err(renewal_conflict("CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE"));
+            || command.current_account_version != self.account_version
+        {
+            return Err(renewal_conflict(
+                "CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE",
+            ));
         }
         if self.decision.is_terminal() {
             return Err(renewal_conflict("CUSTOMER_SUCCESS_RENEWAL_DECISION_FINAL"));
         }
         if !decision_allowed(self.opportunity_kind, command.decision) {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_DECISION_KIND_MISMATCH"));
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_DECISION_KIND_MISMATCH",
+            ));
         }
-        let owner_identity = renewal_text(&command.owner_identity, 254, "CUSTOMER_SUCCESS_RENEWAL_OWNER_INVALID")?;
-        let next_action = renewal_text(&command.next_action, 500, "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED")?;
+        let owner_identity = renewal_text(
+            &command.owner_identity,
+            254,
+            "CUSTOMER_SUCCESS_RENEWAL_OWNER_INVALID",
+        )?;
+        let next_action = renewal_text(
+            &command.next_action,
+            500,
+            "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED",
+        )?;
         let reason = renewal_optional(command.reason, 2000)?;
         let evidence = renewal_optional(command.evidence, 4000)?;
         if command.due_date_epoch_day < 0 || command.occurred_at_unix_nanos < 0 {
             return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_UPDATE_INVALID"));
         }
         if command.decision.is_terminal() && (reason.is_none() || evidence.is_none()) {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_TERMINAL_EVIDENCE_REQUIRED"));
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_TERMINAL_EVIDENCE_REQUIRED",
+            ));
         }
         if let Some(snapshot) = &command.linked_deal_snapshot {
             if self.linked_deal_snapshot.is_some() {
-                return Err(renewal_conflict("CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_IMMUTABLE"));
+                return Err(renewal_conflict(
+                    "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_IMMUTABLE",
+                ));
             }
             snapshot.validate()?;
         }
         if !decision_transition_allowed(self.decision, command.decision) {
-            return Err(renewal_conflict("CUSTOMER_SUCCESS_RENEWAL_DECISION_TRANSITION_INVALID"));
+            return Err(renewal_conflict(
+                "CUSTOMER_SUCCESS_RENEWAL_DECISION_TRANSITION_INVALID",
+            ));
         }
         self.due_date_epoch_day = command.due_date_epoch_day;
         self.owner_identity = owner_identity;
@@ -302,9 +405,13 @@ impl RenewalCoordination {
         if command.linked_deal_snapshot.is_some() {
             self.linked_deal_snapshot = command.linked_deal_snapshot;
         }
-        self.version = self.version.checked_add(1)
+        self.version = self
+            .version
+            .checked_add(1)
             .ok_or_else(|| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_VERSION_OVERFLOW"))?;
-        let next_updated_at = self.updated_at_unix_nanos.checked_add(1)
+        let next_updated_at = self
+            .updated_at_unix_nanos
+            .checked_add(1)
             .ok_or_else(|| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_TIMESTAMP_OVERFLOW"))?;
         self.updated_at_unix_nanos = command.occurred_at_unix_nanos.max(next_updated_at);
         self.validate()
@@ -313,31 +420,54 @@ impl RenewalCoordination {
     pub fn validate(&self) -> Result<(), SdkError> {
         renewal_id(&self.record_id, "CUSTOMER_SUCCESS_RENEWAL_ID_INVALID")?;
         renewal_id(&self.plan_id, "CUSTOMER_SUCCESS_RENEWAL_PLAN_ID_INVALID")?;
-        renewal_id(&self.account_id, "CUSTOMER_SUCCESS_RENEWAL_ACCOUNT_ID_INVALID")?;
+        renewal_id(
+            &self.account_id,
+            "CUSTOMER_SUCCESS_RENEWAL_ACCOUNT_ID_INVALID",
+        )?;
         renewal_source_id(&self.source_id)?;
-        renewal_text(&self.owner_identity, 254, "CUSTOMER_SUCCESS_RENEWAL_OWNER_INVALID")?;
-        renewal_text(&self.next_action, 500, "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED")?;
+        renewal_text(
+            &self.owner_identity,
+            254,
+            "CUSTOMER_SUCCESS_RENEWAL_OWNER_INVALID",
+        )?;
+        renewal_text(
+            &self.next_action,
+            500,
+            "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED",
+        )?;
         renewal_optional(self.reason.clone(), 2000)?;
         renewal_optional(self.evidence.clone(), 4000)?;
-        if self.account_version <= 0 || self.plan_version <= 0 || self.source_version <= 0
-            || self.version <= 0 || self.created_at_unix_nanos < 0
+        if self.account_version <= 0
+            || self.plan_version <= 0
+            || self.source_version <= 0
+            || self.version <= 0
+            || self.created_at_unix_nanos < 0
             || self.updated_at_unix_nanos < self.created_at_unix_nanos
             || self.period_start_epoch_day < 0
             || self.period_end_epoch_day < self.period_start_epoch_day
-            || self.due_date_epoch_day < 0 {
+            || self.due_date_epoch_day < 0
+        {
             return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_RECORD_INVALID"));
         }
         if !decision_allowed(self.opportunity_kind, self.decision) {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_DECISION_KIND_MISMATCH"));
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_DECISION_KIND_MISMATCH",
+            ));
         }
         if self.decision.is_terminal() && (self.reason.is_none() || self.evidence.is_none()) {
-            return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_TERMINAL_EVIDENCE_REQUIRED"));
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_TERMINAL_EVIDENCE_REQUIRED",
+            ));
         }
-        if let Some(snapshot) = &self.linked_deal_snapshot { snapshot.validate()?; }
+        if let Some(snapshot) = &self.linked_deal_snapshot {
+            snapshot.validate()?;
+        }
         if let Some(previous) = &self.supersedes_record_id {
             renewal_id(previous, "CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_ID_INVALID")?;
             if previous == &self.record_id {
-                return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_CANNOT_SUPERSEDE_SELF"));
+                return Err(renewal_invalid(
+                    "CUSTOMER_SUCCESS_RENEWAL_CANNOT_SUPERSEDE_SELF",
+                ));
             }
         }
         Ok(())
@@ -354,15 +484,33 @@ pub fn evaluate_renewal_coordination_readiness(
 
 fn decision_allowed(kind: RenewalOpportunityKind, decision: RenewalDecision) -> bool {
     match kind {
-        RenewalOpportunityKind::Renewal => matches!(decision,
-            RenewalDecision::Open | RenewalDecision::Proceed | RenewalDecision::Deferred |
-            RenewalDecision::NoGo | RenewalDecision::Renewed | RenewalDecision::NotRenewing),
-        RenewalOpportunityKind::Expansion => matches!(decision,
-            RenewalDecision::Open | RenewalDecision::Proceed | RenewalDecision::Deferred |
-            RenewalDecision::NoGo | RenewalDecision::Expanded | RenewalDecision::NotExpanded),
-        RenewalOpportunityKind::Churn => matches!(decision,
-            RenewalDecision::Open | RenewalDecision::Proceed | RenewalDecision::Deferred |
-            RenewalDecision::NoGo | RenewalDecision::Churned | RenewalDecision::Retained),
+        RenewalOpportunityKind::Renewal => matches!(
+            decision,
+            RenewalDecision::Open
+                | RenewalDecision::Proceed
+                | RenewalDecision::Deferred
+                | RenewalDecision::NoGo
+                | RenewalDecision::Renewed
+                | RenewalDecision::NotRenewing
+        ),
+        RenewalOpportunityKind::Expansion => matches!(
+            decision,
+            RenewalDecision::Open
+                | RenewalDecision::Proceed
+                | RenewalDecision::Deferred
+                | RenewalDecision::NoGo
+                | RenewalDecision::Expanded
+                | RenewalDecision::NotExpanded
+        ),
+        RenewalOpportunityKind::Churn => matches!(
+            decision,
+            RenewalDecision::Open
+                | RenewalDecision::Proceed
+                | RenewalDecision::Deferred
+                | RenewalDecision::NoGo
+                | RenewalDecision::Churned
+                | RenewalDecision::Retained
+        ),
     }
 }
 
@@ -379,7 +527,9 @@ fn renewal_id(value: &str, code: &'static str) -> Result<String, SdkError> {
 fn renewal_source_id(value: &str) -> Result<String, SdkError> {
     let value = value.trim();
     if value.is_empty() || value.len() > 240 || value.chars().any(char::is_control) {
-        return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_SOURCE_ID_INVALID"));
+        return Err(renewal_invalid(
+            "CUSTOMER_SUCCESS_RENEWAL_SOURCE_ID_INVALID",
+        ));
     }
     Ok(value.to_owned())
 }
@@ -393,35 +543,65 @@ fn renewal_text(value: &str, max: usize, code: &'static str) -> Result<String, S
 }
 
 fn renewal_optional(value: Option<String>, max: usize) -> Result<Option<String>, SdkError> {
-    value.map(|value| {
-        let value = value.trim();
-        if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
-            Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_TEXT_INVALID"))
-        } else { Ok(value.to_owned()) }
-    }).transpose()
+    value
+        .map(|value| {
+            let value = value.trim();
+            if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+                Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_TEXT_INVALID"))
+            } else {
+                Ok(value.to_owned())
+            }
+        })
+        .transpose()
 }
 
 fn renewal_invalid(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::InvalidInput, false, "renewal coordination input is invalid")
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidInput,
+        false,
+        "renewal coordination input is invalid",
+    )
 }
 
 fn renewal_conflict(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::Conflict, true, "renewal coordination changed concurrently")
+    SdkError::new(
+        code,
+        ErrorCategory::Conflict,
+        true,
+        "renewal coordination changed concurrently",
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn command(source_version: i64, period_start: i32, period_end: i32) -> CreateRenewalCoordination {
+    fn command(
+        source_version: i64,
+        period_start: i32,
+        period_end: i32,
+    ) -> CreateRenewalCoordination {
         CreateRenewalCoordination {
-            tenant_id: "tenant-a".into(), plan_id: "plan-a".into(), account_id: "account-a".into(),
-            account_version: 1, plan_version: 2, opportunity_kind: RenewalOpportunityKind::Renewal,
-            source_kind: RenewalSourceKind::Manual, source_id: "signal-a".into(), source_version,
-            period_start_epoch_day: period_start, period_end_epoch_day: period_end,
-            due_date_epoch_day: period_end + 10, owner_identity: "owner@example.test".into(),
-            decision: RenewalDecision::Open, next_action: "confirm renewal".into(),
-            reason: None, evidence: None, linked_deal_snapshot: None, supersedes_record_id: None,
+            tenant_id: "tenant-a".into(),
+            plan_id: "plan-a".into(),
+            account_id: "account-a".into(),
+            account_version: 1,
+            plan_version: 2,
+            opportunity_kind: RenewalOpportunityKind::Renewal,
+            source_kind: RenewalSourceKind::Manual,
+            source_id: "signal-a".into(),
+            source_version,
+            period_start_epoch_day: period_start,
+            period_end_epoch_day: period_end,
+            due_date_epoch_day: period_end + 10,
+            owner_identity: "owner@example.test".into(),
+            decision: RenewalDecision::Open,
+            next_action: "confirm renewal".into(),
+            reason: None,
+            evidence: None,
+            linked_deal_snapshot: None,
+            supersedes_record_id: None,
             occurred_at_unix_nanos: 100,
         }
     }
@@ -429,9 +609,18 @@ mod tests {
     #[test]
     fn deterministic_source_period_identity_is_stable_and_versioned() {
         let first = RenewalCoordination::deterministic_id(&command(1, 100, 150)).unwrap();
-        assert_eq!(first, RenewalCoordination::deterministic_id(&command(1, 100, 150)).unwrap());
-        assert_ne!(first, RenewalCoordination::deterministic_id(&command(2, 100, 150)).unwrap());
-        assert_ne!(first, RenewalCoordination::deterministic_id(&command(1, 101, 150)).unwrap());
+        assert_eq!(
+            first,
+            RenewalCoordination::deterministic_id(&command(1, 100, 150)).unwrap()
+        );
+        assert_ne!(
+            first,
+            RenewalCoordination::deterministic_id(&command(2, 100, 150)).unwrap()
+        );
+        assert_ne!(
+            first,
+            RenewalCoordination::deterministic_id(&command(1, 101, 150)).unwrap()
+        );
         assert!(first.starts_with("renewal-"));
         assert_eq!(first.len(), 72);
     }
@@ -440,37 +629,52 @@ mod tests {
     fn terminal_outcomes_require_reason_and_evidence() {
         let mut input = command(1, 100, 150);
         input.decision = RenewalDecision::Renewed;
-        assert_eq!(RenewalCoordination::create(input).unwrap_err().code,
-            "CUSTOMER_SUCCESS_RENEWAL_TERMINAL_EVIDENCE_REQUIRED");
+        assert_eq!(
+            RenewalCoordination::create(input).unwrap_err().code,
+            "CUSTOMER_SUCCESS_RENEWAL_TERMINAL_EVIDENCE_REQUIRED"
+        );
     }
 
     #[test]
     fn renewal_kind_rejects_expansion_outcomes() {
         let mut input = command(1, 100, 150);
         input.decision = RenewalDecision::Expanded;
-        assert_eq!(RenewalCoordination::create(input).unwrap_err().code,
-            "CUSTOMER_SUCCESS_RENEWAL_DECISION_KIND_MISMATCH");
+        assert_eq!(
+            RenewalCoordination::create(input).unwrap_err().code,
+            "CUSTOMER_SUCCESS_RENEWAL_DECISION_KIND_MISMATCH"
+        );
     }
 
     #[test]
     fn deal_snapshot_is_pinned_and_cannot_be_replaced() {
         let mut input = command(1, 100, 150);
         input.linked_deal_snapshot = Some(RenewalDealSnapshot {
-            deal_id: "deal-a".into(), version: 4, status: SalesDealStatus::Open,
+            deal_id: "deal-a".into(),
+            version: 4,
+            status: SalesDealStatus::Open,
             updated_at_unix_nanos: 200,
         });
         let mut record = RenewalCoordination::create(input).unwrap();
-        let error = record.apply_update(UpdateRenewalCoordination {
-            expected_version: 1, current_plan_version: 2, current_account_version: 1,
-            due_date_epoch_day: 160, owner_identity: "owner@example.test".into(),
-            decision: RenewalDecision::Proceed, next_action: "confirm".into(),
-            reason: None, evidence: None,
-            linked_deal_snapshot: Some(RenewalDealSnapshot {
-                deal_id: "deal-b".into(), version: 1, status: SalesDealStatus::Open,
-                updated_at_unix_nanos: 210,
-            }),
-            occurred_at_unix_nanos: 220,
-        }).unwrap_err();
+        let error = record
+            .apply_update(UpdateRenewalCoordination {
+                expected_version: 1,
+                current_plan_version: 2,
+                current_account_version: 1,
+                due_date_epoch_day: 160,
+                owner_identity: "owner@example.test".into(),
+                decision: RenewalDecision::Proceed,
+                next_action: "confirm".into(),
+                reason: None,
+                evidence: None,
+                linked_deal_snapshot: Some(RenewalDealSnapshot {
+                    deal_id: "deal-b".into(),
+                    version: 1,
+                    status: SalesDealStatus::Open,
+                    updated_at_unix_nanos: 210,
+                }),
+                occurred_at_unix_nanos: 220,
+            })
+            .unwrap_err();
         assert_eq!(error.code, "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_IMMUTABLE");
         assert_eq!(record.linked_deal_snapshot.unwrap().deal_id, "deal-a");
     }
@@ -478,18 +682,34 @@ mod tests {
     #[test]
     fn updates_require_current_version_and_pinned_plan() {
         let mut record = RenewalCoordination::create(command(1, 100, 150)).unwrap();
-        let stale = record.apply_update(UpdateRenewalCoordination {
-            expected_version: 1, current_plan_version: 3, current_account_version: 1,
-            due_date_epoch_day: 160, owner_identity: "owner@example.test".into(),
-            decision: RenewalDecision::Proceed, next_action: "confirm".into(),
-            reason: None, evidence: None, linked_deal_snapshot: None, occurred_at_unix_nanos: 220,
-        }).unwrap_err();
+        let stale = record
+            .apply_update(UpdateRenewalCoordination {
+                expected_version: 1,
+                current_plan_version: 3,
+                current_account_version: 1,
+                due_date_epoch_day: 160,
+                owner_identity: "owner@example.test".into(),
+                decision: RenewalDecision::Proceed,
+                next_action: "confirm".into(),
+                reason: None,
+                evidence: None,
+                linked_deal_snapshot: None,
+                occurred_at_unix_nanos: 220,
+            })
+            .unwrap_err();
         assert_eq!(stale.code, "CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE");
         let applied = record.apply_update(UpdateRenewalCoordination {
-            expected_version: 1, current_plan_version: 2, current_account_version: 1,
-            due_date_epoch_day: 160, owner_identity: "owner@example.test".into(),
-            decision: RenewalDecision::Proceed, next_action: "confirm".into(),
-            reason: None, evidence: None, linked_deal_snapshot: None, occurred_at_unix_nanos: 220,
+            expected_version: 1,
+            current_plan_version: 2,
+            current_account_version: 1,
+            due_date_epoch_day: 160,
+            owner_identity: "owner@example.test".into(),
+            decision: RenewalDecision::Proceed,
+            next_action: "confirm".into(),
+            reason: None,
+            evidence: None,
+            linked_deal_snapshot: None,
+            occurred_at_unix_nanos: 220,
         });
         assert!(applied.is_ok());
         assert_eq!(record.version, 2);
@@ -502,12 +722,21 @@ mod tests {
         input.evidence = Some("signed order".into());
         input.decision = RenewalDecision::Renewed;
         let mut record = RenewalCoordination::create(input).unwrap();
-        let error = record.apply_update(UpdateRenewalCoordination {
-            expected_version: 1, current_plan_version: 2, current_account_version: 1,
-            due_date_epoch_day: 160, owner_identity: "owner@example.test".into(),
-            decision: RenewalDecision::Open, next_action: "reopen".into(),
-            reason: None, evidence: None, linked_deal_snapshot: None, occurred_at_unix_nanos: 220,
-        }).unwrap_err();
+        let error = record
+            .apply_update(UpdateRenewalCoordination {
+                expected_version: 1,
+                current_plan_version: 2,
+                current_account_version: 1,
+                due_date_epoch_day: 160,
+                owner_identity: "owner@example.test".into(),
+                decision: RenewalDecision::Open,
+                next_action: "reopen".into(),
+                reason: None,
+                evidence: None,
+                linked_deal_snapshot: None,
+                occurred_at_unix_nanos: 220,
+            })
+            .unwrap_err();
         assert_eq!(error.code, "CUSTOMER_SUCCESS_RENEWAL_DECISION_FINAL");
     }
 
@@ -516,7 +745,9 @@ mod tests {
         let mut input = command(1, 100, 150);
         let id = RenewalCoordination::deterministic_id(&input).unwrap();
         input.supersedes_record_id = Some(id);
-        assert_eq!(RenewalCoordination::create(input).unwrap_err().code,
-            "CUSTOMER_SUCCESS_RENEWAL_CANNOT_SUPERSEDE_SELF");
+        assert_eq!(
+            RenewalCoordination::create(input).unwrap_err().code,
+            "CUSTOMER_SUCCESS_RENEWAL_CANNOT_SUPERSEDE_SELF"
+        );
     }
 }
