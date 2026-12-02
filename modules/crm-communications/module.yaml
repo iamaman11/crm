@@ -48,6 +48,7 @@ security:
     - internal
     - confidential
     - personal
+    - sensitive_personal
   network_egress: []
   secret_handles: []
 lifecycle:
