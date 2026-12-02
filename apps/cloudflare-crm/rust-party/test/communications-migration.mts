@@ -108,6 +108,8 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   const conversationId = "telegram-conversation-" + accountId;
   const inboundMessageId = "telegram-inbound-" + accountId;
   const permitId = "telegram-permit-" + accountId;
+  const grantId = "telegram-grant-" + accountId;
+  const replacementGrantId = "telegram-grant-replacement-" + accountId;
   const outboxId = "telegram-outbox-" + accountId;
   const blob = (length: number) => new Uint8Array(length).buffer;
 
@@ -195,14 +197,24 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "active", 140, 1_000, 1, "inbound_message", requestId("reply-permit"),
   );
   await sql(
+    "INSERT INTO crm_telegram_account_grants (" +
+      "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
+      "created_at,updated_at,created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", grantId, accountId, "employee", "staff@example.test", "reply",
+    "active", 1, 145, 145, "admin@example.test", "admin@example.test",
+    requestId("grant-create"),
+  );
+  await sql(
     "INSERT INTO crm_telegram_outbox (" +
-      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,session_generation," +
-      "session_lease_owner,session_lease_generation,idempotency_key,random_id," +
-      "payload_digest,body_ciphertext,body_nonce,encryption_key_version,actor_identity," +
-      "actor_membership_version,state,lease_generation,lease_expires_at,retry_after," +
-      "provider_message_id,error_code,version,created_at,updated_at,request_id" +
-    ") VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,150,150,?)",
-    "tenant-a", outboxId, accountId, conversationId, permitId, 1,
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
+      "reply_grant_version,reply_team_version,session_generation,session_lease_owner," +
+      "session_lease_generation,idempotency_key,random_id,payload_digest,body_ciphertext," +
+      "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
+      "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
+      "version,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,150,150,?)",
+    "tenant-a", outboxId, accountId, conversationId, permitId, grantId, 1, 1,
     "reply-" + accountId, 9001, blob(32), blob(16), blob(12), 1,
     "staff@example.test", 1, requestId("outbox-create"),
   );
@@ -268,20 +280,61 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     outboxId,
   );
 
-  // A queued reply cannot be claimed after its conversation-scoped permit is
-  // revoked, even while the account-session lease remains valid.
-  const revokedOutboxId = "telegram-outbox-revoked-" + accountId;
+  // Revoking and reissuing the same employee grant must not revive an old
+  // queued intent. The original outbox remains bound to grantId/version 1.
+  const staleGrantOutboxId = "telegram-outbox-stale-grant-" + accountId;
   await sql(
     "INSERT INTO crm_telegram_outbox (" +
-      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,session_generation," +
-      "session_lease_owner,session_lease_generation,idempotency_key,random_id," +
-      "payload_digest,body_ciphertext,body_nonce,encryption_key_version,actor_identity," +
-      "actor_membership_version,state,lease_generation,lease_expires_at,retry_after," +
-      "provider_message_id,error_code,version,created_at,updated_at,request_id" +
-    ") VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,530,530,?)",
-    "tenant-a", revokedOutboxId, accountId, conversationId, permitId, 1,
-    "reply-revoked-" + accountId, 9002, blob(32), blob(16), blob(12), 1,
-    "staff@example.test", 1, requestId("outbox-revoked-create"),
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
+      "reply_grant_version,reply_team_version,session_generation,session_lease_owner," +
+      "session_lease_generation,idempotency_key,random_id,payload_digest,body_ciphertext," +
+      "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
+      "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
+      "version,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,530,530,?)",
+    "tenant-a", staleGrantOutboxId, accountId, conversationId, permitId, grantId, 1, 1,
+    "reply-stale-grant-" + accountId, 9002, blob(32), blob(16), blob(12), 1,
+    "staff@example.test", 1, requestId("outbox-stale-grant-create"),
+  );
+  await sql(
+    "UPDATE crm_telegram_account_grants SET status='revoked',version=2," +
+      "updated_at=540,updated_by='admin@example.test',request_id=? " +
+      "WHERE tenant='tenant-a' AND grant_id=?",
+    requestId("grant-revoke"), grantId,
+  );
+  await sql(
+    "INSERT INTO crm_telegram_account_grants (" +
+      "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
+      "created_at,updated_at,created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", replacementGrantId, accountId, "employee", "staff@example.test", "reply",
+    "active", 1, 541, 541, "admin@example.test", "admin@example.test",
+    requestId("grant-reissue"),
+  );
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=580,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=550 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleGrantOutboxId,
+  ));
+
+  // A new intent using the replacement grant is still blocked when the
+  // source conversation's one-time ReplyPermit is revoked.
+  const stalePermitOutboxId = "telegram-outbox-stale-permit-" + accountId;
+  await sql(
+    "INSERT INTO crm_telegram_outbox (" +
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
+      "reply_grant_version,reply_team_version,session_generation,session_lease_owner," +
+      "session_lease_generation,idempotency_key,random_id,payload_digest,body_ciphertext," +
+      "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
+      "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
+      "version,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,560,560,?)",
+    "tenant-a", stalePermitOutboxId, accountId, conversationId, permitId,
+    replacementGrantId, 1, 1, "reply-stale-permit-" + accountId, 9003,
+    blob(32), blob(16), blob(12), 1, "staff@example.test", 1,
+    requestId("outbox-stale-permit-create"),
   );
   await sql(
     "UPDATE crm_telegram_reply_permits SET status='revoked',version=2 " +
@@ -290,10 +343,10 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   );
   await assert.rejects(() => sql(
     "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
-      "lease_expires_at=580,session_lease_owner='adapter-2'," +
-      "session_lease_generation=2,version=2,updated_at=550 " +
+      "lease_expires_at=590,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=580 " +
       "WHERE tenant='tenant-a' AND outbox_id=?",
-    revokedOutboxId,
+    stalePermitOutboxId,
   ));
 
   // A provider acceptance that arrives after the account lease expires is still
