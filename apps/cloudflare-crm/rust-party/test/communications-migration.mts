@@ -312,7 +312,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
       "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
       "version,created_at,updated_at,request_id" +
-    ") VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,?,?,?,?)",
+    ") VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,?,?,?)",
     "tenant-a", outboxId, accountId, conversationId, permitId, teamGrantId, 1,
     teamVersion, 1, key, randomId, blob(32), blob(16), blob(12), 1,
     teamMemberIdentity, 1, createdAt, createdAt, requestId(operation),
