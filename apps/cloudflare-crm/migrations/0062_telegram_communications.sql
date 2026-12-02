@@ -288,11 +288,11 @@ BEFORE UPDATE ON crm_telegram_accounts BEGIN
   SELECT CASE WHEN OLD.telegram_user_id IS NOT NULL AND NEW.telegram_user_id IS NOT OLD.telegram_user_id
     THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_IDENTITY_IMMUTABLE') END;
   SELECT CASE WHEN NOT (
-    (OLD.status='pending_qr' AND NEW.status IN ('pending_identity_review','active','disabled'))
-    OR (OLD.status='pending_identity_review' AND NEW.status IN ('active','revocation_pending','disabled'))
-    OR (OLD.status='active' AND NEW.status IN ('sync_gap','reauth_required','revocation_pending','disabled'))
-    OR (OLD.status='sync_gap' AND NEW.status IN ('active','reauth_required','revocation_pending','disabled'))
-    OR (OLD.status='reauth_required' AND NEW.status IN ('active','revoked','disabled'))
+    (OLD.status='pending_qr' AND NEW.status IN ('pending_identity_review','active'))
+    OR (OLD.status='pending_identity_review' AND NEW.status IN ('active','revocation_pending'))
+    OR (OLD.status='active' AND NEW.status IN ('sync_gap','reauth_required','revocation_pending'))
+    OR (OLD.status='sync_gap' AND NEW.status IN ('active','reauth_required','revocation_pending'))
+    OR (OLD.status='reauth_required' AND NEW.status IN ('active','revoked'))
     OR (OLD.status='revocation_pending' AND NEW.status='revoked')
     OR (OLD.status='revoked' AND NEW.status='pending_qr')
   ) THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_TRANSITION_INVALID') END;
