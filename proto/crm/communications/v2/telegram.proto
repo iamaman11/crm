@@ -190,13 +190,18 @@ message StartAccountConnectionRequest {
   optional int64 expected_telegram_user_id = 3;
   crm.core.v2.ActorOrTeamOwner personal_assignment = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // CRM identity of the human owner who will confirm the Telegram login.
+  // The server validates this identity against the existing Workforce owner.
+  string owner_identity = 6;
 }
 
 message StartAccountConnectionResponse {
   TelegramAccount account = 1;
-  // One-time MTProto QR login URI. Return only to the authenticated account
-  // owner, keep it out of logs/traces, and never persist it as business data.
-  string login_uri = 2;
+  // Present only when the caller is also the authorized account owner.
+  // Otherwise the owner retrieves it through GetAccountConnectionStatus.
+  // Desktop renders a QR; mobile opens this exact URI in Telegram.
+  // Never persist the URI or emit it to logs/traces.
+  optional string login_uri = 2;
   google.protobuf.Timestamp login_uri_expires_at = 3;
   crm.core.v2.MutationReceipt receipt = 4;
 }
