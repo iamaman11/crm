@@ -606,7 +606,7 @@ impl AccountGrant {
         occurred_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
-        if let AccountMode::Personal = account.mode {
+        if account.mode == AccountMode::Personal {
             let matches_assignment = matches!(
                 (&account.assignment, &subject),
                 (Some(AccountAssignment::Employee(assigned)), GrantSubject::Employee(subject))
