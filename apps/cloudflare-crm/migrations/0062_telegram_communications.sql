@@ -310,6 +310,9 @@ CREATE TABLE crm_telegram_outbox (
   account_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
   reply_permit_id TEXT NOT NULL,
+  reply_grant_id TEXT NOT NULL CHECK(length(trim(reply_grant_id))>0),
+  reply_grant_version INTEGER NOT NULL CHECK(reply_grant_version>0),
+  reply_team_version INTEGER CHECK(reply_team_version IS NULL OR reply_team_version>0),
   session_generation INTEGER NOT NULL CHECK(session_generation > 0),
   session_lease_owner TEXT CHECK(session_lease_owner IS NULL OR length(trim(session_lease_owner)) > 0),
   session_lease_generation INTEGER CHECK(session_lease_generation IS NULL OR session_lease_generation > 0),
@@ -724,11 +727,19 @@ BEFORE INSERT ON crm_telegram_outbox BEGIN
       ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id
     JOIN crm_telegram_accounts a
       ON a.tenant=c.tenant AND a.account_id=c.account_id
+    JOIN crm_telegram_account_grants g
+      ON g.tenant=NEW.tenant AND g.grant_id=NEW.reply_grant_id
+        AND g.account_id=NEW.account_id
     WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
       AND p.expires_at>NEW.created_at AND m.state<>'tombstoned'
       AND c.account_id=NEW.account_id AND c.status='open' AND a.status='active'
       AND a.session_generation=NEW.session_generation
+      AND g.permission='reply' AND g.status='active'
+      AND g.version=NEW.reply_grant_version
+      AND ((g.subject_kind='employee' AND g.subject_id=NEW.actor_identity
+            AND NEW.reply_team_version IS NULL)
+        OR (g.subject_kind='team' AND NEW.reply_team_version IS NOT NULL))
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_INVALID') END;
 END;
 
@@ -736,7 +747,11 @@ CREATE TRIGGER crm_telegram_outbox_update_guard
 BEFORE UPDATE ON crm_telegram_outbox BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.outbox_id IS NOT OLD.outbox_id
     OR NEW.account_id IS NOT OLD.account_id OR NEW.conversation_id IS NOT OLD.conversation_id
-    OR NEW.reply_permit_id IS NOT OLD.reply_permit_id OR NEW.session_generation IS NOT OLD.session_generation
+    OR NEW.reply_permit_id IS NOT OLD.reply_permit_id
+    OR NEW.reply_grant_id IS NOT OLD.reply_grant_id
+    OR NEW.reply_grant_version IS NOT OLD.reply_grant_version
+    OR NEW.reply_team_version IS NOT OLD.reply_team_version
+    OR NEW.session_generation IS NOT OLD.session_generation
     OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.random_id IS NOT OLD.random_id
     OR NEW.payload_digest IS NOT OLD.payload_digest OR NEW.body_ciphertext IS NOT OLD.body_ciphertext
     OR NEW.body_nonce IS NOT OLD.body_nonce OR NEW.encryption_key_version IS NOT OLD.encryption_key_version
@@ -769,6 +784,16 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
       AND a.lease_generation=NEW.session_lease_generation
       AND a.lease_expires_at>NEW.updated_at
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_SESSION_LEASE_STALE') END;
+
+  SELECT CASE WHEN NEW.state IN ('claimed','sending') AND NOT EXISTS (
+    SELECT 1 FROM crm_telegram_account_grants g
+    WHERE g.tenant=NEW.tenant AND g.grant_id=NEW.reply_grant_id
+      AND g.account_id=NEW.account_id AND g.status='active'
+      AND g.permission='reply' AND g.version=NEW.reply_grant_version
+      AND ((g.subject_kind='employee' AND g.subject_id=NEW.actor_identity
+            AND NEW.reply_team_version IS NULL)
+        OR (g.subject_kind='team' AND NEW.reply_team_version IS NOT NULL))
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_GRANT_STALE') END;
 
   SELECT CASE WHEN NEW.state IN ('claimed','sending') AND NOT EXISTS (
     SELECT 1 FROM crm_telegram_reply_permits p
