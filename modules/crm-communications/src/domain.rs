@@ -2551,10 +2551,7 @@ mod tests {
         .unwrap()
     }
 
-    fn employee_reply_grant(
-        account: &TelegramAccount,
-        employee: ActorIdentity,
-    ) -> AccountGrant {
+    fn employee_reply_grant(account: &TelegramAccount, employee: ActorIdentity) -> AccountGrant {
         AccountGrant::create(
             GrantId::try_new("grant-employee-reply").unwrap(),
             account,
