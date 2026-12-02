@@ -1,0 +1,429 @@
+-- #550: Telegram Communications business records.
+-- MTProto auth/session material is stored encrypted in the adapter's protected
+-- session store. D1 contains only opaque references and key/generation metadata.
+-- Message bodies are application-encrypted before they reach D1.
+
+CREATE TABLE crm_telegram_accounts (
+  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+  account_id TEXT NOT NULL,
+  owner_identity TEXT NOT NULL CHECK(length(trim(owner_identity)) BETWEEN 1 AND 256 AND owner_identity NOT LIKE 'service:%'),
+  expected_telegram_user_id INTEGER CHECK(expected_telegram_user_id IS NULL OR expected_telegram_user_id > 0),
+  telegram_user_id INTEGER CHECK(telegram_user_id IS NULL OR telegram_user_id > 0),
+  mode TEXT NOT NULL CHECK(mode IN ('shared','personal')),
+  assignment_kind TEXT CHECK(assignment_kind IS NULL OR assignment_kind IN ('employee','team')),
+  assignment_id TEXT,
+  status TEXT NOT NULL CHECK(status IN (
+    'pending_qr','pending_identity_review','active','sync_gap',
+    'reauth_required','revocation_pending','revoked','disabled'
+  )),
+  session_ref TEXT,
+  session_key_version INTEGER CHECK(session_key_version IS NULL OR session_key_version > 0),
+  session_generation INTEGER NOT NULL DEFAULT 1 CHECK(session_generation > 0),
+  lease_owner TEXT,
+  lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0),
+  lease_expires_at INTEGER CHECK(lease_expires_at IS NULL OR lease_expires_at >= 0),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  created_at INTEGER NOT NULL CHECK(created_at >= 0),
+  updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
+  created_by TEXT NOT NULL CHECK(length(trim(created_by)) > 0 AND created_by NOT LIKE 'service:%'),
+  updated_by TEXT NOT NULL CHECK(length(trim(updated_by)) > 0 AND updated_by NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+  PRIMARY KEY(tenant, account_id),
+  CHECK(
+    (mode='shared' AND assignment_kind IS NULL AND assignment_id IS NULL)
+    OR
+    (mode='personal' AND assignment_kind IS NOT NULL AND assignment_id IS NOT NULL AND length(trim(assignment_id)) > 0)
+  ),
+  CHECK((session_ref IS NULL AND session_key_version IS NULL) OR
+        (session_ref IS NOT NULL AND session_key_version IS NOT NULL)),
+  CHECK((lease_owner IS NULL AND lease_expires_at IS NULL) OR
+        (lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL)),
+  CHECK(status NOT IN ('active','sync_gap','pending_identity_review','revocation_pending')
+        OR (telegram_user_id IS NOT NULL AND session_ref IS NOT NULL AND session_key_version IS NOT NULL)),
+  CHECK(status NOT IN ('reauth_required','revoked','disabled') OR session_ref IS NULL)
+);
+
+-- A live Telegram user identity cannot be claimed by two tenants. Revoked or
+-- disabled bindings release the identity only after server-side logout/revoke.
+CREATE UNIQUE INDEX crm_telegram_account_live_identity
+  ON crm_telegram_accounts(telegram_user_id)
+  WHERE telegram_user_id IS NOT NULL AND status NOT IN ('revoked','disabled');
+
+CREATE INDEX crm_telegram_account_tenant_status
+  ON crm_telegram_accounts(tenant,status,updated_at DESC,account_id);
+
+CREATE TABLE crm_telegram_account_grants (
+  tenant TEXT NOT NULL,
+  grant_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK(subject_kind IN ('employee','team')),
+  subject_id TEXT NOT NULL CHECK(length(trim(subject_id)) > 0),
+  permission TEXT NOT NULL CHECK(permission IN ('read','reply')),
+  status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  created_at INTEGER NOT NULL CHECK(created_at >= 0),
+  updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
+  created_by TEXT NOT NULL CHECK(length(trim(created_by)) > 0 AND created_by NOT LIKE 'service:%'),
+  updated_by TEXT NOT NULL CHECK(length(trim(updated_by)) > 0 AND updated_by NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+  PRIMARY KEY(tenant,grant_id),
+  UNIQUE(tenant,account_id,subject_kind,subject_id,permission),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id)
+);
+
+CREATE INDEX crm_telegram_grants_subject
+  ON crm_telegram_account_grants(tenant,subject_kind,subject_id,status,account_id);
+
+CREATE TABLE crm_telegram_conversations (
+  tenant TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  peer_user_id INTEGER NOT NULL CHECK(peer_user_id > 0),
+  party_id TEXT,
+  peer_username TEXT,
+  peer_display_name TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed','suppressed')),
+  unread_count INTEGER NOT NULL DEFAULT 0 CHECK(unread_count >= 0),
+  last_message_at INTEGER,
+  last_message_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  created_at INTEGER NOT NULL CHECK(created_at >= 0),
+  updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
+  PRIMARY KEY(tenant,conversation_id),
+  UNIQUE(tenant,account_id,peer_user_id),
+  UNIQUE(tenant,account_id,conversation_id),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id)
+);
+
+CREATE INDEX crm_telegram_conversations_inbox
+  ON crm_telegram_conversations(tenant,account_id,status,last_message_at DESC,conversation_id);
+
+CREATE INDEX crm_telegram_conversations_party
+  ON crm_telegram_conversations(tenant,party_id,last_message_at DESC);
+
+CREATE TABLE crm_telegram_messages (
+  tenant TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  provider_message_id INTEGER NOT NULL CHECK(provider_message_id > 0),
+  sender_user_id INTEGER NOT NULL CHECK(sender_user_id > 0),
+  direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
+  origin TEXT NOT NULL CHECK(origin IN ('telegram','crm_reply')),
+  actor_identity TEXT CHECK(actor_identity IS NULL OR (length(trim(actor_identity)) > 0 AND actor_identity NOT LIKE 'service:%')),
+  actor_membership_version INTEGER CHECK(actor_membership_version IS NULL OR actor_membership_version > 0),
+  reply_permit_id TEXT,
+  body_ciphertext BLOB,
+  body_nonce BLOB,
+  encryption_key_version INTEGER CHECK(encryption_key_version IS NULL OR encryption_key_version > 0),
+  state TEXT NOT NULL CHECK(state IN ('received','accepted_by_telegram','edited','tombstoned')),
+  occurred_at INTEGER NOT NULL CHECK(occurred_at >= 0),
+  recorded_at INTEGER NOT NULL CHECK(recorded_at >= occurred_at),
+  edited_at INTEGER,
+  deleted_at INTEGER,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  recorded_by TEXT NOT NULL CHECK(length(trim(recorded_by)) > 0),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+  PRIMARY KEY(tenant,message_id),
+  UNIQUE(tenant,conversation_id,provider_message_id),
+  FOREIGN KEY(tenant,conversation_id) REFERENCES crm_telegram_conversations(tenant,conversation_id),
+  CHECK(
+    (origin='crm_reply' AND direction='outbound' AND actor_identity IS NOT NULL
+      AND actor_membership_version IS NOT NULL AND reply_permit_id IS NOT NULL)
+    OR
+    (origin='telegram' AND actor_identity IS NULL AND actor_membership_version IS NULL AND reply_permit_id IS NULL)
+  ),
+  CHECK((body_ciphertext IS NULL AND body_nonce IS NULL AND encryption_key_version IS NULL)
+     OR (body_ciphertext IS NOT NULL AND length(body_ciphertext) >= 16
+       AND body_nonce IS NOT NULL AND length(body_nonce)=12
+       AND encryption_key_version IS NOT NULL)),
+  CHECK((state='tombstoned' AND body_ciphertext IS NULL AND deleted_at IS NOT NULL)
+     OR (state<>'tombstoned' AND body_ciphertext IS NOT NULL AND deleted_at IS NULL))
+);
+
+CREATE INDEX crm_telegram_messages_history
+  ON crm_telegram_messages(tenant,conversation_id,provider_message_id DESC);
+
+CREATE TABLE crm_telegram_reply_permits (
+  tenant TEXT NOT NULL,
+  permit_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  source_inbound_message_id TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK(purpose='customer_support'),
+  status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+  issued_at INTEGER NOT NULL CHECK(issued_at >= 0),
+  expires_at INTEGER NOT NULL CHECK(expires_at > issued_at),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  created_by TEXT NOT NULL CHECK(length(trim(created_by)) > 0 AND created_by NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+  PRIMARY KEY(tenant,permit_id),
+  UNIQUE(tenant,conversation_id,source_inbound_message_id,purpose),
+  FOREIGN KEY(tenant,conversation_id) REFERENCES crm_telegram_conversations(tenant,conversation_id),
+  FOREIGN KEY(tenant,source_inbound_message_id) REFERENCES crm_telegram_messages(tenant,message_id)
+);
+
+CREATE TABLE crm_telegram_outbox (
+  tenant TEXT NOT NULL,
+  outbox_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  reply_permit_id TEXT NOT NULL,
+  session_generation INTEGER NOT NULL CHECK(session_generation > 0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  random_id INTEGER NOT NULL CHECK(random_id <> 0),
+  payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32),
+  body_ciphertext BLOB NOT NULL CHECK(length(body_ciphertext) >= 16),
+  body_nonce BLOB NOT NULL CHECK(length(body_nonce)=12),
+  encryption_key_version INTEGER NOT NULL CHECK(encryption_key_version > 0),
+  actor_identity TEXT NOT NULL CHECK(length(trim(actor_identity)) > 0 AND actor_identity NOT LIKE 'service:%'),
+  actor_membership_version INTEGER NOT NULL CHECK(actor_membership_version > 0),
+  state TEXT NOT NULL CHECK(state IN ('queued','claimed','sending','accepted_by_telegram','unknown','failed','cancelled')),
+  lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0),
+  lease_expires_at INTEGER,
+  provider_message_id INTEGER CHECK(provider_message_id IS NULL OR provider_message_id > 0),
+  error_code TEXT,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  created_at INTEGER NOT NULL CHECK(created_at >= 0),
+  updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
+  PRIMARY KEY(tenant,outbox_id),
+  UNIQUE(tenant,account_id,idempotency_key),
+  UNIQUE(tenant,account_id,random_id),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id),
+  FOREIGN KEY(tenant,account_id,conversation_id) REFERENCES crm_telegram_conversations(tenant,account_id,conversation_id),
+  FOREIGN KEY(tenant,reply_permit_id) REFERENCES crm_telegram_reply_permits(tenant,permit_id),
+  CHECK((state='accepted_by_telegram' AND provider_message_id IS NOT NULL)
+     OR (state<>'accepted_by_telegram' AND provider_message_id IS NULL)),
+  CHECK((state IN ('claimed','sending') AND lease_expires_at IS NOT NULL)
+     OR (state NOT IN ('claimed','sending') AND lease_expires_at IS NULL))
+);
+
+CREATE INDEX crm_telegram_outbox_claim
+  ON crm_telegram_outbox(tenant,account_id,state,created_at,outbox_id);
+
+CREATE TABLE crm_telegram_sync_state (
+  tenant TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  session_generation INTEGER NOT NULL CHECK(session_generation > 0),
+  pts INTEGER NOT NULL CHECK(pts >= 0),
+  qts INTEGER NOT NULL CHECK(qts >= 0),
+  date INTEGER NOT NULL CHECK(date >= 0),
+  seq INTEGER NOT NULL CHECK(seq >= 0),
+  status TEXT NOT NULL CHECK(status IN ('current','gap')),
+  gap_detected_at INTEGER,
+  updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  PRIMARY KEY(tenant,account_id,session_generation),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id),
+  CHECK((status='gap' AND gap_detected_at IS NOT NULL) OR (status='current' AND gap_detected_at IS NULL))
+);
+
+CREATE TABLE crm_telegram_update_receipts (
+  tenant TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  session_generation INTEGER NOT NULL CHECK(session_generation > 0),
+  update_key TEXT NOT NULL CHECK(length(update_key) BETWEEN 1 AND 256),
+  update_type TEXT NOT NULL CHECK(length(update_type) BETWEEN 1 AND 128),
+  payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32),
+  received_at INTEGER NOT NULL CHECK(received_at >= 0),
+  processed_at INTEGER NOT NULL CHECK(processed_at >= received_at),
+  cursor_pts INTEGER NOT NULL CHECK(cursor_pts >= 0),
+  cursor_qts INTEGER NOT NULL CHECK(cursor_qts >= 0),
+  cursor_date INTEGER NOT NULL CHECK(cursor_date >= 0),
+  cursor_seq INTEGER NOT NULL CHECK(cursor_seq >= 0),
+  PRIMARY KEY(tenant,account_id,session_generation,update_key),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id)
+);
+
+CREATE INDEX crm_telegram_update_receipts_processed
+  ON crm_telegram_update_receipts(tenant,account_id,session_generation,processed_at);
+
+CREATE TRIGGER crm_telegram_account_version_guard
+BEFORE UPDATE ON crm_telegram_accounts BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
+    OR NEW.owner_identity IS NOT OLD.owner_identity OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.created_by IS NOT OLD.created_by OR NEW.version<>OLD.version+1
+    OR NEW.session_generation<OLD.session_generation OR NEW.updated_at<=OLD.updated_at
+    THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_IMMUTABLE_FIELDS') END;
+  SELECT CASE WHEN OLD.telegram_user_id IS NOT NULL AND NEW.telegram_user_id IS NOT OLD.telegram_user_id
+    THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_IDENTITY_IMMUTABLE') END;
+  SELECT CASE WHEN NOT (
+    (OLD.status='pending_qr' AND NEW.status IN ('pending_identity_review','active','disabled'))
+    OR (OLD.status='pending_identity_review' AND NEW.status IN ('active','revocation_pending','disabled'))
+    OR (OLD.status='active' AND NEW.status IN ('sync_gap','reauth_required','revocation_pending','disabled'))
+    OR (OLD.status='sync_gap' AND NEW.status IN ('active','reauth_required','revocation_pending','disabled'))
+    OR (OLD.status='reauth_required' AND NEW.status IN ('active','revoked','disabled'))
+    OR (OLD.status='revocation_pending' AND NEW.status='revoked')
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_TRANSITION_INVALID') END;
+END;
+
+CREATE TRIGGER crm_telegram_account_audit_insert
+AFTER INSERT ON crm_telegram_accounts BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.account.create',
+    NEW.account_id,datetime('now'),NEW.request_id,NEW.created_by);
+END;
+
+CREATE TRIGGER crm_telegram_account_audit_update
+AFTER UPDATE ON crm_telegram_accounts BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.account.update',
+    NEW.account_id,datetime('now'),NEW.request_id,NEW.updated_by);
+END;
+
+CREATE TRIGGER crm_telegram_account_no_delete
+BEFORE DELETE ON crm_telegram_accounts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_grant_version_guard
+BEFORE UPDATE ON crm_telegram_account_grants BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.grant_id IS NOT OLD.grant_id
+    OR NEW.account_id IS NOT OLD.account_id OR NEW.subject_kind IS NOT OLD.subject_kind
+    OR NEW.subject_id IS NOT OLD.subject_id OR NEW.permission IS NOT OLD.permission
+    OR NEW.created_at IS NOT OLD.created_at OR NEW.created_by IS NOT OLD.created_by
+    OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
+    THEN RAISE(ABORT,'COMMUNICATIONS_GRANT_IMMUTABLE_FIELDS') END;
+  SELECT CASE WHEN OLD.status='revoked' AND NEW.status<>'revoked'
+    THEN RAISE(ABORT,'COMMUNICATIONS_GRANT_REVOCATION_IMMUTABLE') END;
+END;
+
+CREATE TRIGGER crm_telegram_grant_audit_insert
+AFTER INSERT ON crm_telegram_account_grants BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.grant.create',
+    NEW.grant_id,datetime('now'),NEW.request_id,NEW.created_by);
+END;
+
+CREATE TRIGGER crm_telegram_grant_audit_update
+AFTER UPDATE ON crm_telegram_account_grants BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.grant.update',
+    NEW.grant_id,datetime('now'),NEW.request_id,NEW.updated_by);
+END;
+
+CREATE TRIGGER crm_telegram_grant_no_delete
+BEFORE DELETE ON crm_telegram_account_grants
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_GRANT_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_conversation_no_delete
+BEFORE DELETE ON crm_telegram_conversations
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CONVERSATION_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_message_update_guard
+BEFORE UPDATE ON crm_telegram_messages BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.message_id IS NOT OLD.message_id
+    OR NEW.conversation_id IS NOT OLD.conversation_id OR NEW.provider_message_id IS NOT OLD.provider_message_id
+    OR NEW.sender_user_id IS NOT OLD.sender_user_id OR NEW.direction IS NOT OLD.direction
+    OR NEW.origin IS NOT OLD.origin OR NEW.actor_identity IS NOT OLD.actor_identity
+    OR NEW.actor_membership_version IS NOT OLD.actor_membership_version
+    OR NEW.reply_permit_id IS NOT OLD.reply_permit_id
+    OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.recorded_by IS NOT OLD.recorded_by
+    OR NEW.request_id IS NOT OLD.request_id OR NEW.version<>OLD.version+1
+    THEN RAISE(ABORT,'COMMUNICATIONS_MESSAGE_IMMUTABLE_FIELDS') END;
+  SELECT CASE WHEN OLD.state='tombstoned'
+    OR NOT (OLD.origin='telegram' AND OLD.direction='inbound'
+      AND NEW.state IN ('edited','tombstoned'))
+    THEN RAISE(ABORT,'COMMUNICATIONS_MESSAGE_EDIT_NOT_ALLOWED') END;
+END;
+
+CREATE TRIGGER crm_telegram_message_no_delete
+BEFORE DELETE ON crm_telegram_messages
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_MESSAGE_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_message_audit_insert
+AFTER INSERT ON crm_telegram_messages BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,
+    CASE WHEN NEW.origin='crm_reply' THEN 'communications.telegram.message.sent'
+         ELSE 'communications.telegram.message.received' END,
+    NEW.message_id,datetime('now'),NEW.request_id,COALESCE(NEW.actor_identity,NEW.recorded_by));
+END;
+
+CREATE TRIGGER crm_telegram_outbox_update_guard
+BEFORE UPDATE ON crm_telegram_outbox BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.outbox_id IS NOT OLD.outbox_id
+    OR NEW.account_id IS NOT OLD.account_id OR NEW.conversation_id IS NOT OLD.conversation_id
+    OR NEW.reply_permit_id IS NOT OLD.reply_permit_id OR NEW.session_generation IS NOT OLD.session_generation
+    OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.random_id IS NOT OLD.random_id
+    OR NEW.payload_digest IS NOT OLD.payload_digest OR NEW.body_ciphertext IS NOT OLD.body_ciphertext
+    OR NEW.body_nonce IS NOT OLD.body_nonce OR NEW.encryption_key_version IS NOT OLD.encryption_key_version
+    OR NEW.actor_identity IS NOT OLD.actor_identity OR NEW.actor_membership_version IS NOT OLD.actor_membership_version
+    OR NEW.created_at IS NOT OLD.created_at OR NEW.request_id IS NOT OLD.request_id
+    OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_IMMUTABLE_FIELDS') END;
+  SELECT CASE WHEN NOT (
+    (OLD.state='queued' AND NEW.state IN ('claimed','cancelled'))
+    OR (OLD.state='claimed' AND NEW.state IN ('claimed','sending','cancelled')
+        AND (NEW.state<>'claimed' OR NEW.lease_generation>OLD.lease_generation))
+    OR (OLD.state='sending' AND NEW.state IN ('accepted_by_telegram','unknown','failed'))
+    OR (OLD.state='unknown' AND NEW.state='accepted_by_telegram')
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_TRANSITION_INVALID') END;
+END;
+
+CREATE TRIGGER crm_telegram_outbox_no_delete
+BEFORE DELETE ON crm_telegram_outbox
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_OUTBOX_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_outbox_audit_insert
+AFTER INSERT ON crm_telegram_outbox BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.outbox.create',
+    NEW.outbox_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_telegram_outbox_audit_update
+AFTER UPDATE ON crm_telegram_outbox BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.outbox.transition',
+    NEW.outbox_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_telegram_reply_permit_update_guard
+BEFORE UPDATE ON crm_telegram_reply_permits BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.permit_id IS NOT OLD.permit_id
+    OR NEW.conversation_id IS NOT OLD.conversation_id
+    OR NEW.source_inbound_message_id IS NOT OLD.source_inbound_message_id
+    OR NEW.purpose IS NOT OLD.purpose OR NEW.issued_at IS NOT OLD.issued_at
+    OR NEW.expires_at IS NOT OLD.expires_at OR NEW.created_by IS NOT OLD.created_by
+    OR NEW.request_id IS NOT OLD.request_id OR NEW.version<>OLD.version+1
+    OR NEW.status NOT IN ('active','revoked') OR OLD.status='revoked'
+    THEN RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_IMMUTABLE_FIELDS') END;
+END;
+
+CREATE TRIGGER crm_telegram_reply_permit_audit_insert
+AFTER INSERT ON crm_telegram_reply_permits BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.reply_permit.create',
+    NEW.permit_id,datetime('now'),NEW.request_id,NEW.created_by);
+END;
+
+CREATE TRIGGER crm_telegram_reply_permit_audit_update
+AFTER UPDATE ON crm_telegram_reply_permits BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.reply_permit.update',
+    NEW.permit_id,datetime('now'),NEW.request_id,NEW.created_by);
+END;
+
+CREATE TRIGGER crm_telegram_reply_permit_no_delete
+BEFORE DELETE ON crm_telegram_reply_permits
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_update_receipt_no_update
+BEFORE UPDATE ON crm_telegram_update_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_UPDATE_RECEIPT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_update_receipt_no_delete
+BEFORE DELETE ON crm_telegram_update_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_UPDATE_RECEIPT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_sync_state_update_guard
+BEFORE UPDATE ON crm_telegram_sync_state BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
+    OR NEW.session_generation IS NOT OLD.session_generation
+    OR NEW.pts<OLD.pts OR NEW.qts<OLD.qts OR NEW.date<OLD.date OR NEW.seq<OLD.seq
+    OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
+    THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_REGRESSION') END;
+END;
+
+CREATE TRIGGER crm_telegram_sync_state_no_delete
+BEFORE DELETE ON crm_telegram_sync_state
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_HISTORY_IMMUTABLE'); END;

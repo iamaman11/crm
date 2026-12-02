@@ -1,0 +1,65 @@
+schema_version: crm.module/v1
+module_id: crm.communications
+version: 0.1.0
+display_name: CRM Communications
+description: Authoritative Telegram account bindings, resource grants, private conversations, encrypted messages, scoped reply permits, outbox and update checkpoints.
+owner:
+  team: customer-platform
+  contact: crm-owner@example.com
+  codeowners:
+    - '@iamaman11'
+runtime:
+  kind: in_process
+  entrypoint: modules/crm-communications
+platform:
+  minimum_version: 0.1.0
+dependencies:
+  required: []
+  optional: []
+  conflicts: []
+provides:
+  capabilities: []
+  events: []
+  objects:
+    - communications.telegram_account
+    - communications.telegram_account_grant
+    - communications.telegram_conversation
+    - communications.telegram_message
+    - communications.telegram_outbox
+    - communications.telegram_reply_permit
+    - communications.telegram_sync_state
+  ui_extensions: []
+consumes:
+  capabilities: []
+  events: []
+storage:
+  record_types:
+    - communications.telegram_account
+    - communications.telegram_account_grant
+    - communications.telegram_conversation
+    - communications.telegram_message
+    - communications.telegram_outbox
+    - communications.telegram_reply_permit
+    - communications.telegram_sync_state
+  private_state_namespaces:
+    - crm.communications.telegram.session
+security:
+  data_classes:
+    - internal
+    - confidential
+    - personal
+  network_egress: []
+  secret_handles: []
+lifecycle:
+  upgrade_policy: manual
+  rollback_policy: supported
+  uninstall_policy: retain_business_records
+  migrations_path: modules/crm-communications/migrations
+  retained_record_types:
+    - communications.telegram_account
+    - communications.telegram_account_grant
+    - communications.telegram_conversation
+    - communications.telegram_message
+    - communications.telegram_outbox
+    - communications.telegram_reply_permit
+    - communications.telegram_sync_state

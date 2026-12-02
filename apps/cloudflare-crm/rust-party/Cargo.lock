@@ -363,6 +363,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-communications"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "serde",
+]
+
+[[package]]
 name = "crm-consents"
 version = "0.1.0"
 dependencies = [
@@ -513,6 +521,7 @@ dependencies = [
  "connectrpc",
  "crm-activities",
  "crm-catalog",
+ "crm-communications",
  "crm-connect-contracts",
  "crm-consents",
  "crm-contact-points",
@@ -546,7 +555,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "worker",
-]
+
 
 [[package]]
 name = "crm-orders"

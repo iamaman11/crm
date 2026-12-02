@@ -79,6 +79,7 @@ crm-customer-accounts = { path = "../../../modules/crm-customer-accounts" }
 crm-contact-points = { path = "../../../modules/crm-contact-points" }
 crm-party-relationships = { path = "../../../modules/crm-party-relationships" }
 crm-consents = { path = "../../../modules/crm-consents" }
+crm-communications = { path = "../../../modules/crm-communications" }
 crm-identity-resolution = { path = "../../../modules/crm-identity-resolution" }
 crm-customer-data-operations = { path = "../../../modules/crm-customer-data-operations" }
 crm-data-quality = { path = "../../../modules/crm-data-quality" }
