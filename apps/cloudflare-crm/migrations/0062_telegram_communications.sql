@@ -157,7 +157,7 @@ CREATE TABLE crm_telegram_reply_permits (
   issued_at INTEGER NOT NULL CHECK(issued_at >= 0),
   expires_at INTEGER NOT NULL CHECK(expires_at > issued_at),
   version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
-  created_by TEXT NOT NULL CHECK(length(trim(created_by)) > 0 AND created_by NOT LIKE 'service:%'),
+  issuer_kind TEXT NOT NULL CHECK(issuer_kind='inbound_message'),
   request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
   PRIMARY KEY(tenant,permit_id),
   UNIQUE(tenant,conversation_id,source_inbound_message_id,purpose),
@@ -403,13 +403,27 @@ AFTER UPDATE ON crm_telegram_outbox BEGIN
     NEW.outbox_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
 
+CREATE TRIGGER crm_telegram_reply_permit_insert_guard
+BEFORE INSERT ON crm_telegram_reply_permits BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_telegram_messages m
+    JOIN crm_telegram_conversations c
+      ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id
+    WHERE m.tenant=NEW.tenant
+      AND m.message_id=NEW.source_inbound_message_id
+      AND m.conversation_id=NEW.conversation_id
+      AND m.direction='inbound' AND m.origin='telegram'
+      AND m.state<>'tombstoned' AND c.status='open'
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_SOURCE_INVALID') END;
+END;
+
 CREATE TRIGGER crm_telegram_reply_permit_update_guard
 BEFORE UPDATE ON crm_telegram_reply_permits BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.permit_id IS NOT OLD.permit_id
     OR NEW.conversation_id IS NOT OLD.conversation_id
     OR NEW.source_inbound_message_id IS NOT OLD.source_inbound_message_id
     OR NEW.purpose IS NOT OLD.purpose OR NEW.issued_at IS NOT OLD.issued_at
-    OR NEW.expires_at IS NOT OLD.expires_at OR NEW.created_by IS NOT OLD.created_by
+    OR NEW.expires_at IS NOT OLD.expires_at OR NEW.issuer_kind IS NOT OLD.issuer_kind
     OR NEW.request_id IS NOT OLD.request_id OR NEW.version<>OLD.version+1
     OR NEW.status NOT IN ('active','revoked') OR OLD.status='revoked'
     THEN RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_IMMUTABLE_FIELDS') END;
@@ -419,14 +433,14 @@ CREATE TRIGGER crm_telegram_reply_permit_audit_insert
 AFTER INSERT ON crm_telegram_reply_permits BEGIN
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.reply_permit.create',
-    NEW.permit_id,datetime('now'),NEW.request_id,NEW.created_by);
+    NEW.permit_id,datetime('now'),NEW.request_id,'system:communications-inbound');
 END;
 
 CREATE TRIGGER crm_telegram_reply_permit_audit_update
 AFTER UPDATE ON crm_telegram_reply_permits BEGIN
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.reply_permit.update',
-    NEW.permit_id,datetime('now'),NEW.request_id,NEW.created_by);
+    NEW.permit_id,datetime('now'),NEW.request_id,'system:communications-inbound');
 END;
 
 CREATE TRIGGER crm_telegram_reply_permit_no_delete
