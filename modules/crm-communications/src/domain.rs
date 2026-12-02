@@ -3152,6 +3152,158 @@ mod tests {
     }
 
     #[test]
+    fn outbox_is_bound_to_the_exact_employee_grant_after_regrant() {
+        let account = active_account();
+        let conversation = active_conversation(&account);
+        let inbound = inbound_message(&conversation);
+        let permit = reply_permit(&conversation, &inbound);
+        let staff = actor("staff@example.test");
+        let admin = actor("admin@example.test");
+        let original_grant = AccountGrant::create(
+            GrantId::try_new("grant-employee-original").unwrap(),
+            &account,
+            GrantSubject::Employee(staff.clone()),
+            GrantPermission::Reply,
+            admin.clone(),
+            100,
+        )
+        .unwrap();
+        let mut outbox = OutboxItem::create(
+            CreateOutboxItem {
+                outbox_id: OutboxId::try_new("outbox-grant-bound").unwrap(),
+                idempotency_key: "reply-grant-bound-001".to_owned(),
+                request_id: "request-grant-bound-001".to_owned(),
+                random_id: 12348,
+                payload_digest: [6; 32],
+                body: body(),
+                actor_identity: staff,
+                actor_membership_version: 4,
+                occurred_at_unix_nanos: 700,
+            },
+            &account,
+            &conversation,
+            &permit,
+            &[],
+            &[],
+            std::slice::from_ref(&original_grant),
+        )
+        .unwrap();
+
+        let mut revoked_grant = original_grant.clone();
+        revoked_grant.revoke(1, 800).unwrap();
+        let replacement_grant = AccountGrant::create(
+            GrantId::try_new("grant-employee-replacement").unwrap(),
+            &account,
+            GrantSubject::Employee(actor("staff@example.test")),
+            GrantPermission::Reply,
+            admin,
+            900,
+        )
+        .unwrap();
+
+        let error = outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                &[],
+                std::slice::from_ref(&replacement_grant),
+                4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
+                1,
+                1_000,
+                800,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE");
+        assert_eq!(outbox.state(), OutboxState::Queued);
+        assert_eq!(outbox.reply_grant_id(), original_grant.grant_id());
+        assert_eq!(outbox.reply_grant_version(), original_grant.version());
+    }
+
+    #[test]
+    fn outbox_is_bound_to_the_team_roster_version() {
+        let account = active_account();
+        let conversation = active_conversation(&account);
+        let inbound = inbound_message(&conversation);
+        let permit = reply_permit(&conversation, &inbound);
+        let staff = actor("staff@example.test");
+        let team = TeamReference::try_new("team-support").unwrap();
+        let team_version_7 = TeamMembershipVersion::try_new(team.clone(), 7).unwrap();
+        let active_teams = vec![team.clone()];
+        let grant = AccountGrant::create(
+            GrantId::try_new("grant-team-support").unwrap(),
+            &account,
+            GrantSubject::Team(team.clone()),
+            GrantPermission::Reply,
+            actor("admin@example.test"),
+            100,
+        )
+        .unwrap();
+        let mut outbox = OutboxItem::create(
+            CreateOutboxItem {
+                outbox_id: OutboxId::try_new("outbox-team-bound").unwrap(),
+                idempotency_key: "reply-team-bound-001".to_owned(),
+                request_id: "request-team-bound-001".to_owned(),
+                random_id: 12349,
+                payload_digest: [7; 32],
+                body: body(),
+                actor_identity: staff,
+                actor_membership_version: 4,
+                occurred_at_unix_nanos: 700,
+            },
+            &account,
+            &conversation,
+            &permit,
+            &active_teams,
+            std::slice::from_ref(&team_version_7),
+            std::slice::from_ref(&grant),
+        )
+        .unwrap();
+        assert_eq!(outbox.reply_team_version(), Some(7));
+
+        let changed_team_version = TeamMembershipVersion::try_new(team.clone(), 8).unwrap();
+        let changed_roster = outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &active_teams,
+                std::slice::from_ref(&changed_team_version),
+                std::slice::from_ref(&grant),
+                4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
+                1,
+                1_000,
+                800,
+            )
+            .unwrap_err();
+        assert_eq!(changed_roster.code, "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE");
+
+        let removed_member = outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&team_version_7),
+                std::slice::from_ref(&grant),
+                4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
+                1,
+                1_000,
+                800,
+            )
+            .unwrap_err();
+        assert_eq!(removed_member.code, "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE");
+        assert_eq!(outbox.state(), OutboxState::Queued);
+    }
+
+    #[test]
     fn update_checkpoint_is_monotonic_and_requires_the_current_session_generation() {
         let account = active_account();
         let mut checkpoint = UpdateCheckpoint::new(&account, 10, 0, 100, 1, 600).unwrap();
