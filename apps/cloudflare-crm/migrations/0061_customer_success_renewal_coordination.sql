@@ -306,7 +306,7 @@ END;
 CREATE TRIGGER crm_customer_success_renewal_record_update_guard
 BEFORE UPDATE ON crm_customer_success_renewal_records BEGIN
   SELECT CASE WHEN
-    NEW.id IS NOT OLD.id OR NEW.plan_id IS NOT OLD.plan_id OR
+    NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.plan_id IS NOT OLD.plan_id OR
     NEW.account_id IS NOT OLD.account_id OR NEW.account_version IS NOT OLD.account_version OR
     NEW.plan_version IS NOT OLD.plan_version OR NEW.opportunity_kind IS NOT OLD.opportunity_kind OR
     NEW.source_kind IS NOT OLD.source_kind OR NEW.source_id IS NOT OLD.source_id OR
