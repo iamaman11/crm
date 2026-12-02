@@ -1,3 +1,6 @@
+// Gate A coverage: typed owner RPCs, immutable D1 receipts/history, current-vs-snapshot
+// Sales state, explicit supersession/link transfer, queue filters, Activities follow-up,
+// role/tenant isolation, and retry-safe mutation recovery.
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {
