@@ -1961,6 +1961,36 @@ impl UpdateCheckpoint {
         &mut self,
         expected_version: i64,
         session_generation: i64,
+        pts_count: i64,
+        pts: i64,
+        qts: i64,
+        date_unix_seconds: i64,
+        seq: i64,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        if self.status != SyncStatus::Current {
+            return Err(conflict(
+                "COMMUNICATIONS_SYNC_GAP_ACTIVE",
+                "normal updates cannot advance a checkpoint while a sync gap is active",
+            ));
+        }
+        self.advance_cursor(
+            expected_version,
+            session_generation,
+            pts_count,
+            pts,
+            qts,
+            date_unix_seconds,
+            seq,
+            occurred_at_unix_nanos,
+        )
+    }
+
+    fn advance_cursor(
+        &mut self,
+        expected_version: i64,
+        session_generation: i64,
+        pts_count: i64,
         pts: i64,
         qts: i64,
         date_unix_seconds: i64,
@@ -1974,11 +2004,13 @@ impl UpdateCheckpoint {
             ));
         }
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
-        if occurred_at_unix_nanos <= self.updated_at_unix_nanos
+        if pts_count < 0
             || pts < self.pts
+            || pts.checked_sub(self.pts) != Some(pts_count)
             || qts < self.qts
             || date_unix_seconds < self.date_unix_seconds
             || seq < self.seq
+            || occurred_at_unix_nanos <= self.updated_at_unix_nanos
             || (pts == self.pts
                 && qts == self.qts
                 && date_unix_seconds == self.date_unix_seconds
@@ -1986,7 +2018,7 @@ impl UpdateCheckpoint {
         {
             return Err(conflict(
                 "COMMUNICATIONS_UPDATE_CURSOR_REGRESSION",
-                "checkpoint must move monotonically after durable event commit",
+                "cursor delta must match the durably committed provider update receipt",
             ));
         }
         self.pts = pts;
@@ -2016,6 +2048,11 @@ impl UpdateCheckpoint {
     pub fn resolve_gap(
         &mut self,
         expected_version: i64,
+        pts_count: i64,
+        pts: i64,
+        qts: i64,
+        date_unix_seconds: i64,
+        seq: i64,
         occurred_at_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         if expected_version != self.version || self.status != SyncStatus::Gap {
@@ -2024,17 +2061,18 @@ impl UpdateCheckpoint {
                 "only the current gap checkpoint can be resolved",
             ));
         }
-        validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
-        if occurred_at_unix_nanos <= self.updated_at_unix_nanos {
-            return Err(conflict(
-                "COMMUNICATIONS_TIME_NOT_INCREASING",
-                "gap resolution time must strictly increase",
-            ));
-        }
+        self.advance_cursor(
+            expected_version,
+            self.session_generation,
+            pts_count,
+            pts,
+            qts,
+            date_unix_seconds,
+            seq,
+            occurred_at_unix_nanos,
+        )?;
         self.status = SyncStatus::Current;
         self.gap_detected_at_unix_nanos = None;
-        self.updated_at_unix_nanos = occurred_at_unix_nanos;
-        self.version = next_version(self.version, "COMMUNICATIONS_VERSION_OVERFLOW")?;
         Ok(())
     }
 
@@ -2465,27 +2503,37 @@ mod tests {
         let account = active_account();
         let mut checkpoint = UpdateCheckpoint::new(&account, 10, 0, 100, 1, 600).unwrap();
         checkpoint
-            .advance_after_commit(1, account.session_generation(), 12, 0, 101, 2, 700)
+            .advance_after_commit(1, account.session_generation(), 2, 12, 0, 101, 2, 700)
             .unwrap();
         assert_eq!(checkpoint.pts(), 12);
         assert_eq!(
             checkpoint
-                .advance_after_commit(2, account.session_generation(), 11, 0, 102, 3, 800)
+                .advance_after_commit(2, account.session_generation(), 0, 11, 0, 102, 3, 800)
                 .unwrap_err()
                 .code,
             "COMMUNICATIONS_UPDATE_CURSOR_REGRESSION"
         );
         assert_eq!(
             checkpoint
-                .advance_after_commit(2, account.session_generation() + 1, 13, 0, 102, 3, 800)
+                .advance_after_commit(2, account.session_generation() + 1, 1, 13, 0, 102, 3, 800)
                 .unwrap_err()
                 .code,
             "COMMUNICATIONS_UPDATE_CURSOR_VERSION_CONFLICT"
         );
         checkpoint.mark_gap(900).unwrap();
         assert_eq!(checkpoint.status(), SyncStatus::Gap);
-        checkpoint.resolve_gap(3, 1_000).unwrap();
+        assert_eq!(
+            checkpoint
+                .advance_after_commit(3, account.session_generation(), 1, 13, 0, 102, 3, 950)
+                .unwrap_err()
+                .code,
+            "COMMUNICATIONS_SYNC_GAP_ACTIVE"
+        );
+        checkpoint
+            .resolve_gap(3, 5, 17, 0, 103, 4, 1_000)
+            .unwrap();
         assert_eq!(checkpoint.status(), SyncStatus::Current);
+        assert_eq!(checkpoint.pts(), 17);
     }
 
     #[test]
