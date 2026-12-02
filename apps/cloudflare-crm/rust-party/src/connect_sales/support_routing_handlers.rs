@@ -3,8 +3,8 @@ use super::support_case_handlers::{case_wire, checked_id, page, page_info};
 use super::*;
 use crate::{diagnostics, support_cases, support_routing as owner};
 use crm_support::{
-    routing::{Candidate, ExclusionReason, SkillRequirement},
     CaseStatus, Priority,
+    routing::{Candidate, ExclusionReason, SkillRequirement},
 };
 use proto::crm::support::v2 as wire;
 
@@ -17,7 +17,10 @@ impl OwnedService for SupportRoutingV2Service {
 type Checked<T> = std::result::Result<T, ConnectError>;
 
 fn time(seconds: i64) -> Timestamp {
-    Timestamp { seconds, ..Default::default() }
+    Timestamp {
+        seconds,
+        ..Default::default()
+    }
 }
 
 fn versioned_precondition(
@@ -31,7 +34,9 @@ fn strategy_name(strategy: buffa::EnumValue<wire::RoutingStrategy>) -> Checked<&
     if strategy == wire::RoutingStrategy::ROUTING_STRATEGY_LEAST_UTILIZED_V1 {
         Ok("least_utilized_v1")
     } else {
-        Err(ConnectError::invalid_argument("SUPPORT_ROUTING_STRATEGY_INVALID"))
+        Err(ConnectError::invalid_argument(
+            "SUPPORT_ROUTING_STRATEGY_INVALID",
+        ))
     }
 }
 
@@ -71,7 +76,11 @@ fn policy_wire(policy: owner::Policy) -> wire::QueueRoutingPolicy {
     wire::QueueRoutingPolicy {
         queue_id: policy.queue_id,
         active: policy.active,
-        required_skills: policy.required_skills.into_iter().map(requirement_wire).collect(),
+        required_skills: policy
+            .required_skills
+            .into_iter()
+            .map(requirement_wire)
+            .collect(),
         strategy: if policy.strategy == "least_utilized_v1" {
             wire::RoutingStrategy::ROUTING_STRATEGY_LEAST_UTILIZED_V1.into()
         } else {
@@ -86,18 +95,42 @@ fn policy_wire(policy: owner::Policy) -> wire::QueueRoutingPolicy {
 fn exclusion_wire(reason: Option<ExclusionReason>) -> wire::RoutingExclusionReason {
     match reason {
         None => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_UNSPECIFIED,
-        Some(ExclusionReason::QueueInactive) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_QUEUE_INACTIVE,
-        Some(ExclusionReason::TeamInactive) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_TEAM_INACTIVE,
-        Some(ExclusionReason::ServiceIdentity) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_SERVICE_IDENTITY,
-        Some(ExclusionReason::NotInQueueTeam) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_NOT_IN_QUEUE_TEAM,
-        Some(ExclusionReason::MemberInactive) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_MEMBER_INACTIVE,
-        Some(ExclusionReason::MemberRoleUnsupported) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_MEMBER_ROLE_UNSUPPORTED,
-        Some(ExclusionReason::ProfileNotConfigured) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_PROFILE_NOT_CONFIGURED,
-        Some(ExclusionReason::ProfileInactive) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_PROFILE_INACTIVE,
-        Some(ExclusionReason::CapacityNotConfigured) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_CAPACITY_NOT_CONFIGURED,
-        Some(ExclusionReason::MissingRequiredSkill) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_MISSING_REQUIRED_SKILL,
-        Some(ExclusionReason::SkillVersionStale) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_SKILL_VERSION_STALE,
-        Some(ExclusionReason::AtCapacity) => wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_AT_CAPACITY,
+        Some(ExclusionReason::QueueInactive) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_QUEUE_INACTIVE
+        }
+        Some(ExclusionReason::TeamInactive) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_TEAM_INACTIVE
+        }
+        Some(ExclusionReason::ServiceIdentity) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_SERVICE_IDENTITY
+        }
+        Some(ExclusionReason::NotInQueueTeam) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_NOT_IN_QUEUE_TEAM
+        }
+        Some(ExclusionReason::MemberInactive) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_MEMBER_INACTIVE
+        }
+        Some(ExclusionReason::MemberRoleUnsupported) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_MEMBER_ROLE_UNSUPPORTED
+        }
+        Some(ExclusionReason::ProfileNotConfigured) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_PROFILE_NOT_CONFIGURED
+        }
+        Some(ExclusionReason::ProfileInactive) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_PROFILE_INACTIVE
+        }
+        Some(ExclusionReason::CapacityNotConfigured) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_CAPACITY_NOT_CONFIGURED
+        }
+        Some(ExclusionReason::MissingRequiredSkill) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_MISSING_REQUIRED_SKILL
+        }
+        Some(ExclusionReason::SkillVersionStale) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_SKILL_VERSION_STALE
+        }
+        Some(ExclusionReason::AtCapacity) => {
+            wire::RoutingExclusionReason::ROUTING_EXCLUSION_REASON_AT_CAPACITY
+        }
     }
 }
 
@@ -146,8 +179,16 @@ fn decision_wire(decision: owner::Decision) -> wire::CaseRoutingDecision {
         selected_member_email: decision.selected_member_email,
         selected_open_case_count: decision.selected_open_case_count,
         selected_capacity: decision.selected_capacity,
-        required_skills: decision.required_skills.into_iter().map(requirement_wire).collect(),
-        candidates: decision.candidates.into_iter().map(candidate_wire).collect(),
+        required_skills: decision
+            .required_skills
+            .into_iter()
+            .map(requirement_wire)
+            .collect(),
+        candidates: decision
+            .candidates
+            .into_iter()
+            .map(candidate_wire)
+            .collect(),
         strategy: wire::RoutingStrategy::ROUTING_STRATEGY_LEAST_UTILIZED_V1.into(),
         case_priority: priority_wire(decision.case_priority).into(),
         case_status: status_wire(decision.case_status).into(),
@@ -161,7 +202,9 @@ fn decision_wire(decision: owner::Decision) -> wire::CaseRoutingDecision {
 impl SupportRoutingV2Service {
     fn writable(&self) -> Checked<()> {
         if !self.0.admin {
-            return Err(ConnectError::permission_denied("SUPPORT_ROUTING_WRITE_FORBIDDEN"));
+            return Err(ConnectError::permission_denied(
+                "SUPPORT_ROUTING_WRITE_FORBIDDEN",
+            ));
         }
         Ok(())
     }
@@ -220,8 +263,6 @@ impl SupportRoutingV2Service {
             None,
         )
     }
-
-
 }
 
 impl wire::SupportRoutingService for SupportRoutingV2Service {
@@ -244,7 +285,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
                 &input.description,
                 input.active,
                 expected,
-            ).await,
+            )
+            .await,
         )?;
         let receipt = self.routing_receipt("SaveSupportSkill", &saved, saved.record.version);
         RpcResponse::ok(wire::SaveSupportSkillResponse {
@@ -263,9 +305,10 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
         let db = self.0.d1()?;
-        let (skills, next) = owner::list_skills(
-            &db, &self.0.tenant, cursor, size, input.include_inactive,
-        ).await.map_err(|error| self.read_error(error))?;
+        let (skills, next) =
+            owner::list_skills(&db, &self.0.tenant, cursor, size, input.include_inactive)
+                .await
+                .map_err(|error| self.read_error(error))?;
         RpcResponse::ok(wire::ListSupportSkillsResponse {
             skills: skills.into_iter().map(skill_wire).collect(),
             page_info: page_info(next).into(),
@@ -293,7 +336,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
                 input.max_open_cases,
                 input.active,
                 expected,
-            ).await,
+            )
+            .await,
         )?;
         let receipt = self.routing_receipt("SetMemberRoutingProfile", &saved, saved.record.version);
         RpcResponse::ok(wire::SetMemberRoutingProfileResponse {
@@ -312,9 +356,10 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
         let db = self.0.d1()?;
-        let (profiles, next) = owner::list_profiles(
-            &db, &self.0.tenant, cursor, size, input.include_inactive,
-        ).await.map_err(|error| self.read_error(error))?;
+        let (profiles, next) =
+            owner::list_profiles(&db, &self.0.tenant, cursor, size, input.include_inactive)
+                .await
+                .map_err(|error| self.read_error(error))?;
         RpcResponse::ok(wire::ListMemberRoutingProfilesResponse {
             profiles: profiles.into_iter().map(profile_wire).collect(),
             page_info: page_info(next).into(),
@@ -343,7 +388,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
                 &input.required_skill_ids,
                 strategy,
                 expected,
-            ).await,
+            )
+            .await,
         )?;
         let receipt = self.routing_receipt("SaveQueueRoutingPolicy", &saved, saved.record.version);
         RpcResponse::ok(wire::SaveQueueRoutingPolicyResponse {
@@ -363,11 +409,15 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         checked_id(&input.queue_id)?;
         let db = self.0.d1()?;
         if support_cases::get_queue(&db, &self.0.tenant, &input.queue_id)
-            .await.map_err(|error| self.read_error(error))?.is_none() {
+            .await
+            .map_err(|error| self.read_error(error))?
+            .is_none()
+        {
             return Err(ConnectError::not_found("SUPPORT_QUEUE_NOT_FOUND"));
         }
         let (policy, current) = owner::get_queue_policy(&db, &self.0.tenant, &input.queue_id)
-            .await.map_err(|error| self.read_error(error))?;
+            .await
+            .map_err(|error| self.read_error(error))?;
         let configured = policy.is_some();
         RpcResponse::ok(wire::GetQueueRoutingPolicyResponse {
             policy: policy.map(policy_wire).into(),
@@ -387,7 +437,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         checked_id(&input.queue_id)?;
         let db = self.0.d1()?;
         let workload = owner::workload(&db, &self.0.tenant, &input.queue_id)
-            .await.map_err(|error| self.read_error(error))?
+            .await
+            .map_err(|error| self.read_error(error))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_QUEUE_NOT_FOUND"))?;
         let policy_version = workload.policy.as_ref().map_or(0, |policy| policy.version);
         let policy_active = workload.policy.as_ref().is_some_and(|policy| policy.active);
@@ -398,7 +449,11 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
             unassigned_case_count: workload.unassigned_case_count,
             policy_configured,
             policy_version,
-            candidates: workload.candidates.into_iter().map(candidate_wire).collect(),
+            candidates: workload
+                .candidates
+                .into_iter()
+                .map(candidate_wire)
+                .collect(),
             policy_active,
             policy_current: workload.policy_current,
             explanation: workload.explanation,
@@ -416,7 +471,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         checked_id(&input.case_id)?;
         let db = self.0.d1()?;
         let preview = owner::preview(&db, &self.0.tenant, &input.case_id)
-            .await.map_err(|error| self.read_error(error))?
+            .await
+            .map_err(|error| self.read_error(error))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"))?;
         let policy_configured = preview.policy.is_some();
         let policy_active = preview.policy.as_ref().is_some_and(|policy| policy.active);
@@ -442,7 +498,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         self.writable()?;
         let input = req.to_owned_message();
         checked_id(&input.case_id)?;
-        let (key, expected_case_version) = wire_precondition(input.precondition.as_option(), false)?;
+        let (key, expected_case_version) =
+            wire_precondition(input.precondition.as_option(), false)?;
         let expected_case_version = expected_case_version.unwrap_or_default();
         let db = self.0.d1()?;
         let saved = self.write(
@@ -452,7 +509,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
                 &input.case_id,
                 expected_case_version,
                 input.expected_policy_version,
-            ).await,
+            )
+            .await,
         )?;
         let receipt = self.case_receipt("DispatchCaseRouting", &saved.case);
         RpcResponse::ok(wire::DispatchCaseRoutingResponse {
@@ -475,13 +533,17 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         let after = if cursor.is_empty() {
             0
         } else {
-            cursor.parse::<i64>().ok().filter(|value| *value > 0)
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value > 0)
                 .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_ROUTING_CURSOR_INVALID"))?
         };
         let db = self.0.d1()?;
-        let (decisions, next) = owner::list_history(
-            &db, &self.0.tenant, &input.case_id, after, size,
-        ).await.map_err(|error| self.read_error(error))?;
+        let (decisions, next) =
+            owner::list_history(&db, &self.0.tenant, &input.case_id, after, size)
+                .await
+                .map_err(|error| self.read_error(error))?;
         RpcResponse::ok(wire::ListCaseRoutingHistoryResponse {
             decisions: decisions.into_iter().map(decision_wire).collect(),
             page_info: page_info(next).into(),
@@ -501,7 +563,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
         let db = self.0.d1()?;
         let (resource_kind, resource_id, version, original_request_id) =
             owner::routing_evidence(&db, &self.0.tenant, key)
-                .await.map_err(|error| self.read_error(error))?
+                .await
+                .map_err(|error| self.read_error(error))?
                 .ok_or_else(|| ConnectError::not_found("SUPPORT_ROUTING_RECEIPT_NOT_FOUND"))?;
         RpcResponse::ok(wire::GetRoutingReceiptResponse {
             resource_kind,
@@ -512,7 +575,8 @@ impl wire::SupportRoutingService for SupportRoutingV2Service {
                 resource_version: version,
                 original_request_id,
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }
