@@ -23,7 +23,11 @@ Important invariants:
   outbound messages have no CRM author.
 - Message bodies and MTProto session blobs are encrypted outside this domain
   model. Session references and key versions are metadata only.
-- UNKNOWN outbox results are reconciled, never blindly resent with a new
-  Telegram random_id.
+- Every outbox claim captures the account session lease owner and fencing
+  generation. D1 rechecks that exact lease at claim and immediately before the
+  MTProto write; a stale runtime cannot start a send after takeover.
+- Provider acceptance is recorded even if the session lease expires after the
+  write began. UNKNOWN outbox results are reconciled, never blindly resent with
+  a new Telegram random_id.
 - Update checkpoints advance only after all represented events are committed.
   differenceTooLong is a visible sync gap, not a successful cursor advance.
