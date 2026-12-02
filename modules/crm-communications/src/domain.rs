@@ -1115,6 +1115,9 @@ impl Message {
         })
     }
 
+    /// Consent suppression is evaluated by application composition before
+    /// enqueue, claim and the MTProto write. This pure owner validates the
+    /// accepted outbox record without depending on the Consent owner.
     pub fn crm_reply(
         message_id: MessageId,
         account: &TelegramAccount,
@@ -1140,8 +1143,6 @@ impl Message {
             || outbox.account_id != account.account_id
             || outbox.conversation_id != conversation.conversation_id
             || outbox.reply_permit_id != permit.permit_id
-            || outbox.consent_decision != ConsentReplyDecision::Clear
-            || outbox.consent_checked_at_unix_nanos > occurred_at_unix_nanos
             || account.tenant_id != conversation.tenant_id
             || account.account_id != conversation.account_id
             || permit.tenant_id != conversation.tenant_id
@@ -2427,6 +2428,91 @@ mod tests {
         assert_eq!(message.state(), MessageState::Tombstoned);
         assert!(message.body().is_none());
         assert!(message.apply_inbound_edit(body(), 900).is_err());
+    }
+
+    #[test]
+    fn accepted_crm_reply_preserves_authenticated_employee_attribution() {
+        let account = active_account();
+        let conversation = active_conversation(&account);
+        let inbound = inbound_message(&conversation);
+        let permit = reply_permit(&conversation, &inbound);
+        let staff = actor("staff@example.test");
+        let grant = AccountGrant::create(
+            GrantId::try_new("grant-reply").unwrap(),
+            &account,
+            GrantSubject::Employee(staff.clone()),
+            GrantPermission::Reply,
+            actor("admin@example.test"),
+            600,
+        )
+        .unwrap();
+        let mut outbox = OutboxItem::create(
+            CreateOutboxItem {
+                outbox_id: OutboxId::try_new("outbox-reply").unwrap(),
+                idempotency_key: "reply-accepted-001".to_owned(),
+                request_id: "request-accepted-001".to_owned(),
+                random_id: 12344,
+                payload_digest: [2; 32],
+                body: body(),
+                actor_identity: staff.clone(),
+                actor_membership_version: 4,
+                occurred_at_unix_nanos: 700,
+            },
+            &account,
+            &conversation,
+            &permit,
+            &[],
+            std::slice::from_ref(&grant),
+        )
+        .unwrap();
+
+        outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                1,
+                1_000,
+                800,
+            )
+            .unwrap();
+        outbox
+            .mark_sending(
+                2,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                1,
+                900,
+            )
+            .unwrap();
+        outbox.mark_accepted(3, 1, 55, 1_000).unwrap();
+
+        let message = Message::crm_reply(
+            MessageId::try_new("message-out-1").unwrap(),
+            &account,
+            &conversation,
+            &permit,
+            &outbox,
+            1_100,
+            1_200,
+        )
+        .unwrap();
+
+        assert_eq!(message.direction(), MessageDirection::Outbound);
+        assert_eq!(message.origin(), MessageOrigin::CrmReply);
+        assert_eq!(message.state(), MessageState::AcceptedByTelegram);
+        assert_eq!(message.provider_message_id(), 55);
+        assert_eq!(message.actor_identity(), Some(&staff));
+        assert_eq!(message.actor_membership_version(), Some(4));
+        assert_eq!(message.reply_permit_id(), Some(permit.permit_id()));
     }
 
     #[test]
