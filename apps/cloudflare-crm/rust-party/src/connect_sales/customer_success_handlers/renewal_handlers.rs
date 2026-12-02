@@ -497,10 +497,10 @@ impl CustomerSuccessV2Service {
             owner_identity: input.owner_identity.clone(),
             decision,
             next_action: input.next_action.clone(),
-            reason: input.reason.as_option().cloned(),
-            evidence: input.evidence.as_option().cloned(),
+            reason: input.reason.clone(),
+            evidence: input.evidence.clone(),
             linked_deal_snapshot: None,
-            supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
+            supersedes_record_id: input.supersedes_record_id.clone(),
             occurred_at_unix_nanos: 0,
         };
         let record_id =
@@ -519,11 +519,11 @@ impl CustomerSuccessV2Service {
             input.owner_identity.clone(),
             format!("{decision:?}"),
             input.next_action.clone(),
-            input.reason.as_option().cloned(),
-            input.evidence.as_option().cloned(),
-            input.linked_deal_id.as_option().cloned(),
-            input.expected_deal_version.as_option().copied(),
-            input.supersedes_record_id.as_option().cloned(),
+            input.reason.clone(),
+            input.evidence.clone(),
+            input.linked_deal_id.clone(),
+            input.expected_deal_version,
+            input.supersedes_record_id.clone(),
         );
         let fingerprint =
             owner::command_digest(&context, "renewal.create", &record_id, &command_identity)
@@ -550,7 +550,7 @@ impl CustomerSuccessV2Service {
                 ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED")
             })?
         {
-            let duplicate_link = match input.linked_deal_id.as_option() {
+            let duplicate_link = match input.linked_deal_id.as_ref() {
                 Some(deal_id) => Some(
                     original
                         .linked_deal_snapshot
@@ -558,10 +558,7 @@ impl CustomerSuccessV2Service {
                         .filter(|snapshot| snapshot.deal_id.as_str() == deal_id.as_str())
                         .unwrap_or(RenewalDealSnapshot {
                             deal_id: deal_id.clone(),
-                            version: input
-                                .expected_deal_version
-                                .as_option()
-                                .copied()
+                            version: input.expected_deal_version
                                 .unwrap_or(1),
                             status: SalesDealStatus::Open,
                             updated_at_unix_nanos: 0,
@@ -585,10 +582,10 @@ impl CustomerSuccessV2Service {
                 owner_identity: input.owner_identity.clone(),
                 decision,
                 next_action: input.next_action.clone(),
-                reason: input.reason.as_option().cloned(),
-                evidence: input.evidence.as_option().cloned(),
+                reason: input.reason.clone(),
+                evidence: input.evidence.clone(),
                 linked_deal_snapshot: duplicate_link,
-                supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
+                supersedes_record_id: input.supersedes_record_id.clone(),
                 occurred_at_unix_nanos: crate::now_nanos(),
             })
             .map_err(Self::sdk_error)?;
@@ -627,16 +624,15 @@ impl CustomerSuccessV2Service {
                 "CUSTOMER_SUCCESS_RENEWAL_OWNER_NOT_ACTIVE",
             ));
         }
-        if let Some(supersedes_id) = input.supersedes_record_id.as_option() {
+        if let Some(supersedes_id) = input.supersedes_record_id.as_ref() {
             self.validate_supersedes(&db, &plan, kind, supersedes_id)
                 .await?;
         }
         let linked_deal_id = input
             .linked_deal_id
-            .as_option()
-            .cloned()
+            .clone()
             .filter(|value| !value.trim().is_empty());
-        let expected_deal_version = input.expected_deal_version.as_option().copied();
+        let expected_deal_version = input.expected_deal_version;
         let linked_deal_snapshot = if let Some(deal_id) = linked_deal_id.as_deref() {
             let expected = expected_deal_version.ok_or_else(|| {
                 ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_REQUIRED")
@@ -650,8 +646,7 @@ impl CustomerSuccessV2Service {
                     ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_LINK_READ_FAILED")
                 })?
             {
-                let supersedes_linked_record =
-                    input.supersedes_record_id.as_option().map(String::as_str);
+                let supersedes_linked_record = input.supersedes_record_id.as_deref();
                 if existing != record_id && supersedes_linked_record != Some(existing.as_str()) {
                     return Err(ConnectError::new(
                         connectrpc::error::ErrorCode::Aborted,
@@ -684,10 +679,10 @@ impl CustomerSuccessV2Service {
             owner_identity: input.owner_identity,
             decision,
             next_action: input.next_action,
-            reason: input.reason.as_option().cloned(),
-            evidence: input.evidence.as_option().cloned(),
+            reason: input.reason.clone(),
+            evidence: input.evidence.clone(),
             linked_deal_snapshot,
-            supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
+            supersedes_record_id: input.supersedes_record_id.clone(),
             occurred_at_unix_nanos: crate::now_nanos(),
         })
         .map_err(Self::sdk_error)?;
@@ -733,10 +728,10 @@ impl CustomerSuccessV2Service {
             input.owner_identity.clone(),
             format!("{decision:?}"),
             input.next_action.clone(),
-            input.reason.as_option().cloned(),
-            input.evidence.as_option().cloned(),
-            input.linked_deal_id.as_option().cloned(),
-            input.expected_deal_version.as_option().copied(),
+            input.reason.clone(),
+            input.evidence.clone(),
+            input.linked_deal_id.clone(),
+            input.expected_deal_version,
         );
         let fingerprint =
             owner::command_digest(&context, "renewal.update", &record_id, &command_identity)
@@ -804,10 +799,9 @@ impl CustomerSuccessV2Service {
         }
         let requested_deal = input
             .linked_deal_id
-            .as_option()
-            .cloned()
+            .clone()
             .filter(|value| !value.trim().is_empty());
-        let expected_deal_version = input.expected_deal_version.as_option().copied();
+        let expected_deal_version = input.expected_deal_version;
         let linked_deal_snapshot = match requested_deal.as_deref() {
             Some(_) if record.linked_deal_snapshot.is_some() => {
                 return Err(ConnectError::new(
@@ -846,12 +840,8 @@ impl CustomerSuccessV2Service {
                 None
             }
         };
-        let reason = input.reason.as_option().cloned().or(record.reason.clone());
-        let evidence = input
-            .evidence
-            .as_option()
-            .cloned()
-            .or(record.evidence.clone());
+        let reason = input.reason.clone().or(record.reason.clone());
+        let evidence = input.evidence.clone().or(record.evidence.clone());
         record
             .apply_update(UpdateRenewalCoordination {
                 expected_version: input.expected_version,
@@ -954,8 +944,8 @@ impl CustomerSuccessV2Service {
         } else {
             Some(Self::parse_decision(input.decision)?.as_str())
         };
-        let due_from = input.due_from_epoch_day.as_option().copied();
-        let due_to = input.due_to_epoch_day.as_option().copied();
+        let due_from = input.due_from_epoch_day;
+        let due_to = input.due_to_epoch_day;
         if due_from.is_some_and(|value| value < 0)
             || due_to.is_some_and(|value| value < 0)
             || due_from.zip(due_to).is_some_and(|(from, to)| from > to)
