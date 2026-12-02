@@ -558,8 +558,7 @@ impl CustomerSuccessV2Service {
                         .filter(|snapshot| snapshot.deal_id.as_str() == deal_id.as_str())
                         .unwrap_or(RenewalDealSnapshot {
                             deal_id: deal_id.clone(),
-                            version: input.expected_deal_version
-                                .unwrap_or(1),
+                            version: input.expected_deal_version.unwrap_or(1),
                             status: SalesDealStatus::Open,
                             updated_at_unix_nanos: 0,
                         }),
