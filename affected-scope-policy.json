@@ -69,7 +69,8 @@
         "apps/cloudflare-crm/e2e/**",
         "apps/cloudflare-crm/scripts/deploy.mts",
         "apps/cloudflare-crm/wrangler.jsonc",
-        "modules/crm-customer-success/**"
+        "modules/crm-customer-success/**",
+        "modules/crm-contracts/**"
       ],
       "required_workflows": [
         "Cloudflare CRM Spike CI"
@@ -92,7 +93,8 @@
         "scripts/crm-active-rust-surface.py",
         "tests/test_crm_module_coverage.py",
         "tests/test_crm_active_rust_surface.py",
-        ".oxlintrc.json"
+        ".oxlintrc.json",
+        "modules/crm-contracts/**"
       ],
       "required_workflows": [
         "Cloudflare CRM Spike CI"

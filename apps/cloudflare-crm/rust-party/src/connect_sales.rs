@@ -68,6 +68,7 @@ mod interaction_handlers;
 mod lead_handlers;
 mod member_handlers;
 mod order_handlers;
+mod contract_handlers;
 mod overview_handlers;
 mod party_handlers;
 mod quality_handlers;
@@ -1938,6 +1939,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(order_handlers::OrdersV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(contract_handlers::ContractsV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

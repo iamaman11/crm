@@ -4,6 +4,7 @@
     "catalog": 2,
     "data_quality": 2,
     "parties": 3,
-    "orders": 2
+    "orders": 2,
+    "contracts": 2
   }
 }

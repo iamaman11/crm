@@ -388,6 +388,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-contracts"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "crm-orders",
+ "serde",
+]
+
+[[package]]
 name = "crm-core-contracts"
 version = "0.1.0"
 dependencies = [
@@ -527,6 +536,7 @@ dependencies = [
  "crm-identity-resolution",
  "crm-knowledge",
  "crm-module-sdk",
+ "crm-contracts",
  "crm-orders",
  "crm-parties",
  "crm-party-relationships",

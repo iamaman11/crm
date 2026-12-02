@@ -55,6 +55,8 @@ mod identity_resolution;
 mod knowledge;
 #[cfg(feature = "native")]
 mod orders;
+#[cfg(feature = "native")]
+mod contracts;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
@@ -2013,6 +2015,48 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.catalog.v2.CatalogService/ResolvePrice",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/CreateContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ExecuteContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/AmendContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/TerminateContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/GetContract",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ListContracts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ListContractHistory",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
