@@ -185,9 +185,9 @@ export async function verifyCustomerSuccessRenewalUpgrade(cwd:string){
 
     await assert.rejects(()=>insertRecord({id:"renewal-"+"f".repeat(64),sourceKind:"health_snapshot",
       sourceId:snapshotId,sourceVersion:1,idemKey:"cs-renewal-duplicate",requestId:"cs-renewal-duplicate"}),/UNIQUE/);
-    await assert.rejects(()=>insertRecord({id:"renewal-"+"g".repeat(64),decision:"renewed",
+    await assert.rejects(()=>insertRecord({id:"renewal-"+"1".repeat(64),sourceId:"manual-terminal",decision:"renewed",
       idemKey:"cs-renewal-terminal",requestId:"cs-renewal-terminal"}),/CHECK/);
-    await assert.rejects(()=>insertRecord({id:"renewal-"+"h".repeat(64),decision:"expanded",
+    await assert.rejects(()=>insertRecord({id:"renewal-"+"2".repeat(64),sourceId:"manual-wrong-kind",decision:"expanded",
       idemKey:"cs-renewal-kind",requestId:"cs-renewal-kind"}),/CHECK/);
 
     const updateState={...recordState,decision:"proceed",next_action:"Schedule renewal review",
