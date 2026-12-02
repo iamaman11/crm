@@ -62,6 +62,52 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     1, 0, 1, 100, 100, identity, identity, requestId("create"),
   );
 
+  // Mutation receipts are tenant-scoped, idempotent and immutable.
+  const mutationDigest = new Uint8Array(32).buffer;
+  await sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "account.start_connection", "start-" + accountId,
+    mutationDigest, "account", accountId, 1, requestId("start-receipt"), 100,
+  );
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "account.start_connection", "start-" + accountId,
+    mutationDigest, "account", accountId, 1, requestId("start-receipt-replay"), 101,
+  ));
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_mutation_receipts SET resource_version=2 " +
+      "WHERE tenant='tenant-a' AND operation='account.start_connection' " +
+      "AND idempotency_key=?",
+    "start-" + accountId,
+  ));
+  await assert.rejects(() => sql(
+    "DELETE FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' " +
+      "AND operation='account.start_connection' AND idempotency_key=?",
+    "start-" + accountId,
+  ));
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "account.start_connection", "start-stale-" + accountId,
+    mutationDigest, "account", accountId, 2, requestId("start-stale-version"), 101,
+  ));
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "account.start_connection", "start-wrong-kind-" + accountId,
+    mutationDigest, "grant", accountId, 1, requestId("start-wrong-kind"), 101,
+  ));
+
   // A pending QR account cannot acquire a processing lease or bind the wrong
   // Telegram identity, even through direct D1 writes.
   await assert.rejects(() => sql(
@@ -112,36 +158,6 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     1,
     "lease renewal must not flood the business audit",
   );
-
-  // Mutation receipts are tenant-scoped, idempotent and immutable.
-  const mutationDigest = new Uint8Array(32).buffer;
-  await sql(
-    "INSERT INTO crm_telegram_mutation_receipts (" +
-      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
-      "resource_version,original_request_id,created_at" +
-    ") VALUES (?,?,?,?,?,?,?,?,?)",
-    "tenant-a", "account.start_connection", "start-" + accountId,
-    mutationDigest, "account", accountId, 1, requestId("start-receipt"), 100,
-  );
-  await assert.rejects(() => sql(
-    "INSERT INTO crm_telegram_mutation_receipts (" +
-      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
-      "resource_version,original_request_id,created_at" +
-    ") VALUES (?,?,?,?,?,?,?,?,?)",
-    "tenant-a", "account.start_connection", "start-" + accountId,
-    mutationDigest, "account", accountId, 1, requestId("start-receipt-replay"), 101,
-  ));
-  await assert.rejects(() => sql(
-    "UPDATE crm_telegram_mutation_receipts SET resource_version=2 " +
-      "WHERE tenant='tenant-a' AND operation='account.start_connection' " +
-      "AND idempotency_key=?",
-    "start-" + accountId,
-  ));
-  await assert.rejects(() => sql(
-    "DELETE FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' " +
-      "AND operation='account.start_connection' AND idempotency_key=?",
-    "start-" + accountId,
-  ));
 
   // Prepare a real inbound conversation and queued reply while adapter-1
   // owns the account session lease.
