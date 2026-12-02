@@ -59,7 +59,7 @@ export type { Quote, QuoteChargeInput, QuoteChargeSnapshot, QuoteConfigurationSn
 export { QuoteStatus, QuoteChargeKind, QuoteChargeSourceKind } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, ConfigurationOption, ConfigurationOptionGroup, ConfigurationBundle, ConfigurationRule, ConfigurationSnapshot, ConfigurationValidation, ConfigurationConflict, CreateCatalogConfigurationRequest, CreateCatalogConfigurationResponse, PublishCatalogConfigurationRequest, PublishCatalogConfigurationResponse, GetCatalogConfigurationRequest, GetCatalogConfigurationResponse, ListCatalogConfigurationsRequest, ListCatalogConfigurationsResponse, ValidateCatalogConfigurationRequest, ValidateCatalogConfigurationResponse } from "../gen/crm/catalog/v2/catalog_pb";
 export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback } from "../gen/crm/support/v2/case_pb";
-export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook } from "../gen/crm/customer_success/v2/customer_success_pb";
+export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { Order } from "../gen/crm/orders/v2/order_pb";
 export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome } from "../gen/crm/orders/v2/order_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
@@ -86,6 +86,7 @@ export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
   StakeholderRole, CustomerReviewKind, RiskDecision,
+  RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter,
 } from "../gen/crm/customer_success/v2/customer_success_pb";
 
 // One generated binary Connect client for the single Rust Worker.

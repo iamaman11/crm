@@ -400,7 +400,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   const [mode,setMode]=useState<"create"|"edit">("create");
   const [kind,setKind]=useState<RenewalOpportunityKind>(RenewalOpportunityKind.RENEWAL);
   const [sourceKind,setSourceKind]=useState<RenewalSourceKind>(RenewalSourceKind.MANUAL);
-  const [sourceId,setSourceId]=useState(newId());
+  const [sourceId,setSourceId]=useState<string>(newId());
   const [sourceVersion,setSourceVersion]=useState("1");
   const [periodStart,setPeriodStart]=useState("");
   const [periodEnd,setPeriodEnd]=useState("");
@@ -575,16 +575,16 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     );
   };
 
-  return <Card title="Продления, расширения и отток"
-    description="Очередь координации Customer Success. Готовность, решение и результат Sales показываются раздельно.">
+  return <Card title="Продления, расширения и отток">
+    <p>Очередь координации Customer Success. Готовность, решение и результат Sales показываются раздельно.</p>
     <FormGrid>
-      <SelectField label="Вид возможности" value={kindFilter} onChange={setKindFilter}>
+      <SelectField label="Вид возможности" value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
         <option value="">Все виды</option>
         <option value={String(RenewalOpportunityKind.RENEWAL)}>Продление</option>
         <option value={String(RenewalOpportunityKind.EXPANSION)}>Расширение</option>
         <option value={String(RenewalOpportunityKind.CHURN)}>Отток</option>
       </SelectField>
-      <SelectField label="Решение" value={decisionFilter} onChange={setDecisionFilter}>
+      <SelectField label="Решение" value={decisionFilter} onChange={event=>setDecisionFilter(event.target.value)}>
         <option value="">Все решения</option>
         {Object.values(RenewalDecision).filter(value=>typeof value==="number"&&value!==0).map(value=>
           <option key={value} value={String(value)}>{renewalDecisionLabel(value as RenewalDecision)}</option>)}
