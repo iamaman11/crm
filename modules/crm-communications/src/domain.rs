@@ -1666,6 +1666,7 @@ impl OutboxItem {
         account: &TelegramAccount,
         conversation: &Conversation,
         permit: &ReplyPermit,
+        source_message: &Message,
         active_teams: &[TeamReference],
         team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
@@ -1686,6 +1687,7 @@ impl OutboxItem {
                 "random_id must be non-zero and membership version positive",
             ));
         }
+        Self::validate_reply_source(conversation, permit, source_message)?;
         let (reply_grant, reply_team_version) = Self::select_reply_grant(
             account,
             &command.actor_identity,
@@ -1743,6 +1745,7 @@ impl OutboxItem {
         account: &TelegramAccount,
         conversation: &Conversation,
         permit: &ReplyPermit,
+        source_message: &Message,
         active_teams: &[TeamReference],
         team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
@@ -1759,6 +1762,7 @@ impl OutboxItem {
             account,
             conversation,
             permit,
+            source_message,
             active_teams,
             team_versions,
             grants,
@@ -1805,6 +1809,7 @@ impl OutboxItem {
         account: &TelegramAccount,
         conversation: &Conversation,
         permit: &ReplyPermit,
+        source_message: &Message,
         active_teams: &[TeamReference],
         team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
@@ -1819,6 +1824,7 @@ impl OutboxItem {
             account,
             conversation,
             permit,
+            source_message,
             active_teams,
             team_versions,
             grants,
@@ -1994,12 +2000,14 @@ impl OutboxItem {
         account: &TelegramAccount,
         conversation: &Conversation,
         permit: &ReplyPermit,
+        source_message: &Message,
         active_teams: &[TeamReference],
         team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
         current_membership_version: i64,
         now_unix_nanos: i64,
     ) -> Result<(), SdkError> {
+        Self::validate_reply_source(conversation, permit, source_message)?;
         let current_reply_grant = grants.iter().find(|grant| {
             grant.grant_id == self.reply_grant_id
                 && grant.version == self.reply_grant_version
@@ -2036,6 +2044,29 @@ impl OutboxItem {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE",
                 "account, team membership, grant or reply permit changed before send",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_reply_source(
+        conversation: &Conversation,
+        permit: &ReplyPermit,
+        source_message: &Message,
+    ) -> Result<(), SdkError> {
+        if source_message.tenant_id != conversation.tenant_id
+            || source_message.conversation_id != conversation.conversation_id
+            || source_message.message_id != permit.source_inbound_message_id
+            || source_message.tenant_id != permit.tenant_id
+            || source_message.conversation_id != permit.conversation_id
+            || source_message.direction != MessageDirection::Inbound
+            || source_message.origin != MessageOrigin::Telegram
+            || source_message.state == MessageState::Tombstoned
+            || source_message.body.is_none()
+        {
+            return Err(conflict(
+                "COMMUNICATIONS_REPLY_PERMIT_SOURCE_STALE",
+                "the source inbound message is missing, deleted, or no longer matches the reply permit",
             ));
         }
         Ok(())
@@ -2798,6 +2829,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &[],
             &[],
             std::slice::from_ref(&grant),
@@ -2810,6 +2842,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -2826,6 +2859,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -2842,6 +2876,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &outbox,
             1_100,
             1_200,
@@ -2888,6 +2923,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &[],
             &[],
             std::slice::from_ref(&grant),
@@ -2899,6 +2935,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -2915,6 +2952,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -2934,6 +2972,7 @@ mod tests {
                     &account,
                     &conversation,
                     &permit,
+                    &inbound,
                     &[],
                     &[],
                     std::slice::from_ref(&grant),
@@ -2982,6 +3021,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &[],
             &[],
             std::slice::from_ref(&grant),
@@ -2996,6 +3036,7 @@ mod tests {
                     &account,
                     &conversation,
                     &permit,
+                    &inbound,
                     &[],
                     &[],
                     std::slice::from_ref(&grant),
@@ -3019,6 +3060,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -3039,6 +3081,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -3058,6 +3101,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -3074,6 +3118,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -3118,6 +3163,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &[],
             &[],
             std::slice::from_ref(&grant),
@@ -3136,6 +3182,7 @@ mod tests {
                     },
                     &conversation,
                     &permit,
+                    &inbound,
                     &[],
                     &[],
                     std::slice::from_ref(&grant),
@@ -3149,6 +3196,58 @@ mod tests {
                 .code,
             "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE"
         );
+    }
+
+    #[test]
+    fn outbox_cannot_be_claimed_after_its_source_message_is_tombstoned() {
+        let account = active_account();
+        let conversation = active_conversation(&account);
+        let inbound = inbound_message(&conversation);
+        let permit = reply_permit(&conversation, &inbound);
+        let grant = employee_reply_grant(&account, actor("staff@example.test"));
+        let mut outbox = OutboxItem::create(
+            CreateOutboxItem {
+                outbox_id: OutboxId::try_new("outbox-source-tombstoned").unwrap(),
+                idempotency_key: "reply-source-tombstoned-001".to_owned(),
+                request_id: "request-source-tombstoned-001".to_owned(),
+                random_id: 12347,
+                payload_digest: [5; 32],
+                body: body(),
+                actor_identity: actor("staff@example.test"),
+                actor_membership_version: 4,
+                occurred_at_unix_nanos: 700,
+            },
+            &account,
+            &conversation,
+            &permit,
+            &inbound,
+            &[],
+            &[],
+            std::slice::from_ref(&grant),
+        )
+        .unwrap();
+        let mut deleted_source = inbound.clone();
+        deleted_source.tombstone_inbound(750).unwrap();
+
+        let error = outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &deleted_source,
+                &[],
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
+                1,
+                1_000,
+                800,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "COMMUNICATIONS_REPLY_PERMIT_SOURCE_STALE");
+        assert_eq!(outbox.state(), OutboxState::Queued);
     }
 
     #[test]
@@ -3183,6 +3282,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &[],
             &[],
             std::slice::from_ref(&original_grant),
@@ -3207,6 +3307,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&replacement_grant),
@@ -3257,6 +3358,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &active_teams,
             std::slice::from_ref(&team_version_7),
             std::slice::from_ref(&grant),
@@ -3271,6 +3373,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &active_teams,
                 std::slice::from_ref(&changed_team_version),
                 std::slice::from_ref(&grant),
@@ -3289,6 +3392,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 std::slice::from_ref(&team_version_7),
                 std::slice::from_ref(&grant),
@@ -3370,6 +3474,7 @@ mod tests {
             &account,
             &conversation,
             &permit,
+            &inbound,
             &[],
             &[],
             std::slice::from_ref(&grant),
@@ -3381,6 +3486,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -3397,6 +3503,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
@@ -3418,6 +3525,7 @@ mod tests {
                     &account,
                     &conversation,
                     &permit,
+                    &inbound,
                     &[],
                     &[],
                     std::slice::from_ref(&grant),
@@ -3435,6 +3543,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &inbound,
                 &[],
                 &[],
                 std::slice::from_ref(&grant),
