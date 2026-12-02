@@ -683,7 +683,7 @@ export async function verifyCustomerSuccess({
   assert.equal(staleAccountPlanUpdate.status, 409,
     "a plan pinned to an old Account version must fail closed");
   return {
-    customerSuccessAccountId,planId,snapshotId,reviewId,playbookId,inactivePlanId,
+    customerSuccessAccountId,planId,snapshotId,latestSnapshotId:nextSnapshotId,reviewId,playbookId,inactivePlanId,
     renewalDateEpochDays,ownerIdentity:planInput.ownerIdentity,
   };
 }

@@ -25,7 +25,7 @@ import type {dealCreationInput} from "../../../../packages/client/test/cloudflar
 type Sql=(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
 type Fixture={
   dispatch:RpcDispatch;sql:Sql;accountId:string;dealId:string;admin:string;viewer:string;tenantB:string;saleCreate:ReturnType<typeof dealCreationInput>;
-  customerSuccessAccountId:string;planId:string;snapshotId:string;reviewId:string;playbookId:string;
+  customerSuccessAccountId:string;planId:string;snapshotId:string;latestSnapshotId:string;reviewId:string;playbookId:string;
   inactivePlanId:string;renewalDateEpochDays:number;ownerIdentity:string;
 };
 const pre=(label:string,expectedVersion?:bigint)=>({
@@ -39,7 +39,7 @@ const count=async(sql:Sql,statement:string,...bindings:(string|number)[])=>{
 
 export async function verifyCustomerSuccessRenewals({
   dispatch,sql,dealId,admin,viewer,tenantB,saleCreate,customerSuccessAccountId,planId,
-  snapshotId,reviewId,playbookId,inactivePlanId,renewalDateEpochDays,ownerIdentity,
+  snapshotId,latestSnapshotId,reviewId,playbookId,inactivePlanId,renewalDateEpochDays,ownerIdentity,
 }:Fixture){
   const cs=CustomerSuccessService.method;
   const suffix=randomUUID().replace(/-/g,"");
@@ -229,7 +229,8 @@ export async function verifyCustomerSuccessRenewals({
     "server-side due-date sort/filter must precede pagination");
   assert.ok(queue.body.pageInfo?.nextPageToken);
   assert.ok(queue.body.items[0]?.readiness);
-  assert.equal(queue.body.items[0]?.latestHealthSnapshotId,snapshotId);
+  assert.equal(queue.body.items[0]?.latestHealthSnapshotId,latestSnapshotId);
+  assert.notEqual(latestSnapshotId,snapshotId,"the queue must use current health, not the original signal snapshot");
   const nextQueuePage=await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,{
     accountId:customerSuccessAccountId,opportunityKind:RenewalOpportunityKind.RENEWAL,
     sort:RenewalQueueSort.DUE_DATE_ASC,linkFilter:RenewalLinkFilter.UNLINKED,
