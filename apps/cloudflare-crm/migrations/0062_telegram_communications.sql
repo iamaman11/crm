@@ -103,9 +103,21 @@ CREATE TABLE crm_telegram_conversations (
   FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id),
   CHECK((assigned_kind IS NULL AND assigned_id IS NULL)
      OR (assigned_kind IS NOT NULL AND assigned_id IS NOT NULL AND length(trim(assigned_id))>0)),
-  CHECK((party_id IS NULL AND party_link_source IS NULL)
-     OR (party_id IS NOT NULL AND party_link_source IS NOT NULL))
+  CHECK((party_id IS NULL AND contact_point_id IS NULL AND party_link_source IS NULL)
+     OR (party_id IS NOT NULL AND contact_point_id IS NOT NULL AND party_link_source IS NOT NULL))
 );
+
+CREATE TRIGGER crm_telegram_conversation_update_guard
+BEFORE UPDATE ON crm_telegram_conversations BEGIN
+  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant
+    OR NEW.conversation_id IS NOT OLD.conversation_id
+    OR NEW.account_id IS NOT OLD.account_id
+    OR NEW.peer_user_id IS NOT OLD.peer_user_id
+    OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.version<>OLD.version+1
+    OR NEW.updated_at<=OLD.updated_at
+    THEN RAISE(ABORT,'COMMUNICATIONS_CONVERSATION_IMMUTABLE_FIELDS') END;
+END;
 
 CREATE INDEX crm_telegram_conversations_inbox
   ON crm_telegram_conversations(tenant,account_id,status,last_message_at DESC,conversation_id);
