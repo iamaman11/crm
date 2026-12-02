@@ -17,11 +17,12 @@ export async function verifyServiceRoutingUpgrade(cwd:string){
   const source=join(cwd,"../migrations");
   const target="0060_support_skill_routing.sql";
   const names=readdirSync(source).filter(name=>name.endsWith(".sql")).sort();
-  const index=names.indexOf(target);
-  assert.equal(index,57,"0060 must follow exactly the frozen 0001–0057 migration set");
+  assert.ok(names.includes(target),"reserved migration 0060 must exist");
+  // Select only the frozen base even when sibling migrations are present in an
+  // integration checkout. The fixture must not apply any other writer's DDL.
   const frozenNames=names.filter(name=>/^\d{4}_/.test(name)&&Number(name.slice(0,4))>=1&&Number(name.slice(0,4))<=57);
-  assert.equal(frozenNames.length,57,"all frozen migrations 0001–0057 must be present exactly once");
-  assert.deepEqual(frozenNames,names.slice(0,index));
+  assert.deepEqual(frozenNames.map(name=>Number(name.slice(0,4))),Array.from({length:57},(_,i)=>i+1),
+    "all frozen migrations 0001–0057 must be present exactly once");
   mkdirSync(migrations);
   for(const name of frozenNames)copyFileSync(join(source,name),join(migrations,name));
   const configPath=join(root,"wrangler.jsonc");
@@ -107,7 +108,7 @@ export async function verifyServiceRoutingUpgrade(cwd:string){
     await fails("INSERT INTO crm_support_skill_versions(tenant,skill_id,version,name,description,active,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','another',1,'Another','',1,?,26,'case-one','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','collision-request')",actor);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     console.log(JSON.stringify({event:"crm.service-routing.populated-d1-upgrade",result:"PASS",
-      prior_migrations:index,preserved_tables:tableNames.length,versioned_configuration:true,
+      prior_migrations:frozenNames.length,preserved_tables:tableNames.length,versioned_configuration:true,
       immutable_decision_and_receipts:true,manual_assignment_unchanged:true,
       case_receipt_audit_atomicity:true,tenant_isolation:true,foreign_key_check:true}));
   }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
