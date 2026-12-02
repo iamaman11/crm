@@ -22,11 +22,25 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     1, 0, 1, 100, 100, identity, identity, requestId("create"),
   );
 
+  // A pending QR account cannot acquire a processing lease or bind the wrong
+  // Telegram identity, even through direct D1 writes.
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_accounts SET lease_owner='adapter-1'," +
+      "lease_generation=1,lease_expires_at=300,version=2,updated_at=110," +
+      "updated_by=?,request_id=? WHERE tenant='tenant-a' AND account_id=?",
+    runtime, requestId("pending-lease"), accountId,
+  ));
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_accounts SET telegram_user_id=7002,session_ref=?," +
+      "session_key_version=1,status='active',version=2,updated_at=150," +
+      "updated_by=?,request_id=? WHERE tenant='tenant-a' AND account_id=?",
+    "wrong-session", runtime, requestId("wrong-qr-identity"), accountId,
+  ));
   await sql(
     "UPDATE crm_telegram_accounts SET telegram_user_id=?,session_ref=?," +
       "session_key_version=?,status='active',version=2,updated_at=200," +
       "updated_by=?,request_id=? WHERE tenant='tenant-a' AND account_id=?",
-    7001, "session-1", 1, identity, requestId("qr-complete"), accountId,
+    7001, "session-1", 1, runtime, requestId("qr-complete"), accountId,
   );
 
   // Only the runtime service can mutate the account lease.
@@ -59,6 +73,36 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "lease renewal must not flood the business audit",
   );
 
+  // Mutation receipts are tenant-scoped, idempotent and immutable.
+  const mutationDigest = new Uint8Array(32).buffer;
+  await sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "account.start_connection", "start-" + accountId,
+    mutationDigest, "account", accountId, 1, requestId("start-receipt"), 100,
+  );
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "account.start_connection", "start-" + accountId,
+    mutationDigest, "account", accountId, 1, requestId("start-receipt-replay"), 101,
+  ));
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_mutation_receipts SET resource_version=2 " +
+      "WHERE tenant='tenant-a' AND operation='account.start_connection' " +
+      "AND idempotency_key=?",
+    "start-" + accountId,
+  ));
+  await assert.rejects(() => sql(
+    "DELETE FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' " +
+      "AND operation='account.start_connection' AND idempotency_key=?",
+    "start-" + accountId,
+  ));
+
   // Prepare a real inbound conversation and queued reply while adapter-1
   // owns the account session lease.
   const conversationId = "telegram-conversation-" + accountId;
@@ -70,9 +114,12 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   await sql(
     "INSERT INTO crm_telegram_conversations (" +
       "tenant,conversation_id,account_id,peer_user_id,status,unread_count," +
-      "created_at,updated_at,version" +
-    ") VALUES (?,?,?,?,?,?,?,?,?)",
+      "created_at,updated_at,version,created_by,updated_by,created_request_id," +
+      "updated_request_id,last_action" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     "tenant-a", conversationId, accountId, 8001, "open", 0, 120, 120, 1,
+    runtime, runtime, requestId("conversation-create"),
+    requestId("conversation-create"), "create",
   );
   await sql(
     "INSERT INTO crm_telegram_messages (" +
@@ -85,6 +132,59 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "inbound", "telegram", null, null, null,
     blob(16), blob(12), 1, "received", 130, 130, null, null, 1,
     runtime, requestId("inbound-message"),
+  );
+  await sql(
+    "UPDATE crm_telegram_conversations SET unread_count=1,last_message_at=130," +
+      "last_message_id=?,version=2,updated_at=131,updated_by=?," +
+      "updated_request_id=?,last_action='inbound_update' " +
+      "WHERE tenant='tenant-a' AND conversation_id=?",
+    inboundMessageId, runtime, requestId("conversation-inbound"), conversationId,
+  );
+  await sql(
+    "UPDATE crm_telegram_conversations SET assigned_kind='employee'," +
+      "assigned_id='staff@example.test',version=3,updated_at=132,updated_by=?," +
+      "updated_request_id=?,last_action='assign' " +
+      "WHERE tenant='tenant-a' AND conversation_id=?",
+    "staff@example.test", requestId("conversation-assign"), conversationId,
+  );
+  await sql(
+    "UPDATE crm_telegram_conversations SET party_id='party-1'," +
+      "contact_point_id='contact-point-1',party_link_source='manual_review'," +
+      "version=4,updated_at=133,updated_by=?,updated_request_id=?," +
+      "last_action='link_party' WHERE tenant='tenant-a' AND conversation_id=?",
+    "staff@example.test", requestId("conversation-link"), conversationId,
+  );
+  await sql(
+    "UPDATE crm_telegram_conversations SET unread_count=0,version=5," +
+      "updated_at=134,updated_by=?,updated_request_id=?,last_action='mark_read' " +
+      "WHERE tenant='tenant-a' AND conversation_id=?",
+    "staff@example.test", requestId("conversation-read"), conversationId,
+  );
+  await sql(
+    "UPDATE crm_telegram_messages SET body_ciphertext=?,body_nonce=?," +
+      "encryption_key_version=1,state='edited',edited_at=140,updated_by=?," +
+      "update_request_id=?,version=2 " +
+      "WHERE tenant='tenant-a' AND message_id=?",
+    blob(20), blob(12), runtime, requestId("inbound-edit"), inboundMessageId,
+  );
+  assert.equal(
+    (await sql(
+      "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' " +
+        "AND subject_id=? AND action LIKE 'communications.telegram.conversation.%'",
+      conversationId,
+    ))[0]?.n,
+    5,
+    "conversation create, inbound update and human changes are audited",
+  );
+  assert.equal(
+    (await sql(
+      "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' " +
+        "AND subject_id=? AND action='communications.telegram.message.edited' " +
+        "AND actor=? AND request_id=?",
+      inboundMessageId, runtime, requestId("inbound-edit"),
+    ))[0]?.n,
+    1,
+    "Telegram message edits are audited as provider updates",
   );
   await sql(
     "INSERT INTO crm_telegram_reply_permits (" +
