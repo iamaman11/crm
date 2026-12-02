@@ -386,7 +386,7 @@ function dealStatusLabel(value:number|undefined):string {
 }
 
 function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
-  accountId:string;plan?:SuccessPlan;canWrite:boolean;
+  accountId:string;plan:SuccessPlan|undefined;canWrite:boolean;
 }) {
   const [kindFilter,setKindFilter]=useState("");
   const [decisionFilter,setDecisionFilter]=useState("");
