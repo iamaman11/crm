@@ -139,7 +139,7 @@ fn saved<T: DeserializeOwned>(
 pub(crate) async fn ensure_key_scope(ctx: &Context<'_>, scope: &str) -> WriteResult<()> {
     let query = bind(
         ctx.db,
-        "SELECT 'legacy' AS state FROM crm_customer_success_receipts WHERE tenant=?1 AND key=?2 AND ?3<>'legacy' UNION ALL SELECT 'review' AS state FROM crm_customer_success_review_versions WHERE tenant=?1 AND idem_key=?2 AND ?3<>'review' UNION ALL SELECT 'risk' AS state FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND idem_key=?2 AND ?3<>'risk' UNION ALL SELECT 'risk' AS state FROM crm_customer_success_risk_requests WHERE tenant=?1 AND idem_key=?2 AND ?3<>'risk' UNION ALL SELECT 'renewal' AS state FROM crm_customer_success_renewal_receipts WHERE tenant=?1 AND key=?2 AND ?3<>'renewal' UNION ALL SELECT 'renewal' AS state FROM crm_customer_success_renewal_versions WHERE tenant=?1 AND idem_key=?2 AND ?3<>'renewal' LIMIT 1",
+        "SELECT 'conflict' AS state WHERE (?3<>'legacy' AND EXISTS(SELECT 1 FROM crm_customer_success_receipts WHERE tenant=?1 AND key=?2)) OR (?3<>'review' AND EXISTS(SELECT 1 FROM crm_customer_success_review_versions WHERE tenant=?1 AND idem_key=?2)) OR (?3<>'risk' AND EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND idem_key=?2)) OR (?3<>'risk' AND EXISTS(SELECT 1 FROM crm_customer_success_risk_requests WHERE tenant=?1 AND idem_key=?2)) OR (?3<>'renewal' AND EXISTS(SELECT 1 FROM crm_customer_success_renewal_receipts WHERE tenant=?1 AND key=?2)) OR (?3<>'renewal' AND EXISTS(SELECT 1 FROM crm_customer_success_renewal_versions WHERE tenant=?1 AND idem_key=?2))",
         &[text(ctx.tenant), text(ctx.key), text(scope)],
     )
     .map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?;
