@@ -558,7 +558,7 @@ fn renewal_optional(value: Option<String>, max: usize) -> Result<Option<String>,
 fn renewal_invalid(code: &'static str) -> SdkError {
     SdkError::new(
         code,
-        ErrorCategory::InvalidInput,
+        ErrorCategory::InvalidArgument,
         false,
         "renewal coordination input is invalid",
     )
