@@ -393,6 +393,22 @@ AFTER INSERT ON crm_telegram_messages BEGIN
     NEW.message_id,datetime('now'),NEW.request_id,COALESCE(NEW.actor_identity,NEW.recorded_by));
 END;
 
+CREATE TRIGGER crm_telegram_outbox_insert_guard
+BEFORE INSERT ON crm_telegram_outbox BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_telegram_reply_permits p
+    JOIN crm_telegram_conversations c
+      ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id
+    JOIN crm_telegram_accounts a
+      ON a.tenant=c.tenant AND a.account_id=c.account_id
+    WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
+      AND p.conversation_id=NEW.conversation_id AND p.status='active'
+      AND p.expires_at>NEW.created_at AND c.account_id=NEW.account_id
+      AND c.status='open' AND a.status='active'
+      AND a.session_generation=NEW.session_generation
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_INVALID') END;
+END;
+
 CREATE TRIGGER crm_telegram_outbox_update_guard
 BEFORE UPDATE ON crm_telegram_outbox BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.outbox_id IS NOT OLD.outbox_id
@@ -403,6 +419,7 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
     OR NEW.body_nonce IS NOT OLD.body_nonce OR NEW.encryption_key_version IS NOT OLD.encryption_key_version
     OR NEW.actor_identity IS NOT OLD.actor_identity OR NEW.actor_membership_version IS NOT OLD.actor_membership_version
     OR NEW.created_at IS NOT OLD.created_at OR NEW.request_id IS NOT OLD.request_id
+    OR NEW.lease_generation<OLD.lease_generation
     OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_IMMUTABLE_FIELDS') END;
   SELECT CASE WHEN (NEW.state='retry_scheduled' AND NEW.retry_after IS NULL)
