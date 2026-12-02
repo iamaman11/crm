@@ -14,7 +14,7 @@ import {humanMember} from "./memberCatalog";
 type Props={
   queues:SupportQueue[];
   members:Member[];
-  record?:Case;
+  record?:Case|undefined;
   canWrite:boolean;
   parentLocked:boolean;
   refreshCase:()=>Promise<unknown>;
@@ -36,30 +36,33 @@ const exclusionLabels:Record<RoutingExclusionReason,string>={
   [RoutingExclusionReason.AT_CAPACITY]:"Достигнута ёмкость",
 };
 
-async function loadSkills(signal:AbortSignal):Promise<SupportSkill[]>{
-  const result:SupportSkill[]=[];let cursor="";const seen=new Set<string>();
+type SkillData={skills:SupportSkill[];canWrite:boolean};
+type ProfileData={profiles:MemberRoutingProfile[];canWrite:boolean};
+
+async function loadSkills(signal:AbortSignal):Promise<SkillData>{
+  const result:SupportSkill[]=[];let cursor="";let canWrite=false;const seen=new Set<string>();
   do{
     const page=await api.supportRouting.listSupportSkills({
       page:{pageSize:100,pageToken:cursor},includeInactive:true,
     },{signal});
-    result.push(...page.skills);cursor=page.pageInfo?.nextPageToken??"";
+    result.push(...page.skills);canWrite=page.canWrite;cursor=page.pageInfo?.nextPageToken??"";
     if(cursor&&seen.has(cursor))throw Error("Повторный курсор навыков");
     if(cursor)seen.add(cursor);
   }while(cursor);
-  return result;
+  return {skills:result,canWrite};
 }
 
-async function loadProfiles(signal:AbortSignal):Promise<MemberRoutingProfile[]>{
-  const result:MemberRoutingProfile[]=[];let cursor="";const seen=new Set<string>();
+async function loadProfiles(signal:AbortSignal):Promise<ProfileData>{
+  const result:MemberRoutingProfile[]=[];let cursor="";let canWrite=false;const seen=new Set<string>();
   do{
     const page=await api.supportRouting.listMemberRoutingProfiles({
       page:{pageSize:100,pageToken:cursor},includeInactive:true,
     },{signal});
-    result.push(...page.profiles);cursor=page.pageInfo?.nextPageToken??"";
+    result.push(...page.profiles);canWrite=page.canWrite;cursor=page.pageInfo?.nextPageToken??"";
     if(cursor&&seen.has(cursor))throw Error("Повторный курсор профилей маршрутизации");
     if(cursor)seen.add(cursor);
   }while(cursor);
-  return result;
+  return {profiles:result,canWrite};
 }
 
 function SkillChecks({skills,selected}:{skills:SupportSkill[];selected:string[]}){
@@ -296,9 +299,10 @@ export function ServiceRouting({queues,members,record,canWrite,parentLocked,refr
         onClick={()=>void preview.reload().catch(()=>{})}>Рассчитать маршрут</Button>
       {canDispatch&&<Button disabled={locked||preview.busy} onClick={()=>{
         const current=preview.data;
-        if(!current?.policy||!current.selectedMemberEmail)return;
+        const currentPolicy=current?.policy;
+        if(!current||!currentPolicy||!current.selectedMemberEmail)return;
         void mutation.runIntent(()=>prepareMutation(api.supportRouting.dispatchCaseRouting,{
-          caseId:record.caseId,expectedPolicyVersion:current.policy.version,
+          caseId:record.caseId,expectedPolicyVersion:currentPolicy.version,
           precondition:{idempotencyKey:mutation.key,expectedVersion:record.version},
         },record.caseId),refreshCase);
       }}>Назначить автоматически</Button>}
