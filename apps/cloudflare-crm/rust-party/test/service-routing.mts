@@ -259,6 +259,8 @@ export async function verifyServiceRouting({
   assert.equal(skillV2.result.body.skill?.version,2n);
   const staleWorkload=(await fixtureRpc(dispatch,routing.getQueueWorkload,viewer,{queueId})).body;
   assert.equal(staleWorkload.policyCurrent,false);
+  const stalePolicy=(await fixtureRpc(dispatch,routing.getQueueRoutingPolicy,viewer,{queueId})).body;
+  assert.equal(stalePolicy.current,false);
   const staleCase=await createCase(dispatch,admin,partyId,accountId,queueId,"Stale policy "+randomUUID());
   const stalePreview=(await fixtureRpc(dispatch,routing.previewCaseRouting,admin,{caseId:staleCase})).body;
   assert.equal(stalePreview.selectedMemberEmail,undefined);
@@ -270,6 +272,8 @@ export async function verifyServiceRouting({
   assert.equal((await fixtureRpcError(dispatch,routing.dispatchCaseRouting,admin,{
     caseId:staleCase,expectedPolicyVersion:1n,precondition:pre(1n),
   })).status,409);
+  const currentPolicy=(await fixtureRpc(dispatch,routing.getQueueRoutingPolicy,viewer,{queueId})).body;
+  assert.equal(currentPolicy.current,true);
   const refreshedPreview=(await fixtureRpc(dispatch,routing.previewCaseRouting,admin,{caseId:staleCase})).body;
   assert.equal(refreshedPreview.selectedMemberEmail,second);
   const refreshed=await fixtureRpc(dispatch,routing.dispatchCaseRouting,admin,{
