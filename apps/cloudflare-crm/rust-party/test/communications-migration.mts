@@ -267,6 +267,35 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "WHERE tenant='tenant-a' AND outbox_id=?",
     outboxId,
   );
+
+  // A queued reply cannot be claimed after its conversation-scoped permit is
+  // revoked, even while the account-session lease remains valid.
+  const revokedOutboxId = "telegram-outbox-revoked-" + accountId;
+  await sql(
+    "INSERT INTO crm_telegram_outbox (" +
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,session_generation," +
+      "session_lease_owner,session_lease_generation,idempotency_key,random_id," +
+      "payload_digest,body_ciphertext,body_nonce,encryption_key_version,actor_identity," +
+      "actor_membership_version,state,lease_generation,lease_expires_at,retry_after," +
+      "provider_message_id,error_code,version,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,530,530,?)",
+    "tenant-a", revokedOutboxId, accountId, conversationId, permitId, 1,
+    "reply-revoked-" + accountId, 9002, blob(32), blob(16), blob(12), 1,
+    "staff@example.test", 1, requestId("outbox-revoked-create"),
+  );
+  await sql(
+    "UPDATE crm_telegram_reply_permits SET status='revoked',version=2 " +
+      "WHERE tenant='tenant-a' AND permit_id=?",
+    permitId,
+  );
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=580,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=550 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    revokedOutboxId,
+  ));
+
   // A provider acceptance that arrives after the account lease expires is still
   // recorded; it must not be discarded or retried as a second send.
   await sql(
