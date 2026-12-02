@@ -1191,10 +1191,10 @@ pub(crate) async fn is_active_identity(
     tenant: &str,
     identity: &str,
 ) -> Result<bool> {
-    let row = bind(db,
-        "SELECT 1 AS present FROM crm_users WHERE tenant_id=? AND lower(email)=lower(?) AND active=1 LIMIT 1",
-        &[text(tenant), text(identity)])?.first::<PresentRow>(None).await?;
-    Ok(row.is_some_and(|row| row.present == 1))
+    let Ok(email) = crate::access_members::email(identity) else {
+        return Ok(false);
+    };
+    crate::access_members::valid_assignee(db, tenant, &email).await
 }
 
 pub(crate) async fn customer_review_source_account(

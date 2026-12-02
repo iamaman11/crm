@@ -415,6 +415,13 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   const [followupDue,setFollowupDue]=useState("");
   const [pageTokens,setPageTokens]=useState<string[]>([""]);
   const pageToken=pageTokens[pageTokens.length-1]??"";
+  const [historyPages,setHistoryPages]=useState<string[]>([""]);
+  const historyPageToken=historyPages[historyPages.length-1]??"";
+  const [dealPages,setDealPages]=useState<string[]>([""]);
+  const dealPageToken=dealPages[dealPages.length-1]??"";
+
+  useEffect(()=>{setHistoryPages([""]);},[selectedRecordId]);
+  useEffect(()=>{setDealPages([""]);setDealId("");},[accountId]);
 
   useEffect(()=>{
     setPageTokens([""]);
@@ -437,20 +444,23 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   const nextPageToken=queueQuery.data?.pageInfo?.nextPageToken;
   const dealsQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!accountId.trim())return undefined;
-    return api.deals.listDeals({page:{pageSize:100,pageToken:""},accountId:accountId.trim()},{signal});
-  },[accountId]));
+    return api.deals.listDeals({page:{pageSize:100,pageToken:dealPageToken},accountId:accountId.trim()},{signal});
+  },[accountId,dealPageToken]));
   const detailQuery=useQuery(useCallback(async(signal:AbortSignal)=>
     selectedRecordId?api.customerSuccess.getRenewalCoordination({recordId:selectedRecordId},{signal}):undefined,
   [selectedRecordId]));
   const historyQuery=useQuery(useCallback(async(signal:AbortSignal)=>
     selectedRecordId?api.customerSuccess.listRenewalCoordinationHistory({
-      recordId:selectedRecordId,page:{pageSize:25,pageToken:""}
-    },{signal}):undefined,[selectedRecordId]));
+      recordId:selectedRecordId,page:{pageSize:25,pageToken:historyPageToken}
+    },{signal}):undefined,[selectedRecordId,historyPageToken]));
   const coordination=detailQuery.data?.item?.coordination;
   const currentDeal=detailQuery.data?.currentDeal;
   const history=historyQuery.data?.versions??[];
   const deals=dealsQuery.data?.deals??[];
   const selectedDeal=deals.find(value=>value.dealId===dealId);
+  const nextDealPage=dealsQuery.data?.pageInfo?.nextPageToken;
+  const nextHistoryPage=historyQuery.data?.pageInfo?.nextPageToken;
+  const pinnedDeal=mode==="edit"?coordination?.linkedDealSnapshot:undefined;
   const activePlan=plan?.status===SuccessPlanStatus.ACTIVE;
 
   useEffect(()=>{
@@ -524,7 +534,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     setReason("");setEvidence("");setSupersedesId("");setDealId("");
   };
   const create=()=>{
-    if(!canWrite||!activePlan||!plan||!sourceId.trim()||!ownerIdentity.trim()||!nextAction.trim())return;
+    if(!canWrite||!activePlan||!plan||!sourceId.trim()||!ownerIdentity.trim()||!nextAction.trim()||(dealId&&!selectedDeal))return;
     const start=epochDay(periodStart),end=epochDay(periodEnd),due=epochDay(dueDate);
     if(start===undefined||end===undefined||due===undefined||!/^\d+$/.test(sourceVersion))return;
     const request={
@@ -542,7 +552,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     );
   };
   const update=()=>{
-    if(!canWrite||!coordination||!dueDate||!ownerIdentity.trim()||!nextAction.trim())return;
+    if(!canWrite||!coordination||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(dealId&&!pinnedDeal&&!selectedDeal))return;
     const due=epochDay(dueDate);if(due===undefined)return;
     const request={
       recordId:coordination.recordId,expectedVersion:coordination.version,dueDateEpochDay:due,
@@ -652,6 +662,10 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       <ul>{history.map((entry,index)=><li key={entry.coordination?.version.toString()??index}>
         v{entry.coordination?.version.toString()}: {entry.action} · {entry.actor} · {entry.requestId}
       </li>)}</ul>
+      <div>
+        {historyPages.length>1?<Button variant="secondary" onClick={()=>setHistoryPages(tokens=>tokens.slice(0,-1))}>Предыдущая страница истории</Button>:null}
+        {nextHistoryPage?<Button variant="secondary" onClick={()=>setHistoryPages(tokens=>[...tokens,nextHistoryPage])}>Следующая страница истории</Button>:null}
+      </div>
       {canWrite?<FormGrid>
         <TextField label="Новый срок (UTC)" value={followupDue} onChange={event=>setFollowupDue(event.target.value)}/>
         <Button variant="secondary" disabled={!followupDue||followupMutation.busy||followupMutation.pending}
@@ -691,13 +705,18 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
         <TextField label="Следующее действие" value={nextAction} onChange={event=>setNextAction(event.target.value)}/>
         <TextField label="Причина" value={reason} onChange={event=>setReason(event.target.value)}/>
         <TextField label="Доказательство результата" value={evidence} onChange={event=>setEvidence(event.target.value)}/>
-        <SelectField label="Существующая Sales Deal (необязательно)" value={dealId} onChange={event=>setDealId(event.target.value)}>
-          <option value="">Не связывать</option>
-          {deals.map(deal=><option key={deal.dealId} value={deal.dealId}>
-            {deal.name} · {dealStatusLabel(deal.status)} · v{deal.version.toString()}
-          </option>)}
-        </SelectField>
+        {pinnedDeal?<p>Связанная Deal: {pinnedDeal.dealId} · v{pinnedDeal.version.toString()} (неизменяемый snapshot)</p>:
+          <SelectField label="Существующая Sales Deal (необязательно)" value={dealId} onChange={event=>setDealId(event.target.value)}>
+            <option value="">Не связывать</option>
+            {deals.map(deal=><option key={deal.dealId} value={deal.dealId}>
+              {deal.name} · {dealStatusLabel(deal.status)} · v{deal.version.toString()}
+            </option>)}
+          </SelectField>}
       </FormGrid>
+      {!pinnedDeal?<div>
+        {dealPages.length>1?<Button variant="secondary" onClick={()=>{setDealId("");setDealPages(tokens=>tokens.slice(0,-1));}}>Предыдущая страница Deal</Button>:null}
+        {nextDealPage?<Button variant="secondary" onClick={()=>{setDealId("");setDealPages(tokens=>[...tokens,nextDealPage]);}}>Следующая страница Deal</Button>:null}
+      </div>:null}
       <QueryNotice query={dealsQuery}/>
       <div className="crm-renewal-actions">
         {mode==="create"?<Button disabled={!activePlan||createMutation.busy||createMutation.pending||!sourceId.trim()||!periodStart||!periodEnd||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
