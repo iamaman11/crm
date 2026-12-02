@@ -2884,7 +2884,7 @@ mod tests {
         // expire, then acquire a new outbox generation before it can send.
         outbox
             .claim(
-                3,
+                2,
                 &account,
                 &conversation,
                 &permit,
@@ -2899,7 +2899,7 @@ mod tests {
             .unwrap();
         outbox
             .mark_sending(
-                4,
+                3,
                 &account,
                 &conversation,
                 &permit,
