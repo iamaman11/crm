@@ -319,7 +319,7 @@ impl CustomerSuccessV2Service {
                     })?;
                 if snapshot.account_id != plan.account_id
                     || snapshot.plan_id.as_deref() != Some(plan.plan_id.as_str())
-                    || i64::from(snapshot.version) != source_version
+                    || snapshot.version != source_version
                 {
                     return Err(ConnectError::new(
                         connectrpc::error::ErrorCode::FailedPrecondition,
@@ -1020,6 +1020,9 @@ impl CustomerSuccessV2Service {
         for value in versions {
             let record: RenewalCoordination = serde_json::from_str(&value.state)
                 .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_INVALID"))?;
+            if record.version != value.version {
+                return Err(ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_INVALID"));
+            }
             let occurred_at = value.occurred_at.parse::<i64>().map_err(|_| {
                 ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_TIME_INVALID")
             })?;
