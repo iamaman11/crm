@@ -2931,7 +2931,7 @@ mod tests {
             600,
         )
         .unwrap();
-        let outbox = OutboxItem::create(
+        let mut outbox = OutboxItem::create(
             CreateOutboxItem {
                 outbox_id: OutboxId::try_new("outbox-1").unwrap(),
                 idempotency_key: "reply-2026-002".to_owned(),
