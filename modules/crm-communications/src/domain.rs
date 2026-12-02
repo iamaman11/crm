@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const MAX_ACTOR_IDENTITY_BYTES: usize = 256;
+const MAX_SESSION_LEASE_OWNER_BYTES: usize = 128;
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 120;
 const MAX_ENCRYPTED_BODY_BYTES: usize = 65_536;
 const TELEGRAM_TEXT_LIMIT_UTF16: usize = 4_096;
@@ -193,6 +194,83 @@ pub enum AccountStatus {
     RevocationPending,
     Revoked,
     Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionLeaseOwner(String);
+
+impl SessionLeaseOwner {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, SdkError> {
+        let value = value.into();
+        if value.trim() != value
+            || value.is_empty()
+            || value.len() > MAX_SESSION_LEASE_OWNER_BYTES
+            || value.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "COMMUNICATIONS_SESSION_LEASE_OWNER_INVALID",
+                "session_lease_owner",
+                "a non-empty opaque runtime owner identity is required",
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Fenced ownership proof for the long-lived MTProto session of one account.
+/// The account row remains authoritative; D1 rechecks this owner and generation
+/// atomically when an outbox item is claimed and immediately before sending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelegramSessionLease {
+    account_id: TelegramAccountId,
+    owner: SessionLeaseOwner,
+    generation: i64,
+    expires_at_unix_nanos: i64,
+}
+
+impl TelegramSessionLease {
+    pub fn try_new(
+        account_id: TelegramAccountId,
+        owner: SessionLeaseOwner,
+        generation: i64,
+        expires_at_unix_nanos: i64,
+    ) -> Result<Self, SdkError> {
+        if generation <= 0 {
+            return Err(invalid(
+                "COMMUNICATIONS_SESSION_LEASE_GENERATION_INVALID",
+                "session_lease_generation",
+                "session lease generation must be positive",
+            ));
+        }
+        validate_time("session_lease_expires_at_unix_nanos", expires_at_unix_nanos)?;
+        Ok(Self {
+            account_id,
+            owner,
+            generation,
+            expires_at_unix_nanos,
+        })
+    }
+
+    pub fn is_active_for(&self, account_id: &TelegramAccountId, now_unix_nanos: i64) -> bool {
+        self.account_id == *account_id && self.expires_at_unix_nanos > now_unix_nanos
+    }
+
+    pub fn owner(&self) -> &SessionLeaseOwner {
+        &self.owner
+    }
+
+    pub const fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    pub const fn expires_at_unix_nanos(&self) -> i64 {
+        self.expires_at_unix_nanos
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1531,6 +1609,8 @@ pub struct OutboxItem {
     state: OutboxState,
     lease_generation: i64,
     lease_expires_at_unix_nanos: Option<i64>,
+    session_lease_owner: Option<SessionLeaseOwner>,
+    session_lease_generation: Option<i64>,
     retry_after_unix_nanos: Option<i64>,
     provider_message_id: Option<i64>,
     error_code: Option<String>,
@@ -1595,6 +1675,8 @@ impl OutboxItem {
             state: OutboxState::Queued,
             lease_generation: 0,
             lease_expires_at_unix_nanos: None,
+            session_lease_owner: None,
+            session_lease_generation: None,
             retry_after_unix_nanos: None,
             provider_message_id: None,
             error_code: None,
@@ -1613,6 +1695,7 @@ impl OutboxItem {
         active_teams: &[TeamReference],
         grants: &[AccountGrant],
         current_membership_version: i64,
+        session_lease: &TelegramSessionLease,
         lease_generation: i64,
         lease_expires_at_unix_nanos: i64,
         now_unix_nanos: i64,
@@ -1638,18 +1721,25 @@ impl OutboxItem {
                 && self
                     .lease_expires_at_unix_nanos
                     .is_some_and(|expiry| expiry <= now_unix_nanos));
+        let next_lease_generation = next_version(
+            self.lease_generation,
+            "COMMUNICATIONS_OUTBOX_LEASE_GENERATION_OVERFLOW",
+        )?;
         if !claimable
-            || lease_generation <= self.lease_generation
+            || !session_lease.is_active_for(&account.account_id, now_unix_nanos)
+            || lease_generation != next_lease_generation
             || lease_expires_at_unix_nanos <= now_unix_nanos
         {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT",
-                "outbox item is not claimable by the current account and access state",
+                "outbox item, account session lease or access state is not claimable",
             ));
         }
         self.state = OutboxState::Claimed;
         self.lease_generation = lease_generation;
         self.lease_expires_at_unix_nanos = Some(lease_expires_at_unix_nanos);
+        self.session_lease_owner = Some(session_lease.owner.clone());
+        self.session_lease_generation = Some(session_lease.generation);
         self.retry_after_unix_nanos = None;
         self.advance(now_unix_nanos)
     }
@@ -1665,6 +1755,7 @@ impl OutboxItem {
         active_teams: &[TeamReference],
         grants: &[AccountGrant],
         current_membership_version: i64,
+        session_lease: &TelegramSessionLease,
         lease_generation: i64,
         now_unix_nanos: i64,
     ) -> Result<(), SdkError> {
@@ -1687,7 +1778,16 @@ impl OutboxItem {
         {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_LEASE_CONFLICT",
-                "lease is stale or no longer owns this outbox item",
+                "outbox claim lease is stale or no longer owns this item",
+            ));
+        }
+        if !session_lease.is_active_for(&account.account_id, now_unix_nanos)
+            || self.session_lease_owner.as_ref() != Some(session_lease.owner())
+            || self.session_lease_generation != Some(session_lease.generation())
+        {
+            return Err(conflict(
+                "COMMUNICATIONS_SESSION_LEASE_CONFLICT",
+                "the MTProto session lease changed after this outbox item was claimed",
             ));
         }
         self.state = OutboxState::Sending;
@@ -1943,6 +2043,12 @@ impl OutboxItem {
     }
     pub const fn lease_generation(&self) -> i64 {
         self.lease_generation
+    }
+    pub fn session_lease_owner(&self) -> Option<&SessionLeaseOwner> {
+        self.session_lease_owner.as_ref()
+    }
+    pub const fn session_lease_generation(&self) -> Option<i64> {
+        self.session_lease_generation
     }
     pub const fn lease_expires_at_unix_nanos(&self) -> Option<i64> {
         self.lease_expires_at_unix_nanos
@@ -2210,6 +2316,20 @@ mod tests {
     }
     fn session_ref() -> SessionReference {
         SessionReference::try_new("session-ref-1").unwrap()
+    }
+    fn session_lease(
+        account: &TelegramAccount,
+        owner: &str,
+        generation: i64,
+        expires_at_unix_nanos: i64,
+    ) -> TelegramSessionLease {
+        TelegramSessionLease::try_new(
+            account.account_id.clone(),
+            SessionLeaseOwner::try_new(owner).unwrap(),
+            generation,
+            expires_at_unix_nanos,
+        )
+        .unwrap()
     }
     fn body() -> EncryptedBody {
         EncryptedBody::try_new(1, [7; 12], vec![9; 32]).unwrap()
@@ -2533,6 +2653,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 1,
                 1_000,
                 800,
@@ -2547,6 +2668,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 1,
                 900,
             )
@@ -2617,6 +2739,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 1,
                 1_000,
                 800,
@@ -2631,6 +2754,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 4,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 1,
                 900,
             )
@@ -2648,6 +2772,7 @@ mod tests {
                     &[],
                     std::slice::from_ref(&grant),
                     4,
+                    &session_lease(&account, "adapter-1", 1, 4_000),
                     2,
                     2_000,
                     1_200,
@@ -2658,6 +2783,113 @@ mod tests {
         assert_eq!(outbox.state(), OutboxState::AcceptedByTelegram);
         assert_eq!(outbox.provider_message_id(), Some(55));
         assert_eq!(outbox.random_id(), 12345);
+    }
+
+    #[test]
+    fn outbox_claim_and_send_are_bound_to_the_same_account_session_lease() {
+        let account = active_account();
+        let conversation = active_conversation(&account);
+        let inbound = inbound_message(&conversation);
+        let permit = reply_permit(&conversation, &inbound);
+        let staff = actor("staff@example.test");
+        let grant = AccountGrant::create(
+            GrantId::try_new("grant-session-lease").unwrap(),
+            &account,
+            GrantSubject::Employee(staff.clone()),
+            GrantPermission::Reply,
+            actor("admin@example.test"),
+            600,
+        )
+        .unwrap();
+        let mut outbox = OutboxItem::create(
+            CreateOutboxItem {
+                outbox_id: OutboxId::try_new("outbox-session-lease").unwrap(),
+                idempotency_key: "reply-session-lease-001".to_owned(),
+                request_id: "request-session-lease-001".to_owned(),
+                random_id: 12346,
+                payload_digest: [3; 32],
+                body: body(),
+                actor_identity: staff,
+                actor_membership_version: 4,
+                occurred_at_unix_nanos: 700,
+            },
+            &account,
+            &conversation,
+            &permit,
+            &[],
+            std::slice::from_ref(&grant),
+        )
+        .unwrap();
+
+        let first_lease = session_lease(&account, "adapter-1", 1, 1_400);
+        outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                &first_lease,
+                1,
+                1_000,
+                800,
+            )
+            .unwrap();
+        assert_eq!(outbox.session_lease_generation(), Some(1));
+        assert_eq!(outbox.session_lease_owner().unwrap().as_str(), "adapter-1");
+
+        let replacement_lease = session_lease(&account, "adapter-2", 2, 3_000);
+        let stale_sender = outbox
+            .mark_sending(
+                2,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                &replacement_lease,
+                1,
+                900,
+            )
+            .unwrap_err();
+        assert_eq!(stale_sender.code, "COMMUNICATIONS_SESSION_LEASE_CONFLICT");
+
+        // The replacement process must also wait for the outbox claim lease to
+        // expire, then acquire a new outbox generation before it can send.
+        outbox
+            .claim(
+                3,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                &replacement_lease,
+                2,
+                2_000,
+                1_200,
+            )
+            .unwrap();
+        outbox
+            .mark_sending(
+                4,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                &replacement_lease,
+                2,
+                1_300,
+            )
+            .unwrap();
+        assert_eq!(outbox.session_lease_generation(), Some(2));
+        assert_eq!(outbox.session_lease_owner().unwrap().as_str(), "adapter-2");
     }
 
     #[test]
@@ -2711,6 +2943,7 @@ mod tests {
                     &[],
                     std::slice::from_ref(&grant),
                     9,
+                    &session_lease(&account, "adapter-1", 1, 4_000),
                     1,
                     1_000,
                     800,
@@ -2801,6 +3034,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 6,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 1,
                 1_000,
                 800,
@@ -2815,6 +3049,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 6,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 1,
                 900,
             )
@@ -2834,6 +3069,7 @@ mod tests {
                     &[],
                     std::slice::from_ref(&grant),
                     6,
+                    &session_lease(&account, "adapter-1", 1, 4_000),
                     2,
                     3_000,
                     1_500,
@@ -2849,6 +3085,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 6,
+                &session_lease(&account, "adapter-1", 1, 4_000),
                 2,
                 3_000,
                 2_100,
