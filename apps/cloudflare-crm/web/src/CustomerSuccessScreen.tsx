@@ -588,18 +588,18 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   return <Card title="Продления, расширения и отток">
     <p>Очередь координации Customer Success. Готовность, решение и результат Sales показываются раздельно.</p>
     <FormGrid>
-      <SelectField label="Вид возможности" value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
+      <SelectField label="Фильтр по виду возможности" value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
         <option value="">Все виды</option>
         <option value={String(RenewalOpportunityKind.RENEWAL)}>Продление</option>
         <option value={String(RenewalOpportunityKind.EXPANSION)}>Расширение</option>
         <option value={String(RenewalOpportunityKind.CHURN)}>Отток</option>
       </SelectField>
-      <SelectField label="Решение" value={decisionFilter} onChange={event=>setDecisionFilter(event.target.value)}>
+      <SelectField label="Фильтр по решению" value={decisionFilter} onChange={event=>setDecisionFilter(event.target.value)}>
         <option value="">Все решения</option>
         {Object.values(RenewalDecision).filter(value=>typeof value==="number"&&value!==0).map(value=>
           <option key={value} value={String(value)}>{renewalDecisionLabel(value as RenewalDecision)}</option>)}
       </SelectField>
-      <TextField label="Ответственный" value={ownerFilter} onChange={event=>setOwnerFilter(event.target.value)}/>
+      <TextField label="Фильтр по ответственному за координацию" value={ownerFilter} onChange={event=>setOwnerFilter(event.target.value)}/>
       <TextField label="Срок с (UTC)" value={dueFrom} onChange={event=>setDueFrom(event.target.value)}/>
       <TextField label="Срок по (UTC)" value={dueTo} onChange={event=>setDueTo(event.target.value)}/>
       <SelectField label="Сортировка" value={String(sort)} onChange={event=>setSort(Number(event.target.value) as RenewalQueueSort)}>
@@ -676,9 +676,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       <h3>{mode==="create"?"Новая координация":"Изменить решение / следующее действие"}</h3>
       <FormGrid>
         {mode==="create"?<>
-          <SelectField label="План успеха" value={plan?.planId??""} onChange={()=>{}}>
-            {plan?<option value={plan.planId}>{plan.name} · {planStatusLabel(plan.status)}</option>:<option value="">Сначала выберите план</option>}
-          </SelectField>
+          <p>План для координации: {plan?plan.name+" · "+planStatusLabel(plan.status):"Сначала выберите план"}</p>
           <SelectField label="Вид возможности" value={String(kind)} onChange={event=>setKind(Number(event.target.value) as RenewalOpportunityKind)}>
             <option value={String(RenewalOpportunityKind.RENEWAL)}>Продление</option>
             <option value={String(RenewalOpportunityKind.EXPANSION)}>Расширение</option>
@@ -697,7 +695,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
           <TextField label="Заменяет запись (необязательно)" value={supersedesId} onChange={event=>setSupersedesId(event.target.value)}/>
         </>:null}
         <TextField label="Срок решения (UTC)" value={dueDate} onChange={event=>setDueDate(event.target.value)}/>
-        <TextField label="Ответственный identity" value={ownerIdentity} onChange={event=>setOwnerIdentity(event.target.value)}/>
+        <TextField label="Ответственный за координацию (identity)" value={ownerIdentity} onChange={event=>setOwnerIdentity(event.target.value)}/>
         <SelectField label="Решение" value={String(decision)} onChange={event=>setDecision(Number(event.target.value) as RenewalDecision)}>
           {Object.values(RenewalDecision).filter(value=>typeof value==="number"&&value!==0).map(value=>
             <option key={value} value={String(value)}>{renewalDecisionLabel(value as RenewalDecision)}</option>)}

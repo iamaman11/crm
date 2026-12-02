@@ -627,6 +627,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Статус плана",{exact:true}).selectOption({label:"Активен"});
    await mutation(page.getByRole("button",{name:"Сохранить план",exact:true}),CustomerSuccessService.method.updateSuccessPlan);
    await page.getByLabel("Название контрольного этапа",{exact:true}).fill(successMilestoneTitle);
+   await expect(page.getByLabel("Ответственный",{exact:true})).toHaveCount(1);
    await page.getByLabel("Ответственный",{exact:true}).fill(adminIdentity);
    await mutation(page.getByRole("button",{name:"Добавить этап",exact:true}),CustomerSuccessService.method.createOnboardingMilestone);
    const successMilestoneId=await firstId("crm_customer_success_milestones","title",successMilestoneTitle);
@@ -694,13 +695,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    ))[0]).n),1);
    await reloadDocument();
    await page.getByRole("heading",{name:"Успех клиента",exact:true}).waitFor();
-   await expect(page.getByText(renewalSnapshotId)).toBeVisible();
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
    await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Без связи"});
-   await expect(page.getByText(renewalSnapshotId)).toBeVisible();
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
    await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Связанные"});
    await expect(page.getByText("В очереди пока нет записей.",{exact:true})).toBeVisible();
    await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Все"});
-   await expect(page.getByText(renewalSnapshotId)).toBeVisible();
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
    checkpoint("Customer Success renewal coordination create, link filter and reload readback");
    const receiptCount=number(record((await sql(
      "SELECT COUNT(*) AS n FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
@@ -3844,7 +3845,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(deniedPage.getByRole("button",{name:"Создать координацию",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Сохранить изменения",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Создать Follow-up через Activities",exact:true})).toHaveCount(0);
-   await expect(deniedPage.getByText(renewalSnapshotId)).toBeVisible();
+   await expect(deniedPage.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
    await expect(deniedPage.getByRole("heading",{name:"Stakeholder Maps",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Risk Playbooks",exact:true})).toBeVisible();
