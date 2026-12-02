@@ -46,7 +46,7 @@ type BrowserOptions = {
  runScheduled: WorkerHandle["scheduled"];
  adminIdentity: string; adminHeaders?: Record<string,string>; viewerHeaders?: Record<string,string>;
  tenantBHeaders?: Record<string,string>; tenantA?: string; features?: string[];
- foreignAccount?: {id:string;name:string};
+ foreignAccount?: {id:string;name:string}; forecastReviewer?:string;
  beforeViewer?: () => Promise<() => Promise<void>>; directory?: string;
 };
 type Recovery = {kind: "replay" | "lookup"; original_request_id: string; subsequent_request_id: string};
@@ -56,7 +56,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  adminHeaders={"cf-access-jwt-assertion":admin},
  viewerHeaders={"cf-access-jwt-assertion":viewer},
  tenantBHeaders={"cf-access-jwt-assertion":tenantB},tenantA="tenant-a",
- features=["native-ci"],foreignAccount,beforeViewer=async()=>async()=>{},
+ features=["native-ci"],foreignAccount,forecastReviewer,beforeViewer=async()=>async()=>{},
  directory=fileURLToPath(new URL("../../e2e-evidence-native/",import.meta.url))}: BrowserOptions) {
  const tenantSql=tenantA.replaceAll("'","''");
  assert.ok(adminIdentity,"Expected signed actor is required for browser audit assertions");
@@ -3584,6 +3584,44 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await difference.getByRole("row").filter({has:page.getByRole("rowheader",{name:"Выполнение",exact:true})}).getByRole("cell",{name:"0.00 п. п.",exact:true}).waitFor();
      checkpoint("SK-07.D3 commercial report forecast preview, durable save, direct link, reload and D1");
      checkpoint("SK-07.D3 frozen report comparison through typed Connect");
+     if(forecastReviewer){
+       const governance=reportDetail.getByRole("region",{name:"Согласование прогноза",exact:true});
+       await governance.getByLabel("Причина commit",{exact:true}).fill("Risk reviewed");
+       await governance.getByLabel("Причина best case",{exact:true}).fill("Upside reviewed");
+       await mutation(governance.getByRole("button",{name:"Подать прогноз",exact:true}),DealService.method.submitSalesForecast);
+       await governance.getByRole("heading",{name:"Версия 1 · Подан",exact:true}).waitFor();
+       assert.equal(await governance.getByRole("button",{name:"Начать проверку",exact:true}).count(),0);
+       const href=await reportDetail.getByRole("link",{name:"Постоянная ссылка",exact:false}).first().getAttribute("href");
+       assert.ok(href);
+       const reviewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":forecastReviewer},timezoneId:"UTC"});
+       const viewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC"});
+       watch(reviewerContext);watch(viewerContext);
+       try{
+         const reviewerPage=await reviewerContext.newPage();
+         await reviewerPage.goto(new URL(href,base).href);
+         const rg=reviewerPage.getByRole("region",{name:"Согласование прогноза",exact:true});
+         await rg.getByLabel("Причина решения",{exact:true}).fill("Independent review");
+         const reviewResponse=reviewerPage.waitForResponse(r=>r.url().endsWith("/DecideSalesForecast"));
+         await rg.getByRole("button",{name:"Начать проверку",exact:true}).click();
+         assert.equal((await reviewResponse).status(),200);
+         await rg.getByRole("heading",{name:"Версия 2 · На проверке",exact:true}).waitFor();
+         await rg.getByLabel("Причина решения",{exact:true}).fill("Approved independently");
+         const approvalResponse=reviewerPage.waitForResponse(r=>r.url().endsWith("/DecideSalesForecast"));
+         await rg.getByRole("button",{name:"Утвердить прогноз",exact:true}).click();
+         assert.equal((await approvalResponse).status(),200);
+         await rg.getByRole("heading",{name:"Версия 3 · Утверждён",exact:true}).waitFor();
+         await reviewerPage.reload();
+         await rg.getByRole("heading",{name:"Версия 3 · Утверждён",exact:true}).waitFor();
+         const vp=await viewerContext.newPage();await vp.goto(new URL(href,base).href);
+         const vg=vp.getByRole("region",{name:"Согласование прогноза",exact:true});
+         await vg.getByRole("heading",{name:"Версия 3 · Утверждён",exact:true}).waitFor();
+         assert.equal(await vg.getByRole("button",{name:"Подать прогноз",exact:true}).count(),0);
+         assert.equal(await vg.getByRole("button",{name:"Заменить прогноз",exact:true}).count(),0);
+         await vg.getByRole("button",{name:"Версия 1 · Подан",exact:false}).click();
+         await vg.getByRole("region",{name:"Сравнение с предыдущей версией",exact:true}).getByRole("heading",{name:"Версия 1 · Подан",exact:true}).waitFor();
+       }finally{await reviewerContext.close();await viewerContext.close();}
+       checkpoint("W5 Sales Forecast submit, distinct review, approval, viewer history and reload");
+     }
      const reportDownloadPending=page.waitForEvent("download");
      await reportDetail.getByRole("button",{name:"Скачать отчёт CSV",exact:true}).click();
      const reportDownload=await reportDownloadPending;

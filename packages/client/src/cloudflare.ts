@@ -42,6 +42,8 @@ export { LeadStatus } from "../gen/crm/sales/v2/lead_pb";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb";
 export { OpportunityTeamRole } from "../gen/crm/sales/v2/deal_pb";
 export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb";
+export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/deal_pb";
+export type { SalesForecastRevision, SalesForecastAdjustment } from "../gen/crm/sales/v2/deal_pb";
 export type { SalesPerformanceReport, GetSalesPerformanceReportResponse, PreviewSalesPerformanceReportResponse, SalesForecastSource } from "../gen/crm/sales/v2/deal_pb";
 export type { ExportSalesAnalyticsRequest, ExportSalesAnalyticsResponse } from "../gen/crm/sales/v2/deal_pb";
 export { SalesAnalyticsExportKind } from "../gen/crm/sales/v2/deal_pb";

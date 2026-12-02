@@ -494,6 +494,7 @@ class AffectedScopeTests(unittest.TestCase):
             "d1_runtime_acceptance": (
                 "apps/cloudflare-crm/rust-party/src/lib.rs",
                 "modules/crm-knowledge/src/lib.rs",
+                "modules/crm-sales/src/forecast_governance.rs",
                 "apps/cloudflare-crm/rust-party/test/native.mts",
                 "apps/cloudflare-crm/e2e/live.mjs",
             ),

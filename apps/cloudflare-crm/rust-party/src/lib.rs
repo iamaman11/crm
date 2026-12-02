@@ -68,6 +68,7 @@ mod sales_deals;
 #[cfg(feature = "native")]
 mod sales_leads;
 #[cfg(feature = "native")]
+mod sales_forecast;
 mod sales_performance;
 #[cfg(feature = "native")]
 mod sales_pipelines;
@@ -1581,6 +1582,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.DealService/GetSalesQuotaPerformance",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/SubmitSalesForecast",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/DecideSalesForecast",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetSalesForecast",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
