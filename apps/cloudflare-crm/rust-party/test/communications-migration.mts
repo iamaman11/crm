@@ -59,6 +59,61 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "lease renewal must not flood the business audit",
   );
 
+  // Prepare a real inbound conversation and queued reply while adapter-1
+  // owns the account session lease.
+  const conversationId = "telegram-conversation-" + accountId;
+  const inboundMessageId = "telegram-inbound-" + accountId;
+  const permitId = "telegram-permit-" + accountId;
+  const outboxId = "telegram-outbox-" + accountId;
+  const blob = (length: number) => new Uint8Array(length).buffer;
+
+  await sql(
+    "INSERT INTO crm_telegram_conversations (" +
+      "tenant,conversation_id,account_id,peer_user_id,status,unread_count," +
+      "created_at,updated_at,version" +
+    ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", conversationId, accountId, 8001, "open", 0, 120, 120, 1,
+  );
+  await sql(
+    "INSERT INTO crm_telegram_messages (" +
+      "tenant,message_id,conversation_id,provider_message_id,sender_user_id," +
+      "direction,origin,actor_identity,actor_membership_version,reply_permit_id," +
+      "body_ciphertext,body_nonce,encryption_key_version,state,occurred_at," +
+      "recorded_at,edited_at,deleted_at,version,recorded_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", inboundMessageId, conversationId, 77, 8001,
+    "inbound", "telegram", null, null, null,
+    blob(16), blob(12), 1, "received", 130, 130, null, null, 1,
+    runtime, requestId("inbound-message"),
+  );
+  await sql(
+    "INSERT INTO crm_telegram_reply_permits (" +
+      "tenant,permit_id,conversation_id,source_inbound_message_id,purpose," +
+      "status,issued_at,expires_at,version,issuer_kind,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", permitId, conversationId, inboundMessageId, "customer_support",
+    "active", 140, 1_000, 1, "inbound_message", requestId("reply-permit"),
+  );
+  await sql(
+    "INSERT INTO crm_telegram_outbox (" +
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,session_generation," +
+      "session_lease_owner,session_lease_generation,idempotency_key,random_id," +
+      "payload_digest,body_ciphertext,body_nonce,encryption_key_version,actor_identity," +
+      "actor_membership_version,state,lease_generation,lease_expires_at,retry_after," +
+      "provider_message_id,error_code,version,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,150,150,?)",
+    "tenant-a", outboxId, accountId, conversationId, permitId, 1,
+    "reply-" + accountId, 9001, blob(32), blob(16), blob(12), 1,
+    "staff@example.test", 1, requestId("outbox-create"),
+  );
+  await sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=500,session_lease_owner='adapter-1'," +
+      "session_lease_generation=1,version=2,updated_at=240 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  );
+
   // A second process cannot take over before the previous lease expires.
   await assert.rejects(() => sql(
     "UPDATE crm_telegram_accounts SET lease_owner=?,lease_generation=2," +
@@ -84,9 +139,59 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "WHERE tenant='tenant-a' AND account_id=?",
     "adapter-2", runtime, requestId("lease-takeover"), accountId,
   );
+
+  // The old process still has a valid outbox claim, but its account-session
+  // lease has been fenced. It cannot start the MTProto write.
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='sending',version=3,updated_at=420 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  ));
+  // The replacement cannot steal the outbox claim before its own lease expires.
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET lease_generation=2,lease_expires_at=700," +
+      "session_lease_owner='adapter-2',session_lease_generation=2," +
+      "version=3,updated_at=420 WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  ));
+
+  // Once the outbox claim expires, the new session lease can reclaim it.
+  await sql(
+    "UPDATE crm_telegram_outbox SET lease_generation=2,lease_expires_at=700," +
+      "session_lease_owner='adapter-2',session_lease_generation=2," +
+      "version=3,updated_at=510 WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  );
+  await sql(
+    "UPDATE crm_telegram_outbox SET state='sending',version=4,updated_at=520 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  );
+  // A provider acceptance that arrives after the account lease expires is still
+  // recorded; it must not be discarded or retried as a second send.
+  await sql(
+    "UPDATE crm_telegram_outbox SET state='accepted_by_telegram'," +
+      "provider_message_id=88,lease_expires_at=NULL,version=5,updated_at=610 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  );
+  const acceptedOutbox = (await sql(
+    "SELECT state,provider_message_id,session_lease_owner," +
+      "session_lease_generation,version FROM crm_telegram_outbox " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  ))[0];
+  assert.deepEqual(acceptedOutbox, {
+    state: "accepted_by_telegram",
+    provider_message_id: 88,
+    session_lease_owner: "adapter-2",
+    session_lease_generation: 2,
+    version: 5,
+  });
+
   await sql(
     "UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
-      "version=6,updated_at=420,updated_by=?,request_id=? " +
+      "version=6,updated_at=620,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     runtime, requestId("lease-release"), accountId,
   );
@@ -105,7 +210,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   // transition; only then may the account reconnect with the same Telegram ID.
   await sql(
     "UPDATE crm_telegram_accounts SET status='reauth_required'," +
-      "session_generation=2,version=7,updated_at=430,updated_by=?,request_id=? " +
+      "session_generation=2,version=7,updated_at=630,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     runtime, requestId("reauth"), accountId,
   );
@@ -123,13 +228,13 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
 
   await sql(
     "UPDATE crm_telegram_accounts SET session_ref=NULL,session_key_version=NULL," +
-      "version=8,updated_at=440,updated_by=?,request_id=? " +
+      "version=8,updated_at=640,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     runtime, requestId("session-cleanup"), accountId,
   );
   await sql(
     "UPDATE crm_telegram_accounts SET status='active',session_ref=?," +
-      "session_key_version=2,version=9,updated_at=450,updated_by=?,request_id=? " +
+      "session_key_version=2,version=9,updated_at=650,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     "session-2", runtime, requestId("reconnect"), accountId,
   );
@@ -138,19 +243,19 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   // reauth generation again and follows the normal revocation path.
   await sql(
     "UPDATE crm_telegram_accounts SET status='reauth_required'," +
-      "session_generation=3,version=10,updated_at=460,updated_by=?,request_id=? " +
+      "session_generation=3,version=10,updated_at=660,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     runtime, requestId("reauth-again"), accountId,
   );
   await sql(
     "UPDATE crm_telegram_accounts SET status='revocation_pending'," +
-      "session_generation=4,version=11,updated_at=470,updated_by=?,request_id=? " +
+      "session_generation=4,version=11,updated_at=670,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     runtime, requestId("revoke-begin"), accountId,
   );
   await sql(
     "UPDATE crm_telegram_accounts SET status='revoked',session_ref=NULL," +
-      "session_key_version=NULL,version=12,updated_at=480,updated_by=?,request_id=? " +
+      "session_key_version=NULL,version=12,updated_at=680,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",
     runtime, requestId("revoke-complete"), accountId,
   );
