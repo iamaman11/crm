@@ -268,10 +268,23 @@ CREATE INDEX crm_telegram_update_receipts_processed
 CREATE TRIGGER crm_telegram_account_version_guard
 BEFORE UPDATE ON crm_telegram_accounts BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
-    OR NEW.owner_identity IS NOT OLD.owner_identity OR NEW.created_at IS NOT OLD.created_at
-    OR NEW.created_by IS NOT OLD.created_by OR NEW.version<>OLD.version+1
-    OR NEW.session_generation<OLD.session_generation OR NEW.updated_at<=OLD.updated_at
+    OR NEW.owner_identity IS NOT OLD.owner_identity OR NEW.mode IS NOT OLD.mode
+    OR NEW.assignment_kind IS NOT OLD.assignment_kind OR NEW.assignment_id IS NOT OLD.assignment_id
+    OR NEW.created_at IS NOT OLD.created_at OR NEW.created_by IS NOT OLD.created_by
+    OR NEW.version<>OLD.version+1 OR NEW.session_generation<OLD.session_generation
+    OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_IMMUTABLE_FIELDS') END;
+  SELECT CASE WHEN NEW.session_generation<>OLD.session_generation
+    AND NOT (
+      NEW.session_generation=OLD.session_generation+1
+      AND OLD.status IN ('active','sync_gap','pending_identity_review')
+      AND NEW.status IN ('reauth_required','revocation_pending')
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_SESSION_GENERATION_TRANSITION_INVALID') END;
+  SELECT CASE WHEN OLD.status IN ('active','sync_gap','pending_identity_review')
+      AND NEW.status IN ('reauth_required','revocation_pending')
+      AND NEW.session_generation<>OLD.session_generation+1
+    THEN RAISE(ABORT,'COMMUNICATIONS_SESSION_GENERATION_NOT_FENCED') END;
   SELECT CASE WHEN OLD.telegram_user_id IS NOT NULL AND NEW.telegram_user_id IS NOT OLD.telegram_user_id
     THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_IDENTITY_IMMUTABLE') END;
   SELECT CASE WHEN NOT (
