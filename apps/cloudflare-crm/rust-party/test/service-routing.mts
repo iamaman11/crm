@@ -74,7 +74,7 @@ async function savePolicy(dispatch:RpcDispatch,admin:string,queueId:string,skill
   return {input,result};
 }
 
-async function collectPages<T>(load:(pageToken?:string)=>Promise<{items:T[];nextPageToken?:string}>,pageSize:number):Promise<T[]>{
+async function collectPages<T>(load:(pageToken?:string)=>Promise<{items:T[];nextPageToken?:string}>):Promise<T[]>{
   const result:T[]=[];let pageToken:string|undefined;
   for(let page=0;page<100;page++){
     const current=await load(pageToken);result.push(...current.items);
@@ -213,19 +213,23 @@ export async function verifyServiceRouting({
   const policyEvidence=(await fixtureRpc(dispatch,routing.getRoutingReceipt,viewer,{idempotencyKey:policyKey})).body;
   assert.equal(policyEvidence.resourceKind,"queue_policy");
 
-  const skills=await collectPages(async pageToken=>{
-    const body=(await fixtureRpc(dispatch,routing.listSupportSkills,viewer,{page:{pageSize:1,pageToken}})).body;
-    return {items:body.skills,nextPageToken:body.pageInfo?.nextPageToken};
-  },1);
+  const skills=await collectPages<import("../../../../packages/client/gen/crm/support/v2/routing_pb.js").SupportSkill>(async pageToken=>{
+    const body=(await fixtureRpc(dispatch,routing.listSupportSkills,viewer,{
+      page:{pageSize:1,...(pageToken?{pageToken}:{})},
+    })).body;
+    const nextPageToken=body.pageInfo?.nextPageToken;
+    return {items:body.skills,...(nextPageToken?{nextPageToken}:{})};
+  });
   assert.ok(skills.some(skill=>skill.skillId===billingSkill));
   assert.equal((await fixtureRpc(dispatch,routing.listSupportSkills,viewer,{page:{pageSize:20}})).body.canWrite,false);
   assert.equal((await fixtureRpc(dispatch,routing.listSupportSkills,admin,{page:{pageSize:20}})).body.canWrite,true);
-  const profiles=await collectPages(async pageToken=>{
+  const profiles=await collectPages<import("../../../../packages/client/gen/crm/support/v2/routing_pb.js").MemberRoutingProfile>(async pageToken=>{
     const body=(await fixtureRpc(dispatch,routing.listMemberRoutingProfiles,viewer,{
-      page:{pageSize:1,pageToken},includeInactive:true,
+      page:{pageSize:1,...(pageToken?{pageToken}:{})},includeInactive:true,
     })).body;
-    return {items:body.profiles,nextPageToken:body.pageInfo?.nextPageToken};
-  },1);
+    const nextPageToken=body.pageInfo?.nextPageToken;
+    return {items:body.profiles,...(nextPageToken?{nextPageToken}:{})};
+  });
   assert.ok(profiles.some(profile=>profile.memberEmail===viewerIdentity)===false);
   assert.ok(profiles.some(profile=>profile.memberEmail===second));
   assert.deepEqual((await fixtureRpc(dispatch,routing.listSupportSkills,tenantB,{page:{pageSize:20}})).body.skills,[]);
@@ -372,14 +376,6 @@ export async function verifyServiceRouting({
     atomic_rollback_retry:true,manual_assignment_unchanged:true,
     immutable_decision_receipts_audit:true}));
 }
-
-import {expect} from "playwright/test";
-import type {Locator,Page,Response} from "playwright";
-import {SupportRoutingService} from "../../../../packages/client/gen/crm/support/v2/routing_pb.js";
-import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import type {BrowserSql} from "./browser-boundaries.mts";
-
-const routing=SupportRoutingService.method;
 
 type BrowserFixture={
   page:Page;
