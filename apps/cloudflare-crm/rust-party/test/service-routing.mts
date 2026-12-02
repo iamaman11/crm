@@ -59,8 +59,8 @@ async function saveSkill(dispatch:RpcDispatch,admin:string,skillId:string,key=ra
 }
 
 async function setProfile(dispatch:RpcDispatch,admin:string,email:string,skillIds:string[],capacity:bigint,
-  key=randomUUID(),expectedVersion?:bigint){
-  const input={memberEmail:email,skillIds,maxOpenCases:capacity,active:true,
+  key=randomUUID(),expectedVersion?:bigint,active=true){
+  const input={memberEmail:email,skillIds,maxOpenCases:capacity,active,
     precondition:pre(expectedVersion,key)};
   const result=await fixtureRpc(dispatch,routing.setMemberRoutingProfile,admin,input);
   return {input,result};
@@ -138,6 +138,9 @@ export async function verifyServiceRouting({
   assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
     email:inactive,active:false,precondition:pre(1n),
   })).status,200);
+  const inactiveProfile=await setProfile(dispatch,admin,inactive,[billingSkill],3n,randomUUID(),1n,false);
+  assert.equal(inactiveProfile.result.body.profile?.version,2n);
+  assert.equal(inactiveProfile.result.body.profile?.active,false);
 
   const queueId=randomUUID();
   await createQueue(dispatch,admin,queueId,teamId);
