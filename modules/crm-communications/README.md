@@ -52,3 +52,26 @@ or log the token itself.
   server-side `get_me` verifies the exact expected Telegram user ID.
 - The URI and token are ephemeral credentials: never include them in logs,
   traces, audit records or persistent business data.
+
+## Provider runtime boundary
+
+The production target is a narrow Rust/Tokio provider-edge process in a
+Cloudflare Container, coordinated by one account-scoped Durable Object. This is
+not a second CRM backend:
+
+- The existing CRM Worker and D1 remain the only business-data owners. The
+  adapter has no D1 binding and calls only the internal versioned Connect API
+  through a narrowly scoped service principal.
+- The Durable Object stores coordination/lease metadata and recovery alarms;
+  encrypted MTProto session state is stored in R2. Container disk and process
+  memory are disposable and must never be treated as durable session storage.
+- Container restarts are normal. On every start the adapter restores the
+  encrypted session, verifies its Telegram identity, reconciles the durable
+  update cursor, and resumes only under the current fenced account lease.
+- Outbound Internet is enabled only for the MTProto provider process. The
+  account-scoped Durable Object schedules recovery; it does not own messages,
+  grants, consent, or CRM business state.
+- Real-time updates require an active connection. Cloudflare's inactivity
+  timeout is bounded, so the Durable Object must renew activity with alarms
+  and the acceptance suite must prove restart/recovery and measure continuous
+  runtime cost before production use.
