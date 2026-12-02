@@ -340,6 +340,7 @@ CREATE TABLE crm_telegram_outbox (
   FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id),
   FOREIGN KEY(tenant,account_id,conversation_id) REFERENCES crm_telegram_conversations(tenant,account_id,conversation_id),
   FOREIGN KEY(tenant,reply_permit_id) REFERENCES crm_telegram_reply_permits(tenant,permit_id),
+  FOREIGN KEY(tenant,reply_grant_id) REFERENCES crm_telegram_account_grants(tenant,grant_id),
   CHECK((state='accepted_by_telegram' AND provider_message_id IS NOT NULL)
      OR (state<>'accepted_by_telegram' AND provider_message_id IS NULL)),
   CHECK((state IN ('claimed','sending') AND lease_expires_at IS NOT NULL)
