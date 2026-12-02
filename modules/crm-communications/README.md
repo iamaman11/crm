@@ -55,9 +55,12 @@ or log the token itself.
 
 ## Provider runtime boundary
 
-The production target is a narrow Rust/Tokio provider-edge process in a
-Cloudflare Container, coordinated by one account-scoped Durable Object. This is
-not a second CRM backend:
+The current runtime candidate is a narrow Rust/Tokio provider-edge process
+in one Cloudflare Container per Telegram account, coordinated by one
+account-scoped Durable Object. This is a deployment spike decision, not yet
+production approval: the Containers `durable_object` scheduling policy is
+currently public beta, and real account-count, placement, privacy and billing
+limits must be verified before rollout. This is not a second CRM backend:
 
 - The existing CRM Worker and D1 remain the only business-data owners. The
   adapter has no D1 binding and calls only the internal versioned Connect API
@@ -65,13 +68,25 @@ not a second CRM backend:
 - The Durable Object stores coordination/lease metadata and recovery alarms;
   encrypted MTProto session state is stored in R2. Container disk and process
   memory are disposable and must never be treated as durable session storage.
-- Container restarts are normal. On every start the adapter restores the
-  encrypted session, verifies its Telegram identity, reconciles the durable
-  update cursor, and resumes only under the current fenced account lease.
+- Container restarts are normal. Disk and process memory are disposable;
+  the adapter restores the encrypted session from R2, verifies its Telegram
+  identity, reconciles the D1 update cursor, and resumes only under the current
+  fenced account lease. Never depend on a shutdown hook to persist state.
 - Outbound Internet is enabled only for the MTProto provider process. The
-  account-scoped Durable Object schedules recovery; it does not own messages,
-  grants, consent, or CRM business state.
-- Real-time updates require an active connection. Cloudflare's inactivity
-  timeout is bounded, so the Durable Object must renew activity with alarms
-  and the acceptance suite must prove restart/recovery and measure continuous
-  runtime cost before production use.
+  account-scoped Durable Object stores coordination metadata and durable
+  alarms; it does not own messages, grants, consent, or CRM business state.
+- Use the `durable_object` scheduling policy, not the deprecated default
+  policy. A Container has no fixed maximum runtime, but it can stop after its
+  inactivity timeout (up to six hours), host maintenance, rollout, OOM or
+  process exit. Reapply the timeout when the Durable Object restarts, observe
+  process exit, and use durable alarms for bounded recovery—not a synthetic
+  ping loop. A Telegram connection must reconnect from durable state.
+- A running Container bills provisioned memory and disk for elapsed runtime;
+  CPU is billed by active usage and network egress separately. A `lite`
+  instance (1/16 vCPU, 256 MiB, 2 GB) running continuously for 30 days uses
+  about 180 GiB-hours of memory and 1,440 GB-hours of disk before shared plan
+  allowances. Measure actual instance sizing, active CPU, egress and logs with
+  one, three and ten test accounts before production approval.
+- Durable Object and Container placement are not guaranteed to be colocated.
+  Select and verify the Durable Object jurisdiction for the tenant's data
+  residency requirements; do not infer it from the operator's location.
