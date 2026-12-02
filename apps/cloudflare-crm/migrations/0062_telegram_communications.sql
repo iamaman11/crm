@@ -261,6 +261,7 @@ BEFORE UPDATE ON crm_telegram_accounts BEGIN
     OR (OLD.status='sync_gap' AND NEW.status IN ('active','reauth_required','revocation_pending','disabled'))
     OR (OLD.status='reauth_required' AND NEW.status IN ('active','revoked','disabled'))
     OR (OLD.status='revocation_pending' AND NEW.status='revoked')
+    OR (OLD.status='revoked' AND NEW.status='pending_qr')
   ) THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_TRANSITION_INVALID') END;
 END;
 
