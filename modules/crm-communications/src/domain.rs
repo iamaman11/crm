@@ -728,7 +728,7 @@ impl AccountGrant {
         }
     }
 
-    pub const fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.status == GrantStatus::Active
     }
     pub const fn permission(&self) -> GrantPermission {
