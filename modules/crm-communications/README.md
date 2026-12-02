@@ -31,3 +31,24 @@ Important invariants:
   a new Telegram random_id.
 - Update checkpoints advance only after all represented events are committed.
   differenceTooLong is a visible sync gap, not a successful cursor advance.
+
+## Owner QR login presentation
+
+`login_uri` is the canonical, one-time Telegram login URI produced by the MTProto
+adapter. The CRM client must use it unchanged; it must never construct, persist
+or log the token itself.
+
+- Desktop CRM renders a QR code from the exact URI so the account owner can scan
+  it with an already-authorized Telegram client on another device.
+- Mobile CRM, when Telegram is installed on the same phone, presents an **Open
+  Telegram** action that navigates to the same `tg://login?token=...` URI. It
+  must not require the owner to scan a QR code displayed on that phone.
+- If the OS/browser does not hand the URI to Telegram, offer retry and a
+  second-device QR fallback. Do not collect Telegram OTP or 2FA credentials in
+  the ordinary CRM form.
+- The adapter follows Telegram's `updateLoginToken`, DC migration and token
+  expiry flow. It does not refresh login tokens by polling
+  `auth.exportLoginToken` in a loop. The account becomes active only after
+  server-side `get_me` verifies the exact expected Telegram user ID.
+- The URI and token are ephemeral credentials: never include them in logs,
+  traces, audit records or persistent business data.
