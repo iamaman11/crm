@@ -2821,6 +2821,29 @@ mod tests {
         )
         .unwrap();
 
+        let expired_lease = session_lease(&account, "adapter-1", 1, 799);
+        assert_eq!(
+            outbox
+                .claim(
+                    1,
+                    &account,
+                    &conversation,
+                    &permit,
+                    &[],
+                    std::slice::from_ref(&grant),
+                    4,
+                    &expired_lease,
+                    1,
+                    1_000,
+                    800,
+                )
+                .unwrap_err()
+                .code,
+            "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT"
+        );
+        assert_eq!(outbox.state(), OutboxState::Queued);
+        assert_eq!(outbox.version(), 1);
+
         let first_lease = session_lease(&account, "adapter-1", 1, 1_400);
         outbox
             .claim(
