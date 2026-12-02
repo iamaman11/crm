@@ -457,4 +457,64 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
      legacy_digest:true,mixed_rejected:true,nonmember_denied:true,claim_remove_race:true,assignment_archive_race:true}));
  }
 
+
+ // Deterministic local D1 interposition: the fixture advances the same member
+ // inside the first statement, before its acknowledgement reaches Rust. The
+ // production audit triggers still persist both immutable command snapshots.
+ // Unlike a timing-based CAS race, the head is guaranteed to be v3 when the
+ // fresh v2 response is assembled. This trigger is never a migration.
+ const exactEmail="native-exact-receipt@example.test";
+ const firstKey="sk07-exact-member-first";
+ const nextKey="sk07-exact-member-interposed";
+ const nextRequest="754fef9d-9f38-47c0-8125-31847b221e31";
+ const exactCreate=await fixtureRpc(dispatch,member.provisionMember,admin,{
+   email:exactEmail,role:1,precondition:{idempotencyKey:"sk07-exact-member-create"}
+ });
+ assert.equal(exactCreate.body.member?.version,1n);
+ await sql(`CREATE TRIGGER fixture_member_interposed_head AFTER UPDATE ON crm_users
+   WHEN NEW.tenant_id='tenant-a' AND NEW.email='${exactEmail}' AND NEW.idem_key='${firstKey}'
+   BEGIN
+     UPDATE crm_users SET role='viewer',active=0,version=NEW.version+1,
+       idem_key='${nextKey}',idem_digest='${"a".repeat(64)}',request_id='${nextRequest}',actor=NEW.actor
+       WHERE tenant_id=NEW.tenant_id AND email=NEW.email;
+   END`);
+ const exactInput={email:exactEmail,role:2,
+   precondition:{expectedVersion:1n,idempotencyKey:firstKey}};
+ try {
+   const first=await fixtureRpc(dispatch,member.updateMember,admin,exactInput);
+   const requestId=first.headers.get("x-request-id");
+   assert.ok(requestId);
+   assert.equal(first.body.member?.version,2n);
+   assert.equal(first.body.member?.role,2);
+   assert.equal(first.body.member?.active,true);
+   assert.equal(first.body.receipt?.resourceVersion,2n);
+   assert.equal(first.body.receipt?.originalRequestId,requestId);
+   assert.equal(first.body.receipt?.replayed,false);
+   const latest=await fixtureRpc(dispatch,member.getMember,viewer,{
+     email:exactEmail,receiptIdempotencyKey:firstKey
+   });
+   assert.equal(latest.body.member?.version,3n);
+   assert.equal(latest.body.member?.role,1);
+   assert.equal(latest.body.member?.active,false);
+   assert.equal(latest.body.confirmedMutation?.resourceVersion,2n);
+   assert.equal(latest.body.confirmedMutation?.originalRequestId,requestId);
+   const replay=await fixtureRpc(dispatch,member.updateMember,admin,exactInput);
+   assert.deepEqual(replay.body.member,first.body.member);
+   assert.equal(replay.body.receipt?.resourceVersion,2n);
+   assert.equal(replay.body.receipt?.originalRequestId,requestId);
+   assert.equal(replay.body.receipt?.replayed,true);
+   const snapshots=await sql("SELECT key,json_extract(state,'$.version') AS version,original_request_id FROM crm_member_receipts WHERE tenant=? AND email=? ORDER BY version",
+     "tenant-a",exactEmail);
+   assert.deepEqual(snapshots.map(row=>row.version),[1,2,3]);
+   assert.equal(snapshots[1]?.original_request_id,requestId);
+   assert.equal(snapshots[2]?.original_request_id,nextRequest);
+   const audits=await sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND subject_id=?",
+     "tenant-a",exactEmail);
+   assert.equal(audits.length,3);
+   assert.equal(audits.filter(row=>row.request_id===requestId).length,1);
+   assert.equal(audits.filter(row=>row.request_id===nextRequest).length,1);
+ } finally {
+   await sql("DROP TRIGGER fixture_member_interposed_head");
+ }
+ console.log(JSON.stringify({event:"crm.native-member-exact-receipt",result:"PASS",fresh_version:2,head_version:3,replay:true}));
 }

@@ -1,7 +1,10 @@
 //! SK-07.B: original Access authority for human membership in crm_users.
 //! The signer, tenant and role are ALWAYS the cryptographically verified Actor;
 //! the UI may propose an email, but never provide an identity or tenant claim.
-use super::{bind, d1_write};
+use super::{
+    bind, d1_write,
+    diagnostics::{MutationFailure, ReceiptUncertainty},
+};
 use connectrpc::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -183,13 +186,41 @@ async fn confirm(
     .await
     {
         Ok(d1_write::Confirmation::Applied) => {
-            let member = get(ctx.db, ctx.tenant, email)
-                .await?
-                .ok_or_else(|| worker::Error::RustError("member write missing".into()))?;
+            // The mutable membership head may already contain another command.
+            // Only this command's atomic receipt can identify its committed state.
+            let p = match d1_write::require_receipt(
+                prior(ctx.db, ctx.tenant, key),
+                "ACCESS_MEMBER_WRITE_UNCONFIRMED",
+            )
+            .await
+            {
+                Ok(p) => p,
+                Err(failure) => return Ok(Err(failure)),
+            };
+            let invalid = || {
+                Failure::Write(MutationFailure::CommitUnconfirmed {
+                    code: "ACCESS_MEMBER_WRITE_UNCONFIRMED",
+                    reason: ReceiptUncertainty::DecodeFailed,
+                })
+            };
+            if p.digest != digest || p.email != email || p.original_request_id != trace {
+                return Ok(Err(invalid()));
+            }
+            let member: Member = match serde_json::from_str(&p.state) {
+                Ok(member) => member,
+                Err(_) => return Ok(Err(invalid())),
+            };
+            if member.email != email
+                || member.version <= 0
+                || !matches!(member.role.as_str(), "admin" | "viewer")
+                || !matches!(member.active, 0 | 1)
+            {
+                return Ok(Err(invalid()));
+            }
             Ok(Ok(Saved {
                 member,
                 replayed: false,
-                original_request_id: trace.into(),
+                original_request_id: p.original_request_id,
             }))
         }
         Ok(d1_write::Confirmation::Replayed(p)) => {

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { PartyService } from "../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { AccountService } from "../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { MemberService } from "../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpcPath } from "../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {chromium} from "playwright";
 import type {Locator, Page, Route, Response} from "playwright";
@@ -11,7 +12,7 @@ import {resolve} from "node:path";
 import {string} from "../scripts/json-boundary.mts";
 import {waitForPublishedRpc} from "../scripts/release-readback.mts";
 import {captureBrowserRpcEvidence} from "../rust-party/test/rpc-browser-evidence.mts";
-import {reportBrowserFailure,withBrowserCleanup} from "../rust-party/test/browser-boundaries.mts";
+import {capturePublishedNetworkEvidence,reportBrowserFailure,withBrowserCleanup} from "../rust-party/test/browser-boundaries.mts";
 import type {BrowserFailurePhase} from "../rust-party/test/browser-boundaries.mts";
 
 type Restore = () => Promise<void>;
@@ -44,6 +45,8 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
   let restoreViewer: Restore=async()=>{};
   let closeBrowser: Restore=async()=>{};
   let phase: BrowserFailurePhase="browser-setup";
+  const network=capturePublishedNetworkEvidence(base,
+    [PartyService,AccountService,MemberService].flatMap(service=>service.methods.map(fixtureRpcPath)),()=>phase);
   let primaryFailure: Error|undefined;
   try {
   const browser=await chromium.launch({headless:true});
@@ -56,6 +59,8 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
   context.on("response",response=>{
     if(response.request().method()==="POST")record(response);
   });
+  context.on("response",network.recordResponse);
+  context.on("requestfailed",network.recordFailure);
   const page=await context.newPage();
   page.on("pageerror",error=>pageErrors.push(error.message));
   const assertVersionKey=async(response: Response)=>{
@@ -274,6 +279,8 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
     restoreViewer=await beforeViewer();
     const denied=await browser.newContext({extraHTTPHeaders:{...adminHeaders,...versionHeaders}});
     denied.on("response",record);
+    denied.on("response",network.recordResponse);
+    denied.on("requestfailed",network.recordFailure);
     await withBrowserCleanup(async()=>{
       const deniedPage=await denied.newPage();
       deniedPage.on("pageerror",error=>pageErrors.push(error.message));
@@ -294,6 +301,8 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
     phase="tenant-isolation";
     const other=await browser.newContext({extraHTTPHeaders:{...tenantBHeaders,...versionHeaders}});
     other.on("response",record);
+    other.on("response",network.recordResponse);
+    other.on("requestfailed",network.recordFailure);
     await withBrowserCleanup(async()=>{
       const otherPage=await other.newPage();
       otherPage.on("pageerror",error=>pageErrors.push(error.message));
@@ -334,13 +343,14 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
     return evidence;
   }catch(error){
     await flushHeaders().catch(()=>{});
-    primaryFailure=reportBrowserFailure(error,{scenario:"published-smoke",phase,sourceSha,directory,steps,requests});
+    await network.flush().catch(()=>{});
+    primaryFailure=reportBrowserFailure(error,{scenario:"published-smoke",phase,sourceSha,directory,steps,requests,network:network.snapshot()});
     throw primaryFailure;
   }finally{
     try {
       await withBrowserCleanup(restoreViewer,closeBrowser);
     } catch(error) {
-      if(!primaryFailure) throw reportBrowserFailure(error,{scenario:"published-smoke",phase:"cleanup",sourceSha,directory,steps,requests});
+      if(!primaryFailure) throw reportBrowserFailure(error,{scenario:"published-smoke",phase:"cleanup",sourceSha,directory,steps,requests,network:network.snapshot()});
       console.error("published-smoke cleanup failed after browser failure");
     }
   }

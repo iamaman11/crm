@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { APIResponse, Response } from "playwright";
+import type { APIResponse, Request, Response } from "playwright";
 import { parseFixtureConnectCode } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { string } from "../../scripts/json-boundary.mts";
 import type { RpcEvidence } from "./rpc-browser-evidence.mts";
@@ -32,17 +32,98 @@ type BrowserFailureContext = {
   directory: string;
   steps?: ReadonlyArray<string>;
   requests?: ReadonlyArray<RpcEvidence>;
+  network?: ReadonlyArray<PublishedNetworkEvidence>;
 };
+
+type PublishedNetworkEvidence = {
+  sequence: number;
+  phase: BrowserFailurePhase;
+  method: "GET" | "POST" | "other";
+  path: string | null;
+  resource: "document" | "script" | "stylesheet" | "fetch" | "xhr" | "other";
+  status: number | null;
+  observed_sha: string | null;
+  request_id: string | null;
+  cf_ray: string | null;
+  outcome: "response" | "request-failed";
+};
+
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+// A separate bounded failure-only view. Never log query, fragment, credentials,
+// arbitrary URL paths, payloads, response bodies, or unvalidated header values.
+// Generated RPC descriptors provide the only exact RPC path allowlist.
+export function capturePublishedNetworkEvidence(
+  base: string,
+  rpcPaths: readonly string[],
+  currentPhase: () => BrowserFailurePhase,
+) {
+  const origin = new URL(base).origin;
+  const allowed = new Set(["/", "/api/version", "/api/session", ...rpcPaths]);
+  const recent: PublishedNetworkEvidence[] = [];
+  const failures: PublishedNetworkEvidence[] = [];
+  const reads = new Set<Promise<void>>();
+  let sequence = 0;
+  const push = (request: Request, status: number | null, outcome: PublishedNetworkEvidence["outcome"]) => {
+    const url = new URL(request.url());
+    if (url.origin !== origin) return;
+    const raw = url.pathname;
+    const path = allowed.has(raw) ? raw
+      : /^\/assets\/[^/]+\.js$/.test(raw) ? "/assets/:bundle.js"
+      : /^\/assets\/[^/]+\.css$/.test(raw) ? "/assets/:bundle.css"
+      : null;
+    const method = request.method();
+    const resource = request.resourceType();
+    const entry: PublishedNetworkEvidence = {
+      sequence: ++sequence, phase: currentPhase(),
+      method: method === "GET" || method === "POST" ? method : "other",
+      path,
+      resource: resource === "document" || resource === "script" || resource === "stylesheet" ||
+        resource === "fetch" || resource === "xhr" ? resource : "other",
+      status: status !== null && Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
+      observed_sha: null, request_id: null, cf_ray: null, outcome,
+    };
+    recent.push(entry);
+    if (recent.length > 32) recent.shift();
+    if (entry.status === null || entry.status >= 400) {
+      failures.push(entry);
+      if (failures.length > 8) failures.shift();
+    }
+    return entry;
+  };
+  const recordResponse = (response: Response) => {
+    const entry = push(response.request(), response.status(), "response");
+    if (!entry) return;
+    const capture = (headers: Record<string, string>) => {
+      const sha = headers["x-crm-source-sha"];
+      const id = headers["x-request-id"];
+      const ray = headers["cf-ray"];
+      if (sha && /^[a-f0-9]{40}$/i.test(sha)) entry.observed_sha = sha;
+      if (id && UUID.test(id)) entry.request_id = id;
+      if (ray && /^[a-f0-9]{16,32}(?:-[A-Z]{3})?$/i.test(ray)) entry.cf_ray = ray;
+    };
+    capture(response.headers());
+    const read = response.allHeaders().then(capture).catch(() => {});
+    reads.add(read);
+    void read.then(() => reads.delete(read));
+  };
+  const recordFailure = (request: Request) => { push(request, null, "request-failed"); };
+  const flush = async () => { while (reads.size) await Promise.all(reads); };
+  // Preserve earlier errors even if later successful polling fills the ring.
+  const snapshot = () => [...new Set([...failures, ...recent])].sort((a, b) => a.sequence - b.sequence);
+  return {recordResponse, recordFailure, flush, snapshot};
+}
 
 const SAFE_ERROR_NAMES = new Set([
   "AssertionError", "Error", "RangeError", "TimeoutError", "TypeError", "UnknownError",
 ]);
 
-// Failure output deliberately excludes response paths and payloads, browser
-// content, history, and audit rows. The successful release proof is separate.
+// Failure output excludes raw response paths and payloads, browser content,
+// history, and audit rows. Published smoke may supply its sanitized network view.
+// The successful release proof is separate.
 export function reportBrowserFailure(
   error: unknown,
-  { scenario, phase, sourceSha, directory, steps = [], requests = [] }: BrowserFailureContext,
+  { scenario, phase, sourceSha, directory, steps = [], requests = [], network }: BrowserFailureContext,
 ): Error {
   const sourceFile = `${scenario}.mts`;
   const candidateName = error instanceof Error ? error.name : "UnknownError";
@@ -80,6 +161,7 @@ export function reportBrowserFailure(
       last_completed: steps.at(-1) ?? null,
       location: frame ? `${sourceFile}:${frame[1]}:${frame[2]}` : null,
       recent_requests: recentRequests,
+      ...(network ? { network } : {}),
     }, null, 2) + "\n");
   } catch {
     console.error("Browser failure evidence could not be saved");

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { reportBrowserFailure, withBrowserCleanup } from "../rust-party/test/browser-boundaries.mts";
+import { capturePublishedNetworkEvidence, reportBrowserFailure, withBrowserCleanup } from "../rust-party/test/browser-boundaries.mts";
 import { captureBrowserRpcEvidence } from "../rust-party/test/rpc-browser-evidence.mts";
 
 const sourceSha = "0123456789abcdef0123456789abcdef01234567";
@@ -89,4 +89,45 @@ test("failure evidence I/O cannot replace or expose the browser error", t => {
   assert.doesNotMatch(safe.stack, /private/);
   assert.deepEqual(log.mock.calls.map(call => call.arguments),
     [["Browser failure evidence could not be saved"]]);
+});
+
+test("published failure correlates document, bundle, RPC and transport errors without raw private URLs", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "crm-published-network-"));
+  const file = join(directory, "failure.json");
+  t.after(() => { unlinkSync(file); rmdirSync(directory); });
+  const marker = "private-crm-network-sentinel";
+  const rpc = "/crm.parties.v3.PartyService/ListParties";
+  let phase = "navigation";
+  const network = capturePublishedNetworkEvidence("https://example.test", [rpc], () => phase);
+  const request = (path, method, resource) => ({
+    url: () => "https://example.test" + path + "?secret=" + marker + "#" + marker,
+    method: () => method, resourceType: () => resource,
+  });
+  const response = (req, status, headers, complete = headers) => ({
+    request: () => req, status: () => status, headers: () => headers,
+    allHeaders: async () => complete,
+  });
+  network.recordResponse(response(request("/", "GET", "document"), 200, {}));
+  network.recordResponse(response(request("/assets/" + marker + ".js", "GET", "script"), 404,
+    {}, {"cf-ray":"a634f922fe7f63a5-DFW"}));
+  phase = "party-reload";
+  network.recordResponse(response(request(rpc, "POST", "fetch"), 404,
+    {"x-crm-source-sha":sourceSha,"x-request-id":requestId,"cf-ray":marker}));
+  network.recordFailure(request("/" + marker, "POST", "fetch"));
+  for (let i=0;i<40;i++) network.recordResponse(response(request("/api/version","GET","fetch"),200,{}));
+  await network.flush();
+  reportBrowserFailure(new Error(marker), {
+    scenario:"published-smoke",phase:"party-reload",sourceSha,directory,
+    steps:["party-create"],network:network.snapshot(),
+  });
+  const raw=readFileSync(file,"utf8");
+  assert.doesNotMatch(raw,new RegExp(marker));
+  const evidence=JSON.parse(raw).network;
+  assert.ok(evidence.length<=40);
+  assert.ok(evidence.some(x=>x.path==="/assets/:bundle.js" && x.resource==="script" &&
+    x.method==="GET" && x.status===404 && x.cf_ray==="a634f922fe7f63a5-DFW"));
+  assert.ok(evidence.every((x,i)=>i===0 || x.sequence>evidence[i-1].sequence));
+  assert.ok(evidence.some(x=>x.path===rpc && x.phase==="party-reload" && x.method==="POST" && x.observed_sha===sourceSha &&
+    x.request_id===requestId && x.status===404 && x.cf_ray===null));
+  assert.ok(evidence.some(x=>x.path===null && x.status===null && x.outcome==="request-failed"));
 });
