@@ -5,6 +5,9 @@ package crm.communications.v2;
 import "crm/core/v2/operation.proto";
 import "google/protobuf/timestamp.proto";
 
+// Typed Telegram DTOs. The Connect service is activated together with its
+// native handlers, policy and runtime acceptance in the next implementation slice.
+
 // Telegram user accounts are connected through MTProto QR login. Bot API
 // credentials and caller-supplied tenant identifiers are never accepted.
 enum TelegramAccountMode {
@@ -341,55 +344,4 @@ message GetMessageResponse {
   TelegramConversationEntry entry = 1;
   // Present only when the original outbox mutation is proven committed.
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
-}
-
-// The authenticated tenant is always derived from Cloudflare Access. Every
-// list method filters account grants before applying page size/cursor. Admin
-// connection management never implies READ or REPLY access to an account.
-service TelegramCommunicationsService {
-  // Starts a separate MTProto user session for the authenticated owner.
-  // The returned QR URI is an ephemeral credential, not a Bot API token.
-  rpc StartAccountConnection(StartAccountConnectionRequest) returns (StartAccountConnectionResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  // Confirms only the server-observed get_me identity after the QR exchange.
-  rpc ConfirmAccountConnection(ConfirmAccountConnectionRequest) returns (ConfirmAccountConnectionResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc GetAccountConnectionStatus(GetAccountConnectionStatusRequest) returns (GetAccountConnectionStatusResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
-  rpc SetAccountGrant(SetAccountGrantRequest) returns (SetAccountGrantResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc RevokeAccountGrant(RevokeAccountGrantRequest) returns (RevokeAccountGrantResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc DisconnectAccount(DisconnectAccountRequest) returns (DisconnectAccountResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc ListAccessibleAccounts(ListAccessibleAccountsRequest) returns (ListAccessibleAccountsResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
-  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
-  rpc GetConversation(GetConversationRequest) returns (GetConversationResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
-  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
-  rpc AssignConversation(AssignConversationRequest) returns (AssignConversationResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc LinkConversationToParty(LinkConversationToPartyRequest) returns (LinkConversationToPartyResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc GetMessage(GetMessageRequest) returns (GetMessageResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
 }
