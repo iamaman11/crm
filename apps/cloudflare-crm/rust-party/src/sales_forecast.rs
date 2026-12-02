@@ -1,7 +1,8 @@
 //! Sales forecast D1 persistence. Each append is an immutable receipt.
 use super::{
-    access_members, bind, d1_write, now_nanos, sales_deals, sales_performance, sales_territories,
+    access_members, bind, d1_write,
     diagnostics::{MutationFailure, ReceiptUncertainty},
+    now_nanos, sales_deals, sales_performance, sales_territories,
 };
 use crm_module_sdk::ErrorCategory;
 use crm_sales::{
@@ -122,18 +123,34 @@ pub(super) async fn history(
     .await?
     .results::<Event>()?;
     let more = rows.len() > size;
-    let history = rows.into_iter().take(size)
-        .map(|r| r.revision()).collect::<Result<Vec<_>>>()?;
-    let next = if more { history.last().map_or(0, |r| r.version) } else { 0 };
+    let history = rows
+        .into_iter()
+        .take(size)
+        .map(|r| r.revision())
+        .collect::<Result<Vec<_>>>()?;
+    let next = if more {
+        history.last().map_or(0, |r| r.version)
+    } else {
+        0
+    };
     Ok((history, next))
 }
 
 fn replay(event: Event, digest: &str, replayed: bool) -> d1_write::WriteResult<Saved> {
     if event.digest != digest {
-        return Err(rejected("SALES_FORECAST_IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+        return Err(rejected(
+            "SALES_FORECAST_IDEMPOTENCY_CONFLICT",
+            ErrorCategory::Conflict,
+        ));
     }
-    let revision = event.revision().map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
-    Ok(Saved { revision, original_request_id: event.original_request_id, replayed })
+    let revision = event
+        .revision()
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    Ok(Saved {
+        revision,
+        original_request_id: event.original_request_id,
+        replayed,
+    })
 }
 
 fn status_name(status: ForecastDecision) -> &'static str {
@@ -152,25 +169,51 @@ async fn prepare(
     expected: Option<i64>,
     command: Command,
 ) -> d1_write::WriteResult<ForecastRevision> {
-    let old = get(ctx.db, ctx.tenant, quota_id, None).await.map_err(read_failed)?;
+    let old = get(ctx.db, ctx.tenant, quota_id, None)
+        .await
+        .map_err(read_failed)?;
     if old.as_ref().map(|r| r.version) != expected {
-        return Err(rejected("SALES_FORECAST_VERSION_CONFLICT", ErrorCategory::Conflict));
+        return Err(rejected(
+            "SALES_FORECAST_VERSION_CONFLICT",
+            ErrorCategory::Conflict,
+        ));
     }
     let now = now_nanos();
     match command {
-        Command::Submit { report_id, quota_version, currency_code, adjustments } => {
+        Command::Submit {
+            report_id,
+            quota_version,
+            currency_code,
+            adjustments,
+        } => {
             let source = sales_performance::get(ctx.db, ctx.tenant, &report_id)
-                .await.map_err(read_failed)?
-                .ok_or_else(|| rejected("SALES_FORECAST_SOURCE_NOT_FOUND", ErrorCategory::NotFound))?;
+                .await
+                .map_err(read_failed)?
+                .ok_or_else(|| {
+                    rejected("SALES_FORECAST_SOURCE_NOT_FOUND", ErrorCategory::NotFound)
+                })?;
             if source.quota.quota_id != quota_id || source.quota.version != quota_version {
-                return Err(rejected("SALES_FORECAST_SOURCE_CONFLICT", ErrorCategory::Conflict));
+                return Err(rejected(
+                    "SALES_FORECAST_SOURCE_CONFLICT",
+                    ErrorCategory::Conflict,
+                ));
             }
-            ForecastRevision::submit(old.as_ref(), expected, ForecastSubmission {
-                source, adjustments, currency_code,
-            }, ctx.actor, now).map_err(|e| MutationFailure::Rejected(Box::new(e)))
+            ForecastRevision::submit(
+                old.as_ref(),
+                expected,
+                ForecastSubmission {
+                    source,
+                    adjustments,
+                    currency_code,
+                },
+                ctx.actor,
+                now,
+            )
+            .map_err(|e| MutationFailure::Rejected(Box::new(e)))
         }
         Command::Decide { action, reason } => {
-            let old = old.ok_or_else(|| rejected("SALES_FORECAST_NOT_FOUND", ErrorCategory::NotFound))?;
+            let old =
+                old.ok_or_else(|| rejected("SALES_FORECAST_NOT_FOUND", ErrorCategory::NotFound))?;
             old.transition(expected.unwrap_or_default(), action, ctx.actor, reason, now)
                 .map_err(|e| MutationFailure::Rejected(Box::new(e)))
         }
@@ -185,14 +228,29 @@ pub(super) async fn mutate(
 ) -> d1_write::WriteResult<Saved> {
     // All writes, including replay, require a currently active human Admin.
     let member = access_members::get(ctx.db, ctx.tenant, ctx.actor)
-        .await.map_err(read_failed)?;
-    let member = member.filter(|m| m.active == 1 && m.role == "admin" && ctx.admin
-        && !ctx.actor.starts_with("service:"))
-        .ok_or_else(|| rejected("SALES_FORECAST_ADMIN_REQUIRED", ErrorCategory::Authorization))?;
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(
-        &(ctx.actor, quota_id, expected, &command)
-    ).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?));
-    if let Some(prior) = receipt(ctx.db, ctx.tenant, ctx.key).await.map_err(read_failed)? {
+        .await
+        .map_err(read_failed)?;
+    let member = member
+        .filter(|m| {
+            m.active == 1 && m.role == "admin" && ctx.admin && !ctx.actor.starts_with("service:")
+        })
+        .ok_or_else(|| {
+            rejected(
+                "SALES_FORECAST_ADMIN_REQUIRED",
+                ErrorCategory::Authorization,
+            )
+        })?;
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(ctx.actor, quota_id, expected, &command))
+                .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?
+        )
+    );
+    if let Some(prior) = receipt(ctx.db, ctx.tenant, ctx.key)
+        .await
+        .map_err(read_failed)?
+    {
         return replay(prior, &digest, true);
     }
     let action = match &command {
@@ -202,34 +260,61 @@ pub(super) async fn mutate(
     let next = match prepare(ctx, quota_id, expected, command).await {
         Ok(next) => next,
         Err(error) => {
-            return match receipt(ctx.db, ctx.tenant, ctx.key).await.map_err(read_failed)? {
+            return match receipt(ctx.db, ctx.tenant, ctx.key)
+                .await
+                .map_err(read_failed)?
+            {
                 Some(event) => replay(event, &digest, true),
                 None => Err(error),
             };
         }
     };
-    let state = serde_json::to_string(&next)
-        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let state =
+        serde_json::to_string(&next).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let mut query = String::from(
-        "INSERT INTO crm_sales_forecast_events(tenant,quota_id,version,submission_version,report_id,action,status,state,actor,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_forecast_events WHERE tenant=? AND quota_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_forecast_events WHERE tenant=? AND idem_key=?) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1 AND version=CAST(? AS INTEGER))"
+        "INSERT INTO crm_sales_forecast_events(tenant,quota_id,version,submission_version,report_id,action,status,state,actor,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_forecast_events WHERE tenant=? AND quota_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_forecast_events WHERE tenant=? AND idem_key=?) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1 AND version=CAST(? AS INTEGER))",
     );
     let mut values = vec![
-        txt(ctx.tenant), txt(quota_id), num(next.version), num(next.submission_version),
-        txt(&next.source.report_id), txt(action), txt(status_name(next.status)), txt(&state),
-        txt(ctx.actor), txt(ctx.key), txt(&digest), txt(ctx.request_id),
-        txt(ctx.tenant), txt(quota_id), num(expected.unwrap_or(0)), txt(ctx.tenant), txt(ctx.key),
-        txt(ctx.tenant), txt(ctx.actor), num(member.version),
+        txt(ctx.tenant),
+        txt(quota_id),
+        num(next.version),
+        num(next.submission_version),
+        txt(&next.source.report_id),
+        txt(action),
+        txt(status_name(next.status)),
+        txt(&state),
+        txt(ctx.actor),
+        txt(ctx.key),
+        txt(&digest),
+        txt(ctx.request_id),
+        txt(ctx.tenant),
+        txt(quota_id),
+        num(expected.unwrap_or(0)),
+        txt(ctx.tenant),
+        txt(ctx.key),
+        txt(ctx.tenant),
+        txt(ctx.actor),
+        num(member.version),
     ];
     // Reject and supersede remain available to resolve stale submissions.
     if matches!(action, "submit" | "review" | "approve") {
         let q = &next.source.quota;
-        let current = sales_territories::get(ctx.db, ctx.tenant, sales_territories::Kind::Quota, quota_id)
-            .await.map_err(read_failed)?;
-        if !matches!(current, Some(sales_territories::Record::Quota(ref quota)) if quota == q && !quota.archived && quota.published) {
-            if let Some(prior) = receipt(ctx.db, ctx.tenant, ctx.key).await.map_err(read_failed)? {
+        let current =
+            sales_territories::get(ctx.db, ctx.tenant, sales_territories::Kind::Quota, quota_id)
+                .await
+                .map_err(read_failed)?;
+        if !matches!(current, Some(sales_territories::Record::Quota(ref quota)) if quota == q && !quota.archived && quota.published)
+        {
+            if let Some(prior) = receipt(ctx.db, ctx.tenant, ctx.key)
+                .await
+                .map_err(read_failed)?
+            {
                 return replay(prior, &digest, true);
             }
-            return Err(rejected("SALES_FORECAST_STALE_SOURCE", ErrorCategory::Conflict));
+            return Err(rejected(
+                "SALES_FORECAST_STALE_SOURCE",
+                ErrorCategory::Conflict,
+            ));
         }
         query.push_str(" AND EXISTS(SELECT 1 FROM crm_sales_quota_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND json_extract(state,'$.published')=1 AND json_extract(state,'$.archived')=0)");
         values.extend([txt(ctx.tenant), txt(quota_id), num(q.version)]);
@@ -253,13 +338,23 @@ pub(super) async fn mutate(
             values.extend([txt(ctx.tenant), txt(&next.submitted_by)]);
         }
     }
-    let write = bind(ctx.db, &query, &values).map_err(read_failed)?.run().await;
+    let write = bind(ctx.db, &query, &values)
+        .map_err(read_failed)?
+        .run()
+        .await;
     match d1_write::confirm(
-        write, receipt(ctx.db, ctx.tenant, ctx.key), "SALES_FORECAST_WRITE_CONFLICT", UNCONFIRMED
-    ).await? {
+        write,
+        receipt(ctx.db, ctx.tenant, ctx.key),
+        "SALES_FORECAST_WRITE_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await?
+    {
         d1_write::Confirmation::Replayed(event) => replay(event, &digest, true),
         d1_write::Confirmation::Applied => {
-            let event = receipt(ctx.db, ctx.tenant, ctx.key).await.map_err(read_failed)?
+            let event = receipt(ctx.db, ctx.tenant, ctx.key)
+                .await
+                .map_err(read_failed)?
                 .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))?;
             replay(event, &digest, false)
         }

@@ -66,9 +66,9 @@ mod sales_contract;
 #[cfg(feature = "native")]
 mod sales_deals;
 #[cfg(feature = "native")]
-mod sales_leads;
-#[cfg(feature = "native")]
 mod sales_forecast;
+#[cfg(feature = "native")]
+mod sales_leads;
 mod sales_performance;
 #[cfg(feature = "native")]
 mod sales_pipelines;
