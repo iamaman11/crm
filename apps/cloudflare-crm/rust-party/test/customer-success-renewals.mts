@@ -38,7 +38,7 @@ const count=async(sql:Sql,statement:string,...bindings:(string|number)[])=>{
 };
 
 export async function verifyCustomerSuccessRenewals({
-  dispatch,sql,accountId,dealId,admin,viewer,tenantB,saleCreate,customerSuccessAccountId,planId,
+  dispatch,sql,dealId,admin,viewer,tenantB,saleCreate,customerSuccessAccountId,planId,
   snapshotId,reviewId,playbookId,inactivePlanId,renewalDateEpochDays,ownerIdentity,
 }:Fixture){
   const cs=CustomerSuccessService.method;
