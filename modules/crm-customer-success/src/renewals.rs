@@ -479,7 +479,7 @@ pub fn evaluate_renewal_coordination_readiness(
     health: Option<&HealthSnapshot>,
     as_of_epoch_day: i32,
 ) -> RenewalReadiness {
-    evaluate_renewal_readiness(plan, health, as_of_epoch_day)
+    crate::domain::evaluate_renewal_readiness(plan, health, as_of_epoch_day)
 }
 
 fn decision_allowed(kind: RenewalOpportunityKind, decision: RenewalDecision) -> bool {
