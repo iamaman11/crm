@@ -1293,6 +1293,12 @@ pub enum ReplyPermitStatus {
     Revoked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyPermitIssuer {
+    InboundCustomerMessage,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyPermit {
     tenant_id: TenantId,
@@ -1302,7 +1308,7 @@ pub struct ReplyPermit {
     issued_at_unix_nanos: i64,
     expires_at_unix_nanos: i64,
     status: ReplyPermitStatus,
-    created_by: ActorIdentity,
+    issuer: ReplyPermitIssuer,
     updated_at_unix_nanos: i64,
     version: i64,
 }
@@ -1312,7 +1318,6 @@ impl ReplyPermit {
         permit_id: ReplyPermitId,
         conversation: &Conversation,
         source_message: &Message,
-        created_by: ActorIdentity,
         issued_at_unix_nanos: i64,
         expires_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
@@ -1340,7 +1345,7 @@ impl ReplyPermit {
             issued_at_unix_nanos,
             expires_at_unix_nanos,
             status: ReplyPermitStatus::Active,
-            created_by,
+            issuer: ReplyPermitIssuer::InboundCustomerMessage,
             updated_at_unix_nanos: issued_at_unix_nanos,
             version: 1,
         })
@@ -1390,8 +1395,8 @@ impl ReplyPermit {
     pub fn source_message_id(&self) -> &MessageId {
         &self.source_inbound_message_id
     }
-    pub fn created_by(&self) -> &ActorIdentity {
-        &self.created_by
+    pub const fn issuer(&self) -> ReplyPermitIssuer {
+        self.issuer
     }
     pub const fn issued_at_unix_nanos(&self) -> i64 {
         self.issued_at_unix_nanos
@@ -2187,7 +2192,6 @@ mod tests {
             ReplyPermitId::try_new("reply-permit-1").unwrap(),
             conversation,
             source,
-            actor("owner@example.test"),
             600,
             10_000,
         )
