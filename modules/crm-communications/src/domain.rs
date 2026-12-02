@@ -330,6 +330,7 @@ impl TelegramAccount {
         &mut self,
         expected_version: i64,
         telegram_user_id: TelegramUserId,
+        is_bot: bool,
         session_ref: SessionReference,
         session_key_version: u32,
         occurred_at_unix_nanos: i64,
@@ -340,6 +341,13 @@ impl TelegramAccount {
             return Err(conflict(
                 "COMMUNICATIONS_QR_STATE_CONFLICT",
                 "account is not awaiting QR authorization",
+            ));
+        }
+        if is_bot {
+            return Err(invalid(
+                "COMMUNICATIONS_TELEGRAM_BOT_NOT_ALLOWED",
+                "telegram_user_id",
+                "the MTProto session must belong to a user account, not a bot",
             ));
         }
         if session_key_version == 0 {
@@ -2350,6 +2358,7 @@ mod tests {
             .complete_qr(
                 1,
                 TelegramUserId::try_new(7001).unwrap(),
+                false,
                 session_ref(),
                 1,
                 200,
@@ -2425,6 +2434,34 @@ mod tests {
     }
 
     #[test]
+    fn qr_rejects_bot_identity_before_binding() {
+        let mut account = TelegramAccount::create(CreateTelegramAccount {
+            tenant_id: tenant(),
+            account_id: account_id(),
+            owner_identity: actor("owner@example.test"),
+            expected_telegram_user_id: Some(TelegramUserId::try_new(7001).unwrap()),
+            mode: AccountMode::Shared,
+            assignment: None,
+            occurred_at_unix_nanos: 100,
+        })
+        .unwrap();
+
+        let error = account
+            .complete_qr(
+                1,
+                TelegramUserId::try_new(7001).unwrap(),
+                true,
+                session_ref(),
+                1,
+                200,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "COMMUNICATIONS_TELEGRAM_BOT_NOT_ALLOWED");
+        assert_eq!(account.status(), AccountStatus::PendingQr);
+        assert_eq!(account.version(), 1);
+    }
+
+    #[test]
     fn qr_identity_mismatch_does_not_activate_the_pending_account() {
         let mut account = TelegramAccount::create(CreateTelegramAccount {
             tenant_id: tenant(),
@@ -2440,6 +2477,7 @@ mod tests {
             .complete_qr(
                 1,
                 TelegramUserId::try_new(7002).unwrap(),
+                false,
                 session_ref(),
                 1,
                 200,
@@ -2525,6 +2563,7 @@ mod tests {
                 .complete_qr(
                     1,
                     TelegramUserId::try_new(7001).unwrap(),
+                    false,
                     session_ref(),
                     1,
                     200
@@ -3129,6 +3168,7 @@ mod tests {
                 .complete_qr(
                     5,
                     TelegramUserId::try_new(7002).unwrap(),
+                    false,
                     session_ref(),
                     1,
                     600,
@@ -3141,6 +3181,7 @@ mod tests {
             .complete_qr(
                 5,
                 TelegramUserId::try_new(7001).unwrap(),
+                false,
                 SessionReference::try_new("session-ref-reconnect").unwrap(),
                 2,
                 700,
