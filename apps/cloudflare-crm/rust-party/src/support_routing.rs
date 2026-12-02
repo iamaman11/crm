@@ -1052,7 +1052,8 @@ pub(super) async fn dispatch(
             Ok(results.remove(0))
         }
     });
-    let saved = match support_cases::finish(ctx, &fingerprint, write).await {
+    let saved: support_cases::Saved<support_cases::Case> =
+        match support_cases::finish(ctx, &fingerprint, write).await {
         Ok(saved) => saved,
         Err(error) => return Ok(Err(error)),
     };
