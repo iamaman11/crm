@@ -198,6 +198,8 @@ CREATE TABLE crm_telegram_outbox (
   conversation_id TEXT NOT NULL,
   reply_permit_id TEXT NOT NULL,
   session_generation INTEGER NOT NULL CHECK(session_generation > 0),
+  session_lease_owner TEXT CHECK(session_lease_owner IS NULL OR length(trim(session_lease_owner)) > 0),
+  session_lease_generation INTEGER CHECK(session_lease_generation IS NULL OR session_lease_generation > 0),
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
   random_id INTEGER NOT NULL CHECK(random_id <> 0),
   payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32),
@@ -227,7 +229,10 @@ CREATE TABLE crm_telegram_outbox (
   CHECK((state IN ('claimed','sending') AND lease_expires_at IS NOT NULL)
      OR (state NOT IN ('claimed','sending') AND lease_expires_at IS NULL)),
   CHECK((state='retry_scheduled' AND retry_after IS NOT NULL)
-     OR (state<>'retry_scheduled' AND retry_after IS NULL))
+     OR (state<>'retry_scheduled' AND retry_after IS NULL)),
+  CHECK((session_lease_owner IS NULL AND session_lease_generation IS NULL)
+      OR (session_lease_owner IS NOT NULL AND session_lease_generation IS NOT NULL)),
+  CHECK(state NOT IN ('claimed','sending') OR session_lease_owner IS NOT NULL)
 );
 
 CREATE INDEX crm_telegram_outbox_claim
@@ -526,6 +531,7 @@ CREATE TRIGGER crm_telegram_outbox_insert_guard
 BEFORE INSERT ON crm_telegram_outbox BEGIN
   SELECT CASE WHEN NEW.state<>'queued' OR NEW.version<>1
       OR NEW.lease_generation<>0 OR NEW.lease_expires_at IS NOT NULL
+      OR NEW.session_lease_owner IS NOT NULL OR NEW.session_lease_generation IS NOT NULL
       OR NEW.retry_after IS NOT NULL OR NEW.provider_message_id IS NOT NULL
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_INITIAL_STATE_INVALID') END;
   SELECT CASE WHEN NOT EXISTS (
@@ -555,9 +561,55 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
     OR NEW.lease_generation<OLD.lease_generation
     OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_IMMUTABLE_FIELDS') END;
+
   SELECT CASE WHEN (NEW.state='retry_scheduled' AND NEW.retry_after IS NULL)
       OR (NEW.state<>'retry_scheduled' AND NEW.retry_after IS NOT NULL)
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_RETRY_TIME_INVALID') END;
+
+  -- Each claim advances its own fencing generation exactly once.
+  SELECT CASE WHEN NEW.state='claimed'
+      AND (NEW.lease_generation<>OLD.lease_generation+1
+        OR NEW.lease_expires_at IS NULL OR NEW.lease_expires_at<=NEW.updated_at)
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_CLAIM_LEASE_INVALID') END;
+  SELECT CASE WHEN NEW.state<>'claimed' AND NEW.lease_generation<>OLD.lease_generation
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_LEASE_GENERATION_IMMUTABLE') END;
+
+  -- A claimed item is bound to the exact account-session lease held by the
+  -- adapter. A stale process cannot claim or start sending after takeover.
+  SELECT CASE WHEN NEW.state IN ('claimed','sending') AND NOT EXISTS (
+    SELECT 1 FROM crm_telegram_accounts a
+    WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id
+      AND a.status='active'
+      AND a.session_generation=NEW.session_generation
+      AND a.lease_owner=NEW.session_lease_owner
+      AND a.lease_generation=NEW.session_lease_generation
+      AND a.lease_expires_at>NEW.updated_at
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_SESSION_LEASE_STALE') END;
+
+  SELECT CASE WHEN NEW.state='claimed' AND (
+      NEW.session_lease_owner IS NULL OR NEW.session_lease_generation IS NULL
+      OR (OLD.state='claimed' AND
+        (OLD.lease_expires_at IS NULL OR OLD.lease_expires_at>NEW.updated_at))
+      OR (OLD.state='retry_scheduled' AND
+        (OLD.retry_after IS NULL OR OLD.retry_after>NEW.updated_at))
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_NOT_CLAIMABLE') END;
+
+  SELECT CASE WHEN NEW.state='sending' AND (
+      NEW.lease_generation<>OLD.lease_generation
+      OR NEW.lease_expires_at IS NOT OLD.lease_expires_at
+      OR NEW.lease_expires_at IS NULL OR NEW.lease_expires_at<=NEW.updated_at
+      OR NEW.session_lease_owner IS NOT OLD.session_lease_owner
+      OR NEW.session_lease_generation IS NOT OLD.session_lease_generation
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_SEND_LEASE_INVALID') END;
+
+  SELECT CASE WHEN NEW.state NOT IN ('claimed') AND (
+      NEW.session_lease_owner IS NOT OLD.session_lease_owner
+      OR NEW.session_lease_generation IS NOT OLD.session_lease_generation
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_SESSION_LEASE_IMMUTABLE') END;
+
   SELECT CASE WHEN NOT (
     (OLD.state='queued' AND NEW.state IN ('claimed','cancelled'))
     OR (OLD.state='claimed' AND NEW.state IN ('claimed','sending','cancelled')
