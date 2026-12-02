@@ -761,6 +761,14 @@ impl AccountGrant {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PartyLinkSource {
+    VerifiedIdentity,
+    ManualReview,
+    Imported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConversationStatus {
     Open,
     Closed,
@@ -775,6 +783,8 @@ pub struct Conversation {
     peer_user_id: TelegramUserId,
     party_ref: Option<PartyReference>,
     contact_point_ref: Option<ContactPointReference>,
+    party_link_source: Option<PartyLinkSource>,
+    assigned_to: Option<AccountAssignment>,
     status: ConversationStatus,
     created_at_unix_nanos: i64,
     updated_at_unix_nanos: i64,
@@ -813,6 +823,8 @@ impl Conversation {
             peer_user_id,
             party_ref: None,
             contact_point_ref: None,
+            party_link_source: None,
+            assigned_to: None,
             status: ConversationStatus::Open,
             created_at_unix_nanos: occurred_at_unix_nanos,
             updated_at_unix_nanos: occurred_at_unix_nanos,
@@ -828,11 +840,13 @@ impl Conversation {
         expected_version: i64,
         party_ref: PartyReference,
         contact_point_ref: ContactPointReference,
+        source: PartyLinkSource,
         occurred_at_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         self.require_update(expected_version, occurred_at_unix_nanos)?;
         if self.party_ref.as_ref() == Some(&party_ref)
             && self.contact_point_ref.as_ref() == Some(&contact_point_ref)
+            && self.party_link_source == Some(source)
         {
             return Err(invalid(
                 "COMMUNICATIONS_CUSTOMER_LINK_UNCHANGED",
@@ -842,6 +856,27 @@ impl Conversation {
         }
         self.party_ref = Some(party_ref);
         self.contact_point_ref = Some(contact_point_ref);
+        self.party_link_source = Some(source);
+        self.advance(occurred_at_unix_nanos)
+    }
+
+    /// Conversation assignment is routing metadata only; it does not grant
+    /// READ or REPLY access to the account.
+    pub fn assign(
+        &mut self,
+        expected_version: i64,
+        assigned_to: Option<AccountAssignment>,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_update(expected_version, occurred_at_unix_nanos)?;
+        if self.assigned_to == assigned_to {
+            return Err(invalid(
+                "COMMUNICATIONS_ASSIGNMENT_UNCHANGED",
+                "assigned_to",
+                "conversation assignment is unchanged",
+            ));
+        }
+        self.assigned_to = assigned_to;
         self.advance(occurred_at_unix_nanos)
     }
 
@@ -903,6 +938,12 @@ impl Conversation {
     }
     pub fn contact_point_ref(&self) -> Option<&ContactPointReference> {
         self.contact_point_ref.as_ref()
+    }
+    pub const fn party_link_source(&self) -> Option<PartyLinkSource> {
+        self.party_link_source
+    }
+    pub fn assigned_to(&self) -> Option<&AccountAssignment> {
+        self.assigned_to.as_ref()
     }
     pub const fn status(&self) -> ConversationStatus {
         self.status
@@ -2692,6 +2733,23 @@ mod tests {
             .unwrap();
         assert_eq!(account.status(), AccountStatus::Active);
         assert_eq!(account.session_generation(), 2);
+    }
+
+    #[test]
+    fn conversation_assignment_does_not_grant_account_access() {
+        let account = active_account();
+        let mut conversation = active_conversation(&account);
+        let staff = actor("assigned@example.test");
+        conversation
+            .assign(
+                1,
+                Some(AccountAssignment::Employee(staff.clone())),
+                400,
+            )
+            .unwrap();
+        assert!(conversation.assigned_to().is_some());
+        assert!(!account.can_read_for(&staff, &[], &[]));
+        assert_eq!(conversation.version(), 2);
     }
 
     #[test]
