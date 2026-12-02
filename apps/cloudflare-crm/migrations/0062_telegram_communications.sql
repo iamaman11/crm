@@ -107,6 +107,12 @@ CREATE TABLE crm_telegram_conversations (
      OR (party_id IS NOT NULL AND contact_point_id IS NOT NULL AND party_link_source IS NOT NULL))
 );
 
+CREATE TRIGGER crm_telegram_conversation_insert_guard
+BEFORE INSERT ON crm_telegram_conversations BEGIN
+  SELECT CASE WHEN NEW.status<>'open' OR NEW.version<>1 OR NEW.unread_count<>0
+    THEN RAISE(ABORT,'COMMUNICATIONS_CONVERSATION_INITIAL_STATE_INVALID') END;
+END;
+
 CREATE TRIGGER crm_telegram_conversation_update_guard
 BEFORE UPDATE ON crm_telegram_conversations BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant
@@ -265,6 +271,15 @@ CREATE TABLE crm_telegram_update_receipts (
 CREATE INDEX crm_telegram_update_receipts_processed
   ON crm_telegram_update_receipts(tenant,account_id,session_generation,processed_at);
 
+CREATE TRIGGER crm_telegram_account_insert_guard
+BEFORE INSERT ON crm_telegram_accounts BEGIN
+  SELECT CASE WHEN NEW.status<>'pending_qr' OR NEW.version<>1
+      OR NEW.session_generation<>1 OR NEW.telegram_user_id IS NOT NULL
+      OR NEW.session_ref IS NOT NULL OR NEW.lease_owner IS NOT NULL
+      OR NEW.lease_generation<>0 OR NEW.lease_expires_at IS NOT NULL
+    THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_INITIAL_STATE_INVALID') END;
+END;
+
 CREATE TRIGGER crm_telegram_account_version_guard
 BEFORE UPDATE ON crm_telegram_accounts BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
@@ -318,6 +333,8 @@ BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_HISTORY_IMMUTABLE'); END;
 
 CREATE TRIGGER crm_telegram_grant_subject_guard
 BEFORE INSERT ON crm_telegram_account_grants BEGIN
+  SELECT CASE WHEN NEW.status<>'active' OR NEW.version<>1
+    THEN RAISE(ABORT,'COMMUNICATIONS_GRANT_INITIAL_STATE_INVALID') END;
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM crm_telegram_accounts a
     WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id
@@ -395,6 +412,10 @@ END;
 
 CREATE TRIGGER crm_telegram_outbox_insert_guard
 BEFORE INSERT ON crm_telegram_outbox BEGIN
+  SELECT CASE WHEN NEW.state<>'queued' OR NEW.version<>1
+      OR NEW.lease_generation<>0 OR NEW.lease_expires_at IS NOT NULL
+      OR NEW.retry_after IS NOT NULL OR NEW.provider_message_id IS NOT NULL
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_INITIAL_STATE_INVALID') END;
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM crm_telegram_reply_permits p
     JOIN crm_telegram_conversations c
@@ -456,6 +477,9 @@ END;
 
 CREATE TRIGGER crm_telegram_reply_permit_insert_guard
 BEFORE INSERT ON crm_telegram_reply_permits BEGIN
+  SELECT CASE WHEN NEW.status<>'active' OR NEW.version<>1
+      OR NEW.issuer_kind<>'inbound_message'
+    THEN RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_INITIAL_STATE_INVALID') END;
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM crm_telegram_messages m
     JOIN crm_telegram_conversations c
@@ -528,6 +552,12 @@ END;
 
 CREATE TRIGGER crm_telegram_sync_state_update_guard
 BEFORE UPDATE ON crm_telegram_sync_state BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_telegram_accounts a
+    WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id
+      AND a.session_generation=NEW.session_generation
+      AND a.status IN ('active','sync_gap')
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_GENERATION_STALE') END;
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
     OR NEW.session_generation IS NOT OLD.session_generation
     OR NEW.pts<OLD.pts OR NEW.qts<OLD.qts OR NEW.date<OLD.date OR NEW.seq<OLD.seq
