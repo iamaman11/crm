@@ -185,6 +185,8 @@ export async function verifyServiceRouting({
   assert.equal(routed.body.case?.assigneeIdentity,second);
   assert.equal(routed.body.case?.version,2n);
   assert.equal(routed.body.decision?.selectedMemberEmail,second);
+  assert.equal(routed.body.decision?.teamId,teamId);
+  assert.equal(routed.body.decision?.selectedCapacity,1n);
   assert.equal(routed.body.decision?.policyVersion,1n);
   assert.equal(routed.body.decision?.profileVersion,1n);
   assert.equal(routed.body.decision?.requiredSkills.length,1);
