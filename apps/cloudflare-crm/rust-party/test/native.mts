@@ -259,7 +259,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
- await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,partyId:id,accountId});
+ await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
  await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});

@@ -4,6 +4,8 @@ import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
+import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {RoutingExclusionReason,RoutingStrategy,SupportRoutingService} from "../../../../packages/client/gen/crm/support/v2/routing_pb.js";
@@ -20,7 +22,7 @@ const pre=(expectedVersion?:bigint,key=randomUUID())=>({
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;knownService:string;partyId:string;accountId:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;
 };
 
 async function provision(dispatch:RpcDispatch,admin:string,email:string){
@@ -85,7 +87,7 @@ async function collectPages<T>(load:(pageToken?:string)=>Promise<{items:T[];next
 }
 
 export async function verifyServiceRouting({
-  dispatch,sql,admin,viewer,tenantB,knownService,partyId,accountId,
+  dispatch,sql,admin,viewer,tenantB,knownService,
 }:Fixture){
   const identity=(await fixtureRpc(dispatch,member.getMyMembership,admin,{})).body.member?.email;
   const viewerIdentity=(await fixtureRpc(dispatch,member.getMyMembership,viewer,{})).body.member?.email;
@@ -94,18 +96,28 @@ export async function verifyServiceRouting({
   const tenant=String((await sql("SELECT tenant_id FROM crm_users WHERE email=?",identity))[0]?.tenant_id);
   assert.ok(tenant&&tenant!=="undefined");
 
+  // Independent active Party/Account and members: the preceding regression
+  // fixtures can deactivate accounts or leave open cases assigned to the actor.
+  const partyId=randomUUID(),accountId=randomUUID();
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+    partyId,displayName:"Routing party "+partyId,kind:PartyKind.ORGANIZATION,precondition:pre(),
+  });
+  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
+    accountId,primaryPartyId:partyId,name:"Routing account "+accountId,precondition:pre(),
+  });
+  const first="routing-first-"+randomUUID()+"@example.test";
   const second="routing-second-"+randomUUID()+"@example.test";
   const inactive="routing-inactive-"+randomUUID()+"@example.test";
   const crossTeam="routing-cross-"+randomUUID()+"@example.test";
   const noSkill="routing-no-skill-"+randomUUID()+"@example.test";
   const solo="routing-solo-"+randomUUID()+"@example.test";
-  for(const email of [second,inactive,crossTeam,noSkill,solo])await provision(dispatch,admin,email);
+  for(const email of [first,second,inactive,crossTeam,noSkill,solo])await provision(dispatch,admin,email);
 
   const teamId=randomUUID(),otherTeamId=randomUUID(),soloTeamId=randomUUID(),inactiveTeamId=randomUUID();
-  await createTeam(dispatch,admin,teamId,[identity,second,inactive,viewerIdentity,noSkill]);
+  await createTeam(dispatch,admin,teamId,[first,second,inactive,viewerIdentity,noSkill]);
   await createTeam(dispatch,admin,otherTeamId,[crossTeam]);
   await createTeam(dispatch,admin,soloTeamId,[solo]);
-  await createTeam(dispatch,admin,inactiveTeamId,[identity]);
+  await createTeam(dispatch,admin,inactiveTeamId,[first]);
   const billingSkill=randomUUID(),returnsSkill=randomUUID();
   const billingKey=randomUUID();
   const billing=await saveSkill(dispatch,admin,billingSkill,billingKey);
@@ -127,7 +139,7 @@ export async function verifyServiceRouting({
 
   const profileKeys=new Map<string,string>();
   for(const [email,skills,capacity] of [
-    [identity,[billingSkill],2n],[second,[billingSkill],1n],[inactive,[billingSkill],3n],
+    [first,[billingSkill],2n],[second,[billingSkill],1n],[inactive,[billingSkill],3n],
     [crossTeam,[billingSkill],3n],[noSkill,[returnsSkill],3n],
   ] as const){
     const saved=await setProfile(dispatch,admin,email,[...skills],capacity);
@@ -158,7 +170,7 @@ export async function verifyServiceRouting({
 
   const loadCase=await createCase(dispatch,admin,partyId,accountId,queueId,"Routing load "+randomUUID());
   await fixtureRpc(dispatch,cases.assignCase,admin,{
-    caseId:loadCase,queueId,assigneeIdentity:identity,precondition:pre(1n),
+    caseId:loadCase,queueId,assigneeIdentity:first,precondition:pre(1n),
   });
   const targetCase=await createCase(dispatch,admin,partyId,accountId,queueId,"Routing target "+randomUUID());
   const preview=await fixtureRpc(dispatch,routing.previewCaseRouting,viewer,{caseId:targetCase});
@@ -170,6 +182,8 @@ export async function verifyServiceRouting({
   assert.equal(candidateByEmail.get(viewerIdentity)?.exclusionReason,RoutingExclusionReason.MEMBER_ROLE_UNSUPPORTED);
   assert.equal(candidateByEmail.get(crossTeam)?.exclusionReason,RoutingExclusionReason.NOT_IN_QUEUE_TEAM);
   assert.equal(candidateByEmail.get(noSkill)?.exclusionReason,RoutingExclusionReason.MISSING_REQUIRED_SKILL);
+  assert.equal(candidateByEmail.get(first)?.eligible,true);
+  assert.equal(candidateByEmail.get(first)?.openCaseCount,1n);
   assert.equal(candidateByEmail.get(second)?.eligible,true);
   assert.equal((await fixtureRpcError(dispatch,routing.dispatchCaseRouting,viewer,{
     caseId:targetCase,expectedPolicyVersion:1n,precondition:pre(1n),
