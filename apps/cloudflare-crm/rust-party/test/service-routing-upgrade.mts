@@ -43,9 +43,13 @@ export async function verifyServiceRoutingUpgrade(cwd:string){
       const statement=db.prepare(query);const result=await (values.length?statement.bind(...values):statement).all();
       assert.equal(result.success,true,query);return result.results.map(row=>({...row}));
     };
-    const fails=async(query:string,...values:Binding[])=>{
-      const statement=db.prepare(query);const result=await (values.length?statement.bind(...values):statement).all();
-      assert.equal(result.success,false,"expected SQL constraint failure: "+query);
+    // workerd D1 rejects the promise on SQL constraint violations. Check the
+    // specific guard, not merely that any error (including transport) occurred.
+    const fails=async(expectedCode:string,query:string,...values:Binding[])=>{
+      const statement=db.prepare(query);
+      await assert.rejects(async()=>{await (values.length?statement.bind(...values):statement).all();},
+        (error:unknown)=>error instanceof Error&&error.message.includes(expectedCode)&&
+          error.message.includes("SQLITE_CONSTRAINT"),"expected SQL constraint "+expectedCode);
     };
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),frozenNames);
 
@@ -99,13 +103,13 @@ export async function verifyServiceRoutingUpgrade(cwd:string){
     assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant='t' AND assignee=? AND status IN ('open','in_progress')",actor))[0]?.n,2);
     assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_routing_decisions WHERE tenant='t' AND case_id='two'"))[0]?.n,0);
 
-    await fails("INSERT INTO crm_support_routing_policy_versions(tenant,queue_id,version,active,required_skills_json,strategy,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','queue',2,1,'[{\"skill_id\":\"billing\",\"skill_version\":99}]','least_utilized_v1',?,25,'stale-policy-0060','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','stale-policy-request')",actor);
-    await fails("INSERT INTO crm_support_member_routing_profile_versions(tenant,member_email,version,active,skill_assignments_json,max_open_cases,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t',?,2,1,'[{\"skill_id\":\"missing\",\"skill_version\":1}]',1,?,25,'bad-profile-0060','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','bad-profile-request')",actor,actor);
-    await fails("UPDATE crm_support_routing_decisions SET selected_capacity=0 WHERE tenant='t' AND case_id='one'");
-    await fails("DELETE FROM crm_support_routing_decisions WHERE tenant='t' AND case_id='one'");
-    await fails("UPDATE crm_support_skill_versions SET name='mutated' WHERE tenant='t' AND skill_id='billing'");
-    await fails("DELETE FROM crm_support_routing_receipts WHERE tenant='t' AND key='skill-key-0060'");
-    await fails("INSERT INTO crm_support_skill_versions(tenant,skill_id,version,name,description,active,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','another',1,'Another','',1,?,26,'case-one','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','collision-request')",actor);
+    await fails("SUPPORT_ROUTING_POLICY_INVALID","INSERT INTO crm_support_routing_policy_versions(tenant,queue_id,version,active,required_skills_json,strategy,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','queue',2,1,'[{\"skill_id\":\"billing\",\"skill_version\":99}]','least_utilized_v1',?,25,'stale-policy-0060','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','stale-policy-request')",actor);
+    await fails("SUPPORT_ROUTING_PROFILE_INVALID","INSERT INTO crm_support_member_routing_profile_versions(tenant,member_email,version,active,skill_assignments_json,max_open_cases,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t',?,2,1,'[{\"skill_id\":\"missing\",\"skill_version\":1}]',1,?,25,'bad-profile-0060','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','bad-profile-request')",actor,actor);
+    await fails("SUPPORT_IMMUTABLE","UPDATE crm_support_routing_decisions SET selected_capacity=0 WHERE tenant='t' AND case_id='one'");
+    await fails("SUPPORT_IMMUTABLE","DELETE FROM crm_support_routing_decisions WHERE tenant='t' AND case_id='one'");
+    await fails("SUPPORT_IMMUTABLE","UPDATE crm_support_skill_versions SET name='mutated' WHERE tenant='t' AND skill_id='billing'");
+    await fails("SUPPORT_IMMUTABLE","DELETE FROM crm_support_routing_receipts WHERE tenant='t' AND key='skill-key-0060'");
+    await fails("SUPPORT_ROUTING_SKILL_INVALID","INSERT INTO crm_support_skill_versions(tenant,skill_id,version,name,description,active,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','another',1,'Another','',1,?,26,'case-one','ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff','collision-request')",actor);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     console.log(JSON.stringify({event:"crm.service-routing.populated-d1-upgrade",result:"PASS",
       prior_migrations:frozenNames.length,preserved_tables:tableNames.length,versioned_configuration:true,
