@@ -396,7 +396,8 @@ impl TelegramAccount {
                 self.status,
                 AccountStatus::Active
                     | AccountStatus::SyncGap
-                    | AccountStatus::PendingIdentityReview | AccountStatus::ReauthRequired
+                    | AccountStatus::PendingIdentityReview
+                    | AccountStatus::ReauthRequired
             )
         {
             return Err(conflict(
@@ -2529,9 +2530,7 @@ mod tests {
                 .code,
             "COMMUNICATIONS_SYNC_GAP_ACTIVE"
         );
-        checkpoint
-            .resolve_gap(3, 5, 17, 0, 103, 4, 1_000)
-            .unwrap();
+        checkpoint.resolve_gap(3, 5, 17, 0, 103, 4, 1_000).unwrap();
         assert_eq!(checkpoint.status(), SyncStatus::Current);
         assert_eq!(checkpoint.pts(), 17);
     }
@@ -2603,20 +2602,22 @@ mod tests {
             .unwrap();
         assert_eq!(outbox.state(), OutboxState::RetryScheduled);
         assert_eq!(outbox.random_id(), 12347);
-        assert!(outbox
-            .claim(
-                4,
-                &account,
-                &conversation,
-                &permit,
-                &[],
-                std::slice::from_ref(&grant),
-                6,
-                2,
-                3_000,
-                1_500,
-            )
-            .is_err());
+        assert!(
+            outbox
+                .claim(
+                    4,
+                    &account,
+                    &conversation,
+                    &permit,
+                    &[],
+                    std::slice::from_ref(&grant),
+                    6,
+                    2,
+                    3_000,
+                    1_500,
+                )
+                .is_err()
+        );
         outbox
             .claim(
                 4,
