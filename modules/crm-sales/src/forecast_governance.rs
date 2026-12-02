@@ -166,8 +166,7 @@ impl ForecastRevision {
             if !matches!(
                 p.status,
                 ForecastDecision::Rejected | ForecastDecision::Superseded
-            )
-                || source.compare(&p.source)?.0 != ComparisonStatus::Comparable
+            ) || source.compare(&p.source)?.0 != ComparisonStatus::Comparable
                 || number(&source.captured_at)? < number(&p.source.captured_at)?
                 || number(&source.event_sequence)? < number(&p.source.event_sequence)?
                 || i128::from(now) < number(&p.changed_at)?
@@ -217,8 +216,10 @@ impl ForecastRevision {
         ) && (actor == self.submitted_by
             || actor.starts_with("service:")
             || (matches!(action, ForecastAction::Approve | ForecastAction::Reject)
-                && self.reviewer.as_deref().is_some_and(|reviewer| reviewer != actor)))
-        
+                && self
+                    .reviewer
+                    .as_deref()
+                    .is_some_and(|reviewer| reviewer != actor)))
         {
             return Err(SdkError::new(
                 "SALES_FORECAST_REVIEWER_DENIED",
@@ -243,7 +244,9 @@ impl ForecastRevision {
                 ForecastDecision::Rejected
             }
             (
-                ForecastDecision::Submitted | ForecastDecision::InReview | ForecastDecision::Approved,
+                ForecastDecision::Submitted
+                | ForecastDecision::InReview
+                | ForecastDecision::Approved,
                 ForecastAction::Supersede,
             ) => ForecastDecision::Superseded,
             _ => {
@@ -267,7 +270,10 @@ impl ForecastRevision {
         self.source.validate()?;
         let scenarios = forecast_scenarios(
             &self.source,
-            self.scenarios.iter().map(|s| s.adjustment.clone()).collect(),
+            self.scenarios
+                .iter()
+                .map(|s| s.adjustment.clone())
+                .collect(),
         )?;
         if !self.source.quota.published
             || self.source.quota.archived
@@ -403,21 +409,46 @@ mod tests {
     fn immutable_approval_and_replacement() {
         let first = ForecastRevision::submit(None, None, input(report()), "author", 2).unwrap();
         assert_eq!(first.version, 1);
-        assert!(first.clone().transition(1, ForecastAction::Review, "author", "no".into(), 3).is_err());
-        let review = first.clone().transition(1, ForecastAction::Review, "reviewer", "check".into(), 3).unwrap();
-        assert!(review.clone().transition(1, ForecastAction::Approve, "reviewer", "stale".into(), 4).is_err());
-        let approved = review.transition(2, ForecastAction::Approve, "reviewer", "yes".into(), 4).unwrap();
+        assert!(
+            first
+                .clone()
+                .transition(1, ForecastAction::Review, "author", "no".into(), 3)
+                .is_err()
+        );
+        let review = first
+            .clone()
+            .transition(1, ForecastAction::Review, "reviewer", "check".into(), 3)
+            .unwrap();
+        assert!(
+            review
+                .clone()
+                .transition(1, ForecastAction::Approve, "reviewer", "stale".into(), 4)
+                .is_err()
+        );
+        let approved = review
+            .transition(2, ForecastAction::Approve, "reviewer", "yes".into(), 4)
+            .unwrap();
         assert_eq!(approved.status, ForecastDecision::Approved);
         assert_eq!(approved.source, first.source);
         assert_eq!(approved.scenarios, first.scenarios);
-        let superseded = approved.clone().transition(3, ForecastAction::Supersede, "author", "new".into(), 5).unwrap();
-        let next = ForecastRevision::submit(Some(&superseded), Some(4), input(report()), "author", 6).unwrap();
+        let superseded = approved
+            .clone()
+            .transition(3, ForecastAction::Supersede, "author", "new".into(), 5)
+            .unwrap();
+        let next =
+            ForecastRevision::submit(Some(&superseded), Some(4), input(report()), "author", 6)
+                .unwrap();
         assert_eq!(next.submission_version, 5);
         assert_eq!(approved.status, ForecastDecision::Approved);
-        assert_eq!(ForecastRevision::decode(&serde_json::to_string(&approved).unwrap()).unwrap(), approved);
+        assert_eq!(
+            ForecastRevision::decode(&serde_json::to_string(&approved).unwrap()).unwrap(),
+            approved
+        );
         let mut different = input(report());
         different.currency_code = "USD".into();
-        assert!(ForecastRevision::submit(Some(&superseded), Some(4), different, "author", 6).is_err());
+        assert!(
+            ForecastRevision::submit(Some(&superseded), Some(4), different, "author", 6).is_err()
+        );
         let mut invalid = input(report());
         invalid.adjustments[0].adjustment_minor_units = "01".into();
         assert!(ForecastRevision::submit(None, None, invalid, "author", 2).is_err());
@@ -425,8 +456,7 @@ mod tests {
 
     #[test]
     fn rejection_and_forged_decision_versions() {
-        let submitted =
-            ForecastRevision::submit(None, None, input(report()), "author", 2).unwrap();
+        let submitted = ForecastRevision::submit(None, None, input(report()), "author", 2).unwrap();
         let reviewed = submitted
             .clone()
             .transition(1, ForecastAction::Review, "reviewer", "check".into(), 3)
@@ -453,9 +483,8 @@ mod tests {
             .transition(1, ForecastAction::Supersede, "author", "replace".into(), 3)
             .unwrap();
         assert!(superseded.validate().is_ok());
-        let next =
-            ForecastRevision::submit(Some(&rejected), Some(3), input(report()), "author", 5)
-                .unwrap();
+        let next = ForecastRevision::submit(Some(&rejected), Some(3), input(report()), "author", 5)
+            .unwrap();
         assert_eq!(next.submission_version, 4);
     }
 }
