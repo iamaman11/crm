@@ -431,6 +431,23 @@ BEFORE INSERT ON crm_telegram_accounts BEGIN
       OR NEW.session_ref IS NOT NULL OR NEW.lease_owner IS NOT NULL
       OR NEW.lease_generation<>0 OR NEW.lease_expires_at IS NOT NULL
     THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_INITIAL_STATE_INVALID') END;
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_users u
+    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.owner_identity
+      AND u.active=1 AND u.email NOT LIKE 'service:%'
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_OWNER_NOT_ACTIVE') END;
+  SELECT CASE WHEN NEW.mode='personal' AND (
+      (NEW.assignment_kind='employee' AND NOT EXISTS (
+        SELECT 1 FROM crm_users u
+        WHERE u.tenant_id=NEW.tenant AND u.email=NEW.assignment_id
+          AND u.active=1 AND u.email NOT LIKE 'service:%'
+      ))
+      OR (NEW.assignment_kind='team' AND NOT EXISTS (
+        SELECT 1 FROM crm_access_teams tm
+        WHERE tm.tenant=NEW.tenant AND tm.id=NEW.assignment_id
+          AND json_extract(tm.state,'$.active')=1
+      ))
+    ) THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_ASSIGNMENT_NOT_ACTIVE') END;
 END;
 
 CREATE TRIGGER crm_telegram_account_version_guard
@@ -626,6 +643,19 @@ BEFORE INSERT ON crm_telegram_account_grants BEGIN
         AND a.assignment_id=NEW.subject_id
       ))
   ) THEN RAISE(ABORT,'COMMUNICATIONS_GRANT_SUBJECT_INVALID') END;
+  SELECT CASE WHEN (
+      NEW.subject_kind='employee' AND NOT EXISTS (
+        SELECT 1 FROM crm_users u
+        WHERE u.tenant_id=NEW.tenant AND u.email=NEW.subject_id
+          AND u.active=1 AND u.email NOT LIKE 'service:%'
+      )
+    ) OR (
+      NEW.subject_kind='team' AND NOT EXISTS (
+        SELECT 1 FROM crm_access_teams tm
+        WHERE tm.tenant=NEW.tenant AND tm.id=NEW.subject_id
+          AND json_extract(tm.state,'$.active')=1
+      )
+    ) THEN RAISE(ABORT,'COMMUNICATIONS_GRANT_SUBJECT_NOT_ACTIVE') END;
 END;
 
 CREATE TRIGGER crm_telegram_grant_version_guard
@@ -738,9 +768,29 @@ BEFORE INSERT ON crm_telegram_outbox BEGIN
       AND a.session_generation=NEW.session_generation
       AND g.permission='reply' AND g.status='active'
       AND g.version=NEW.reply_grant_version
-      AND ((g.subject_kind='employee' AND g.subject_id=NEW.actor_identity
-            AND NEW.reply_team_version IS NULL)
-        OR (g.subject_kind='team' AND NEW.reply_team_version IS NOT NULL))
+      AND (
+        (g.subject_kind='employee' AND g.subject_id=NEW.actor_identity
+          AND NEW.reply_team_version IS NULL
+          AND NEW.actor_identity NOT LIKE 'service:%'
+          AND EXISTS (
+            SELECT 1 FROM crm_users u
+            WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+              AND u.active=1 AND u.version=NEW.actor_membership_version
+          ))
+        OR (g.subject_kind='team' AND NEW.reply_team_version IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM crm_access_teams tm
+            JOIN json_each(tm.state,'$.member_emails') m
+            JOIN crm_users u ON u.tenant_id=tm.tenant AND u.email=m.value
+            WHERE tm.tenant=NEW.tenant AND tm.id=g.subject_id
+              AND tm.version=NEW.reply_team_version
+              AND json_extract(tm.state,'$.active')=1
+              AND m.value=NEW.actor_identity
+              AND u.active=1 AND u.version=NEW.actor_membership_version
+              AND u.email NOT LIKE 'service:%'
+          ))
+      )
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_INVALID') END;
 END;
 
@@ -791,9 +841,29 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
     WHERE g.tenant=NEW.tenant AND g.grant_id=NEW.reply_grant_id
       AND g.account_id=NEW.account_id AND g.status='active'
       AND g.permission='reply' AND g.version=NEW.reply_grant_version
-      AND ((g.subject_kind='employee' AND g.subject_id=NEW.actor_identity
-            AND NEW.reply_team_version IS NULL)
-        OR (g.subject_kind='team' AND NEW.reply_team_version IS NOT NULL))
+      AND (
+        (g.subject_kind='employee' AND g.subject_id=NEW.actor_identity
+          AND NEW.reply_team_version IS NULL
+          AND NEW.actor_identity NOT LIKE 'service:%'
+          AND EXISTS (
+            SELECT 1 FROM crm_users u
+            WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+              AND u.active=1 AND u.version=NEW.actor_membership_version
+          ))
+        OR (g.subject_kind='team' AND NEW.reply_team_version IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM crm_access_teams tm
+            JOIN json_each(tm.state,'$.member_emails') m
+            JOIN crm_users u ON u.tenant_id=tm.tenant AND u.email=m.value
+            WHERE tm.tenant=NEW.tenant AND tm.id=g.subject_id
+              AND tm.version=NEW.reply_team_version
+              AND json_extract(tm.state,'$.active')=1
+              AND m.value=NEW.actor_identity
+              AND u.active=1 AND u.version=NEW.actor_membership_version
+              AND u.email NOT LIKE 'service:%'
+          ))
+      )
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_GRANT_STALE') END;
 
   SELECT CASE WHEN NEW.state IN ('claimed','sending') AND NOT EXISTS (
