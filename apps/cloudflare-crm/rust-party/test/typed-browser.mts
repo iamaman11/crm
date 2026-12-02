@@ -703,20 +703,27 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Все"});
    await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
    checkpoint("Customer Success renewal coordination create, link filter and reload readback");
-   const receiptCount=number(record((await sql(
-     "SELECT COUNT(*) AS n FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
+   const successReceipts=await sql(
+     "SELECT resource_kind,version FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
      "(r.resource_kind='plan' AND r.resource_id=?) OR "+
      "(r.resource_kind='milestone' AND r.resource_id=?) OR "+
      "(r.resource_kind='health_snapshot' AND r.resource_id IN "+
-     "(SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?)))",
+     "(SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?))) "+
+     "ORDER BY resource_kind,version",
      tenantA,successPlanId,successMilestoneId,tenantA,accountId,successPlanId,
-   ))[0]).n);
-   assert.equal(receiptCount,5,"plan, milestone and health commits must have receipts");
+   );
+   assert.deepEqual(successReceipts.map(row=>[String(row.resource_kind),Number(row.version)]),[
+     ["health_snapshot",1],["milestone",1],["milestone",2],["milestone",3],["plan",1],["plan",2],
+   ],"all six plan, milestone and health commits must have exact version receipts");
    const successAuditRows=await sql(
-     "SELECT action,actor FROM crm_audit WHERE tenant_id=? AND action LIKE 'customer_success.%' AND subject_id IN (?,?,?)",
+     "SELECT action,actor FROM crm_audit WHERE tenant_id=? AND action LIKE 'customer_success.%' AND subject_id IN (?,?,?) ORDER BY action",
      tenantA,successPlanId,successMilestoneId,String(snapshots[0]?.id),
    );
-   assert.equal(successAuditRows.length,5,"each plan, milestone and health commit must be audited");
+   assert.deepEqual(successAuditRows.map(row=>String(row.action)),[
+     "customer_success.health.refresh","customer_success.milestone.create",
+     "customer_success.milestone.update","customer_success.milestone.update",
+     "customer_success.plan.create","customer_success.plan.update",
+   ],"each of the six plan, milestone and health commits must be audited");
    assert.ok(successAuditRows.every(row=>row.actor===adminIdentity),"Customer Success audit actor must be the authenticated operator");
    await page.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
