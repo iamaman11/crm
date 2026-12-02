@@ -40,7 +40,7 @@ CREATE TABLE crm_telegram_accounts (
         (lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL)),
   CHECK(status NOT IN ('active','sync_gap','pending_identity_review','revocation_pending')
         OR (telegram_user_id IS NOT NULL AND session_ref IS NOT NULL AND session_key_version IS NOT NULL)),
-  CHECK(status NOT IN ('reauth_required','revoked','disabled') OR session_ref IS NULL)
+  CHECK(status NOT IN ('revoked','disabled') OR session_ref IS NULL)
 );
 
 -- A live Telegram user identity cannot be claimed by two tenants. Revoked or
