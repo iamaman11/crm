@@ -939,27 +939,39 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/CreateRenewalCoordination",
-        RpcPolicy { permission: RpcPermission::Write },
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/UpdateRenewalCoordination",
-        RpcPolicy { permission: RpcPermission::Write },
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/GetRenewalCoordination",
-        RpcPolicy { permission: RpcPermission::Read },
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/ListRenewalCoordinations",
-        RpcPolicy { permission: RpcPermission::Read },
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/ListRenewalCoordinationHistory",
-        RpcPolicy { permission: RpcPermission::Read },
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/GetRenewalMutation",
-        RpcPolicy { permission: RpcPermission::Read },
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
     ),
     (
         "/crm.customer_success.v2.CustomerSuccessService/CreateFollowUpTask",

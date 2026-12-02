@@ -4,88 +4,163 @@
 use super::proto::crm::sales::v2 as sale_wire;
 use super::*;
 use crate::customer_success as owner;
-use crm_customer_success::{
-    CreateRenewalCoordination, RenewalCoordination, RenewalDealSnapshot, RenewalDecision,
-    RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus,
-    PlanStatus, UpdateRenewalCoordination, evaluate_renewal_readiness,
-};
 use crm_customer_success as review_domain;
+use crm_customer_success::{
+    CreateRenewalCoordination, PlanStatus, RenewalCoordination, RenewalDealSnapshot,
+    RenewalDecision, RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind,
+    SalesDealStatus, UpdateRenewalCoordination, evaluate_renewal_readiness,
+};
 
 impl CustomerSuccessV2Service {
-    fn parse_opportunity_kind(value: buffa::EnumValue<wire::RenewalOpportunityKind>)
-        -> std::result::Result<RenewalOpportunityKind, ConnectError> {
+    fn parse_opportunity_kind(
+        value: buffa::EnumValue<wire::RenewalOpportunityKind>,
+    ) -> std::result::Result<RenewalOpportunityKind, ConnectError> {
         match value {
-            buffa::EnumValue::Known(wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_RENEWAL) => Ok(RenewalOpportunityKind::Renewal),
-            buffa::EnumValue::Known(wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_EXPANSION) => Ok(RenewalOpportunityKind::Expansion),
-            buffa::EnumValue::Known(wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_CHURN) => Ok(RenewalOpportunityKind::Churn),
-            _ => Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_OPPORTUNITY_KIND_REQUIRED")),
+            buffa::EnumValue::Known(
+                wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_RENEWAL,
+            ) => Ok(RenewalOpportunityKind::Renewal),
+            buffa::EnumValue::Known(
+                wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_EXPANSION,
+            ) => Ok(RenewalOpportunityKind::Expansion),
+            buffa::EnumValue::Known(
+                wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_CHURN,
+            ) => Ok(RenewalOpportunityKind::Churn),
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_OPPORTUNITY_KIND_REQUIRED",
+            )),
         }
     }
 
-    fn parse_source_kind(value: buffa::EnumValue<wire::RenewalSourceKind>)
-        -> std::result::Result<RenewalSourceKind, ConnectError> {
+    fn parse_source_kind(
+        value: buffa::EnumValue<wire::RenewalSourceKind>,
+    ) -> std::result::Result<RenewalSourceKind, ConnectError> {
         match value {
-            buffa::EnumValue::Known(wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_MANUAL) => Ok(RenewalSourceKind::Manual),
-            buffa::EnumValue::Known(wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_HEALTH_SNAPSHOT) => Ok(RenewalSourceKind::HealthSnapshot),
-            buffa::EnumValue::Known(wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_RISK_EVALUATION) => Ok(RenewalSourceKind::RiskEvaluation),
-            buffa::EnumValue::Known(wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_CUSTOMER_REVIEW) => Ok(RenewalSourceKind::CustomerReview),
-            _ => Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_SOURCE_KIND_REQUIRED")),
+            buffa::EnumValue::Known(wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_MANUAL) => {
+                Ok(RenewalSourceKind::Manual)
+            }
+            buffa::EnumValue::Known(
+                wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_HEALTH_SNAPSHOT,
+            ) => Ok(RenewalSourceKind::HealthSnapshot),
+            buffa::EnumValue::Known(
+                wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_RISK_EVALUATION,
+            ) => Ok(RenewalSourceKind::RiskEvaluation),
+            buffa::EnumValue::Known(
+                wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_CUSTOMER_REVIEW,
+            ) => Ok(RenewalSourceKind::CustomerReview),
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_SOURCE_KIND_REQUIRED",
+            )),
         }
     }
 
-    fn parse_decision(value: buffa::EnumValue<wire::RenewalDecision>)
-        -> std::result::Result<RenewalDecision, ConnectError> {
+    fn parse_decision(
+        value: buffa::EnumValue<wire::RenewalDecision>,
+    ) -> std::result::Result<RenewalDecision, ConnectError> {
         match value {
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_OPEN) => Ok(RenewalDecision::Open),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_PROCEED) => Ok(RenewalDecision::Proceed),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_DEFERRED) => Ok(RenewalDecision::Deferred),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_NO_GO) => Ok(RenewalDecision::NoGo),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_RENEWED) => Ok(RenewalDecision::Renewed),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_NOT_RENEWING) => Ok(RenewalDecision::NotRenewing),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_EXPANDED) => Ok(RenewalDecision::Expanded),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_NOT_EXPANDED) => Ok(RenewalDecision::NotExpanded),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_CHURNED) => Ok(RenewalDecision::Churned),
-            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_RETAINED) => Ok(RenewalDecision::Retained),
-            _ => Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DECISION_REQUIRED")),
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_OPEN) => {
+                Ok(RenewalDecision::Open)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_PROCEED) => {
+                Ok(RenewalDecision::Proceed)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_DEFERRED) => {
+                Ok(RenewalDecision::Deferred)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_NO_GO) => {
+                Ok(RenewalDecision::NoGo)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_RENEWED) => {
+                Ok(RenewalDecision::Renewed)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_NOT_RENEWING) => {
+                Ok(RenewalDecision::NotRenewing)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_EXPANDED) => {
+                Ok(RenewalDecision::Expanded)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_NOT_EXPANDED) => {
+                Ok(RenewalDecision::NotExpanded)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_CHURNED) => {
+                Ok(RenewalDecision::Churned)
+            }
+            buffa::EnumValue::Known(wire::RenewalDecision::RENEWAL_DECISION_RETAINED) => {
+                Ok(RenewalDecision::Retained)
+            }
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_DECISION_REQUIRED",
+            )),
         }
     }
 
-    fn parse_sort(value: buffa::EnumValue<wire::RenewalQueueSort>)
-        -> std::result::Result<&'static str, ConnectError> {
+    fn parse_sort(
+        value: buffa::EnumValue<wire::RenewalQueueSort>,
+    ) -> std::result::Result<&'static str, ConnectError> {
         match value {
             buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_UNSPECIFIED)
-            | buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_DUE_DATE_ASC) => Ok("due_date_asc"),
-            buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_DUE_DATE_DESC) => Ok("due_date_desc"),
-            buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_UPDATED_DESC) => Ok("updated_desc"),
-            buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_OWNER_ASC) => Ok("owner_asc"),
-            _ => Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_SORT_INVALID")),
+            | buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_DUE_DATE_ASC) => {
+                Ok("due_date_asc")
+            }
+            buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_DUE_DATE_DESC) => {
+                Ok("due_date_desc")
+            }
+            buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_UPDATED_DESC) => {
+                Ok("updated_desc")
+            }
+            buffa::EnumValue::Known(wire::RenewalQueueSort::RENEWAL_QUEUE_SORT_OWNER_ASC) => {
+                Ok("owner_asc")
+            }
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_SORT_INVALID",
+            )),
         }
     }
 
-    fn parse_link_filter(value: buffa::EnumValue<wire::RenewalLinkFilter>)
-        -> std::result::Result<Option<bool>, ConnectError> {
+    fn parse_link_filter(
+        value: buffa::EnumValue<wire::RenewalLinkFilter>,
+    ) -> std::result::Result<Option<bool>, ConnectError> {
         match value {
-            buffa::EnumValue::Known(wire::RenewalLinkFilter::RENEWAL_LINK_FILTER_UNSPECIFIED) => Ok(None),
-            buffa::EnumValue::Known(wire::RenewalLinkFilter::RENEWAL_LINK_FILTER_LINKED) => Ok(Some(true)),
-            buffa::EnumValue::Known(wire::RenewalLinkFilter::RENEWAL_LINK_FILTER_UNLINKED) => Ok(Some(false)),
-            _ => Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_LINK_FILTER_INVALID")),
+            buffa::EnumValue::Known(wire::RenewalLinkFilter::RENEWAL_LINK_FILTER_UNSPECIFIED) => {
+                Ok(None)
+            }
+            buffa::EnumValue::Known(wire::RenewalLinkFilter::RENEWAL_LINK_FILTER_LINKED) => {
+                Ok(Some(true))
+            }
+            buffa::EnumValue::Known(wire::RenewalLinkFilter::RENEWAL_LINK_FILTER_UNLINKED) => {
+                Ok(Some(false))
+            }
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_LINK_FILTER_INVALID",
+            )),
         }
     }
 
     fn opportunity_kind_to_wire(value: RenewalOpportunityKind) -> wire::RenewalOpportunityKind {
         match value {
-            RenewalOpportunityKind::Renewal => wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_RENEWAL,
-            RenewalOpportunityKind::Expansion => wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_EXPANSION,
-            RenewalOpportunityKind::Churn => wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_CHURN,
+            RenewalOpportunityKind::Renewal => {
+                wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_RENEWAL
+            }
+            RenewalOpportunityKind::Expansion => {
+                wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_EXPANSION
+            }
+            RenewalOpportunityKind::Churn => {
+                wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_CHURN
+            }
         }
     }
 
     fn source_kind_to_wire(value: RenewalSourceKind) -> wire::RenewalSourceKind {
         match value {
             RenewalSourceKind::Manual => wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_MANUAL,
-            RenewalSourceKind::HealthSnapshot => wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_HEALTH_SNAPSHOT,
-            RenewalSourceKind::RiskEvaluation => wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_RISK_EVALUATION,
-            RenewalSourceKind::CustomerReview => wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_CUSTOMER_REVIEW,
+            RenewalSourceKind::HealthSnapshot => {
+                wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_HEALTH_SNAPSHOT
+            }
+            RenewalSourceKind::RiskEvaluation => {
+                wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_RISK_EVALUATION
+            }
+            RenewalSourceKind::CustomerReview => {
+                wire::RenewalSourceKind::RENEWAL_SOURCE_KIND_CUSTOMER_REVIEW
+            }
         }
     }
 
@@ -123,17 +198,22 @@ impl CustomerSuccessV2Service {
             next_action: value.next_action.clone(),
             reason: value.reason.clone().into(),
             evidence: value.evidence.clone().into(),
-            linked_deal_snapshot: value.linked_deal_snapshot.as_ref().map(|snapshot| wire::RenewalDealSnapshot {
-                deal_id: snapshot.deal_id.clone(),
-                version: snapshot.version,
-                status: match snapshot.status {
-                    SalesDealStatus::Open => sale_wire::DealStatus::DEAL_STATUS_OPEN,
-                    SalesDealStatus::Won => sale_wire::DealStatus::DEAL_STATUS_WON,
-                    SalesDealStatus::Lost => sale_wire::DealStatus::DEAL_STATUS_LOST,
-                }.into(),
-                updated_at: Some(Self::timestamp(snapshot.updated_at_unix_nanos)).into(),
-                ..Default::default()
-            }).into(),
+            linked_deal_snapshot: value
+                .linked_deal_snapshot
+                .as_ref()
+                .map(|snapshot| wire::RenewalDealSnapshot {
+                    deal_id: snapshot.deal_id.clone(),
+                    version: snapshot.version,
+                    status: match snapshot.status {
+                        SalesDealStatus::Open => sale_wire::DealStatus::DEAL_STATUS_OPEN,
+                        SalesDealStatus::Won => sale_wire::DealStatus::DEAL_STATUS_WON,
+                        SalesDealStatus::Lost => sale_wire::DealStatus::DEAL_STATUS_LOST,
+                    }
+                    .into(),
+                    updated_at: Some(Self::timestamp(snapshot.updated_at_unix_nanos)).into(),
+                    ..Default::default()
+                })
+                .into(),
             supersedes_record_id: value.supersedes_record_id.clone().into(),
             version: value.version,
             created_at: Some(Self::timestamp(value.created_at_unix_nanos)).into(),
@@ -149,12 +229,21 @@ impl CustomerSuccessV2Service {
         expected_version: Option<i64>,
     ) -> std::result::Result<(RenewalDealSnapshot, sale_wire::Deal), ConnectError> {
         let service = self.sales_service();
-        let message = sale_wire::GetDealRequest { deal_id: deal_id.to_owned(), ..Default::default() };
+        let message = sale_wire::GetDealRequest {
+            deal_id: deal_id.to_owned(),
+            ..Default::default()
+        };
         let response = typed_call!(message, sale_wire::GetDealRequest, |request| {
-            sale_wire::DealService::get_deal(&service, RequestContext::new(Default::default()), request)
+            sale_wire::DealService::get_deal(
+                &service,
+                RequestContext::new(Default::default()),
+                request,
+            )
         })?;
-        let deal = response.body.deal.as_option().cloned()
-            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_DEAL_NOT_FOUND"))?;
+        let deal =
+            response.body.deal.as_option().cloned().ok_or_else(|| {
+                ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_DEAL_NOT_FOUND")
+            })?;
         if deal.account_id != plan.account_id {
             return Err(ConnectError::new(
                 connectrpc::error::ErrorCode::PermissionDenied,
@@ -176,10 +265,18 @@ impl CustomerSuccessV2Service {
         } else if deal.status == sale_wire::DealStatus::DEAL_STATUS_LOST {
             SalesDealStatus::Lost
         } else {
-            return Err(ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_DEAL_STATUS_UNKNOWN"));
+            return Err(ConnectError::internal(
+                "CUSTOMER_SUCCESS_RENEWAL_DEAL_STATUS_UNKNOWN",
+            ));
         };
-        let updated_at_unix_nanos = deal.updated_at.as_option().map(Self::nanos).transpose()?
-            .ok_or_else(|| ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_DEAL_TIMESTAMP_MISSING"))?;
+        let updated_at_unix_nanos = deal
+            .updated_at
+            .as_option()
+            .map(Self::nanos)
+            .transpose()?
+            .ok_or_else(|| {
+                ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_DEAL_TIMESTAMP_MISSING")
+            })?;
         let snapshot = RenewalDealSnapshot {
             deal_id: deal.deal_id.clone(),
             version: deal.version,
@@ -199,44 +296,87 @@ impl CustomerSuccessV2Service {
         source_version: i64,
     ) -> std::result::Result<(), ConnectError> {
         if source_version <= 0 {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_SOURCE_VERSION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_SOURCE_VERSION_INVALID",
+            ));
         }
         match source_kind {
             RenewalSourceKind::Manual => {
                 if source_id.trim().is_empty() {
-                    return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_MANUAL_SOURCE_INVALID"));
+                    return Err(ConnectError::invalid_argument(
+                        "CUSTOMER_SUCCESS_RENEWAL_MANUAL_SOURCE_INVALID",
+                    ));
                 }
             }
             RenewalSourceKind::HealthSnapshot => {
                 let snapshot = owner::get_health_snapshot(db, &self.actor.tenant, source_id)
-                    .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SOURCE_READ_FAILED"))?
-                    .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SOURCE_NOT_FOUND"))?;
-                if snapshot.account_id != plan.account_id || snapshot.plan_id.as_deref() != Some(plan.plan_id.as_str())
-                    || i64::from(snapshot.version) != source_version {
-                    return Err(ConnectError::new(connectrpc::error::ErrorCode::FailedPrecondition,
-                        "CUSTOMER_SUCCESS_RENEWAL_SOURCE_CONTEXT_MISMATCH"));
+                    .await
+                    .map_err(|_| {
+                        ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SOURCE_READ_FAILED")
+                    })?
+                    .ok_or_else(|| {
+                        ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SOURCE_NOT_FOUND")
+                    })?;
+                if snapshot.account_id != plan.account_id
+                    || snapshot.plan_id.as_deref() != Some(plan.plan_id.as_str())
+                    || i64::from(snapshot.version) != source_version
+                {
+                    return Err(ConnectError::new(
+                        connectrpc::error::ErrorCode::FailedPrecondition,
+                        "CUSTOMER_SUCCESS_RENEWAL_SOURCE_CONTEXT_MISMATCH",
+                    ));
                 }
             }
             RenewalSourceKind::CustomerReview => {
-                let account_id = owner::customer_review_source_account(db, &self.actor.tenant, source_id, source_version)
-                    .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SOURCE_READ_FAILED"))?
-                    .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SOURCE_NOT_FOUND"))?;
+                let account_id = owner::customer_review_source_account(
+                    db,
+                    &self.actor.tenant,
+                    source_id,
+                    source_version,
+                )
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SOURCE_READ_FAILED")
+                })?
+                .ok_or_else(|| {
+                    ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SOURCE_NOT_FOUND")
+                })?;
                 if account_id != plan.account_id {
-                    return Err(ConnectError::new(connectrpc::error::ErrorCode::FailedPrecondition,
-                        "CUSTOMER_SUCCESS_RENEWAL_SOURCE_CONTEXT_MISMATCH"));
+                    return Err(ConnectError::new(
+                        connectrpc::error::ErrorCode::FailedPrecondition,
+                        "CUSTOMER_SUCCESS_RENEWAL_SOURCE_CONTEXT_MISMATCH",
+                    ));
                 }
             }
             RenewalSourceKind::RiskEvaluation => {
-                let (playbook_id, snapshot_id) = source_id.split_once(':')
-                    .ok_or_else(|| ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_RISK_SOURCE_ID_INVALID"))?;
-                let row = owner::risk_by_snapshot(db, &self.actor.tenant, playbook_id, source_version, snapshot_id)
-                    .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SOURCE_READ_FAILED"))?
-                    .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SOURCE_NOT_FOUND"))?;
-                let evaluation: crm_customer_success::RiskEvaluation = serde_json::from_str(&row.state)
-                    .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_RISK_SOURCE_INVALID"))?;
+                let (playbook_id, snapshot_id) = source_id.split_once(':').ok_or_else(|| {
+                    ConnectError::invalid_argument(
+                        "CUSTOMER_SUCCESS_RENEWAL_RISK_SOURCE_ID_INVALID",
+                    )
+                })?;
+                let row = owner::risk_by_snapshot(
+                    db,
+                    &self.actor.tenant,
+                    playbook_id,
+                    source_version,
+                    snapshot_id,
+                )
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SOURCE_READ_FAILED")
+                })?
+                .ok_or_else(|| {
+                    ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SOURCE_NOT_FOUND")
+                })?;
+                let evaluation: crm_customer_success::RiskEvaluation =
+                    serde_json::from_str(&row.state).map_err(|_| {
+                        ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_RISK_SOURCE_INVALID")
+                    })?;
                 if evaluation.account_id != plan.account_id {
-                    return Err(ConnectError::new(connectrpc::error::ErrorCode::FailedPrecondition,
-                        "CUSTOMER_SUCCESS_RENEWAL_SOURCE_CONTEXT_MISMATCH"));
+                    return Err(ConnectError::new(
+                        connectrpc::error::ErrorCode::FailedPrecondition,
+                        "CUSTOMER_SUCCESS_RENEWAL_SOURCE_CONTEXT_MISMATCH",
+                    ));
                 }
             }
         }
@@ -251,16 +391,29 @@ impl CustomerSuccessV2Service {
         supersedes_id: &str,
     ) -> std::result::Result<(), ConnectError> {
         let previous = owner::get_renewal(db, &self.actor.tenant, supersedes_id)
-            .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED"))?
-            .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_TARGET_NOT_FOUND"))?;
-        if previous.plan_id != plan.plan_id || previous.account_id != plan.account_id
-            || previous.opportunity_kind != kind {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_SCOPE_MISMATCH"));
+            .await
+            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED"))?
+            .ok_or_else(|| {
+                ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_TARGET_NOT_FOUND")
+            })?;
+        if previous.plan_id != plan.plan_id
+            || previous.account_id != plan.account_id
+            || previous.opportunity_kind != kind
+        {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_SCOPE_MISMATCH",
+            ));
         }
         if owner::has_renewal_successor(db, &self.actor.tenant, supersedes_id)
-            .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED"))? {
-            return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                "CUSTOMER_SUCCESS_RENEWAL_ALREADY_SUPERSEDED"));
+            .await
+            .map_err(|_| {
+                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED")
+            })?
+        {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_RENEWAL_ALREADY_SUPERSEDED",
+            ));
         }
         Ok(())
     }
@@ -271,11 +424,18 @@ impl CustomerSuccessV2Service {
         record: &RenewalCoordination,
     ) -> std::result::Result<wire::RenewalQueueItem, ConnectError> {
         let plan = owner::get_plan(db, &self.actor.tenant, &record.plan_id)
-            .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
+            .await
+            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_PLAN_NOT_FOUND"))?;
         let account = self.get_account(&record.account_id).await?;
-        let health = owner::latest_health(db, &self.actor.tenant, &record.account_id, Some(&record.plan_id))
-            .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HEALTH_READ_FAILED"))?;
+        let health = owner::latest_health(
+            db,
+            &self.actor.tenant,
+            &record.account_id,
+            Some(&record.plan_id),
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HEALTH_READ_FAILED"))?;
         let as_of_day = i32::try_from(crate::now_nanos().div_euclid(86_400_000_000_000))
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_CLOCK_OUT_OF_RANGE"))?;
         let mut readiness = evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day);
@@ -284,12 +444,17 @@ impl CustomerSuccessV2Service {
             || account.version != record.account_version;
         if plan_version_stale {
             readiness.status = RenewalReadinessStatus::NotReady;
-            readiness.reason_codes.push("RENEWAL_COORDINATION_PLAN_VERSION_STALE".to_owned());
+            readiness
+                .reason_codes
+                .push("RENEWAL_COORDINATION_PLAN_VERSION_STALE".to_owned());
             readiness.reason_codes.sort();
             readiness.reason_codes.dedup();
         }
         let superseded_by = owner::renewal_successor_id(db, &self.actor.tenant, &record.record_id)
-            .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED"))?;
+            .await
+            .map_err(|_| {
+                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED")
+            })?;
         Ok(wire::RenewalQueueItem {
             coordination: Some(Self::record_to_wire(record)).into(),
             readiness: Some(Self::readiness_to_wire(&readiness)).into(),
@@ -307,7 +472,9 @@ impl CustomerSuccessV2Service {
         self.require_admin()?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), true)?;
         if expected.is_some() {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_CREATE_PRECONDITION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_CREATE_PRECONDITION_INVALID",
+            ));
         }
         let kind = Self::parse_opportunity_kind(input.opportunity_kind)?;
         let source_kind = Self::parse_source_kind(input.source_kind)?;
@@ -315,52 +482,91 @@ impl CustomerSuccessV2Service {
         let plan_id = AccountV2Service::valid_id(&input.plan_id)?;
         let source_id = input.source_id.clone();
         let record_identity = CreateRenewalCoordination {
-            tenant_id: self.actor.tenant.clone(), plan_id: plan_id.clone(),
-            account_id: "account-placeholder".to_owned(), account_version: 1, plan_version: 1,
-            opportunity_kind: kind, source_kind, source_id: source_id.clone(),
-            source_version: input.source_version, period_start_epoch_day: input.period_start_epoch_day,
-            period_end_epoch_day: input.period_end_epoch_day, due_date_epoch_day: input.due_date_epoch_day,
-            owner_identity: input.owner_identity.clone(), decision, next_action: input.next_action.clone(),
-            reason: input.reason.as_option().cloned(), evidence: input.evidence.as_option().cloned(),
-            linked_deal_snapshot: None, supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
+            tenant_id: self.actor.tenant.clone(),
+            plan_id: plan_id.clone(),
+            account_id: "account-placeholder".to_owned(),
+            account_version: 1,
+            plan_version: 1,
+            opportunity_kind: kind,
+            source_kind,
+            source_id: source_id.clone(),
+            source_version: input.source_version,
+            period_start_epoch_day: input.period_start_epoch_day,
+            period_end_epoch_day: input.period_end_epoch_day,
+            due_date_epoch_day: input.due_date_epoch_day,
+            owner_identity: input.owner_identity.clone(),
+            decision,
+            next_action: input.next_action.clone(),
+            reason: input.reason.as_option().cloned(),
+            evidence: input.evidence.as_option().cloned(),
+            linked_deal_snapshot: None,
+            supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
             occurred_at_unix_nanos: 0,
         };
-        let record_id = RenewalCoordination::deterministic_id(&record_identity).map_err(Self::sdk_error)?;
+        let record_id =
+            RenewalCoordination::deterministic_id(&record_identity).map_err(Self::sdk_error)?;
         let db = self.d1()?;
         let context = self.context(&db, &key);
         let command_identity = (
-            plan_id.clone(), format!("{kind:?}"), format!("{source_kind:?}"), source_id.clone(),
-            input.source_version, input.period_start_epoch_day, input.period_end_epoch_day,
-            input.due_date_epoch_day, input.owner_identity.clone(), format!("{decision:?}"),
-            input.next_action.clone(), input.reason.as_option().cloned(),
-            input.evidence.as_option().cloned(), input.linked_deal_id.as_option().cloned(),
+            plan_id.clone(),
+            format!("{kind:?}"),
+            format!("{source_kind:?}"),
+            source_id.clone(),
+            input.source_version,
+            input.period_start_epoch_day,
+            input.period_end_epoch_day,
+            input.due_date_epoch_day,
+            input.owner_identity.clone(),
+            format!("{decision:?}"),
+            input.next_action.clone(),
+            input.reason.as_option().cloned(),
+            input.evidence.as_option().cloned(),
+            input.linked_deal_id.as_option().cloned(),
             input.expected_deal_version.as_option().copied(),
             input.supersedes_record_id.as_option().cloned(),
         );
-        let fingerprint = owner::command_digest(&context, "renewal.create", &record_id, &command_identity)
-            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
-        if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id).await
-            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure)
-                .connect("CreateRenewalCoordination", &self.request_id))? {
+        let fingerprint =
+            owner::command_digest(&context, "renewal.create", &record_id, &command_identity)
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id)
+            .await
+            .map_err(|failure| {
+                crate::d1_write::OwnerFailure::Write(failure)
+                    .connect("CreateRenewalCoordination", &self.request_id)
+            })?
+        {
             let item = self.queue_item(&db, &saved.record).await?;
             return RpcResponse::ok(wire::CreateRenewalCoordinationResponse {
-                item: Some(item).into(), receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                item: Some(item).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
                 ..Default::default()
             });
         }
         // A new idempotency key for an already-seen signal resolves to its
         // original immutable snapshot before consulting mutable Deal/plan heads.
         if let Some(original) = owner::get_renewal_version(&db, &self.actor.tenant, &record_id, 1)
-            .await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED"))? {
+            .await
+            .map_err(|_| {
+                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED")
+            })?
+        {
             let duplicate_link = match input.linked_deal_id.as_option() {
-                Some(deal_id) => Some(original.linked_deal_snapshot.clone()
-                    .filter(|snapshot| snapshot.deal_id.as_str() == deal_id.as_str())
-                    .unwrap_or(RenewalDealSnapshot {
-                        deal_id: deal_id.clone(),
-                        version: input.expected_deal_version.as_option().copied().unwrap_or(1),
-                        status: SalesDealStatus::Open,
-                        updated_at_unix_nanos: 0,
-                    })),
+                Some(deal_id) => Some(
+                    original
+                        .linked_deal_snapshot
+                        .clone()
+                        .filter(|snapshot| snapshot.deal_id.as_str() == deal_id.as_str())
+                        .unwrap_or(RenewalDealSnapshot {
+                            deal_id: deal_id.clone(),
+                            version: input
+                                .expected_deal_version
+                                .as_option()
+                                .copied()
+                                .unwrap_or(1),
+                            status: SalesDealStatus::Open,
+                            updated_at_unix_nanos: 0,
+                        }),
+                ),
                 None => None,
             };
             let duplicate = RenewalCoordination::create(CreateRenewalCoordination {
@@ -384,77 +590,123 @@ impl CustomerSuccessV2Service {
                 linked_deal_snapshot: duplicate_link,
                 supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
                 occurred_at_unix_nanos: crate::now_nanos(),
-            }).map_err(Self::sdk_error)?;
-            let saved = owner::save_renewal(&context, &duplicate, true, &fingerprint).await
+            })
+            .map_err(Self::sdk_error)?;
+            let saved = owner::save_renewal(&context, &duplicate, true, &fingerprint)
+                .await
                 .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_WRITE_FAILED"))?
-                .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure)
-                    .connect("CreateRenewalCoordination", &self.request_id))?;
+                .map_err(|failure| {
+                    crate::d1_write::OwnerFailure::Write(failure)
+                        .connect("CreateRenewalCoordination", &self.request_id)
+                })?;
             let item = self.queue_item(&db, &saved.record).await?;
             return RpcResponse::ok(wire::CreateRenewalCoordinationResponse {
-                item: Some(item).into(), receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                item: Some(item).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
                 ..Default::default()
             });
         }
-        let plan = owner::get_plan(&db, &self.actor.tenant, &plan_id).await
+        let plan = owner::get_plan(&db, &self.actor.tenant, &plan_id)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
         if plan.status != PlanStatus::Active {
-            return Err(ConnectError::new(connectrpc::error::ErrorCode::FailedPrecondition,
-                "CUSTOMER_SUCCESS_RENEWAL_PLAN_NOT_ACTIVE"));
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::FailedPrecondition,
+                "CUSTOMER_SUCCESS_RENEWAL_PLAN_NOT_ACTIVE",
+            ));
         }
         self.ensure_plan_account_current(&plan).await?;
-        self.validate_source(&db, &plan, source_kind, &source_id, input.source_version).await?;
-        if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity).await
-            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_OWNER_READ_FAILED"))? {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_OWNER_NOT_ACTIVE"));
+        self.validate_source(&db, &plan, source_kind, &source_id, input.source_version)
+            .await?;
+        if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity)
+            .await
+            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_OWNER_READ_FAILED"))?
+        {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_OWNER_NOT_ACTIVE",
+            ));
         }
         if let Some(supersedes_id) = input.supersedes_record_id.as_option() {
-            self.validate_supersedes(&db, &plan, kind, supersedes_id).await?;
+            self.validate_supersedes(&db, &plan, kind, supersedes_id)
+                .await?;
         }
-        let linked_deal_id = input.linked_deal_id.as_option().cloned().filter(|value| !value.trim().is_empty());
+        let linked_deal_id = input
+            .linked_deal_id
+            .as_option()
+            .cloned()
+            .filter(|value| !value.trim().is_empty());
         let expected_deal_version = input.expected_deal_version.as_option().copied();
         let linked_deal_snapshot = if let Some(deal_id) = linked_deal_id.as_deref() {
-            let expected = expected_deal_version.ok_or_else(|| ConnectError::invalid_argument(
-                "CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_REQUIRED"))?;
-            let (snapshot, _) = self.read_linked_deal(&plan, deal_id, Some(expected)).await?;
-            if let Some(existing) = owner::renewal_by_deal(&db, &self.actor.tenant, deal_id).await
-                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_LINK_READ_FAILED"))? {
-                let supersedes_linked_record = input.supersedes_record_id.as_option().map(String::as_str);
+            let expected = expected_deal_version.ok_or_else(|| {
+                ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_REQUIRED")
+            })?;
+            let (snapshot, _) = self
+                .read_linked_deal(&plan, deal_id, Some(expected))
+                .await?;
+            if let Some(existing) = owner::renewal_by_deal(&db, &self.actor.tenant, deal_id)
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_LINK_READ_FAILED")
+                })?
+            {
+                let supersedes_linked_record =
+                    input.supersedes_record_id.as_option().map(String::as_str);
                 if existing != record_id && supersedes_linked_record != Some(existing.as_str()) {
-                    return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                        "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_CONFLICT"));
+                    return Err(ConnectError::new(
+                        connectrpc::error::ErrorCode::Aborted,
+                        "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_CONFLICT",
+                    ));
                 }
             }
             Some(snapshot)
         } else {
             if expected_deal_version.is_some() {
-                return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_WITHOUT_DEAL"));
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_WITHOUT_DEAL",
+                ));
             }
             None
         };
         let record = RenewalCoordination::create(CreateRenewalCoordination {
-            tenant_id: self.actor.tenant.clone(), plan_id: plan.plan_id.clone(),
-            account_id: plan.account_id.clone(), account_version: plan.account_version,
-            plan_version: plan.version, opportunity_kind: kind, source_kind,
-            source_id, source_version: input.source_version,
+            tenant_id: self.actor.tenant.clone(),
+            plan_id: plan.plan_id.clone(),
+            account_id: plan.account_id.clone(),
+            account_version: plan.account_version,
+            plan_version: plan.version,
+            opportunity_kind: kind,
+            source_kind,
+            source_id,
+            source_version: input.source_version,
             period_start_epoch_day: input.period_start_epoch_day,
             period_end_epoch_day: input.period_end_epoch_day,
             due_date_epoch_day: input.due_date_epoch_day,
-            owner_identity: input.owner_identity, decision, next_action: input.next_action,
-            reason: input.reason.as_option().cloned(), evidence: input.evidence.as_option().cloned(),
-            linked_deal_snapshot, supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
+            owner_identity: input.owner_identity,
+            decision,
+            next_action: input.next_action,
+            reason: input.reason.as_option().cloned(),
+            evidence: input.evidence.as_option().cloned(),
+            linked_deal_snapshot,
+            supersedes_record_id: input.supersedes_record_id.as_option().cloned(),
             occurred_at_unix_nanos: crate::now_nanos(),
-        }).map_err(Self::sdk_error)?;
+        })
+        .map_err(Self::sdk_error)?;
         if record.record_id != record_id {
-            return Err(ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_IDENTITY_CHANGED"));
+            return Err(ConnectError::internal(
+                "CUSTOMER_SUCCESS_RENEWAL_IDENTITY_CHANGED",
+            ));
         }
-        let saved = owner::save_renewal(&context, &record, true, &fingerprint).await
+        let saved = owner::save_renewal(&context, &record, true, &fingerprint)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_WRITE_FAILED"))?
-            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure)
-                .connect("CreateRenewalCoordination", &self.request_id))?;
+            .map_err(|failure| {
+                crate::d1_write::OwnerFailure::Write(failure)
+                    .connect("CreateRenewalCoordination", &self.request_id)
+            })?;
         let item = self.queue_item(&db, &saved.record).await?;
         RpcResponse::ok(wire::CreateRenewalCoordinationResponse {
-            item: Some(item).into(), receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+            item: Some(item).into(),
+            receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
             ..Default::default()
         })
     }
@@ -466,43 +718,67 @@ impl CustomerSuccessV2Service {
         self.require_admin()?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         if expected != Some(input.expected_version) || input.expected_version <= 0 {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_VERSION_PRECONDITION_MISMATCH"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_VERSION_PRECONDITION_MISMATCH",
+            ));
         }
         let record_id = input.record_id.clone();
         let decision = Self::parse_decision(input.decision)?;
         let db = self.d1()?;
         let context = self.context(&db, &key);
         let command_identity = (
-            record_id.clone(), input.expected_version, input.due_date_epoch_day,
-            input.owner_identity.clone(), format!("{decision:?}"), input.next_action.clone(),
-            input.reason.as_option().cloned(), input.evidence.as_option().cloned(),
-            input.linked_deal_id.as_option().cloned(), input.expected_deal_version.as_option().copied(),
+            record_id.clone(),
+            input.expected_version,
+            input.due_date_epoch_day,
+            input.owner_identity.clone(),
+            format!("{decision:?}"),
+            input.next_action.clone(),
+            input.reason.as_option().cloned(),
+            input.evidence.as_option().cloned(),
+            input.linked_deal_id.as_option().cloned(),
+            input.expected_deal_version.as_option().copied(),
         );
-        let fingerprint = owner::command_digest(&context, "renewal.update", &record_id, &command_identity)
-            .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
-        if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id).await
-            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure)
-                .connect("UpdateRenewalCoordination", &self.request_id))? {
+        let fingerprint =
+            owner::command_digest(&context, "renewal.update", &record_id, &command_identity)
+                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id)
+            .await
+            .map_err(|failure| {
+                crate::d1_write::OwnerFailure::Write(failure)
+                    .connect("UpdateRenewalCoordination", &self.request_id)
+            })?
+        {
             let item = self.queue_item(&db, &saved.record).await?;
             return RpcResponse::ok(wire::UpdateRenewalCoordinationResponse {
-                item: Some(item).into(), receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+                item: Some(item).into(),
+                receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
                 ..Default::default()
             });
         }
-        let mut record = owner::get_renewal(&db, &self.actor.tenant, &record_id).await
+        let mut record = owner::get_renewal(&db, &self.actor.tenant, &record_id)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_NOT_FOUND"))?;
         if record.version != input.expected_version {
-            return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                "CUSTOMER_SUCCESS_RENEWAL_VERSION_CONFLICT"));
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_RENEWAL_VERSION_CONFLICT",
+            ));
         }
-        if owner::renewal_successor_id(&db, &self.actor.tenant, &record_id).await
-            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_READ_FAILED"))?
-            .is_some() {
-            return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                "CUSTOMER_SUCCESS_RENEWAL_SUPERSEDED"));
+        if owner::renewal_successor_id(&db, &self.actor.tenant, &record_id)
+            .await
+            .map_err(|_| {
+                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_READ_FAILED")
+            })?
+            .is_some()
+        {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_RENEWAL_SUPERSEDED",
+            ));
         }
-        let plan = owner::get_plan(&db, &self.actor.tenant, &record.plan_id).await
+        let plan = owner::get_plan(&db, &self.actor.tenant, &record.plan_id)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
         self.ensure_plan_account_current(&plan).await?;
@@ -510,61 +786,95 @@ impl CustomerSuccessV2Service {
             return Err(ConnectError::failed_precondition("CUSTOMER_SUCCESS_RENEWAL_PLAN_NOT_ACTIVE"));
         }
         if plan.version != record.plan_version || plan.account_version != record.account_version {
-            return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                "CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE"));
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE",
+            ));
         }
-        if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity).await
-            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_OWNER_READ_FAILED"))? {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_OWNER_NOT_ACTIVE"));
+        if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity)
+            .await
+            .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_OWNER_READ_FAILED"))?
+        {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_OWNER_NOT_ACTIVE",
+            ));
         }
-        let requested_deal = input.linked_deal_id.as_option().cloned().filter(|value| !value.trim().is_empty());
+        let requested_deal = input
+            .linked_deal_id
+            .as_option()
+            .cloned()
+            .filter(|value| !value.trim().is_empty());
         let expected_deal_version = input.expected_deal_version.as_option().copied();
         let linked_deal_snapshot = match requested_deal.as_deref() {
-            Some(_) if record.linked_deal_snapshot.is_some() =>
-                return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                    "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_IMMUTABLE")),
+            Some(_) if record.linked_deal_snapshot.is_some() => {
+                return Err(ConnectError::new(
+                    connectrpc::error::ErrorCode::Aborted,
+                    "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_IMMUTABLE",
+                ));
+            }
             Some(deal_id) => {
-                let expected = expected_deal_version.ok_or_else(|| ConnectError::invalid_argument(
-                    "CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_REQUIRED"))?;
-                let (snapshot, _) = self.read_linked_deal(&plan, deal_id, Some(expected)).await?;
-                if let Some(existing) = owner::renewal_by_deal(&db, &self.actor.tenant, deal_id).await
-                    .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_LINK_READ_FAILED"))? {
+                let expected = expected_deal_version.ok_or_else(|| {
+                    ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_REQUIRED")
+                })?;
+                let (snapshot, _) = self
+                    .read_linked_deal(&plan, deal_id, Some(expected))
+                    .await?;
+                if let Some(existing) = owner::renewal_by_deal(&db, &self.actor.tenant, deal_id)
+                    .await
+                    .map_err(|_| {
+                        ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_LINK_READ_FAILED")
+                    })?
+                {
                     if existing != record_id {
-                        return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
-                            "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_CONFLICT"));
+                        return Err(ConnectError::new(
+                            connectrpc::error::ErrorCode::Aborted,
+                            "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_CONFLICT",
+                        ));
                     }
                 }
                 Some(snapshot)
             }
             None => {
                 if expected_deal_version.is_some() {
-                    return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_WITHOUT_DEAL"));
+                    return Err(ConnectError::invalid_argument(
+                        "CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_WITHOUT_DEAL",
+                    ));
                 }
                 None
             }
         };
         let reason = input.reason.as_option().cloned().or(record.reason.clone());
-        let evidence = input.evidence.as_option().cloned().or(record.evidence.clone());
-        record.apply_update(UpdateRenewalCoordination {
-            expected_version: input.expected_version,
-            current_plan_version: plan.version,
-            current_account_version: plan.account_version,
-            due_date_epoch_day: input.due_date_epoch_day,
-            owner_identity: input.owner_identity,
-            decision,
-            next_action: input.next_action,
-            reason,
-            evidence,
-            linked_deal_snapshot,
-            occurred_at_unix_nanos: crate::now_nanos(),
-        }).map_err(Self::sdk_error)?;
-        let saved = owner::save_renewal(&context, &record, false, &fingerprint).await
+        let evidence = input
+            .evidence
+            .as_option()
+            .cloned()
+            .or(record.evidence.clone());
+        record
+            .apply_update(UpdateRenewalCoordination {
+                expected_version: input.expected_version,
+                current_plan_version: plan.version,
+                current_account_version: plan.account_version,
+                due_date_epoch_day: input.due_date_epoch_day,
+                owner_identity: input.owner_identity,
+                decision,
+                next_action: input.next_action,
+                reason,
+                evidence,
+                linked_deal_snapshot,
+                occurred_at_unix_nanos: crate::now_nanos(),
+            })
+            .map_err(Self::sdk_error)?;
+        let saved = owner::save_renewal(&context, &record, false, &fingerprint)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_WRITE_FAILED"))?
-            .map_err(|failure| crate::d1_write::OwnerFailure::Write(failure)
-                .connect("UpdateRenewalCoordination", &self.request_id))?;
+            .map_err(|failure| {
+                crate::d1_write::OwnerFailure::Write(failure)
+                    .connect("UpdateRenewalCoordination", &self.request_id)
+            })?;
         let item = self.queue_item(&db, &saved.record).await?;
         RpcResponse::ok(wire::UpdateRenewalCoordinationResponse {
-            item: Some(item).into(), receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
+            item: Some(item).into(),
+            receipt: Some(Self::receipt(&saved, &self.request_id)).into(),
             ..Default::default()
         })
     }
@@ -574,17 +884,25 @@ impl CustomerSuccessV2Service {
         input: wire::GetRenewalCoordinationRequest,
     ) -> ServiceResult<wire::GetRenewalCoordinationResponse> {
         let db = self.d1()?;
-        let record = owner::get_renewal(&db, &self.actor.tenant, &input.record_id).await
+        let record = owner::get_renewal(&db, &self.actor.tenant, &input.record_id)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_NOT_FOUND"))?;
         let item = self.queue_item(&db, &record).await?;
         let current_deal = if let Some(snapshot) = &record.linked_deal_snapshot {
-            let plan = owner::get_plan(&db, &self.actor.tenant, &record.plan_id).await
-                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
+            let plan = owner::get_plan(&db, &self.actor.tenant, &record.plan_id)
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED")
+                })?
                 .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
-            let (_, deal) = self.read_linked_deal(&plan, &snapshot.deal_id, None).await?;
+            let (_, deal) = self
+                .read_linked_deal(&plan, &snapshot.deal_id, None)
+                .await?;
             Some(deal)
-        } else { None };
+        } else {
+            None
+        };
         RpcResponse::ok(wire::GetRenewalCoordinationResponse {
             item: Some(item).into(),
             current_deal: current_deal.into(),
@@ -601,35 +919,72 @@ impl CustomerSuccessV2Service {
         let account = AccountV2Service::valid_id(&input.account_id)?;
         self.get_account(&account).await?;
         let account_id = Some(account);
-        let plan_id = if input.plan_id.trim().is_empty() { None } else {
+        let plan_id = if input.plan_id.trim().is_empty() {
+            None
+        } else {
             let id = AccountV2Service::valid_id(&input.plan_id)?;
-            let plan = owner::get_plan(&db, &self.actor.tenant, &id).await
-                .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
+            let plan = owner::get_plan(&db, &self.actor.tenant, &id)
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED")
+                })?
                 .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
-            if account_id.as_deref().is_some_and(|account| account != plan.account_id) {
-                return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_FILTER_SCOPE_MISMATCH"));
+            if account_id
+                .as_deref()
+                .is_some_and(|account| account != plan.account_id)
+            {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_SUCCESS_RENEWAL_FILTER_SCOPE_MISMATCH",
+                ));
             }
             Some(id)
         };
-        let kind = if input.opportunity_kind == wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_UNSPECIFIED {
+        let kind = if input.opportunity_kind
+            == wire::RenewalOpportunityKind::RENEWAL_OPPORTUNITY_KIND_UNSPECIFIED
+        {
             None
-        } else { Some(Self::parse_opportunity_kind(input.opportunity_kind)?.as_str()) };
+        } else {
+            Some(Self::parse_opportunity_kind(input.opportunity_kind)?.as_str())
+        };
         let decision = if input.decision == wire::RenewalDecision::RENEWAL_DECISION_UNSPECIFIED {
             None
-        } else { Some(Self::parse_decision(input.decision)?.as_str()) };
+        } else {
+            Some(Self::parse_decision(input.decision)?.as_str())
+        };
         let due_from = input.due_from_epoch_day.as_option().copied();
         let due_to = input.due_to_epoch_day.as_option().copied();
-        if due_from.is_some_and(|value| value < 0) || due_to.is_some_and(|value| value < 0)
-            || due_from.zip(due_to).is_some_and(|(from, to)| from > to) {
-            return Err(ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_DUE_FILTER_INVALID"));
+        if due_from.is_some_and(|value| value < 0)
+            || due_to.is_some_and(|value| value < 0)
+            || due_from.zip(due_to).is_some_and(|(from, to)| from > to)
+        {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_DUE_FILTER_INVALID",
+            ));
         }
         let sort = Self::parse_sort(input.sort)?;
         let link_filter = Self::parse_link_filter(input.link_filter)?;
         let (records, next) = owner::list_renewals(
-            &db, &self.actor.tenant, account_id.as_deref(), plan_id.as_deref(), kind,
-            decision, if input.owner_identity.trim().is_empty() { None } else { Some(input.owner_identity.as_str()) },
-            due_from, due_to, link_filter, input.include_superseded, sort, offset, size,
-        ).await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_QUEUE_READ_FAILED"))?;
+            &db,
+            &self.actor.tenant,
+            account_id.as_deref(),
+            plan_id.as_deref(),
+            kind,
+            decision,
+            if input.owner_identity.trim().is_empty() {
+                None
+            } else {
+                Some(input.owner_identity.as_str())
+            },
+            due_from,
+            due_to,
+            link_filter,
+            input.include_superseded,
+            sort,
+            offset,
+            size,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_QUEUE_READ_FAILED"))?;
         let mut items = Vec::with_capacity(records.len());
         for record in &records {
             items.push(self.queue_item(&db, record).await?);
@@ -648,18 +1003,23 @@ impl CustomerSuccessV2Service {
     ) -> ServiceResult<wire::ListRenewalCoordinationHistoryResponse> {
         let (offset, size) = Self::page(input.page.as_option())?;
         let db = self.d1()?;
-        owner::get_renewal(&db, &self.actor.tenant, &input.record_id).await
+        owner::get_renewal(&db, &self.actor.tenant, &input.record_id)
+            .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_NOT_FOUND"))?;
-        let (versions, next) = owner::list_renewal_history(
-            &db, &self.actor.tenant, &input.record_id, offset, size,
-        ).await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED"))?;
+        let (versions, next) =
+            owner::list_renewal_history(&db, &self.actor.tenant, &input.record_id, offset, size)
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED")
+                })?;
         let mut result = Vec::with_capacity(versions.len());
         for value in versions {
             let record: RenewalCoordination = serde_json::from_str(&value.state)
                 .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_INVALID"))?;
-            let occurred_at = value.occurred_at.parse::<i64>()
-                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_TIME_INVALID"))?;
+            let occurred_at = value.occurred_at.parse::<i64>().map_err(|_| {
+                ConnectError::internal("CUSTOMER_SUCCESS_RENEWAL_HISTORY_TIME_INVALID")
+            })?;
             result.push(wire::RenewalCoordinationVersion {
                 coordination: Some(Self::record_to_wire(&record)).into(),
                 action: value.action,
@@ -684,15 +1044,22 @@ impl CustomerSuccessV2Service {
             .map_err(Self::sdk_error)?;
         let db = self.d1()?;
         let evidence = owner::renewal_mutation_evidence(
-            &db, &self.actor.tenant, &input.record_id, &input.receipt_idempotency_key,
-        ).await.map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_RECEIPT_READ_FAILED"))?;
+            &db,
+            &self.actor.tenant,
+            &input.record_id,
+            &input.receipt_idempotency_key,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_RECEIPT_READ_FAILED"))?;
         RpcResponse::ok(wire::GetRenewalMutationResponse {
-            confirmed_mutation: evidence.map(|value| core_v2::MutationCommitEvidence {
-                request_id: self.request_id.clone(),
-                original_request_id: value.original_request_id,
-                resource_version: value.version,
-                ..Default::default()
-            }).into(),
+            confirmed_mutation: evidence
+                .map(|value| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: value.original_request_id,
+                    resource_version: value.version,
+                    ..Default::default()
+                })
+                .into(),
             ..Default::default()
         })
     }
