@@ -2551,6 +2551,21 @@ mod tests {
         .unwrap()
     }
 
+    fn employee_reply_grant(
+        account: &TelegramAccount,
+        employee: ActorIdentity,
+    ) -> AccountGrant {
+        AccountGrant::create(
+            GrantId::try_new("grant-employee-reply").unwrap(),
+            account,
+            GrantSubject::Employee(employee),
+            GrantPermission::Reply,
+            actor("admin@example.test"),
+            650,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn personal_account_requires_one_assignment_and_shared_account_uses_grants() {
         let personal_without_assignment = TelegramAccount::create(CreateTelegramAccount {
