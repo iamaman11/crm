@@ -730,6 +730,36 @@ pub struct AccountGrant {
     version: i64,
 }
 
+/// Current Workforce-owned version of a team roster used when authorizing
+/// a queued reply. The ID alone is insufficient: leaving and later rejoining
+/// the same team must not revive an older queued send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamMembershipVersion {
+    team_id: TeamReference,
+    version: i64,
+}
+
+impl TeamMembershipVersion {
+    pub fn try_new(team_id: TeamReference, version: i64) -> Result<Self, SdkError> {
+        if version <= 0 {
+            return Err(invalid(
+                "COMMUNICATIONS_TEAM_VERSION_INVALID",
+                "team_version",
+                "team membership version must be positive",
+            ));
+        }
+        Ok(Self { team_id, version })
+    }
+
+    pub fn team_id(&self) -> &TeamReference {
+        &self.team_id
+    }
+
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
+}
+
 impl AccountGrant {
     pub fn create(
         grant_id: GrantId,
@@ -1606,6 +1636,9 @@ pub struct OutboxItem {
     account_id: TelegramAccountId,
     conversation_id: ConversationId,
     reply_permit_id: ReplyPermitId,
+    reply_grant_id: GrantId,
+    reply_grant_version: i64,
+    reply_team_version: Option<i64>,
     session_generation: i64,
     idempotency_key: String,
     request_id: String,
@@ -1634,6 +1667,7 @@ impl OutboxItem {
         conversation: &Conversation,
         permit: &ReplyPermit,
         active_teams: &[TeamReference],
+        team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
     ) -> Result<Self, SdkError> {
         validate_time("occurred_at_unix_nanos", command.occurred_at_unix_nanos)?;
@@ -1652,6 +1686,13 @@ impl OutboxItem {
                 "random_id must be non-zero and membership version positive",
             ));
         }
+        let (reply_grant, reply_team_version) = Self::select_reply_grant(
+            account,
+            &command.actor_identity,
+            active_teams,
+            team_versions,
+            grants,
+        )?;
         if account.status != AccountStatus::Active
             || account.tenant_id != conversation.tenant_id
             || account.account_id != conversation.account_id
@@ -1659,7 +1700,6 @@ impl OutboxItem {
             || permit.tenant_id != conversation.tenant_id
             || permit.conversation_id != conversation.conversation_id
             || !permit.is_active_at(command.occurred_at_unix_nanos)
-            || !account.can_reply_for(&command.actor_identity, active_teams, grants)
         {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_NOT_AUTHORIZED",
@@ -1672,6 +1712,9 @@ impl OutboxItem {
             account_id: account.account_id.clone(),
             conversation_id: conversation.conversation_id.clone(),
             reply_permit_id: permit.permit_id.clone(),
+            reply_grant_id: reply_grant.grant_id.clone(),
+            reply_grant_version: reply_grant.version,
+            reply_team_version,
             session_generation: account.session_generation,
             idempotency_key: command.idempotency_key,
             request_id: command.request_id,
@@ -1701,6 +1744,7 @@ impl OutboxItem {
         conversation: &Conversation,
         permit: &ReplyPermit,
         active_teams: &[TeamReference],
+        team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
         current_membership_version: i64,
         session_lease: &TelegramSessionLease,
@@ -1716,6 +1760,7 @@ impl OutboxItem {
             conversation,
             permit,
             active_teams,
+            team_versions,
             grants,
             current_membership_version,
             now_unix_nanos,
@@ -1761,6 +1806,7 @@ impl OutboxItem {
         conversation: &Conversation,
         permit: &ReplyPermit,
         active_teams: &[TeamReference],
+        team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
         current_membership_version: i64,
         session_lease: &TelegramSessionLease,
@@ -1774,6 +1820,7 @@ impl OutboxItem {
             conversation,
             permit,
             active_teams,
+            team_versions,
             grants,
             current_membership_version,
             now_unix_nanos,
@@ -1948,11 +1995,31 @@ impl OutboxItem {
         conversation: &Conversation,
         permit: &ReplyPermit,
         active_teams: &[TeamReference],
+        team_versions: &[TeamMembershipVersion],
         grants: &[AccountGrant],
         current_membership_version: i64,
         now_unix_nanos: i64,
     ) -> Result<(), SdkError> {
-        if account.status != AccountStatus::Active
+        let current_reply_grant = grants.iter().find(|grant| {
+            grant.grant_id == self.reply_grant_id
+                && grant.version == self.reply_grant_version
+                && grant.is_active()
+                && grant.permission() == GrantPermission::Reply
+                && grant.matches_account(account)
+                && grant.matches_actor(&self.actor_identity, active_teams)
+        });
+        let team_version_matches = match current_reply_grant.map(AccountGrant::subject) {
+            Some(GrantSubject::Employee(_)) => self.reply_team_version.is_none(),
+            Some(GrantSubject::Team(team_id)) => self.reply_team_version.is_some_and(|version| {
+                active_teams.contains(team_id)
+                    && team_versions.iter().any(|snapshot| {
+                        snapshot.team_id() == team_id && snapshot.version() == version
+                    })
+            }),
+            None => false,
+        };
+        if !team_version_matches
+            || account.status != AccountStatus::Active
             || account.tenant_id != self.tenant_id
             || account.account_id != self.account_id
             || account.session_generation != self.session_generation
@@ -1965,7 +2032,6 @@ impl OutboxItem {
             || permit.permit_id != self.reply_permit_id
             || !permit.is_active_at(now_unix_nanos)
             || current_membership_version != self.actor_membership_version
-            || !account.can_reply_for(&self.actor_identity, active_teams, grants)
         {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE",
@@ -1973,6 +2039,51 @@ impl OutboxItem {
             ));
         }
         Ok(())
+    }
+
+    fn select_reply_grant<'a>(
+        account: &TelegramAccount,
+        actor: &ActorIdentity,
+        active_teams: &[TeamReference],
+        team_versions: &[TeamMembershipVersion],
+        grants: &'a [AccountGrant],
+    ) -> Result<(&'a AccountGrant, Option<i64>), SdkError> {
+        let eligible = |grant: &&AccountGrant| {
+            grant.matches_account(account)
+                && grant.is_active()
+                && grant.permission() == GrantPermission::Reply
+                && grant.matches_actor(actor, active_teams)
+        };
+        if let Some(grant) = grants
+            .iter()
+            .filter(eligible)
+            .filter(|grant| matches!(grant.subject(), GrantSubject::Employee(subject) if subject == actor))
+            .min_by(|left, right| left.grant_id().as_str().cmp(right.grant_id().as_str()))
+        {
+            return Ok((grant, None));
+        }
+
+        grants
+            .iter()
+            .filter(eligible)
+            .filter_map(|grant| match grant.subject() {
+                GrantSubject::Team(team_id) => team_versions
+                    .iter()
+                    .find(|snapshot| {
+                        snapshot.team_id() == team_id && active_teams.contains(team_id)
+                    })
+                    .map(|snapshot| (grant, Some(snapshot.version()))),
+                GrantSubject::Employee(_) => None,
+            })
+            .min_by(|(left, _), (right, _)| {
+                left.grant_id().as_str().cmp(right.grant_id().as_str())
+            })
+            .ok_or_else(|| {
+                conflict(
+                    "COMMUNICATIONS_OUTBOX_NOT_AUTHORIZED",
+                    "no active reply grant with a current team roster version is available",
+                )
+            })
     }
 
     fn require_sending_lease(&self, lease_generation: i64) -> Result<(), SdkError> {
@@ -2021,6 +2132,15 @@ impl OutboxItem {
     }
     pub fn reply_permit_id(&self) -> &ReplyPermitId {
         &self.reply_permit_id
+    }
+    pub fn reply_grant_id(&self) -> &GrantId {
+        &self.reply_grant_id
+    }
+    pub const fn reply_grant_version(&self) -> i64 {
+        self.reply_grant_version
+    }
+    pub const fn reply_team_version(&self) -> Option<i64> {
+        self.reply_team_version
     }
     pub const fn session_generation(&self) -> i64 {
         self.session_generation
@@ -2679,6 +2799,7 @@ mod tests {
             &conversation,
             &permit,
             &[],
+            &[],
             std::slice::from_ref(&grant),
         )
         .unwrap();
@@ -2689,6 +2810,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 4,
@@ -2704,6 +2826,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 4,
@@ -2766,6 +2889,7 @@ mod tests {
             &conversation,
             &permit,
             &[],
+            &[],
             std::slice::from_ref(&grant),
         )
         .unwrap();
@@ -2775,6 +2899,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 4,
@@ -2790,6 +2915,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 4,
@@ -2808,6 +2934,7 @@ mod tests {
                     &account,
                     &conversation,
                     &permit,
+                    &[],
                     &[],
                     std::slice::from_ref(&grant),
                     4,
@@ -2856,6 +2983,7 @@ mod tests {
             &conversation,
             &permit,
             &[],
+            &[],
             std::slice::from_ref(&grant),
         )
         .unwrap();
@@ -2868,6 +2996,7 @@ mod tests {
                     &account,
                     &conversation,
                     &permit,
+                    &[],
                     &[],
                     std::slice::from_ref(&grant),
                     4,
@@ -2891,6 +3020,7 @@ mod tests {
                 &conversation,
                 &permit,
                 &[],
+                &[],
                 std::slice::from_ref(&grant),
                 4,
                 &first_lease,
@@ -2910,6 +3040,7 @@ mod tests {
                 &conversation,
                 &permit,
                 &[],
+                &[],
                 std::slice::from_ref(&grant),
                 4,
                 &replacement_lease,
@@ -2928,6 +3059,7 @@ mod tests {
                 &conversation,
                 &permit,
                 &[],
+                &[],
                 std::slice::from_ref(&grant),
                 4,
                 &replacement_lease,
@@ -2942,6 +3074,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 4,
@@ -2986,6 +3119,7 @@ mod tests {
             &conversation,
             &permit,
             &[],
+            &[],
             std::slice::from_ref(&grant),
         )
         .unwrap();
@@ -3002,6 +3136,7 @@ mod tests {
                     },
                     &conversation,
                     &permit,
+                    &[],
                     &[],
                     std::slice::from_ref(&grant),
                     9,
@@ -3084,6 +3219,7 @@ mod tests {
             &conversation,
             &permit,
             &[],
+            &[],
             std::slice::from_ref(&grant),
         )
         .unwrap();
@@ -3093,6 +3229,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 6,
@@ -3108,6 +3245,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 6,
@@ -3129,6 +3267,7 @@ mod tests {
                     &conversation,
                     &permit,
                     &[],
+                    &[],
                     std::slice::from_ref(&grant),
                     6,
                     &session_lease(&account, "adapter-1", 1, 4_000),
@@ -3144,6 +3283,7 @@ mod tests {
                 &account,
                 &conversation,
                 &permit,
+                &[],
                 &[],
                 std::slice::from_ref(&grant),
                 6,
