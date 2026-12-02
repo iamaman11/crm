@@ -67,9 +67,13 @@ CREATE TABLE crm_telegram_account_grants (
   updated_by TEXT NOT NULL CHECK(length(trim(updated_by)) > 0 AND updated_by NOT LIKE 'service:%'),
   request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
   PRIMARY KEY(tenant,grant_id),
-  UNIQUE(tenant,account_id,subject_kind,subject_id,permission),
   FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id)
 );
+
+-- Keep revoked grant history and allow a fresh grant without mutating it.
+CREATE UNIQUE INDEX crm_telegram_grants_active_unique
+  ON crm_telegram_account_grants(tenant,account_id,subject_kind,subject_id,permission)
+  WHERE status='active';
 
 CREATE INDEX crm_telegram_grants_subject
   ON crm_telegram_account_grants(tenant,subject_kind,subject_id,status,account_id);
@@ -273,6 +277,19 @@ END;
 CREATE TRIGGER crm_telegram_account_no_delete
 BEFORE DELETE ON crm_telegram_accounts
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_telegram_grant_subject_guard
+BEFORE INSERT ON crm_telegram_account_grants BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_telegram_accounts a
+    WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id
+      AND (a.mode='shared' OR (
+        a.mode='personal'
+        AND a.assignment_kind=NEW.subject_kind
+        AND a.assignment_id=NEW.subject_id
+      ))
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_GRANT_SUBJECT_INVALID') END;
+END;
 
 CREATE TRIGGER crm_telegram_grant_version_guard
 BEFORE UPDATE ON crm_telegram_account_grants BEGIN
