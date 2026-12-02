@@ -287,7 +287,7 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
         period_end_epoch_day:periodEnd,due_date_epoch_day:dueDate,owner_identity:owner,
         decision,next_action:"Review the renewal decision",reason,evidence,
         linked_deal_snapshot:null,supersedes_record_id:supersedes,version,
-        created_at_unix_nanos:created,updated_at_unix_nanos:updated,
+        created_at_unix_nanos:createdAt,updated_at_unix_nanos:updatedAt,
       };
       db.prepare(`INSERT INTO crm_customer_success_renewal_records
         (tenant,id,plan_id,account_id,account_version,plan_version,opportunity_kind,source_kind,
@@ -345,10 +345,10 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
     assert.throws(()=>insertRecord({id:"renewal-"+"f".repeat(64),decision:"expanded",
       idemKey:"renewal-wrong-kind",requestId:"renewal-wrong-kind"}),/CHECK/);
 
-    const oldId = "renewal-" + "g".repeat(64);
+    const oldId = "renewal-" + "1".repeat(64);
     insertRecord({id:oldId,sourceId:"manual-signal-old",dueDate:20010,
       idemKey:"renewal-supersession-old",requestId:"renewal-supersession-old"});
-    const newId = "renewal-" + "h".repeat(64);
+    const newId = "renewal-" + "2".repeat(64);
     insertRecord({id:newId,sourceId:"manual-signal-new",dueDate:20011,supersedes:oldId,
       idemKey:"renewal-supersession-new",requestId:"renewal-supersession-new"});
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM crm_customer_success_renewal_records WHERE tenant=? AND supersedes_record_id=?").get(tenant,oldId).n,1);
@@ -373,7 +373,7 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
     const inactiveOwner = "inactive-renewal@example.test";
     db.prepare("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,0)")
       .run(inactiveOwner,tenant,"viewer");
-    assert.throws(()=>insertRecord({id:"renewal-"+"i".repeat(64),owner:inactiveOwner,
+    assert.throws(()=>insertRecord({id:"renewal-"+"3".repeat(64),owner:inactiveOwner,
       idemKey:"renewal-inactive-owner",requestId:"renewal-inactive-owner"}),/OWNER_NOT_ACTIVE/);
 
     const planStateV3 = {...activePlanState,version:3,updated_at_unix_nanos:600};
@@ -382,7 +382,7 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
         JSON.stringify(planStateV3),"renewal-upgrade-plan-v3","5".repeat(64),
         "renewal-upgrade-plan-v3",tenant,planId,
       );
-    assert.throws(()=>insertRecord({id:"renewal-"+"j".repeat(64),planVersion:2,
+    assert.throws(()=>insertRecord({id:"renewal-"+"4".repeat(64),planVersion:2,
       idemKey:"renewal-stale-plan",requestId:"renewal-stale-plan"}),/PLAN_CONTEXT_STALE/);
     assert.throws(()=>db.prepare(`UPDATE crm_customer_success_renewal_records SET version=3,
       updated_at=700,idem_key='renewal-stale-plan-update',idem_digest=?,request_id='renewal-stale-plan-update'
