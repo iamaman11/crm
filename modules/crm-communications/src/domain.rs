@@ -1367,6 +1367,7 @@ impl ReplyPermit {
 pub struct CreateOutboxItem {
     pub outbox_id: OutboxId,
     pub idempotency_key: String,
+    pub request_id: String,
     pub random_id: i64,
     pub payload_digest: [u8; 32],
     pub body: EncryptedBody,
@@ -1381,6 +1382,7 @@ pub enum OutboxState {
     Queued,
     Claimed,
     Sending,
+    RetryScheduled,
     AcceptedByTelegram,
     Unknown,
     Failed,
@@ -1396,6 +1398,7 @@ pub struct OutboxItem {
     reply_permit_id: ReplyPermitId,
     session_generation: i64,
     idempotency_key: String,
+    request_id: String,
     random_id: i64,
     payload_digest: [u8; 32],
     body: EncryptedBody,
@@ -1404,6 +1407,7 @@ pub struct OutboxItem {
     state: OutboxState,
     lease_generation: i64,
     lease_expires_at_unix_nanos: Option<i64>,
+    retry_after_unix_nanos: Option<i64>,
     provider_message_id: Option<i64>,
     error_code: Option<String>,
     created_at_unix_nanos: i64,
@@ -1422,6 +1426,13 @@ impl OutboxItem {
     ) -> Result<Self, SdkError> {
         validate_time("occurred_at_unix_nanos", command.occurred_at_unix_nanos)?;
         validate_idempotency_key(&command.idempotency_key)?;
+        RecordId::try_new(command.request_id.clone()).map_err(|error| {
+            invalid(
+                "COMMUNICATIONS_REQUEST_ID_INVALID",
+                "request_id",
+                error.to_string(),
+            )
+        })?;
         if command.random_id == 0 || command.actor_membership_version <= 0 {
             return Err(invalid(
                 "COMMUNICATIONS_OUTBOX_IDENTITY_INVALID",
@@ -1451,6 +1462,7 @@ impl OutboxItem {
             reply_permit_id: permit.permit_id.clone(),
             session_generation: account.session_generation,
             idempotency_key: command.idempotency_key,
+            request_id: command.request_id,
             random_id: command.random_id,
             payload_digest: command.payload_digest,
             body: command.body,
@@ -1459,6 +1471,7 @@ impl OutboxItem {
             state: OutboxState::Queued,
             lease_generation: 0,
             lease_expires_at_unix_nanos: None,
+            retry_after_unix_nanos: None,
             provider_message_id: None,
             error_code: None,
             created_at_unix_nanos: command.occurred_at_unix_nanos,
@@ -1470,7 +1483,12 @@ impl OutboxItem {
     pub fn claim(
         &mut self,
         expected_version: i64,
-        current_session_generation: i64,
+        account: &TelegramAccount,
+        conversation: &Conversation,
+        permit: &ReplyPermit,
+        active_teams: &[TeamReference],
+        grants: &[AccountGrant],
+        current_membership_version: i64,
         lease_generation: i64,
         lease_expires_at_unix_nanos: i64,
         now_unix_nanos: i64,
@@ -1478,35 +1496,65 @@ impl OutboxItem {
         self.require_version(expected_version)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
         validate_time("lease_expires_at_unix_nanos", lease_expires_at_unix_nanos)?;
+        self.ensure_current_authorization(
+            account,
+            conversation,
+            permit,
+            active_teams,
+            grants,
+            current_membership_version,
+            now_unix_nanos,
+        )?;
         let claimable = self.state == OutboxState::Queued
+            || (self.state == OutboxState::RetryScheduled
+                && self
+                    .retry_after_unix_nanos
+                    .is_some_and(|retry_after| retry_after <= now_unix_nanos))
             || (self.state == OutboxState::Claimed
                 && self
                     .lease_expires_at_unix_nanos
                     .is_some_and(|expiry| expiry <= now_unix_nanos));
         if !claimable
-            || current_session_generation != self.session_generation
             || lease_generation <= self.lease_generation
             || lease_expires_at_unix_nanos <= now_unix_nanos
         {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT",
-                "outbox item is not claimable by this session generation",
+                "outbox item is not claimable by the current account and access state",
             ));
         }
         self.state = OutboxState::Claimed;
         self.lease_generation = lease_generation;
         self.lease_expires_at_unix_nanos = Some(lease_expires_at_unix_nanos);
+        self.retry_after_unix_nanos = None;
         self.advance(now_unix_nanos)
     }
 
+    /// Re-check current account state, team membership, grant and scoped reply
+    /// permit immediately before the external MTProto send is started.
     pub fn mark_sending(
         &mut self,
         expected_version: i64,
+        account: &TelegramAccount,
+        conversation: &Conversation,
+        permit: &ReplyPermit,
+        active_teams: &[TeamReference],
+        grants: &[AccountGrant],
+        current_membership_version: i64,
         lease_generation: i64,
         now_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         self.require_version(expected_version)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
+        self.ensure_current_authorization(
+            account,
+            conversation,
+            permit,
+            active_teams,
+            grants,
+            current_membership_version,
+            now_unix_nanos,
+        )?;
         if self.state != OutboxState::Claimed
             || self.lease_generation != lease_generation
             || self
@@ -1542,6 +1590,7 @@ impl OutboxItem {
         self.state = OutboxState::AcceptedByTelegram;
         self.provider_message_id = Some(provider_message_id);
         self.lease_expires_at_unix_nanos = None;
+        self.retry_after_unix_nanos = None;
         self.advance(now_unix_nanos)
     }
 
@@ -1558,6 +1607,7 @@ impl OutboxItem {
         validate_time("now_unix_nanos", now_unix_nanos)?;
         self.state = OutboxState::Unknown;
         self.lease_expires_at_unix_nanos = None;
+        self.retry_after_unix_nanos = None;
         self.advance(now_unix_nanos)
     }
 
@@ -1577,6 +1627,40 @@ impl OutboxItem {
         }
         self.state = OutboxState::AcceptedByTelegram;
         self.provider_message_id = Some(provider_message_id);
+        self.retry_after_unix_nanos = None;
+        self.advance(now_unix_nanos)
+    }
+
+    /// Retry is permitted only after a definite Telegram rejection that
+    /// proves the write was not accepted. The original random_id is retained.
+    pub fn schedule_retry_after_definite_rejection(
+        &mut self,
+        expected_version: i64,
+        lease_generation: i64,
+        retry_after_unix_nanos: i64,
+        error_code: impl Into<String>,
+        now_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_version(expected_version)?;
+        self.require_sending_lease(lease_generation)?;
+        validate_time("now_unix_nanos", now_unix_nanos)?;
+        validate_time("retry_after_unix_nanos", retry_after_unix_nanos)?;
+        let error_code = error_code.into();
+        if retry_after_unix_nanos <= now_unix_nanos
+            || error_code.is_empty()
+            || error_code.len() > 128
+            || error_code.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "COMMUNICATIONS_OUTBOX_RETRY_INVALID",
+                "retry_after_unix_nanos",
+                "retry requires a future time and a valid definite-rejection code",
+            ));
+        }
+        self.state = OutboxState::RetryScheduled;
+        self.retry_after_unix_nanos = Some(retry_after_unix_nanos);
+        self.lease_expires_at_unix_nanos = None;
+        self.error_code = Some(error_code);
         self.advance(now_unix_nanos)
     }
 
@@ -1604,13 +1688,17 @@ impl OutboxItem {
         self.state = OutboxState::Failed;
         self.error_code = Some(error_code);
         self.lease_expires_at_unix_nanos = None;
+        self.retry_after_unix_nanos = None;
         self.advance(now_unix_nanos)
     }
 
     pub fn cancel(&mut self, expected_version: i64, now_unix_nanos: i64) -> Result<(), SdkError> {
         self.require_version(expected_version)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
-        if !matches!(self.state, OutboxState::Queued | OutboxState::Claimed) {
+        if !matches!(
+            self.state,
+            OutboxState::Queued | OutboxState::RetryScheduled | OutboxState::Claimed
+        ) {
             return Err(conflict(
                 "COMMUNICATIONS_OUTBOX_CANCEL_CONFLICT",
                 "sending or ambiguous messages cannot be cancelled safely",
@@ -1618,7 +1706,41 @@ impl OutboxItem {
         }
         self.state = OutboxState::Cancelled;
         self.lease_expires_at_unix_nanos = None;
+        self.retry_after_unix_nanos = None;
         self.advance(now_unix_nanos)
+    }
+
+    fn ensure_current_authorization(
+        &self,
+        account: &TelegramAccount,
+        conversation: &Conversation,
+        permit: &ReplyPermit,
+        active_teams: &[TeamReference],
+        grants: &[AccountGrant],
+        current_membership_version: i64,
+        now_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        if account.status != AccountStatus::Active
+            || account.tenant_id != self.tenant_id
+            || account.account_id != self.account_id
+            || account.session_generation != self.session_generation
+            || conversation.tenant_id != self.tenant_id
+            || conversation.account_id != self.account_id
+            || conversation.conversation_id != self.conversation_id
+            || conversation.status != ConversationStatus::Open
+            || permit.tenant_id != self.tenant_id
+            || permit.conversation_id != self.conversation_id
+            || permit.permit_id != self.reply_permit_id
+            || !permit.is_active_at(now_unix_nanos)
+            || current_membership_version != self.actor_membership_version
+            || !account.can_reply_for(&self.actor_identity, active_teams, grants)
+        {
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE",
+                "account, team membership, grant or reply permit changed before send",
+            ));
+        }
+        Ok(())
     }
 
     fn require_sending_lease(&self, lease_generation: i64) -> Result<(), SdkError> {
@@ -1674,6 +1796,9 @@ impl OutboxItem {
     pub fn idempotency_key(&self) -> &str {
         &self.idempotency_key
     }
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
     pub const fn random_id(&self) -> i64 {
         self.random_id
     }
@@ -1697,6 +1822,9 @@ impl OutboxItem {
     }
     pub const fn lease_expires_at_unix_nanos(&self) -> Option<i64> {
         self.lease_expires_at_unix_nanos
+    }
+    pub const fn retry_after_unix_nanos(&self) -> Option<i64> {
+        self.retry_after_unix_nanos
     }
     pub const fn provider_message_id(&self) -> Option<i64> {
         self.provider_message_id
@@ -2161,6 +2289,7 @@ mod tests {
             CreateOutboxItem {
                 outbox_id: OutboxId::try_new("outbox-1").unwrap(),
                 idempotency_key: "reply-2026-001".to_owned(),
+                request_id: "request-2026-001".to_owned(),
                 random_id: 12345,
                 payload_digest: [3; 32],
                 body: body(),
@@ -2176,15 +2305,49 @@ mod tests {
         )
         .unwrap();
         outbox
-            .claim(1, account.session_generation(), 1, 1_000, 800)
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                1,
+                1_000,
+                800,
+            )
             .unwrap();
-        outbox.mark_sending(2, 1, 900).unwrap();
+        outbox
+            .mark_sending(
+                2,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                4,
+                1,
+                900,
+            )
+            .unwrap();
         outbox.mark_unknown(3, 1, 1_100).unwrap();
         assert_eq!(outbox.state(), OutboxState::Unknown);
         assert_eq!(outbox.random_id(), 12345);
         assert!(
             outbox
-                .claim(4, account.session_generation(), 2, 2_000, 1_200)
+                .claim(
+                    4,
+                    &account,
+                    &conversation,
+                    &permit,
+                    &[],
+                    std::slice::from_ref(&grant),
+                    4,
+                    2,
+                    2_000,
+                    1_200,
+                )
                 .is_err()
         );
         outbox.reconcile_accepted(4, 55, 1_300).unwrap();
@@ -2213,6 +2376,7 @@ mod tests {
             CreateOutboxItem {
                 outbox_id: OutboxId::try_new("outbox-1").unwrap(),
                 idempotency_key: "reply-2026-002".to_owned(),
+                request_id: "request-2026-002".to_owned(),
                 random_id: 12346,
                 payload_digest: [4; 32],
                 body: body(),
@@ -2231,10 +2395,25 @@ mod tests {
         assert_eq!(outbox.actor_membership_version(), 9);
         assert_eq!(
             outbox
-                .claim(1, account.session_generation() + 1, 1, 1_000, 800)
+                .claim(
+                    1,
+                    &{
+                        let mut stale = account.clone();
+                        stale.session_generation += 1;
+                        stale
+                    },
+                    &conversation,
+                    &permit,
+                    &[],
+                    std::slice::from_ref(&grant),
+                    9,
+                    1,
+                    1_000,
+                    800,
+                )
                 .unwrap_err()
                 .code,
-            "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT"
+            "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE"
         );
     }
 
@@ -2264,6 +2443,104 @@ mod tests {
         assert_eq!(checkpoint.status(), SyncStatus::Gap);
         checkpoint.resolve_gap(3, 1_000).unwrap();
         assert_eq!(checkpoint.status(), SyncStatus::Current);
+    }
+
+    #[test]
+    fn definite_flood_wait_retry_preserves_random_id_and_waits_until_due() {
+        let account = active_account();
+        let conversation = active_conversation(&account);
+        let inbound = inbound_message(&conversation);
+        let permit = reply_permit(&conversation, &inbound);
+        let staff = actor("staff@example.test");
+        let grant = AccountGrant::create(
+            GrantId::try_new("grant-retry").unwrap(),
+            &account,
+            GrantSubject::Employee(staff.clone()),
+            GrantPermission::Reply,
+            actor("admin@example.test"),
+            600,
+        )
+        .unwrap();
+        let mut outbox = OutboxItem::create(
+            CreateOutboxItem {
+                outbox_id: OutboxId::try_new("outbox-retry").unwrap(),
+                idempotency_key: "reply-retry-001".to_owned(),
+                request_id: "request-retry-001".to_owned(),
+                random_id: 12347,
+                payload_digest: [5; 32],
+                body: body(),
+                actor_identity: staff,
+                actor_membership_version: 6,
+                occurred_at_unix_nanos: 700,
+            },
+            &account,
+            &conversation,
+            &permit,
+            &[],
+            std::slice::from_ref(&grant),
+        )
+        .unwrap();
+        outbox
+            .claim(
+                1,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                6,
+                1,
+                1_000,
+                800,
+            )
+            .unwrap();
+        outbox
+            .mark_sending(
+                2,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                6,
+                1,
+                900,
+            )
+            .unwrap();
+        outbox
+            .schedule_retry_after_definite_rejection(3, 1, 2_000, "FLOOD_WAIT", 1_000)
+            .unwrap();
+        assert_eq!(outbox.state(), OutboxState::RetryScheduled);
+        assert_eq!(outbox.random_id(), 12347);
+        assert!(outbox
+            .claim(
+                4,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                6,
+                2,
+                3_000,
+                1_500,
+            )
+            .is_err());
+        outbox
+            .claim(
+                4,
+                &account,
+                &conversation,
+                &permit,
+                &[],
+                std::slice::from_ref(&grant),
+                6,
+                2,
+                3_000,
+                2_100,
+            )
+            .unwrap();
+        assert_eq!(outbox.random_id(), 12347);
     }
 
     #[test]
