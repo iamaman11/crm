@@ -180,9 +180,10 @@ CREATE TABLE crm_telegram_outbox (
   encryption_key_version INTEGER NOT NULL CHECK(encryption_key_version > 0),
   actor_identity TEXT NOT NULL CHECK(length(trim(actor_identity)) > 0 AND actor_identity NOT LIKE 'service:%'),
   actor_membership_version INTEGER NOT NULL CHECK(actor_membership_version > 0),
-  state TEXT NOT NULL CHECK(state IN ('queued','claimed','sending','accepted_by_telegram','unknown','failed','cancelled')),
+  state TEXT NOT NULL CHECK(state IN ('queued','claimed','sending','retry_scheduled','accepted_by_telegram','unknown','failed','cancelled')),
   lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0),
   lease_expires_at INTEGER,
+  retry_after INTEGER,
   provider_message_id INTEGER CHECK(provider_message_id IS NULL OR provider_message_id > 0),
   error_code TEXT,
   version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
@@ -198,11 +199,13 @@ CREATE TABLE crm_telegram_outbox (
   CHECK((state='accepted_by_telegram' AND provider_message_id IS NOT NULL)
      OR (state<>'accepted_by_telegram' AND provider_message_id IS NULL)),
   CHECK((state IN ('claimed','sending') AND lease_expires_at IS NOT NULL)
-     OR (state NOT IN ('claimed','sending') AND lease_expires_at IS NULL))
+     OR (state NOT IN ('claimed','sending') AND lease_expires_at IS NULL)),
+  CHECK((state='retry_scheduled' AND retry_after IS NOT NULL)
+     OR (state<>'retry_scheduled' AND retry_after IS NULL))
 );
 
 CREATE INDEX crm_telegram_outbox_claim
-  ON crm_telegram_outbox(tenant,account_id,state,created_at,outbox_id);
+  ON crm_telegram_outbox(tenant,account_id,state,retry_after,created_at,outbox_id);
 
 CREATE TABLE crm_telegram_sync_state (
   tenant TEXT NOT NULL,
@@ -367,11 +370,16 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
     OR NEW.created_at IS NOT OLD.created_at OR NEW.request_id IS NOT OLD.request_id
     OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_IMMUTABLE_FIELDS') END;
+  SELECT CASE WHEN (NEW.state='retry_scheduled' AND NEW.retry_after IS NULL)
+      OR (NEW.state<>'retry_scheduled' AND NEW.retry_after IS NOT NULL)
+    THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_RETRY_TIME_INVALID') END;
   SELECT CASE WHEN NOT (
     (OLD.state='queued' AND NEW.state IN ('claimed','cancelled'))
     OR (OLD.state='claimed' AND NEW.state IN ('claimed','sending','cancelled')
         AND (NEW.state<>'claimed' OR NEW.lease_generation>OLD.lease_generation))
-    OR (OLD.state='sending' AND NEW.state IN ('accepted_by_telegram','unknown','failed'))
+    OR (OLD.state='sending' AND NEW.state IN ('accepted_by_telegram','unknown','failed','retry_scheduled'))
+    OR (OLD.state='retry_scheduled' AND NEW.state IN ('claimed','cancelled')
+        AND (NEW.state<>'claimed' OR NEW.lease_generation>OLD.lease_generation))
     OR (OLD.state='unknown' AND NEW.state='accepted_by_telegram')
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_TRANSITION_INVALID') END;
 END;
