@@ -8,9 +8,24 @@ type Sql = (
 
 export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   const accountId = "telegram-session-" + randomUUID();
-  const identity = "native-a@example.test";
+  const identity = "native-" + accountId + "@example.test";
+  const staffIdentity = "staff-" + accountId + "@example.test";
+  const teamMemberIdentity = "team-member-" + accountId + "@example.test";
   const runtime = "service:telegram-runtime";
   const requestId = (name: string) => "telegram-" + name + "-" + accountId;
+
+  await sql(
+    "INSERT INTO crm_users (email,tenant_id,role,active) VALUES (?,?,?,?)",
+    identity, "tenant-a", "admin", 1,
+  );
+  await sql(
+    "INSERT INTO crm_users (email,tenant_id,role,active) VALUES (?,?,?,?)",
+    staffIdentity, "tenant-a", "viewer", 1,
+  );
+  await sql(
+    "INSERT INTO crm_users (email,tenant_id,role,active) VALUES (?,?,?,?)",
+    teamMemberIdentity, "tenant-a", "viewer", 1,
+  );
 
   await sql(
     "INSERT INTO crm_telegram_accounts (" +
@@ -112,6 +127,24 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   const replacementGrantId = "telegram-grant-replacement-" + accountId;
   const outboxId = "telegram-outbox-" + accountId;
   const blob = (length: number) => new Uint8Array(length).buffer;
+  const teamId = "telegram-team-" + accountId;
+  const teamGrantId = "telegram-team-grant-" + accountId;
+  const teamState = (version: number) => JSON.stringify({
+    team_id: teamId,
+    name: "Support",
+    description: "",
+    active: true,
+    member_emails: [teamMemberIdentity],
+    queue_coordinators: [],
+    version,
+  });
+  await sql(
+    "INSERT INTO crm_access_teams " +
+      "(tenant,id,state,version,idem_key,idem_digest,request_id,actor) " +
+      "VALUES (?,?,?,?,?,?,?,?)",
+    "tenant-a", teamId, teamState(1), 1, "team-create-" + accountId,
+    "team-create-digest-" + accountId, requestId("team-create"), identity,
+  );
 
   await sql(
     "INSERT INTO crm_telegram_conversations (" +
@@ -144,23 +177,23 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   );
   await sql(
     "UPDATE crm_telegram_conversations SET assigned_kind='employee'," +
-      "assigned_id='staff@example.test',version=3,updated_at=132,updated_by=?," +
+      "assigned_id=?,version=3,updated_at=132,updated_by=?," +
       "updated_request_id=?,last_action='assign' " +
       "WHERE tenant='tenant-a' AND conversation_id=?",
-    "staff@example.test", requestId("conversation-assign"), conversationId,
+    staffIdentity, staffIdentity, requestId("conversation-assign"), conversationId,
   );
   await sql(
     "UPDATE crm_telegram_conversations SET party_id='party-1'," +
       "contact_point_id='contact-point-1',party_link_source='manual_review'," +
       "version=4,updated_at=133,updated_by=?,updated_request_id=?," +
       "last_action='link_party' WHERE tenant='tenant-a' AND conversation_id=?",
-    "staff@example.test", requestId("conversation-link"), conversationId,
+    staffIdentity, requestId("conversation-link"), conversationId,
   );
   await sql(
     "UPDATE crm_telegram_conversations SET unread_count=0,version=5," +
       "updated_at=134,updated_by=?,updated_request_id=?,last_action='mark_read' " +
       "WHERE tenant='tenant-a' AND conversation_id=?",
-    "staff@example.test", requestId("conversation-read"), conversationId,
+    staffIdentity, requestId("conversation-read"), conversationId,
   );
   await sql(
     "UPDATE crm_telegram_messages SET body_ciphertext=?,body_nonce=?," +
@@ -201,11 +234,27 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
       "created_at,updated_at,created_by,updated_by,request_id" +
     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    "tenant-a", grantId, accountId, "employee", "staff@example.test", "reply",
-    "active", 1, 145, 145, "admin@example.test", "admin@example.test",
+    "tenant-a", grantId, accountId, "employee", staffIdentity, "reply",
+    "active", 1, 145, 145, identity, identity,
     requestId("grant-create"),
   );
   await sql(
+    "INSERT INTO crm_telegram_account_grants (" +
+      "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
+      "created_at,updated_at,created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", teamGrantId, accountId, "team", teamId, "reply",
+    "active", 1, 520, 520, identity, identity, requestId("team-grant-create"),
+  );
+
+  const insertTeamOutbox = async (
+    outboxId: string,
+    key: string,
+    randomId: number,
+    teamVersion: number,
+    createdAt: number,
+    operation: string,
+  ) => sql(
     "INSERT INTO crm_telegram_outbox (" +
       "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
       "reply_grant_version,reply_team_version,session_generation,session_lease_owner," +
@@ -213,10 +262,66 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
       "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
       "version,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,?,?,?,?)",
+    "tenant-a", outboxId, accountId, conversationId, permitId, teamGrantId, 1,
+    teamVersion, 1, key, randomId, blob(32), blob(16), blob(12), 1,
+    teamMemberIdentity, 1, createdAt, createdAt, requestId(operation),
+  );
+
+  // The D1 boundary must reject stale team membership/version both when the
+  // adapter claims a queued reply and again immediately before provider send.
+  const staleTeamOutboxId = "telegram-outbox-stale-team-" + accountId;
+  await insertTeamOutbox(
+    staleTeamOutboxId, "reply-stale-team-" + accountId, 9101, 1, 530,
+    "outbox-stale-team-create",
+  );
+  await sql(
+    "UPDATE crm_access_teams SET state=?,version=2,idem_key=?,idem_digest=?," +
+      "request_id=?,actor=? WHERE tenant='tenant-a' AND id=?",
+    teamState(2), "team-update-" + accountId, "team-update-digest-" + accountId,
+    requestId("team-update"), identity, teamId,
+  );
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=650,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=535 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleTeamOutboxId,
+  ));
+
+  const staleMemberOutboxId = "telegram-outbox-stale-member-" + accountId;
+  await insertTeamOutbox(
+    staleMemberOutboxId, "reply-stale-member-" + accountId, 9102, 2, 540,
+    "outbox-stale-member-create",
+  );
+  await sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=650,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=545 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleMemberOutboxId,
+  );
+  await sql(
+    "UPDATE crm_users SET version=2 WHERE tenant_id='tenant-a' AND email=?",
+    teamMemberIdentity,
+  );
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='sending',version=3,updated_at=555 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleMemberOutboxId,
+  ));
+
+  await sql(
+    "INSERT INTO crm_telegram_outbox (" +
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
+      "session_lease_generation,idempotency_key,random_id,payload_digest,body_ciphertext," +
+      "body_nonce,encryption_key_version,actor_identity,actor_membership_version,state," +
+      "lease_generation,lease_expires_at,retry_after,provider_message_id,error_code," +
+      "version,created_at,updated_at,request_id" +
     ") VALUES (?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,150,150,?)",
     "tenant-a", outboxId, accountId, conversationId, permitId, grantId, 1, 1,
     "reply-" + accountId, 9001, blob(32), blob(16), blob(12), 1,
-    "staff@example.test", 1, requestId("outbox-create"),
+    staffIdentity, 1, requestId("outbox-create"),
   );
   await sql(
     "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
@@ -294,21 +399,21 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     ") VALUES (?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,530,530,?)",
     "tenant-a", staleGrantOutboxId, accountId, conversationId, permitId, grantId, 1, 1,
     "reply-stale-grant-" + accountId, 9002, blob(32), blob(16), blob(12), 1,
-    "staff@example.test", 1, requestId("outbox-stale-grant-create"),
+    staffIdentity, 1, requestId("outbox-stale-grant-create"),
   );
   await sql(
     "UPDATE crm_telegram_account_grants SET status='revoked',version=2," +
-      "updated_at=540,updated_by='admin@example.test',request_id=? " +
+      "updated_at=540,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND grant_id=?",
-    requestId("grant-revoke"), grantId,
+    identity, requestId("grant-revoke"), grantId,
   );
   await sql(
     "INSERT INTO crm_telegram_account_grants (" +
       "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
       "created_at,updated_at,created_by,updated_by,request_id" +
     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    "tenant-a", replacementGrantId, accountId, "employee", "staff@example.test", "reply",
-    "active", 1, 541, 541, "admin@example.test", "admin@example.test",
+    "tenant-a", replacementGrantId, accountId, "employee", staffIdentity, "reply",
+    "active", 1, 541, 541, identity, identity,
     requestId("grant-reissue"),
   );
   await assert.rejects(() => sql(
@@ -333,7 +438,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     ") VALUES (?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,NULL,1,560,560,?)",
     "tenant-a", stalePermitOutboxId, accountId, conversationId, permitId,
     replacementGrantId, 1, 1, "reply-stale-permit-" + accountId, 9003,
-    blob(32), blob(16), blob(12), 1, "staff@example.test", 1,
+    blob(32), blob(16), blob(12), 1, staffIdentity, 1,
     requestId("outbox-stale-permit-create"),
   );
   await sql(
