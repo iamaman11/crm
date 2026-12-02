@@ -506,6 +506,9 @@ impl CustomerSuccessV2Service {
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
         self.ensure_plan_account_current(&plan).await?;
+        if plan.status != PlanStatus::Active {
+            return Err(ConnectError::failed_precondition("CUSTOMER_SUCCESS_RENEWAL_PLAN_NOT_ACTIVE"));
+        }
         if plan.version != record.plan_version || plan.account_version != record.account_version {
             return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted,
                 "CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE"));
