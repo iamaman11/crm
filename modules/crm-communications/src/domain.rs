@@ -273,6 +273,9 @@ impl TelegramAccount {
         if self
             .expected_telegram_user_id
             .is_some_and(|expected| expected != telegram_user_id)
+            || self
+                .telegram_user_id
+                .is_some_and(|existing| existing != telegram_user_id)
         {
             return Err(invalid(
                 "COMMUNICATIONS_TELEGRAM_IDENTITY_MISMATCH",
@@ -429,6 +432,25 @@ impl TelegramAccount {
         self.session_ref = None;
         self.session_key_version = None;
         self.status = AccountStatus::Revoked;
+        self.advance_version(occurred_at_unix_nanos)
+    }
+
+    /// Reconnect a revoked CRM account without allowing it to be rebound to
+    /// another Telegram user. The generation was fenced before auth.logOut.
+    pub fn begin_reconnect(
+        &mut self,
+        expected_version: i64,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_version(expected_version)?;
+        self.require_time(occurred_at_unix_nanos)?;
+        if self.status != AccountStatus::Revoked || self.telegram_user_id.is_none() {
+            return Err(conflict(
+                "COMMUNICATIONS_RECONNECT_STATE_CONFLICT",
+                "only a revoked, previously verified account can reconnect",
+            ));
+        }
+        self.status = AccountStatus::PendingQr;
         self.advance_version(occurred_at_unix_nanos)
     }
 
@@ -2637,6 +2659,39 @@ mod tests {
             )
             .unwrap();
         assert_eq!(outbox.random_id(), 12347);
+    }
+
+    #[test]
+    fn revoked_account_reconnect_keeps_the_same_telegram_identity() {
+        let mut account = active_account();
+        account.begin_revocation(2, 300).unwrap();
+        account.complete_revocation(3, 400).unwrap();
+        account.begin_reconnect(4, 500).unwrap();
+        assert_eq!(account.status(), AccountStatus::PendingQr);
+        assert_eq!(
+            account
+                .complete_qr(
+                    5,
+                    TelegramUserId::try_new(7002).unwrap(),
+                    session_ref(),
+                    1,
+                    600,
+                )
+                .unwrap_err()
+                .code,
+            "COMMUNICATIONS_TELEGRAM_IDENTITY_MISMATCH"
+        );
+        account
+            .complete_qr(
+                5,
+                TelegramUserId::try_new(7001).unwrap(),
+                SessionReference::try_new("session-ref-reconnect").unwrap(),
+                2,
+                700,
+            )
+            .unwrap();
+        assert_eq!(account.status(), AccountStatus::Active);
+        assert_eq!(account.session_generation(), 2);
     }
 
     #[test]
