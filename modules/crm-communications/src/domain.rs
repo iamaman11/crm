@@ -2331,6 +2331,46 @@ mod tests {
     }
 
     #[test]
+    fn reauthentication_fences_old_session_before_cleanup_and_reconnect() {
+        let mut account = active_account();
+        let original_generation = account.session_generation();
+
+        account.require_reauthentication(2, 300).unwrap();
+        assert_eq!(account.status(), AccountStatus::ReauthRequired);
+        assert_eq!(account.session_generation(), original_generation + 1);
+        assert!(account.session_ref().is_some());
+
+        let reconnect_before_cleanup = account.reconnect(
+            3,
+            TelegramUserId::try_new(7001).unwrap(),
+            SessionReference::try_new("session-ref-2").unwrap(),
+            2,
+            400,
+        );
+        assert_eq!(
+            reconnect_before_cleanup.unwrap_err().code,
+            "COMMUNICATIONS_RECONNECT_IDENTITY_CONFLICT"
+        );
+        assert_eq!(account.version(), 3);
+
+        account.complete_session_cleanup(3, 500).unwrap();
+        assert!(account.session_ref().is_none());
+
+        account
+            .reconnect(
+                4,
+                TelegramUserId::try_new(7001).unwrap(),
+                SessionReference::try_new("session-ref-2").unwrap(),
+                2,
+                600,
+            )
+            .unwrap();
+        assert_eq!(account.status(), AccountStatus::Active);
+        assert_eq!(account.session_generation(), original_generation + 1);
+        assert_eq!(account.version(), 5);
+    }
+
+    #[test]
     fn unregistered_identity_waits_for_explicit_review() {
         let mut account = TelegramAccount::create(CreateTelegramAccount {
             tenant_id: tenant(),
