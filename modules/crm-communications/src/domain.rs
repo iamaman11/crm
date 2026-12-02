@@ -2741,11 +2741,7 @@ mod tests {
         let mut conversation = active_conversation(&account);
         let staff = actor("assigned@example.test");
         conversation
-            .assign(
-                1,
-                Some(AccountAssignment::Employee(staff.clone())),
-                400,
-            )
+            .assign(1, Some(AccountAssignment::Employee(staff.clone())), 400)
             .unwrap();
         assert!(conversation.assigned_to().is_some());
         assert!(!account.can_read_for(&staff, &[], &[]));
