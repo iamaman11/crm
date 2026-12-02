@@ -589,7 +589,6 @@ message ListRiskEvaluationsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-
 enum RenewalOpportunityKind {
   RENEWAL_OPPORTUNITY_KIND_UNSPECIFIED = 0;
   RENEWAL_OPPORTUNITY_KIND_RENEWAL = 1;
@@ -717,7 +716,9 @@ message UpdateRenewalCoordinationResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
-message GetRenewalCoordinationRequest { string record_id = 1; }
+message GetRenewalCoordinationRequest {
+  string record_id = 1;
+}
 message GetRenewalCoordinationResponse {
   RenewalQueueItem item = 1;
   // Live typed Sales read; never substituted for the immutable link snapshot.
