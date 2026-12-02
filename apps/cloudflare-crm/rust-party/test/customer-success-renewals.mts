@@ -468,13 +468,18 @@ export async function verifyCustomerSuccessRenewals({
   assert.equal((await fixtureRpcError(dispatch,cs.listRenewalCoordinations,tenantB,{
     accountId:customerSuccessAccountId,
   })).status,404);
-  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
+  const inactivePlanRejection=await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
     planId:inactivePlanId,opportunityKind:RenewalOpportunityKind.RENEWAL,
     sourceKind:RenewalSourceKind.MANUAL,sourceId:"cs-inactive-plan-"+suffix,sourceVersion:1n,
     periodStartEpochDay:periodStart,periodEndEpochDay:periodEnd,
     dueDateEpochDay:renewalDateEpochDays+17,ownerIdentity,decision:RenewalDecision.OPEN,
     nextAction:"Must require an active Success Plan",precondition:pre("renewal-inactive-plan"),
-  })).status,412);
+  });
+  assert.equal(inactivePlanRejection.status,400);
+  assert.equal(inactivePlanRejection.body.code,"failed_precondition");
+  assert.equal(await count(sql,
+    "SELECT COUNT(*) AS n FROM crm_customer_success_renewal_records WHERE tenant='tenant-a' AND source_id=?",
+    "cs-inactive-plan-"+suffix),0,"inactive plan rejection must not persist a renewal");
 
   const bumped=await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,{
     planId,expectedVersion:2n,name:"Renewal plan revised",
