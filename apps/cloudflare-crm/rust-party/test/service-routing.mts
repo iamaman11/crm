@@ -171,6 +171,9 @@ export async function verifyServiceRouting({
   assert.equal(candidateByEmail.get(crossTeam)?.exclusionReason,RoutingExclusionReason.NOT_IN_QUEUE_TEAM);
   assert.equal(candidateByEmail.get(noSkill)?.exclusionReason,RoutingExclusionReason.MISSING_REQUIRED_SKILL);
   assert.equal(candidateByEmail.get(second)?.eligible,true);
+  assert.equal((await fixtureRpcError(dispatch,routing.dispatchCaseRouting,viewer,{
+    caseId:targetCase,expectedPolicyVersion:1n,precondition:pre(1n),
+  })).status,403,"Viewer cannot dispatch an automatic routing decision");
   assert.equal((await fixtureRpcError(dispatch,routing.previewCaseRouting,tenantB,{caseId:targetCase})).status,404);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant=? AND case_id=?",tenant,targetCase))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_receipts WHERE tenant=? AND resource_id=?",tenant,targetCase))[0]?.n,1);
