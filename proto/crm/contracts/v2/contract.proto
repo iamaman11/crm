@@ -146,11 +146,25 @@ message ListContractHistoryResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 service ContractService {
-  rpc CreateContract(CreateContractRequest) returns (CreateContractResponse) { option idempotency_level = IDEMPOTENT; }
-  rpc ExecuteContract(ExecuteContractRequest) returns (ExecuteContractResponse) { option idempotency_level = IDEMPOTENT; }
-  rpc AmendContract(AmendContractRequest) returns (AmendContractResponse) { option idempotency_level = IDEMPOTENT; }
-  rpc TerminateContract(TerminateContractRequest) returns (TerminateContractResponse) { option idempotency_level = IDEMPOTENT; }
-  rpc GetContract(GetContractRequest) returns (GetContractResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
-  rpc ListContracts(ListContractsRequest) returns (ListContractsResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
-  rpc ListContractHistory(ListContractHistoryRequest) returns (ListContractHistoryResponse) { option idempotency_level = NO_SIDE_EFFECTS; }
+  rpc CreateContract(CreateContractRequest) returns (CreateContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ExecuteContract(ExecuteContractRequest) returns (ExecuteContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AmendContract(AmendContractRequest) returns (AmendContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc TerminateContract(TerminateContractRequest) returns (TerminateContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetContract(GetContractRequest) returns (GetContractResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListContracts(ListContractsRequest) returns (ListContractsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListContractHistory(ListContractHistoryRequest) returns (ListContractHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
