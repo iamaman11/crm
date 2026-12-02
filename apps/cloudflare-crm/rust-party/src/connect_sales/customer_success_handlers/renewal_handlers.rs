@@ -7,7 +7,7 @@ use crate::customer_success as owner;
 use crm_customer_success::{
     CreateRenewalCoordination, RenewalCoordination, RenewalDealSnapshot, RenewalDecision,
     RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus,
-    SuccessPlanStatus, UpdateRenewalCoordination, evaluate_renewal_readiness,
+    PlanStatus, UpdateRenewalCoordination, evaluate_renewal_readiness,
 };
 use crm_customer_success as review_domain;
 
@@ -398,7 +398,7 @@ impl CustomerSuccessV2Service {
         let plan = owner::get_plan(&db, &self.actor.tenant, &plan_id).await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
-        if plan.status != SuccessPlanStatus::Active {
+        if plan.status != PlanStatus::Active {
             return Err(ConnectError::new(connectrpc::error::ErrorCode::FailedPrecondition,
                 "CUSTOMER_SUCCESS_RENEWAL_PLAN_NOT_ACTIVE"));
         }
