@@ -718,14 +718,16 @@ BEFORE INSERT ON crm_telegram_outbox BEGIN
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_INITIAL_STATE_INVALID') END;
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM crm_telegram_reply_permits p
+    JOIN crm_telegram_messages m
+      ON m.tenant=p.tenant AND m.message_id=p.source_inbound_message_id
     JOIN crm_telegram_conversations c
       ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id
     JOIN crm_telegram_accounts a
       ON a.tenant=c.tenant AND a.account_id=c.account_id
     WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
-      AND p.expires_at>NEW.created_at AND c.account_id=NEW.account_id
-      AND c.status='open' AND a.status='active'
+      AND p.expires_at>NEW.created_at AND m.state<>'tombstoned'
+      AND c.account_id=NEW.account_id AND c.status='open' AND a.status='active'
       AND a.session_generation=NEW.session_generation
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_INVALID') END;
 END;
@@ -767,6 +769,18 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
       AND a.lease_generation=NEW.session_lease_generation
       AND a.lease_expires_at>NEW.updated_at
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_SESSION_LEASE_STALE') END;
+
+  SELECT CASE WHEN NEW.state IN ('claimed','sending') AND NOT EXISTS (
+    SELECT 1 FROM crm_telegram_reply_permits p
+    JOIN crm_telegram_messages m
+      ON m.tenant=p.tenant AND m.message_id=p.source_inbound_message_id
+    JOIN crm_telegram_conversations c
+      ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id
+    WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
+      AND p.conversation_id=NEW.conversation_id AND p.status='active'
+      AND p.expires_at>NEW.updated_at AND m.state<>'tombstoned'
+      AND c.account_id=NEW.account_id AND c.status='open'
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_STALE') END;
 
   SELECT CASE WHEN NEW.state='claimed' AND (
       NEW.session_lease_owner IS NULL OR NEW.session_lease_generation IS NULL
