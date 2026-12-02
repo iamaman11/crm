@@ -34,6 +34,8 @@ mod consents;
 #[cfg(feature = "native")]
 mod contact_points;
 #[cfg(feature = "native")]
+mod contracts;
+#[cfg(feature = "native")]
 mod customer_data_operations;
 #[cfg(feature = "native")]
 mod customer_data_operations_jobs;
@@ -55,8 +57,6 @@ mod identity_resolution;
 mod knowledge;
 #[cfg(feature = "native")]
 mod orders;
-#[cfg(feature = "native")]
-mod contracts;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]

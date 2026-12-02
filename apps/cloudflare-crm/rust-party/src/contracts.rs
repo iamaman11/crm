@@ -2,10 +2,10 @@
 //! their typed owners; no SQL reaches into another owner's tables.
 use crate::{
     access::Actor,
-    bind,
+    accounts, bind,
     d1_write::{self, Confirmation, Receipt, WriteResult, rejected},
     diagnostics::{MutationFailure, ReceiptUncertainty},
-    accounts, orders,
+    orders,
 };
 use crm_contracts::{Contract, Terms};
 use crm_module_sdk::ErrorCategory;
@@ -50,37 +50,69 @@ struct EvidenceRow {
     original_request_id: String,
 }
 
-fn text(v: &str) -> JsValue { JsValue::from_str(v) }
-fn number(v: i64) -> JsValue { text(&v.to_string()) }
+fn text(v: &str) -> JsValue {
+    JsValue::from_str(v)
+}
+fn number(v: i64) -> JsValue {
+    text(&v.to_string())
+}
 
-fn invalid(code: &'static str) -> MutationFailure { rejected(code, ErrorCategory::InvalidArgument) }
-fn conflict(code: &'static str) -> MutationFailure { rejected(code, ErrorCategory::Conflict) }
-fn domain(error: crm_module_sdk::SdkError) -> MutationFailure { MutationFailure::Rejected(Box::new(error)) }
+fn invalid(code: &'static str) -> MutationFailure {
+    rejected(code, ErrorCategory::InvalidArgument)
+}
+fn conflict(code: &'static str) -> MutationFailure {
+    rejected(code, ErrorCategory::Conflict)
+}
+fn domain(error: crm_module_sdk::SdkError) -> MutationFailure {
+    MutationFailure::Rejected(Box::new(error))
+}
 fn read_failed(_: worker::Error) -> MutationFailure {
-    MutationFailure::CommitUnconfirmed { code: UNCONFIRMED, reason: ReceiptUncertainty::ReadFailed }
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason: ReceiptUncertainty::ReadFailed,
+    }
 }
 fn decode_failed() -> MutationFailure {
-    MutationFailure::CommitUnconfirmed { code: UNCONFIRMED, reason: ReceiptUncertainty::DecodeFailed }
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason: ReceiptUncertainty::DecodeFailed,
+    }
 }
 fn write_preparation_failed(_: worker::Error) -> MutationFailure {
     MutationFailure::Rejected(Box::new(crm_module_sdk::SdkError::new(
-        "CONTRACTS_WRITE_PREPARATION_FAILED", ErrorCategory::Unavailable, true, "The current write was not submitted.",
+        "CONTRACTS_WRITE_PREPARATION_FAILED",
+        ErrorCategory::Unavailable,
+        true,
+        "The current write was not submitted.",
     )))
 }
 
 fn validate(ctx: &Context<'_>, id: &str) -> WriteResult<()> {
     if ctx.actor.role != "admin" {
-        return Err(rejected("CONTRACTS_MUTATION_DENIED", ErrorCategory::Authorization));
+        return Err(rejected(
+            "CONTRACTS_MUTATION_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
-    if id.trim() != id || id.contains('/') || crm_module_sdk::RecordId::try_new(id.to_owned()).is_err()
-        || !(8..=120).contains(&ctx.key.len()) {
+    if id.trim() != id
+        || id.contains('/')
+        || crm_module_sdk::RecordId::try_new(id.to_owned()).is_err()
+        || !(8..=120).contains(&ctx.key.len())
+    {
         return Err(invalid("CONTRACTS_MUTATION_INVALID"));
     }
     Ok(())
 }
 
-fn digest<T: Serialize>(ctx: &Context<'_>, id: &str, expected: i64, action: &str, input: &T) -> WriteResult<String> {
-    let bytes = serde_json::to_vec(&(ctx.actor.identity.as_str(), id, expected, action, input)).map_err(|_| decode_failed())?;
+fn digest<T: Serialize>(
+    ctx: &Context<'_>,
+    id: &str,
+    expected: i64,
+    action: &str,
+    input: &T,
+) -> WriteResult<String> {
+    let bytes = serde_json::to_vec(&(ctx.actor.identity.as_str(), id, expected, action, input))
+        .map_err(|_| decode_failed())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn decode(value: &str) -> Result<Contract> {
@@ -91,9 +123,15 @@ async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
         &[text(&ctx.actor.tenant),text(ctx.key)])?.first(None).await
 }
 fn replay(receipt: Receipt, expected_digest: &str) -> WriteResult<Saved> {
-    if receipt.digest != expected_digest { return Err(conflict("CONTRACTS_IDEMPOTENCY_CONFLICT")); }
+    if receipt.digest != expected_digest {
+        return Err(conflict("CONTRACTS_IDEMPOTENCY_CONFLICT"));
+    }
     let contract = decode(&receipt.state).map_err(|_| decode_failed())?;
-    Ok(Saved { contract, replayed: true, original_request_id: receipt.original_request_id })
+    Ok(Saved {
+        contract,
+        replayed: true,
+        original_request_id: receipt.original_request_id,
+    })
 }
 
 pub(super) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Contract>> {
@@ -101,32 +139,71 @@ pub(super) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Optio
         &[text(tenant),text(id)])?.first::<SnapshotRow>(None).await?;
     row.map(|r| decode(&r.snapshot)).transpose()
 }
-pub(super) async fn evidence(db: &D1Database, tenant: &str, id: &str, key: &str) -> Result<Option<(i64,String)>> {
+pub(super) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
     bind(db, "SELECT version,original_request_id FROM crm_contract_receipts WHERE tenant=? AND contract_id=? AND key=?",
         &[text(tenant),text(id),text(key)])?.first::<EvidenceRow>(None).await
         .map(|r|r.map(|e|(e.version,e.original_request_id)))
 }
-pub(super) async fn list(db: &D1Database, tenant: &str, cursor: &str, size: usize) -> Result<(Vec<Contract>,Option<String>)> {
+pub(super) async fn list(
+    db: &D1Database,
+    tenant: &str,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<Contract>, Option<String>)> {
     let mut rows = bind(db,
         "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
         &[text(tenant),text(cursor),number((size+1) as i64)])?.all().await?.results::<SnapshotRow>()?;
-    let more = rows.len()>size;
-    if more { rows.pop(); }
-    let contracts = rows.into_iter().map(|r|decode(&r.snapshot)).collect::<Result<Vec<_>>>()?;
-    let next = if more { contracts.last().map(|c|c.contract_id.clone()) } else {None};
-    Ok((contracts,next))
+    let more = rows.len() > size;
+    if more {
+        rows.pop();
+    }
+    let contracts = rows
+        .into_iter()
+        .map(|r| decode(&r.snapshot))
+        .collect::<Result<Vec<_>>>()?;
+    let next = if more {
+        contracts.last().map(|c| c.contract_id.clone())
+    } else {
+        None
+    };
+    Ok((contracts, next))
 }
-pub(super) async fn history(db: &D1Database, tenant: &str, id: &str, cursor: i64, size: usize) -> Result<(Vec<EventRow>,Option<String>)> {
+pub(super) async fn history(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    cursor: i64,
+    size: usize,
+) -> Result<(Vec<EventRow>, Option<String>)> {
     let mut rows=bind(db,"SELECT version,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version>? ORDER BY version LIMIT ?",
         &[text(tenant),text(id),number(cursor),number((size+1) as i64)])?.all().await?.results::<EventRow>()?;
-    let next=if rows.len()>size {rows.pop(); rows.last().map(|r|r.version.to_string())}else{None};
-    Ok((rows,next))
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|r| r.version.to_string())
+    } else {
+        None
+    };
+    Ok((rows, next))
 }
 
-async fn append(ctx: &Context<'_>, contract: Contract, expected: i64, action: &str, digest: &str) -> WriteResult<Saved> {
+async fn append(
+    ctx: &Context<'_>,
+    contract: Contract,
+    expected: i64,
+    action: &str,
+    digest: &str,
+) -> WriteResult<Saved> {
     let snapshot = serde_json::to_string(&contract).map_err(|_| decode_failed())?;
     let source = &contract.source;
-    let account_id = source.account_id.as_deref().ok_or_else(||invalid("CONTRACTS_SOURCE_ACCOUNT_MISMATCH"))?;
+    let account_id = source
+        .account_id
+        .as_deref()
+        .ok_or_else(|| invalid("CONTRACTS_SOURCE_ACCOUNT_MISMATCH"))?;
     let write = bind(ctx.db,
         "INSERT INTO crm_contract_events(tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,occurred_at,snapshot,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_contract_events WHERE tenant=? AND contract_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_contract_receipts WHERE tenant=? AND key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_contract_events WHERE tenant=? AND order_id=? AND version=1))",
         &[text(&ctx.actor.tenant),text(&contract.contract_id),number(contract.version),text(&source.order_id),number(source.version),
@@ -134,54 +211,117 @@ async fn append(ctx: &Context<'_>, contract: Contract, expected: i64, action: &s
           number(contract.updated_at),text(&snapshot),text(ctx.key),text(digest),text(&ctx.actor.tenant),text(&contract.contract_id),
           number(expected),text(&ctx.actor.tenant),text(ctx.key),number(expected),text(&ctx.actor.tenant),text(&source.order_id)])
         .map_err(write_preparation_failed)?.run().await;
-    match d1_write::confirm(write, prior(ctx), "CONTRACTS_VERSION_OR_LINEAGE_CONFLICT", UNCONFIRMED).await? {
-        Confirmation::Replayed(receipt) => replay(receipt,digest),
+    match d1_write::confirm(
+        write,
+        prior(ctx),
+        "CONTRACTS_VERSION_OR_LINEAGE_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await?
+    {
+        Confirmation::Replayed(receipt) => replay(receipt, digest),
         Confirmation::Applied => {
             // Confirm immutable receipt, never read mutable latest as the result.
-            let receipt = prior(ctx).await.map_err(read_failed)?.ok_or(MutationFailure::CommitUnconfirmed {
-                code: UNCONFIRMED, reason: ReceiptUncertainty::NotFound,
-            })?;
-            if receipt.digest != digest || receipt.state != snapshot || receipt.original_request_id.as_deref()!=Some(ctx.request_id) {
+            let receipt = prior(ctx).await.map_err(read_failed)?.ok_or(
+                MutationFailure::CommitUnconfirmed {
+                    code: UNCONFIRMED,
+                    reason: ReceiptUncertainty::NotFound,
+                },
+            )?;
+            if receipt.digest != digest
+                || receipt.state != snapshot
+                || receipt.original_request_id.as_deref() != Some(ctx.request_id)
+            {
                 return Err(decode_failed());
             }
-            Ok(Saved { contract, replayed:false, original_request_id:None })
+            Ok(Saved {
+                contract,
+                replayed: false,
+                original_request_id: None,
+            })
         }
     }
 }
 
-pub(super) async fn create(ctx: &Context<'_>, id: &str, order_id: &str, order_version: i64, account_id: &str, terms: Terms, now: i64) -> WriteResult<Saved> {
-    validate(ctx,id)?;
-    let digest = digest(ctx,id,0,"create",&(order_id,order_version,account_id,&terms))?;
-    if let Some(receipt)=prior(ctx).await.map_err(read_failed)? {return replay(receipt,&digest);}
-    let source=orders::get(ctx.db,&ctx.actor.tenant,order_id).await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_SOURCE_NOT_FOUND",ErrorCategory::NotFound))?;
-    Contract::validate_source(&source,order_id,order_version,account_id).map_err(domain)?;
-    let account=accounts::identity(ctx.db,&ctx.actor.tenant,account_id).await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound))?;
-    if account.account_id!=account_id || account.status!=crm_customer_accounts::AccountStatus::Active {
+pub(super) async fn create(
+    ctx: &Context<'_>,
+    id: &str,
+    order_id: &str,
+    order_version: i64,
+    account_id: &str,
+    terms: Terms,
+    now: i64,
+) -> WriteResult<Saved> {
+    validate(ctx, id)?;
+    let digest = digest(
+        ctx,
+        id,
+        0,
+        "create",
+        &(order_id, order_version, account_id, &terms),
+    )?;
+    if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
+        return replay(receipt, &digest);
+    }
+    let source = orders::get(ctx.db, &ctx.actor.tenant, order_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("CONTRACTS_SOURCE_NOT_FOUND", ErrorCategory::NotFound))?;
+    Contract::validate_source(&source, order_id, order_version, account_id).map_err(domain)?;
+    let account = accounts::identity(ctx.db, &ctx.actor.tenant, account_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("CONTRACTS_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound))?;
+    if account.account_id != account_id
+        || account.status != crm_customer_accounts::AccountStatus::Active
+    {
         return Err(conflict("CONTRACTS_ACCOUNT_INACTIVE"));
     }
-    let value=Contract::create(id,source,order_version,account_id,terms,now).map_err(domain)?;
-    append(ctx,value,0,"create",&digest).await
+    let value =
+        Contract::create(id, source, order_version, account_id, terms, now).map_err(domain)?;
+    append(ctx, value, 0, "create", &digest).await
 }
 
-pub(super) async fn mutate<T: Serialize,F>(
-    ctx:&Context<'_>,id:&str,expected:i64,action:&str,input:&T,apply:F,
+pub(super) async fn mutate<T: Serialize, F>(
+    ctx: &Context<'_>,
+    id: &str,
+    expected: i64,
+    action: &str,
+    input: &T,
+    apply: F,
 ) -> WriteResult<Saved>
-where F:FnOnce(&mut Contract,i64)->std::result::Result<(),crm_module_sdk::SdkError> {
-    validate(ctx,id)?;
-    if expected<1{return Err(invalid("CONTRACTS_VERSION_REQUIRED"));}
-    let digest=digest(ctx,id,expected,action,input)?;
-    if let Some(receipt)=prior(ctx).await.map_err(read_failed)?{return replay(receipt,&digest);}
-    let mut contract=get(ctx.db,&ctx.actor.tenant,id).await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_NOT_FOUND",ErrorCategory::NotFound))?;
-    if contract.version!=expected{return Err(conflict("CONTRACTS_VERSION_CONFLICT"));}
-    if action=="execute" {
-        let captured=&contract.source;
-        let current=orders::get(ctx.db,&ctx.actor.tenant,&captured.order_id).await.map_err(read_failed)?
-            .ok_or_else(||rejected("CONTRACTS_SOURCE_NOT_FOUND",ErrorCategory::NotFound))?;
-        Contract::validate_source(&current,&captured.order_id,captured.version,captured.account_id.as_deref().unwrap_or_default()).map_err(domain)?;
+where
+    F: FnOnce(&mut Contract, i64) -> std::result::Result<(), crm_module_sdk::SdkError>,
+{
+    validate(ctx, id)?;
+    if expected < 1 {
+        return Err(invalid("CONTRACTS_VERSION_REQUIRED"));
     }
-    apply(&mut contract,expected).map_err(domain)?;
-    append(ctx,contract,expected,action,&digest).await
+    let digest = digest(ctx, id, expected, action, input)?;
+    if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
+        return replay(receipt, &digest);
+    }
+    let mut contract = get(ctx.db, &ctx.actor.tenant, id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("CONTRACTS_NOT_FOUND", ErrorCategory::NotFound))?;
+    if contract.version != expected {
+        return Err(conflict("CONTRACTS_VERSION_CONFLICT"));
+    }
+    if action == "execute" {
+        let captured = &contract.source;
+        let current = orders::get(ctx.db, &ctx.actor.tenant, &captured.order_id)
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| rejected("CONTRACTS_SOURCE_NOT_FOUND", ErrorCategory::NotFound))?;
+        Contract::validate_source(
+            &current,
+            &captured.order_id,
+            captured.version,
+            captured.account_id.as_deref().unwrap_or_default(),
+        )
+        .map_err(domain)?;
+    }
+    apply(&mut contract, expected).map_err(domain)?;
+    append(ctx, contract, expected, action, &digest).await
 }
