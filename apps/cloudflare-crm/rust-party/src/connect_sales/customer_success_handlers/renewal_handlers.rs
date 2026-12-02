@@ -196,8 +196,8 @@ impl CustomerSuccessV2Service {
             owner_identity: value.owner_identity.clone(),
             decision: Self::decision_to_wire(value.decision).into(),
             next_action: value.next_action.clone(),
-            reason: value.reason.clone().into(),
-            evidence: value.evidence.clone().into(),
+            reason: value.reason.clone(),
+            evidence: value.evidence.clone(),
             linked_deal_snapshot: value
                 .linked_deal_snapshot
                 .as_ref()
@@ -214,7 +214,7 @@ impl CustomerSuccessV2Service {
                     ..Default::default()
                 })
                 .into(),
-            supersedes_record_id: value.supersedes_record_id.clone().into(),
+            supersedes_record_id: value.supersedes_record_id.clone(),
             version: value.version,
             created_at: Some(Self::timestamp(value.created_at_unix_nanos)).into(),
             updated_at: Some(Self::timestamp(value.updated_at_unix_nanos)).into(),
@@ -250,13 +250,13 @@ impl CustomerSuccessV2Service {
                 "CUSTOMER_SUCCESS_RENEWAL_DEAL_ACCOUNT_MISMATCH",
             ));
         }
-        if let Some(expected) = expected_version {
-            if expected <= 0 || expected != deal.version {
-                return Err(ConnectError::new(
-                    connectrpc::error::ErrorCode::Aborted,
-                    "CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_STALE",
-                ));
-            }
+        if let Some(expected) = expected_version
+            && (expected <= 0 || expected != deal.version)
+        {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::Aborted,
+                "CUSTOMER_SUCCESS_RENEWAL_DEAL_VERSION_STALE",
+            ));
         }
         let status = if deal.status == sale_wire::DealStatus::DEAL_STATUS_OPEN {
             SalesDealStatus::Open
@@ -458,9 +458,9 @@ impl CustomerSuccessV2Service {
         Ok(wire::RenewalQueueItem {
             coordination: Some(Self::record_to_wire(record)).into(),
             readiness: Some(Self::readiness_to_wire(&readiness)).into(),
-            latest_health_snapshot_id: health.map(|value| value.snapshot_id).into(),
+            latest_health_snapshot_id: health.map(|value| value.snapshot_id),
             plan_version_stale,
-            superseded_by_record_id: superseded_by.into(),
+            superseded_by_record_id: superseded_by,
             ..Default::default()
         })
     }
@@ -823,13 +823,12 @@ impl CustomerSuccessV2Service {
                     .map_err(|_| {
                         ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_LINK_READ_FAILED")
                     })?
+                    && existing != record_id
                 {
-                    if existing != record_id {
-                        return Err(ConnectError::new(
-                            connectrpc::error::ErrorCode::Aborted,
-                            "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_CONFLICT",
-                        ));
-                    }
+                    return Err(ConnectError::new(
+                        connectrpc::error::ErrorCode::Aborted,
+                        "CUSTOMER_SUCCESS_RENEWAL_DEAL_LINK_CONFLICT",
+                    ));
                 }
                 Some(snapshot)
             }
@@ -961,22 +960,24 @@ impl CustomerSuccessV2Service {
         let (records, next) = owner::list_renewals(
             &db,
             &self.actor.tenant,
-            account_id.as_deref(),
-            plan_id.as_deref(),
-            kind,
-            decision,
-            if input.owner_identity.trim().is_empty() {
-                None
-            } else {
-                Some(input.owner_identity.as_str())
+            owner::RenewalListQuery {
+                account_id: account_id.as_deref(),
+                plan_id: plan_id.as_deref(),
+                opportunity_kind: kind,
+                decision,
+                owner_identity: if input.owner_identity.trim().is_empty() {
+                    None
+                } else {
+                    Some(input.owner_identity.as_str())
+                },
+                due_from_epoch_day: due_from,
+                due_to_epoch_day: due_to,
+                link_filter,
+                include_superseded: input.include_superseded,
+                sort,
+                offset,
+                size,
             },
-            due_from,
-            due_to,
-            link_filter,
-            input.include_superseded,
-            sort,
-            offset,
-            size,
         )
         .await
         .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_QUEUE_READ_FAILED"))?;

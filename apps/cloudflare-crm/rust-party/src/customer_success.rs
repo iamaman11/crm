@@ -1260,30 +1260,28 @@ pub(crate) async fn save_renewal(
         Err(error) => return Ok(Err(error)),
     }
 
-    if create {
-        if let Some(original) =
-            get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await?
-        {
-            if !original.same_create_intent(record) {
-                return Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT")));
-            }
-            let Some(original_request_id) = bind(ctx.db,
-                "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
-                &[text(ctx.tenant), text(&record.record_id)])?
-                .first::<RequestRow>(None).await?
-                .map(|row| row.request_id)
-            else {
-                return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
-            };
-            return Ok(renewal_alias_receipt(
-                ctx,
-                fingerprint,
-                &record.record_id,
-                &original,
-                &original_request_id,
-            )
-            .await);
+    if create
+        && let Some(original) = get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await?
+    {
+        if !original.same_create_intent(record) {
+            return Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT")));
         }
+        let Some(original_request_id) = bind(ctx.db,
+            "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
+            &[text(ctx.tenant), text(&record.record_id)])?
+            .first::<RequestRow>(None).await?
+            .map(|row| row.request_id)
+        else {
+            return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
+        };
+        return Ok(renewal_alias_receipt(
+            ctx,
+            fingerprint,
+            &record.record_id,
+            &original,
+            &original_request_id,
+        )
+        .await);
     }
 
     let state = encode(record)?;
@@ -1381,22 +1379,40 @@ pub(crate) async fn save_renewal(
     }
 }
 
+pub(crate) struct RenewalListQuery<'a> {
+    pub account_id: Option<&'a str>,
+    pub plan_id: Option<&'a str>,
+    pub opportunity_kind: Option<&'a str>,
+    pub decision: Option<&'a str>,
+    pub owner_identity: Option<&'a str>,
+    pub due_from_epoch_day: Option<i32>,
+    pub due_to_epoch_day: Option<i32>,
+    pub link_filter: Option<bool>,
+    pub include_superseded: bool,
+    pub sort: &'a str,
+    pub offset: i64,
+    pub size: usize,
+}
+
 pub(crate) async fn list_renewals(
     db: &D1Database,
     tenant: &str,
-    account_id: Option<&str>,
-    plan_id: Option<&str>,
-    opportunity_kind: Option<&str>,
-    decision: Option<&str>,
-    owner_identity: Option<&str>,
-    due_from_epoch_day: Option<i32>,
-    due_to_epoch_day: Option<i32>,
-    link_filter: Option<bool>,
-    include_superseded: bool,
-    sort: &str,
-    offset: i64,
-    size: usize,
+    query: RenewalListQuery<'_>,
 ) -> Result<(Vec<RenewalCoordination>, Option<String>)> {
+    let RenewalListQuery {
+        account_id,
+        plan_id,
+        opportunity_kind,
+        decision,
+        owner_identity,
+        due_from_epoch_day,
+        due_to_epoch_day,
+        link_filter,
+        include_superseded,
+        sort,
+        offset,
+        size,
+    } = query;
     let order = match sort {
         "due_date_desc" => "due_date_epoch_day DESC,updated_at DESC",
         "updated_desc" => "updated_at DESC,due_date_epoch_day ASC",
