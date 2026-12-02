@@ -1261,7 +1261,8 @@ pub(crate) async fn save_renewal(
     }
 
     if create
-        && let Some(original) = get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await?
+        && let Some(original) =
+            get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await?
     {
         if !original.same_create_intent(record) {
             return Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT")));
