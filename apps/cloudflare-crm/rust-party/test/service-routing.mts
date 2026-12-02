@@ -186,6 +186,11 @@ export async function verifyServiceRouting({
   assert.equal(routed.body.case?.version,2n);
   assert.equal(routed.body.decision?.selectedMemberEmail,second);
   assert.equal(routed.body.decision?.policyVersion,1n);
+  assert.equal(routed.body.decision?.profileVersion,1n);
+  assert.equal(routed.body.decision?.requiredSkills.length,1);
+  assert.equal(routed.body.decision?.requiredSkills[0]?.skillId,billingSkill);
+  assert.equal(routed.body.decision?.requiredSkills[0]?.skillVersion,1n);
+  assert.equal(routed.body.decision?.caseVersion,2n);
   assert.equal(routed.body.decision?.selectedOpenCaseCount,0n);
   assert.equal((await fixtureRpc(dispatch,routing.dispatchCaseRouting,admin,dispatchInput)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,routing.dispatchCaseRouting,admin,{
