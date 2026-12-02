@@ -35,7 +35,11 @@ fn code_for_time(field: &'static str) -> &'static str {
 
 fn validate_time(field: &'static str, value: i64) -> Result<(), SdkError> {
     if value < 0 {
-        return Err(invalid(code_for_time(field), field, "timestamp must be non-negative"));
+        return Err(invalid(
+            code_for_time(field),
+            field,
+            "timestamp must be non-negative",
+        ));
     }
     Ok(())
 }
@@ -57,7 +61,11 @@ macro_rules! record_id {
             pub fn try_new(value: impl Into<String>) -> Result<Self, SdkError> {
                 let value = value.into();
                 if value.trim() != value {
-                    return Err(invalid($code, $field, "identifier must not have surrounding whitespace"));
+                    return Err(invalid(
+                        $code,
+                        $field,
+                        "identifier must not have surrounding whitespace",
+                    ));
                 }
                 RecordId::try_new(value.clone())
                     .map_err(|error| invalid($code, $field, error.to_string()))?;
@@ -72,15 +80,39 @@ macro_rules! record_id {
 }
 
 record_id!(TenantId, "COMMUNICATIONS_TENANT_ID_INVALID", "tenant_id");
-record_id!(TelegramAccountId, "COMMUNICATIONS_ACCOUNT_ID_INVALID", "account_id");
-record_id!(ConversationId, "COMMUNICATIONS_CONVERSATION_ID_INVALID", "conversation_id");
+record_id!(
+    TelegramAccountId,
+    "COMMUNICATIONS_ACCOUNT_ID_INVALID",
+    "account_id"
+);
+record_id!(
+    ConversationId,
+    "COMMUNICATIONS_CONVERSATION_ID_INVALID",
+    "conversation_id"
+);
 record_id!(MessageId, "COMMUNICATIONS_MESSAGE_ID_INVALID", "message_id");
 record_id!(OutboxId, "COMMUNICATIONS_OUTBOX_ID_INVALID", "outbox_id");
 record_id!(GrantId, "COMMUNICATIONS_GRANT_ID_INVALID", "grant_id");
-record_id!(ReplyPermitId, "COMMUNICATIONS_REPLY_PERMIT_ID_INVALID", "reply_permit_id");
-record_id!(TeamReference, "COMMUNICATIONS_TEAM_REFERENCE_INVALID", "team_id");
-record_id!(PartyReference, "COMMUNICATIONS_PARTY_REFERENCE_INVALID", "party_id");
-record_id!(SessionReference, "COMMUNICATIONS_SESSION_REFERENCE_INVALID", "session_ref");
+record_id!(
+    ReplyPermitId,
+    "COMMUNICATIONS_REPLY_PERMIT_ID_INVALID",
+    "reply_permit_id"
+);
+record_id!(
+    TeamReference,
+    "COMMUNICATIONS_TEAM_REFERENCE_INVALID",
+    "team_id"
+);
+record_id!(
+    PartyReference,
+    "COMMUNICATIONS_PARTY_REFERENCE_INVALID",
+    "party_id"
+);
+record_id!(
+    SessionReference,
+    "COMMUNICATIONS_SESSION_REFERENCE_INVALID",
+    "session_ref"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -104,7 +136,9 @@ impl ActorIdentity {
         Ok(Self(value))
     }
 
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -114,12 +148,18 @@ pub struct TelegramUserId(i64);
 impl TelegramUserId {
     pub fn try_new(value: i64) -> Result<Self, SdkError> {
         if value <= 0 {
-            return Err(invalid("COMMUNICATIONS_TELEGRAM_USER_ID_INVALID", "telegram_user_id", "Telegram user ID must be positive"));
+            return Err(invalid(
+                "COMMUNICATIONS_TELEGRAM_USER_ID_INVALID",
+                "telegram_user_id",
+                "Telegram user ID must be positive",
+            ));
         }
         Ok(Self(value))
     }
 
-    pub const fn get(self) -> i64 { self.0 }
+    pub const fn get(self) -> i64 {
+        self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,12 +253,22 @@ impl TelegramAccount {
         self.require_version(expected_version)?;
         self.require_time(occurred_at_unix_nanos)?;
         if self.status != AccountStatus::PendingQr {
-            return Err(conflict("COMMUNICATIONS_QR_STATE_CONFLICT", "account is not awaiting QR authorization"));
+            return Err(conflict(
+                "COMMUNICATIONS_QR_STATE_CONFLICT",
+                "account is not awaiting QR authorization",
+            ));
         }
         if session_key_version == 0 {
-            return Err(invalid("COMMUNICATIONS_SESSION_KEY_VERSION_INVALID", "session_key_version", "key version must be positive"));
+            return Err(invalid(
+                "COMMUNICATIONS_SESSION_KEY_VERSION_INVALID",
+                "session_key_version",
+                "key version must be positive",
+            ));
         }
-        if self.expected_telegram_user_id.is_some_and(|expected| expected != telegram_user_id) {
+        if self
+            .expected_telegram_user_id
+            .is_some_and(|expected| expected != telegram_user_id)
+        {
             return Err(invalid(
                 "COMMUNICATIONS_TELEGRAM_IDENTITY_MISMATCH",
                 "telegram_user_id",
@@ -293,9 +343,15 @@ impl TelegramAccount {
         self.require_version(expected_version)?;
         self.require_time(occurred_at_unix_nanos)?;
         if !matches!(self.status, AccountStatus::Active | AccountStatus::SyncGap) {
-            return Err(conflict("COMMUNICATIONS_REAUTH_STATE_CONFLICT", "account cannot enter reauth_required from its current state"));
+            return Err(conflict(
+                "COMMUNICATIONS_REAUTH_STATE_CONFLICT",
+                "account cannot enter reauth_required from its current state",
+            ));
         }
-        self.session_generation = next_version(self.session_generation, "COMMUNICATIONS_SESSION_GENERATION_OVERFLOW")?;
+        self.session_generation = next_version(
+            self.session_generation,
+            "COMMUNICATIONS_SESSION_GENERATION_OVERFLOW",
+        )?;
         self.session_ref = None;
         self.session_key_version = None;
         self.status = AccountStatus::ReauthRequired;
@@ -314,12 +370,20 @@ impl TelegramAccount {
         if self.session_ref.is_none()
             || !matches!(
                 self.status,
-                AccountStatus::Active | AccountStatus::SyncGap | AccountStatus::PendingIdentityReview
+                AccountStatus::Active
+                    | AccountStatus::SyncGap
+                    | AccountStatus::PendingIdentityReview
             )
         {
-            return Err(conflict("COMMUNICATIONS_REVOCATION_STATE_CONFLICT", "account has no revocable server session"));
+            return Err(conflict(
+                "COMMUNICATIONS_REVOCATION_STATE_CONFLICT",
+                "account has no revocable server session",
+            ));
         }
-        self.session_generation = next_version(self.session_generation, "COMMUNICATIONS_SESSION_GENERATION_OVERFLOW")?;
+        self.session_generation = next_version(
+            self.session_generation,
+            "COMMUNICATIONS_SESSION_GENERATION_OVERFLOW",
+        )?;
         self.status = AccountStatus::RevocationPending;
         self.advance_version(occurred_at_unix_nanos)
     }
@@ -332,7 +396,10 @@ impl TelegramAccount {
         self.require_version(expected_version)?;
         self.require_time(occurred_at_unix_nanos)?;
         if self.status != AccountStatus::RevocationPending {
-            return Err(conflict("COMMUNICATIONS_REVOCATION_STATE_CONFLICT", "Telegram logout has not been requested"));
+            return Err(conflict(
+                "COMMUNICATIONS_REVOCATION_STATE_CONFLICT",
+                "Telegram logout has not been requested",
+            ));
         }
         self.session_ref = None;
         self.session_key_version = None;
@@ -348,7 +415,10 @@ impl TelegramAccount {
         self.require_version(expected_version)?;
         self.require_time(occurred_at_unix_nanos)?;
         if self.status != AccountStatus::Active {
-            return Err(conflict("COMMUNICATIONS_SYNC_GAP_STATE_CONFLICT", "only an active account can enter sync_gap"));
+            return Err(conflict(
+                "COMMUNICATIONS_SYNC_GAP_STATE_CONFLICT",
+                "only an active account can enter sync_gap",
+            ));
         }
         self.status = AccountStatus::SyncGap;
         self.advance_version(occurred_at_unix_nanos)
@@ -362,7 +432,10 @@ impl TelegramAccount {
         self.require_version(expected_version)?;
         self.require_time(occurred_at_unix_nanos)?;
         if self.status != AccountStatus::SyncGap {
-            return Err(conflict("COMMUNICATIONS_SYNC_GAP_STATE_CONFLICT", "account is not in sync_gap"));
+            return Err(conflict(
+                "COMMUNICATIONS_SYNC_GAP_STATE_CONFLICT",
+                "account is not in sync_gap",
+            ));
         }
         self.status = AccountStatus::Active;
         self.advance_version(occurred_at_unix_nanos)
@@ -378,7 +451,10 @@ impl TelegramAccount {
             && grants.iter().any(|grant| {
                 grant.matches_account(self)
                     && grant.is_active()
-                    && matches!(grant.permission, GrantPermission::Read | GrantPermission::Reply)
+                    && matches!(
+                        grant.permission,
+                        GrantPermission::Read | GrantPermission::Reply
+                    )
                     && grant.matches_actor(actor, active_teams)
             })
     }
@@ -400,7 +476,10 @@ impl TelegramAccount {
 
     fn require_version(&self, expected: i64) -> Result<(), SdkError> {
         if expected != self.version {
-            return Err(conflict("COMMUNICATIONS_VERSION_CONFLICT", "expected account version does not match"));
+            return Err(conflict(
+                "COMMUNICATIONS_VERSION_CONFLICT",
+                "expected account version does not match",
+            ));
         }
         Ok(())
     }
@@ -408,7 +487,10 @@ impl TelegramAccount {
     fn require_time(&self, occurred_at: i64) -> Result<(), SdkError> {
         validate_time("occurred_at_unix_nanos", occurred_at)?;
         if occurred_at <= self.updated_at_unix_nanos {
-            return Err(conflict("COMMUNICATIONS_TIME_NOT_INCREASING", "account update time must strictly increase"));
+            return Err(conflict(
+                "COMMUNICATIONS_TIME_NOT_INCREASING",
+                "account update time must strictly increase",
+            ));
         }
         Ok(())
     }
@@ -419,19 +501,45 @@ impl TelegramAccount {
         Ok(())
     }
 
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn account_id(&self) -> &TelegramAccountId { &self.account_id }
-    pub fn owner_identity(&self) -> &ActorIdentity { &self.owner_identity }
-    pub fn telegram_user_id(&self) -> Option<TelegramUserId> { self.telegram_user_id }
-    pub fn mode(&self) -> &AccountMode { &self.mode }
-    pub fn assignment(&self) -> Option<&AccountAssignment> { self.assignment.as_ref() }
-    pub const fn status(&self) -> AccountStatus { self.status }
-    pub fn session_ref(&self) -> Option<&SessionReference> { self.session_ref.as_ref() }
-    pub const fn session_key_version(&self) -> Option<u32> { self.session_key_version }
-    pub const fn session_generation(&self) -> i64 { self.session_generation }
-    pub const fn created_at_unix_nanos(&self) -> i64 { self.created_at_unix_nanos }
-    pub const fn updated_at_unix_nanos(&self) -> i64 { self.updated_at_unix_nanos }
-    pub const fn version(&self) -> i64 { self.version }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn account_id(&self) -> &TelegramAccountId {
+        &self.account_id
+    }
+    pub fn owner_identity(&self) -> &ActorIdentity {
+        &self.owner_identity
+    }
+    pub fn telegram_user_id(&self) -> Option<TelegramUserId> {
+        self.telegram_user_id
+    }
+    pub fn mode(&self) -> &AccountMode {
+        &self.mode
+    }
+    pub fn assignment(&self) -> Option<&AccountAssignment> {
+        self.assignment.as_ref()
+    }
+    pub const fn status(&self) -> AccountStatus {
+        self.status
+    }
+    pub fn session_ref(&self) -> Option<&SessionReference> {
+        self.session_ref.as_ref()
+    }
+    pub const fn session_key_version(&self) -> Option<u32> {
+        self.session_key_version
+    }
+    pub const fn session_generation(&self) -> i64 {
+        self.session_generation
+    }
+    pub const fn created_at_unix_nanos(&self) -> i64 {
+        self.created_at_unix_nanos
+    }
+    pub const fn updated_at_unix_nanos(&self) -> i64 {
+        self.updated_at_unix_nanos
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
 fn validate_assignment_shape(
@@ -537,14 +645,23 @@ impl AccountGrant {
         occurred_at_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         if expected_version != self.version {
-            return Err(conflict("COMMUNICATIONS_GRANT_VERSION_CONFLICT", "grant version changed"));
+            return Err(conflict(
+                "COMMUNICATIONS_GRANT_VERSION_CONFLICT",
+                "grant version changed",
+            ));
         }
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
         if occurred_at_unix_nanos <= self.updated_at_unix_nanos {
-            return Err(conflict("COMMUNICATIONS_TIME_NOT_INCREASING", "grant update time must strictly increase"));
+            return Err(conflict(
+                "COMMUNICATIONS_TIME_NOT_INCREASING",
+                "grant update time must strictly increase",
+            ));
         }
         if self.status != GrantStatus::Active {
-            return Err(conflict("COMMUNICATIONS_GRANT_ALREADY_REVOKED", "grant revocation is irreversible"));
+            return Err(conflict(
+                "COMMUNICATIONS_GRANT_ALREADY_REVOKED",
+                "grant revocation is irreversible",
+            ));
         }
         self.status = GrantStatus::Revoked;
         self.version = next_version(self.version, "COMMUNICATIONS_VERSION_OVERFLOW")?;
@@ -563,16 +680,36 @@ impl AccountGrant {
         }
     }
 
-    pub const fn is_active(&self) -> bool { self.status == GrantStatus::Active }
-    pub const fn permission(&self) -> GrantPermission { self.permission }
-    pub fn grant_id(&self) -> &GrantId { &self.grant_id }
-    pub fn subject(&self) -> &GrantSubject { &self.subject }
-    pub fn account_id(&self) -> &TelegramAccountId { &self.account_id }
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn created_by(&self) -> &ActorIdentity { &self.created_by }
-    pub const fn created_at_unix_nanos(&self) -> i64 { self.created_at_unix_nanos }
-    pub const fn updated_at_unix_nanos(&self) -> i64 { self.updated_at_unix_nanos }
-    pub const fn version(&self) -> i64 { self.version }
+    pub const fn is_active(&self) -> bool {
+        self.status == GrantStatus::Active
+    }
+    pub const fn permission(&self) -> GrantPermission {
+        self.permission
+    }
+    pub fn grant_id(&self) -> &GrantId {
+        &self.grant_id
+    }
+    pub fn subject(&self) -> &GrantSubject {
+        &self.subject
+    }
+    pub fn account_id(&self) -> &TelegramAccountId {
+        &self.account_id
+    }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn created_by(&self) -> &ActorIdentity {
+        &self.created_by
+    }
+    pub const fn created_at_unix_nanos(&self) -> i64 {
+        self.created_at_unix_nanos
+    }
+    pub const fn updated_at_unix_nanos(&self) -> i64 {
+        self.updated_at_unix_nanos
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -606,10 +743,20 @@ impl Conversation {
     ) -> Result<Self, SdkError> {
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
         if tenant_id != account.tenant_id {
-            return Err(invalid("COMMUNICATIONS_TENANT_MISMATCH", "tenant_id", "conversation and account must share a tenant"));
+            return Err(invalid(
+                "COMMUNICATIONS_TENANT_MISMATCH",
+                "tenant_id",
+                "conversation and account must share a tenant",
+            ));
         }
-        if !matches!(account.status, AccountStatus::Active | AccountStatus::SyncGap) {
-            return Err(conflict("COMMUNICATIONS_ACCOUNT_NOT_AUTHORIZED", "a conversation requires a verified Telegram account"));
+        if !matches!(
+            account.status,
+            AccountStatus::Active | AccountStatus::SyncGap
+        ) {
+            return Err(conflict(
+                "COMMUNICATIONS_ACCOUNT_NOT_AUTHORIZED",
+                "a conversation requires a verified Telegram account",
+            ));
         }
         Ok(Self {
             tenant_id,
@@ -632,7 +779,11 @@ impl Conversation {
     ) -> Result<(), SdkError> {
         self.require_update(expected_version, occurred_at_unix_nanos)?;
         if self.party_ref.as_ref() == Some(&party_ref) {
-            return Err(invalid("COMMUNICATIONS_PARTY_LINK_UNCHANGED", "party_ref", "party link is unchanged"));
+            return Err(invalid(
+                "COMMUNICATIONS_PARTY_LINK_UNCHANGED",
+                "party_ref",
+                "party link is unchanged",
+            ));
         }
         self.party_ref = Some(party_ref);
         self.advance(occurred_at_unix_nanos)
@@ -646,7 +797,11 @@ impl Conversation {
     ) -> Result<(), SdkError> {
         self.require_update(expected_version, occurred_at_unix_nanos)?;
         if self.status == status {
-            return Err(invalid("COMMUNICATIONS_CONVERSATION_STATE_UNCHANGED", "status", "conversation state is unchanged"));
+            return Err(invalid(
+                "COMMUNICATIONS_CONVERSATION_STATE_UNCHANGED",
+                "status",
+                "conversation state is unchanged",
+            ));
         }
         self.status = status;
         self.advance(occurred_at_unix_nanos)
@@ -654,11 +809,17 @@ impl Conversation {
 
     fn require_update(&self, expected_version: i64, occurred_at: i64) -> Result<(), SdkError> {
         if expected_version != self.version {
-            return Err(conflict("COMMUNICATIONS_CONVERSATION_VERSION_CONFLICT", "conversation version changed"));
+            return Err(conflict(
+                "COMMUNICATIONS_CONVERSATION_VERSION_CONFLICT",
+                "conversation version changed",
+            ));
         }
         validate_time("occurred_at_unix_nanos", occurred_at)?;
         if occurred_at <= self.updated_at_unix_nanos {
-            return Err(conflict("COMMUNICATIONS_TIME_NOT_INCREASING", "conversation update time must strictly increase"));
+            return Err(conflict(
+                "COMMUNICATIONS_TIME_NOT_INCREASING",
+                "conversation update time must strictly increase",
+            ));
         }
         Ok(())
     }
@@ -669,15 +830,33 @@ impl Conversation {
         Ok(())
     }
 
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn conversation_id(&self) -> &ConversationId { &self.conversation_id }
-    pub fn account_id(&self) -> &TelegramAccountId { &self.account_id }
-    pub const fn peer_user_id(&self) -> TelegramUserId { self.peer_user_id }
-    pub fn party_ref(&self) -> Option<&PartyReference> { self.party_ref.as_ref() }
-    pub const fn status(&self) -> ConversationStatus { self.status }
-    pub const fn created_at_unix_nanos(&self) -> i64 { self.created_at_unix_nanos }
-    pub const fn updated_at_unix_nanos(&self) -> i64 { self.updated_at_unix_nanos }
-    pub const fn version(&self) -> i64 { self.version }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn conversation_id(&self) -> &ConversationId {
+        &self.conversation_id
+    }
+    pub fn account_id(&self) -> &TelegramAccountId {
+        &self.account_id
+    }
+    pub const fn peer_user_id(&self) -> TelegramUserId {
+        self.peer_user_id
+    }
+    pub fn party_ref(&self) -> Option<&PartyReference> {
+        self.party_ref.as_ref()
+    }
+    pub const fn status(&self) -> ConversationStatus {
+        self.status
+    }
+    pub const fn created_at_unix_nanos(&self) -> i64 {
+        self.created_at_unix_nanos
+    }
+    pub const fn updated_at_unix_nanos(&self) -> i64 {
+        self.updated_at_unix_nanos
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
 /// Encrypted message content only. The worker owns encryption/decryption; the
@@ -691,7 +870,11 @@ pub struct EncryptedBody {
 }
 
 impl EncryptedBody {
-    pub fn try_new(key_version: u32, nonce: [u8; 12], ciphertext: Vec<u8>) -> Result<Self, SdkError> {
+    pub fn try_new(
+        key_version: u32,
+        nonce: [u8; 12],
+        ciphertext: Vec<u8>,
+    ) -> Result<Self, SdkError> {
         if key_version == 0 || !(16..=MAX_ENCRYPTED_BODY_BYTES).contains(&ciphertext.len()) {
             return Err(invalid(
                 "COMMUNICATIONS_ENCRYPTED_BODY_INVALID",
@@ -699,7 +882,11 @@ impl EncryptedBody {
                 "encrypted body requires a positive key version and an authenticated ciphertext",
             ));
         }
-        Ok(Self { key_version, nonce, ciphertext })
+        Ok(Self {
+            key_version,
+            nonce,
+            ciphertext,
+        })
     }
 }
 
@@ -713,7 +900,9 @@ impl TelegramText {
         let units = value.encode_utf16().count();
         if value.trim().is_empty()
             || units > TELEGRAM_TEXT_LIMIT_UTF16
-            || value.chars().any(|c| c == '\0' || (c.is_control() && c != '\n' && c != '\r' && c != '\t'))
+            || value
+                .chars()
+                .any(|c| c == '\0' || (c.is_control() && c != '\n' && c != '\r' && c != '\t'))
         {
             return Err(invalid(
                 "COMMUNICATIONS_TELEGRAM_TEXT_INVALID",
@@ -724,7 +913,9 @@ impl TelegramText {
         Ok(Self(value))
     }
 
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -781,9 +972,17 @@ impl Message {
         occurred_at_unix_nanos: i64,
         recorded_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
-        validate_message_identity(provider_message_id, occurred_at_unix_nanos, recorded_at_unix_nanos)?;
+        validate_message_identity(
+            provider_message_id,
+            occurred_at_unix_nanos,
+            recorded_at_unix_nanos,
+        )?;
         if sender_user_id != conversation.peer_user_id {
-            return Err(invalid("COMMUNICATIONS_INBOUND_SENDER_MISMATCH", "sender_user_id", "inbound sender must be the conversation peer"));
+            return Err(invalid(
+                "COMMUNICATIONS_INBOUND_SENDER_MISMATCH",
+                "sender_user_id",
+                "inbound sender must be the conversation peer",
+            ));
         }
         Ok(Self {
             tenant_id: conversation.tenant_id.clone(),
@@ -817,7 +1016,11 @@ impl Message {
         body: EncryptedBody,
         occurred_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
-        validate_message_identity(provider_message_id, occurred_at_unix_nanos, occurred_at_unix_nanos)?;
+        validate_message_identity(
+            provider_message_id,
+            occurred_at_unix_nanos,
+            occurred_at_unix_nanos,
+        )?;
         if account.status != AccountStatus::Active
             || account.tenant_id != conversation.tenant_id
             || account.account_id != conversation.account_id
@@ -827,10 +1030,16 @@ impl Message {
             || !permit.is_active_at(occurred_at_unix_nanos)
             || actor_membership_version <= 0
         {
-            return Err(conflict("COMMUNICATIONS_REPLY_NOT_AUTHORIZED", "account, conversation, reply permit or membership is not active"));
+            return Err(conflict(
+                "COMMUNICATIONS_REPLY_NOT_AUTHORIZED",
+                "account, conversation, reply permit or membership is not active",
+            ));
         }
         let sender_user_id = account.telegram_user_id.ok_or_else(|| {
-            conflict("COMMUNICATIONS_ACCOUNT_NOT_AUTHORIZED", "account has no verified Telegram user ID")
+            conflict(
+                "COMMUNICATIONS_ACCOUNT_NOT_AUTHORIZED",
+                "account has no verified Telegram user ID",
+            )
         })?;
         Ok(Self {
             tenant_id: conversation.tenant_id.clone(),
@@ -864,15 +1073,28 @@ impl Message {
         occurred_at_unix_nanos: i64,
         recorded_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
-        validate_message_identity(provider_message_id, occurred_at_unix_nanos, recorded_at_unix_nanos)?;
+        validate_message_identity(
+            provider_message_id,
+            occurred_at_unix_nanos,
+            recorded_at_unix_nanos,
+        )?;
         if account.tenant_id != conversation.tenant_id
             || account.account_id != conversation.account_id
-            || !matches!(account.status, AccountStatus::Active | AccountStatus::SyncGap)
+            || !matches!(
+                account.status,
+                AccountStatus::Active | AccountStatus::SyncGap
+            )
         {
-            return Err(conflict("COMMUNICATIONS_EXTERNAL_MESSAGE_CONTEXT_INVALID", "message account does not match the conversation"));
+            return Err(conflict(
+                "COMMUNICATIONS_EXTERNAL_MESSAGE_CONTEXT_INVALID",
+                "message account does not match the conversation",
+            ));
         }
         let sender_user_id = account.telegram_user_id.ok_or_else(|| {
-            conflict("COMMUNICATIONS_ACCOUNT_NOT_AUTHORIZED", "account has no verified Telegram user ID")
+            conflict(
+                "COMMUNICATIONS_ACCOUNT_NOT_AUTHORIZED",
+                "account has no verified Telegram user ID",
+            )
         })?;
         Ok(Self {
             tenant_id: conversation.tenant_id.clone(),
@@ -904,9 +1126,15 @@ impl Message {
         if self.direction != MessageDirection::Inbound
             || self.origin != MessageOrigin::Telegram
             || self.state == MessageState::Tombstoned
-            || edited_at_unix_nanos <= self.edited_at_unix_nanos.unwrap_or(self.occurred_at_unix_nanos)
+            || edited_at_unix_nanos
+                <= self
+                    .edited_at_unix_nanos
+                    .unwrap_or(self.occurred_at_unix_nanos)
         {
-            return Err(conflict("COMMUNICATIONS_MESSAGE_EDIT_INVALID", "only a live inbound Telegram message can be edited"));
+            return Err(conflict(
+                "COMMUNICATIONS_MESSAGE_EDIT_INVALID",
+                "only a live inbound Telegram message can be edited",
+            ));
         }
         self.body = Some(body);
         self.edited_at_unix_nanos = Some(edited_at_unix_nanos);
@@ -922,7 +1150,10 @@ impl Message {
             || self.state == MessageState::Tombstoned
             || deleted_at_unix_nanos < self.occurred_at_unix_nanos
         {
-            return Err(conflict("COMMUNICATIONS_MESSAGE_TOMBSTONE_INVALID", "only a live inbound Telegram message can be tombstoned"));
+            return Err(conflict(
+                "COMMUNICATIONS_MESSAGE_TOMBSTONE_INVALID",
+                "only a live inbound Telegram message can be tombstoned",
+            ));
         }
         self.body = None;
         self.deleted_at_unix_nanos = Some(deleted_at_unix_nanos);
@@ -931,33 +1162,79 @@ impl Message {
         Ok(())
     }
 
-    pub fn message_id(&self) -> &MessageId { &self.message_id }
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn conversation_id(&self) -> &ConversationId { &self.conversation_id }
-    pub const fn provider_message_id(&self) -> i64 { self.provider_message_id }
-    pub const fn sender_user_id(&self) -> TelegramUserId { self.sender_user_id }
-    pub const fn direction(&self) -> MessageDirection { self.direction }
-    pub const fn origin(&self) -> MessageOrigin { self.origin }
-    pub fn actor_identity(&self) -> Option<&ActorIdentity> { self.actor_identity.as_ref() }
-    pub const fn actor_membership_version(&self) -> Option<i64> { self.actor_membership_version }
-    pub fn reply_permit_id(&self) -> Option<&ReplyPermitId> { self.reply_permit_id.as_ref() }
-    pub fn body(&self) -> Option<&EncryptedBody> { self.body.as_ref() }
-    pub const fn state(&self) -> MessageState { self.state }
-    pub const fn occurred_at_unix_nanos(&self) -> i64 { self.occurred_at_unix_nanos }
-    pub const fn recorded_at_unix_nanos(&self) -> i64 { self.recorded_at_unix_nanos }
-    pub const fn edited_at_unix_nanos(&self) -> Option<i64> { self.edited_at_unix_nanos }
-    pub const fn deleted_at_unix_nanos(&self) -> Option<i64> { self.deleted_at_unix_nanos }
-    pub const fn version(&self) -> i64 { self.version }
+    pub fn message_id(&self) -> &MessageId {
+        &self.message_id
+    }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn conversation_id(&self) -> &ConversationId {
+        &self.conversation_id
+    }
+    pub const fn provider_message_id(&self) -> i64 {
+        self.provider_message_id
+    }
+    pub const fn sender_user_id(&self) -> TelegramUserId {
+        self.sender_user_id
+    }
+    pub const fn direction(&self) -> MessageDirection {
+        self.direction
+    }
+    pub const fn origin(&self) -> MessageOrigin {
+        self.origin
+    }
+    pub fn actor_identity(&self) -> Option<&ActorIdentity> {
+        self.actor_identity.as_ref()
+    }
+    pub const fn actor_membership_version(&self) -> Option<i64> {
+        self.actor_membership_version
+    }
+    pub fn reply_permit_id(&self) -> Option<&ReplyPermitId> {
+        self.reply_permit_id.as_ref()
+    }
+    pub fn body(&self) -> Option<&EncryptedBody> {
+        self.body.as_ref()
+    }
+    pub const fn state(&self) -> MessageState {
+        self.state
+    }
+    pub const fn occurred_at_unix_nanos(&self) -> i64 {
+        self.occurred_at_unix_nanos
+    }
+    pub const fn recorded_at_unix_nanos(&self) -> i64 {
+        self.recorded_at_unix_nanos
+    }
+    pub const fn edited_at_unix_nanos(&self) -> Option<i64> {
+        self.edited_at_unix_nanos
+    }
+    pub const fn deleted_at_unix_nanos(&self) -> Option<i64> {
+        self.deleted_at_unix_nanos
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
-fn validate_message_identity(provider_message_id: i64, occurred: i64, recorded: i64) -> Result<(), SdkError> {
+fn validate_message_identity(
+    provider_message_id: i64,
+    occurred: i64,
+    recorded: i64,
+) -> Result<(), SdkError> {
     if provider_message_id <= 0 {
-        return Err(invalid("COMMUNICATIONS_PROVIDER_MESSAGE_ID_INVALID", "provider_message_id", "Telegram message ID must be positive"));
+        return Err(invalid(
+            "COMMUNICATIONS_PROVIDER_MESSAGE_ID_INVALID",
+            "provider_message_id",
+            "Telegram message ID must be positive",
+        ));
     }
     validate_time("occurred_at_unix_nanos", occurred)?;
     validate_time("recorded_at_unix_nanos", recorded)?;
     if recorded < occurred {
-        return Err(invalid("COMMUNICATIONS_RECORDED_TIME_INVALID", "recorded_at_unix_nanos", "recorded time cannot precede provider occurrence time"));
+        return Err(invalid(
+            "COMMUNICATIONS_RECORDED_TIME_INVALID",
+            "recorded_at_unix_nanos",
+            "recorded time cannot precede provider occurrence time",
+        ));
     }
     Ok(())
 }
@@ -1005,7 +1282,11 @@ impl ReplyPermit {
             || expires_at_unix_nanos <= issued_at_unix_nanos
             || issued_at_unix_nanos < source_message.occurred_at_unix_nanos
         {
-            return Err(invalid("COMMUNICATIONS_REPLY_PERMIT_SOURCE_INVALID", "source_inbound_message_id", "reply permit must be scoped to an inbound Telegram message in an open conversation"));
+            return Err(invalid(
+                "COMMUNICATIONS_REPLY_PERMIT_SOURCE_INVALID",
+                "source_inbound_message_id",
+                "reply permit must be scoped to an inbound Telegram message in an open conversation",
+            ));
         }
         Ok(Self {
             tenant_id: conversation.tenant_id.clone(),
@@ -1027,13 +1308,25 @@ impl ReplyPermit {
             && now_unix_nanos < self.expires_at_unix_nanos
     }
 
-    pub fn revoke(&mut self, expected_version: i64, occurred_at_unix_nanos: i64) -> Result<(), SdkError> {
+    pub fn revoke(
+        &mut self,
+        expected_version: i64,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
         if expected_version != self.version {
-            return Err(conflict("COMMUNICATIONS_REPLY_PERMIT_VERSION_CONFLICT", "reply permit version changed"));
+            return Err(conflict(
+                "COMMUNICATIONS_REPLY_PERMIT_VERSION_CONFLICT",
+                "reply permit version changed",
+            ));
         }
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
-        if occurred_at_unix_nanos <= self.updated_at_unix_nanos || self.status != ReplyPermitStatus::Active {
-            return Err(conflict("COMMUNICATIONS_REPLY_PERMIT_ALREADY_REVOKED", "reply permit is stale or already revoked"));
+        if occurred_at_unix_nanos <= self.updated_at_unix_nanos
+            || self.status != ReplyPermitStatus::Active
+        {
+            return Err(conflict(
+                "COMMUNICATIONS_REPLY_PERMIT_ALREADY_REVOKED",
+                "reply permit is stale or already revoked",
+            ));
         }
         self.status = ReplyPermitStatus::Revoked;
         self.updated_at_unix_nanos = occurred_at_unix_nanos;
@@ -1041,15 +1334,33 @@ impl ReplyPermit {
         Ok(())
     }
 
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn permit_id(&self) -> &ReplyPermitId { &self.permit_id }
-    pub fn conversation_id(&self) -> &ConversationId { &self.conversation_id }
-    pub fn source_message_id(&self) -> &MessageId { &self.source_inbound_message_id }
-    pub fn created_by(&self) -> &ActorIdentity { &self.created_by }
-    pub const fn issued_at_unix_nanos(&self) -> i64 { self.issued_at_unix_nanos }
-    pub const fn expires_at_unix_nanos(&self) -> i64 { self.expires_at_unix_nanos }
-    pub const fn status(&self) -> ReplyPermitStatus { self.status }
-    pub const fn version(&self) -> i64 { self.version }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn permit_id(&self) -> &ReplyPermitId {
+        &self.permit_id
+    }
+    pub fn conversation_id(&self) -> &ConversationId {
+        &self.conversation_id
+    }
+    pub fn source_message_id(&self) -> &MessageId {
+        &self.source_inbound_message_id
+    }
+    pub fn created_by(&self) -> &ActorIdentity {
+        &self.created_by
+    }
+    pub const fn issued_at_unix_nanos(&self) -> i64 {
+        self.issued_at_unix_nanos
+    }
+    pub const fn expires_at_unix_nanos(&self) -> i64 {
+        self.expires_at_unix_nanos
+    }
+    pub const fn status(&self) -> ReplyPermitStatus {
+        self.status
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1112,7 +1423,11 @@ impl OutboxItem {
         validate_time("occurred_at_unix_nanos", command.occurred_at_unix_nanos)?;
         validate_idempotency_key(&command.idempotency_key)?;
         if command.random_id == 0 || command.actor_membership_version <= 0 {
-            return Err(invalid("COMMUNICATIONS_OUTBOX_IDENTITY_INVALID", "outbox", "random_id must be non-zero and membership version positive"));
+            return Err(invalid(
+                "COMMUNICATIONS_OUTBOX_IDENTITY_INVALID",
+                "outbox",
+                "random_id must be non-zero and membership version positive",
+            ));
         }
         if account.status != AccountStatus::Active
             || account.tenant_id != conversation.tenant_id
@@ -1123,7 +1438,10 @@ impl OutboxItem {
             || !permit.is_active_at(command.occurred_at_unix_nanos)
             || !account.can_reply_for(&command.actor_identity, active_teams, grants)
         {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_NOT_AUTHORIZED", "account, grant or conversation-scoped reply permit is not active"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_NOT_AUTHORIZED",
+                "account, grant or conversation-scoped reply permit is not active",
+            ));
         }
         Ok(Self {
             tenant_id: account.tenant_id.clone(),
@@ -1162,13 +1480,18 @@ impl OutboxItem {
         validate_time("lease_expires_at_unix_nanos", lease_expires_at_unix_nanos)?;
         let claimable = self.state == OutboxState::Queued
             || (self.state == OutboxState::Claimed
-                && self.lease_expires_at_unix_nanos.is_some_and(|expiry| expiry <= now_unix_nanos));
+                && self
+                    .lease_expires_at_unix_nanos
+                    .is_some_and(|expiry| expiry <= now_unix_nanos));
         if !claimable
             || current_session_generation != self.session_generation
             || lease_generation <= self.lease_generation
             || lease_expires_at_unix_nanos <= now_unix_nanos
         {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT", "outbox item is not claimable by this session generation"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT",
+                "outbox item is not claimable by this session generation",
+            ));
         }
         self.state = OutboxState::Claimed;
         self.lease_generation = lease_generation;
@@ -1186,9 +1509,14 @@ impl OutboxItem {
         validate_time("now_unix_nanos", now_unix_nanos)?;
         if self.state != OutboxState::Claimed
             || self.lease_generation != lease_generation
-            || self.lease_expires_at_unix_nanos.is_none_or(|expiry| expiry <= now_unix_nanos)
+            || self
+                .lease_expires_at_unix_nanos
+                .is_none_or(|expiry| expiry <= now_unix_nanos)
         {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_LEASE_CONFLICT", "lease is stale or no longer owns this outbox item"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_LEASE_CONFLICT",
+                "lease is stale or no longer owns this outbox item",
+            ));
         }
         self.state = OutboxState::Sending;
         self.advance(now_unix_nanos)
@@ -1205,7 +1533,11 @@ impl OutboxItem {
         self.require_sending_lease(lease_generation)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
         if provider_message_id <= 0 {
-            return Err(invalid("COMMUNICATIONS_PROVIDER_MESSAGE_ID_INVALID", "provider_message_id", "Telegram message ID must be positive"));
+            return Err(invalid(
+                "COMMUNICATIONS_PROVIDER_MESSAGE_ID_INVALID",
+                "provider_message_id",
+                "Telegram message ID must be positive",
+            ));
         }
         self.state = OutboxState::AcceptedByTelegram;
         self.provider_message_id = Some(provider_message_id);
@@ -1238,7 +1570,10 @@ impl OutboxItem {
         self.require_version(expected_version)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
         if self.state != OutboxState::Unknown || provider_message_id <= 0 {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_RECONCILIATION_CONFLICT", "only UNKNOWN can be reconciled to an accepted Telegram message"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_RECONCILIATION_CONFLICT",
+                "only UNKNOWN can be reconciled to an accepted Telegram message",
+            ));
         }
         self.state = OutboxState::AcceptedByTelegram;
         self.provider_message_id = Some(provider_message_id);
@@ -1256,8 +1591,15 @@ impl OutboxItem {
         self.require_sending_lease(lease_generation)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
         let error_code = error_code.into();
-        if error_code.is_empty() || error_code.len() > 128 || error_code.chars().any(char::is_control) {
-            return Err(invalid("COMMUNICATIONS_OUTBOX_ERROR_INVALID", "error_code", "provider error code is invalid"));
+        if error_code.is_empty()
+            || error_code.len() > 128
+            || error_code.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "COMMUNICATIONS_OUTBOX_ERROR_INVALID",
+                "error_code",
+                "provider error code is invalid",
+            ));
         }
         self.state = OutboxState::Failed;
         self.error_code = Some(error_code);
@@ -1269,7 +1611,10 @@ impl OutboxItem {
         self.require_version(expected_version)?;
         validate_time("now_unix_nanos", now_unix_nanos)?;
         if !matches!(self.state, OutboxState::Queued | OutboxState::Claimed) {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_CANCEL_CONFLICT", "sending or ambiguous messages cannot be cancelled safely"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_CANCEL_CONFLICT",
+                "sending or ambiguous messages cannot be cancelled safely",
+            ));
         }
         self.state = OutboxState::Cancelled;
         self.lease_expires_at_unix_nanos = None;
@@ -1278,47 +1623,96 @@ impl OutboxItem {
 
     fn require_sending_lease(&self, lease_generation: i64) -> Result<(), SdkError> {
         if self.state != OutboxState::Sending || self.lease_generation != lease_generation {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_LEASE_CONFLICT", "stale process cannot complete this send"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_LEASE_CONFLICT",
+                "stale process cannot complete this send",
+            ));
         }
         Ok(())
     }
 
     fn require_version(&self, expected: i64) -> Result<(), SdkError> {
         if expected != self.version {
-            return Err(conflict("COMMUNICATIONS_OUTBOX_VERSION_CONFLICT", "outbox version changed"));
+            return Err(conflict(
+                "COMMUNICATIONS_OUTBOX_VERSION_CONFLICT",
+                "outbox version changed",
+            ));
         }
         Ok(())
     }
 
     fn advance(&mut self, occurred_at: i64) -> Result<(), SdkError> {
         if occurred_at <= self.updated_at_unix_nanos {
-            return Err(conflict("COMMUNICATIONS_TIME_NOT_INCREASING", "outbox update time must strictly increase"));
+            return Err(conflict(
+                "COMMUNICATIONS_TIME_NOT_INCREASING",
+                "outbox update time must strictly increase",
+            ));
         }
         self.version = next_version(self.version, "COMMUNICATIONS_VERSION_OVERFLOW")?;
         self.updated_at_unix_nanos = occurred_at;
         Ok(())
     }
 
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn outbox_id(&self) -> &OutboxId { &self.outbox_id }
-    pub fn account_id(&self) -> &TelegramAccountId { &self.account_id }
-    pub fn conversation_id(&self) -> &ConversationId { &self.conversation_id }
-    pub fn reply_permit_id(&self) -> &ReplyPermitId { &self.reply_permit_id }
-    pub const fn session_generation(&self) -> i64 { self.session_generation }
-    pub fn idempotency_key(&self) -> &str { &self.idempotency_key }
-    pub const fn random_id(&self) -> i64 { self.random_id }
-    pub const fn payload_digest(&self) -> &[u8; 32] { &self.payload_digest }
-    pub fn body(&self) -> &EncryptedBody { &self.body }
-    pub fn actor_identity(&self) -> &ActorIdentity { &self.actor_identity }
-    pub const fn actor_membership_version(&self) -> i64 { self.actor_membership_version }
-    pub const fn state(&self) -> OutboxState { self.state }
-    pub const fn lease_generation(&self) -> i64 { self.lease_generation }
-    pub const fn lease_expires_at_unix_nanos(&self) -> Option<i64> { self.lease_expires_at_unix_nanos }
-    pub const fn provider_message_id(&self) -> Option<i64> { self.provider_message_id }
-    pub fn error_code(&self) -> Option<&str> { self.error_code.as_deref() }
-    pub const fn created_at_unix_nanos(&self) -> i64 { self.created_at_unix_nanos }
-    pub const fn updated_at_unix_nanos(&self) -> i64 { self.updated_at_unix_nanos }
-    pub const fn version(&self) -> i64 { self.version }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn outbox_id(&self) -> &OutboxId {
+        &self.outbox_id
+    }
+    pub fn account_id(&self) -> &TelegramAccountId {
+        &self.account_id
+    }
+    pub fn conversation_id(&self) -> &ConversationId {
+        &self.conversation_id
+    }
+    pub fn reply_permit_id(&self) -> &ReplyPermitId {
+        &self.reply_permit_id
+    }
+    pub const fn session_generation(&self) -> i64 {
+        self.session_generation
+    }
+    pub fn idempotency_key(&self) -> &str {
+        &self.idempotency_key
+    }
+    pub const fn random_id(&self) -> i64 {
+        self.random_id
+    }
+    pub const fn payload_digest(&self) -> &[u8; 32] {
+        &self.payload_digest
+    }
+    pub fn body(&self) -> &EncryptedBody {
+        &self.body
+    }
+    pub fn actor_identity(&self) -> &ActorIdentity {
+        &self.actor_identity
+    }
+    pub const fn actor_membership_version(&self) -> i64 {
+        self.actor_membership_version
+    }
+    pub const fn state(&self) -> OutboxState {
+        self.state
+    }
+    pub const fn lease_generation(&self) -> i64 {
+        self.lease_generation
+    }
+    pub const fn lease_expires_at_unix_nanos(&self) -> Option<i64> {
+        self.lease_expires_at_unix_nanos
+    }
+    pub const fn provider_message_id(&self) -> Option<i64> {
+        self.provider_message_id
+    }
+    pub fn error_code(&self) -> Option<&str> {
+        self.error_code.as_deref()
+    }
+    pub const fn created_at_unix_nanos(&self) -> i64 {
+        self.created_at_unix_nanos
+    }
+    pub const fn updated_at_unix_nanos(&self) -> i64 {
+        self.updated_at_unix_nanos
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
 fn validate_idempotency_key(value: &str) -> Result<(), SdkError> {
@@ -1327,7 +1721,11 @@ fn validate_idempotency_key(value: &str) -> Result<(), SdkError> {
         || value.trim() != value
         || !value.bytes().all(|b| b.is_ascii_graphic())
     {
-        return Err(invalid("COMMUNICATIONS_IDEMPOTENCY_KEY_INVALID", "idempotency_key", "key must be 8–120 printable ASCII bytes"));
+        return Err(invalid(
+            "COMMUNICATIONS_IDEMPOTENCY_KEY_INVALID",
+            "idempotency_key",
+            "key must be 8–120 printable ASCII bytes",
+        ));
     }
     Ok(())
 }
@@ -1365,7 +1763,11 @@ impl UpdateCheckpoint {
     ) -> Result<Self, SdkError> {
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
         if pts < 0 || qts < 0 || date_unix_seconds < 0 || seq < 0 {
-            return Err(invalid("COMMUNICATIONS_UPDATE_CURSOR_INVALID", "update_checkpoint", "Telegram update cursors must be non-negative"));
+            return Err(invalid(
+                "COMMUNICATIONS_UPDATE_CURSOR_INVALID",
+                "update_checkpoint",
+                "Telegram update cursors must be non-negative",
+            ));
         }
         Ok(Self {
             tenant_id: account.tenant_id.clone(),
@@ -1395,7 +1797,10 @@ impl UpdateCheckpoint {
         occurred_at_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         if expected_version != self.version || session_generation != self.session_generation {
-            return Err(conflict("COMMUNICATIONS_UPDATE_CURSOR_VERSION_CONFLICT", "checkpoint version or session generation changed"));
+            return Err(conflict(
+                "COMMUNICATIONS_UPDATE_CURSOR_VERSION_CONFLICT",
+                "checkpoint version or session generation changed",
+            ));
         }
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
         if occurred_at_unix_nanos <= self.updated_at_unix_nanos
@@ -1403,9 +1808,15 @@ impl UpdateCheckpoint {
             || qts < self.qts
             || date_unix_seconds < self.date_unix_seconds
             || seq < self.seq
-            || (pts == self.pts && qts == self.qts && date_unix_seconds == self.date_unix_seconds && seq == self.seq)
+            || (pts == self.pts
+                && qts == self.qts
+                && date_unix_seconds == self.date_unix_seconds
+                && seq == self.seq)
         {
-            return Err(conflict("COMMUNICATIONS_UPDATE_CURSOR_REGRESSION", "checkpoint must move monotonically after durable event commit"));
+            return Err(conflict(
+                "COMMUNICATIONS_UPDATE_CURSOR_REGRESSION",
+                "checkpoint must move monotonically after durable event commit",
+            ));
         }
         self.pts = pts;
         self.qts = qts;
@@ -1419,7 +1830,10 @@ impl UpdateCheckpoint {
     pub fn mark_gap(&mut self, occurred_at_unix_nanos: i64) -> Result<(), SdkError> {
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
         if self.status == SyncStatus::Gap || occurred_at_unix_nanos <= self.updated_at_unix_nanos {
-            return Err(conflict("COMMUNICATIONS_SYNC_GAP_CONFLICT", "sync gap is already active or timestamp is stale"));
+            return Err(conflict(
+                "COMMUNICATIONS_SYNC_GAP_CONFLICT",
+                "sync gap is already active or timestamp is stale",
+            ));
         }
         self.status = SyncStatus::Gap;
         self.gap_detected_at_unix_nanos = Some(occurred_at_unix_nanos);
@@ -1434,11 +1848,17 @@ impl UpdateCheckpoint {
         occurred_at_unix_nanos: i64,
     ) -> Result<(), SdkError> {
         if expected_version != self.version || self.status != SyncStatus::Gap {
-            return Err(conflict("COMMUNICATIONS_SYNC_GAP_CONFLICT", "only the current gap checkpoint can be resolved"));
+            return Err(conflict(
+                "COMMUNICATIONS_SYNC_GAP_CONFLICT",
+                "only the current gap checkpoint can be resolved",
+            ));
         }
         validate_time("occurred_at_unix_nanos", occurred_at_unix_nanos)?;
         if occurred_at_unix_nanos <= self.updated_at_unix_nanos {
-            return Err(conflict("COMMUNICATIONS_TIME_NOT_INCREASING", "gap resolution time must strictly increase"));
+            return Err(conflict(
+                "COMMUNICATIONS_TIME_NOT_INCREASING",
+                "gap resolution time must strictly increase",
+            ));
         }
         self.status = SyncStatus::Current;
         self.gap_detected_at_unix_nanos = None;
@@ -1447,29 +1867,63 @@ impl UpdateCheckpoint {
         Ok(())
     }
 
-    pub fn tenant_id(&self) -> &TenantId { &self.tenant_id }
-    pub fn account_id(&self) -> &TelegramAccountId { &self.account_id }
-    pub const fn session_generation(&self) -> i64 { self.session_generation }
-    pub const fn pts(&self) -> i64 { self.pts }
-    pub const fn qts(&self) -> i64 { self.qts }
-    pub const fn seq(&self) -> i64 { self.seq }
-    pub const fn date_unix_seconds(&self) -> i64 { self.date_unix_seconds }
-    pub const fn status(&self) -> SyncStatus { self.status }
-    pub const fn gap_detected_at_unix_nanos(&self) -> Option<i64> { self.gap_detected_at_unix_nanos }
-    pub const fn updated_at_unix_nanos(&self) -> i64 { self.updated_at_unix_nanos }
-    pub const fn version(&self) -> i64 { self.version }
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+    pub fn account_id(&self) -> &TelegramAccountId {
+        &self.account_id
+    }
+    pub const fn session_generation(&self) -> i64 {
+        self.session_generation
+    }
+    pub const fn pts(&self) -> i64 {
+        self.pts
+    }
+    pub const fn qts(&self) -> i64 {
+        self.qts
+    }
+    pub const fn seq(&self) -> i64 {
+        self.seq
+    }
+    pub const fn date_unix_seconds(&self) -> i64 {
+        self.date_unix_seconds
+    }
+    pub const fn status(&self) -> SyncStatus {
+        self.status
+    }
+    pub const fn gap_detected_at_unix_nanos(&self) -> Option<i64> {
+        self.gap_detected_at_unix_nanos
+    }
+    pub const fn updated_at_unix_nanos(&self) -> i64 {
+        self.updated_at_unix_nanos
+    }
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn actor(value: &str) -> ActorIdentity { ActorIdentity::try_new(value).unwrap() }
-    fn tenant() -> TenantId { TenantId::try_new("tenant-1").unwrap() }
-    fn account_id() -> TelegramAccountId { TelegramAccountId::try_new("telegram-account-1").unwrap() }
-    fn conversation_id() -> ConversationId { ConversationId::try_new("conversation-1").unwrap() }
-    fn session_ref() -> SessionReference { SessionReference::try_new("session-ref-1").unwrap() }
-    fn body() -> EncryptedBody { EncryptedBody::try_new(1, [7; 12], vec![9; 32]).unwrap() }
+    fn actor(value: &str) -> ActorIdentity {
+        ActorIdentity::try_new(value).unwrap()
+    }
+    fn tenant() -> TenantId {
+        TenantId::try_new("tenant-1").unwrap()
+    }
+    fn account_id() -> TelegramAccountId {
+        TelegramAccountId::try_new("telegram-account-1").unwrap()
+    }
+    fn conversation_id() -> ConversationId {
+        ConversationId::try_new("conversation-1").unwrap()
+    }
+    fn session_ref() -> SessionReference {
+        SessionReference::try_new("session-ref-1").unwrap()
+    }
+    fn body() -> EncryptedBody {
+        EncryptedBody::try_new(1, [7; 12], vec![9; 32]).unwrap()
+    }
 
     fn active_account() -> TelegramAccount {
         let mut account = TelegramAccount::create(CreateTelegramAccount {
@@ -1480,13 +1934,29 @@ mod tests {
             mode: AccountMode::Shared,
             assignment: None,
             occurred_at_unix_nanos: 100,
-        }).unwrap();
-        account.complete_qr(1, TelegramUserId::try_new(7001).unwrap(), session_ref(), 1, 200).unwrap();
+        })
+        .unwrap();
+        account
+            .complete_qr(
+                1,
+                TelegramUserId::try_new(7001).unwrap(),
+                session_ref(),
+                1,
+                200,
+            )
+            .unwrap();
         account
     }
 
     fn active_conversation(account: &TelegramAccount) -> Conversation {
-        Conversation::create(tenant(), conversation_id(), account, TelegramUserId::try_new(8001).unwrap(), 300).unwrap()
+        Conversation::create(
+            tenant(),
+            conversation_id(),
+            account,
+            TelegramUserId::try_new(8001).unwrap(),
+            300,
+        )
+        .unwrap()
     }
 
     fn inbound_message(conversation: &Conversation) -> Message {
@@ -1498,7 +1968,8 @@ mod tests {
             body(),
             400,
             500,
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     fn reply_permit(conversation: &Conversation, source: &Message) -> ReplyPermit {
@@ -1509,7 +1980,8 @@ mod tests {
             actor("owner@example.test"),
             600,
             10_000,
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1523,7 +1995,10 @@ mod tests {
             assignment: None,
             occurred_at_unix_nanos: 1,
         });
-        assert_eq!(personal_without_assignment.unwrap_err().code, "COMMUNICATIONS_PERSONAL_ASSIGNMENT_REQUIRED");
+        assert_eq!(
+            personal_without_assignment.unwrap_err().code,
+            "COMMUNICATIONS_PERSONAL_ASSIGNMENT_REQUIRED"
+        );
 
         let shared_with_assignment = TelegramAccount::create(CreateTelegramAccount {
             tenant_id: tenant(),
@@ -1534,7 +2009,10 @@ mod tests {
             assignment: Some(AccountAssignment::Employee(actor("staff@example.test"))),
             occurred_at_unix_nanos: 1,
         });
-        assert_eq!(shared_with_assignment.unwrap_err().code, "COMMUNICATIONS_SHARED_ASSIGNMENT_INVALID");
+        assert_eq!(
+            shared_with_assignment.unwrap_err().code,
+            "COMMUNICATIONS_SHARED_ASSIGNMENT_INVALID"
+        );
     }
 
     #[test]
@@ -1547,8 +2025,17 @@ mod tests {
             mode: AccountMode::Shared,
             assignment: None,
             occurred_at_unix_nanos: 100,
-        }).unwrap();
-        let error = account.complete_qr(1, TelegramUserId::try_new(7002).unwrap(), session_ref(), 1, 200).unwrap_err();
+        })
+        .unwrap();
+        let error = account
+            .complete_qr(
+                1,
+                TelegramUserId::try_new(7002).unwrap(),
+                session_ref(),
+                1,
+                200,
+            )
+            .unwrap_err();
         assert_eq!(error.code, "COMMUNICATIONS_TELEGRAM_IDENTITY_MISMATCH");
         assert_eq!(account.status(), AccountStatus::PendingQr);
         assert_eq!(account.version(), 1);
@@ -1564,10 +2051,24 @@ mod tests {
             mode: AccountMode::Shared,
             assignment: None,
             occurred_at_unix_nanos: 100,
-        }).unwrap();
-        assert_eq!(account.complete_qr(1, TelegramUserId::try_new(7001).unwrap(), session_ref(), 1, 200).unwrap(), AccountStatus::PendingIdentityReview);
+        })
+        .unwrap();
+        assert_eq!(
+            account
+                .complete_qr(
+                    1,
+                    TelegramUserId::try_new(7001).unwrap(),
+                    session_ref(),
+                    1,
+                    200
+                )
+                .unwrap(),
+            AccountStatus::PendingIdentityReview
+        );
         assert!(!account.can_reply_for(&actor("staff@example.test"), &[], &[]));
-        account.approve_identity(2, TelegramUserId::try_new(7001).unwrap(), 300).unwrap();
+        account
+            .approve_identity(2, TelegramUserId::try_new(7001).unwrap(), 300)
+            .unwrap();
         assert_eq!(account.status(), AccountStatus::Active);
     }
 
@@ -1582,7 +2083,8 @@ mod tests {
             GrantPermission::Reply,
             actor("admin@example.test"),
             600,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(account.can_read_for(&staff, &[], std::slice::from_ref(&grant)));
         assert!(account.can_reply_for(&staff, &[], std::slice::from_ref(&grant)));
         assert!(!account.can_read_for(&actor("admin@example.test"), &[], &[]));
@@ -1598,7 +2100,8 @@ mod tests {
             mode: AccountMode::Personal,
             assignment: Some(AccountAssignment::Employee(actor("assigned@example.test"))),
             occurred_at_unix_nanos: 100,
-        }).unwrap();
+        })
+        .unwrap();
         let result = AccountGrant::create(
             GrantId::try_new("grant-1").unwrap(),
             &account,
@@ -1607,7 +2110,10 @@ mod tests {
             actor("admin@example.test"),
             200,
         );
-        assert_eq!(result.unwrap_err().code, "COMMUNICATIONS_PERSONAL_GRANT_OUTSIDE_ASSIGNMENT");
+        assert_eq!(
+            result.unwrap_err().code,
+            "COMMUNICATIONS_PERSONAL_GRANT_OUTSIDE_ASSIGNMENT"
+        );
     }
 
     #[test]
@@ -1649,7 +2155,8 @@ mod tests {
             GrantPermission::Reply,
             actor("admin@example.test"),
             600,
-        ).unwrap();
+        )
+        .unwrap();
         let mut outbox = OutboxItem::create(
             CreateOutboxItem {
                 outbox_id: OutboxId::try_new("outbox-1").unwrap(),
@@ -1666,13 +2173,20 @@ mod tests {
             &permit,
             &[],
             std::slice::from_ref(&grant),
-        ).unwrap();
-        outbox.claim(1, account.session_generation(), 1, 1_000, 800).unwrap();
+        )
+        .unwrap();
+        outbox
+            .claim(1, account.session_generation(), 1, 1_000, 800)
+            .unwrap();
         outbox.mark_sending(2, 1, 900).unwrap();
         outbox.mark_unknown(3, 1, 1_100).unwrap();
         assert_eq!(outbox.state(), OutboxState::Unknown);
         assert_eq!(outbox.random_id(), 12345);
-        assert!(outbox.claim(4, account.session_generation(), 2, 2_000, 1_200).is_err());
+        assert!(
+            outbox
+                .claim(4, account.session_generation(), 2, 2_000, 1_200)
+                .is_err()
+        );
         outbox.reconcile_accepted(4, 55, 1_300).unwrap();
         assert_eq!(outbox.state(), OutboxState::AcceptedByTelegram);
         assert_eq!(outbox.provider_message_id(), Some(55));
@@ -1693,7 +2207,8 @@ mod tests {
             GrantPermission::Reply,
             actor("admin@example.test"),
             600,
-        ).unwrap();
+        )
+        .unwrap();
         let outbox = OutboxItem::create(
             CreateOutboxItem {
                 outbox_id: OutboxId::try_new("outbox-1").unwrap(),
@@ -1710,20 +2225,41 @@ mod tests {
             &permit,
             &[],
             std::slice::from_ref(&grant),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(outbox.session_generation(), account.session_generation());
         assert_eq!(outbox.actor_membership_version(), 9);
-        assert_eq!(outbox.claim(1, account.session_generation() + 1, 1, 1_000, 800).unwrap_err().code, "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT");
+        assert_eq!(
+            outbox
+                .claim(1, account.session_generation() + 1, 1, 1_000, 800)
+                .unwrap_err()
+                .code,
+            "COMMUNICATIONS_OUTBOX_CLAIM_CONFLICT"
+        );
     }
 
     #[test]
     fn update_checkpoint_is_monotonic_and_requires_the_current_session_generation() {
         let account = active_account();
         let mut checkpoint = UpdateCheckpoint::new(&account, 10, 0, 100, 1, 600).unwrap();
-        checkpoint.advance_after_commit(1, account.session_generation(), 12, 0, 101, 2, 700).unwrap();
+        checkpoint
+            .advance_after_commit(1, account.session_generation(), 12, 0, 101, 2, 700)
+            .unwrap();
         assert_eq!(checkpoint.pts(), 12);
-        assert_eq!(checkpoint.advance_after_commit(2, account.session_generation(), 11, 0, 102, 3, 800).unwrap_err().code, "COMMUNICATIONS_UPDATE_CURSOR_REGRESSION");
-        assert_eq!(checkpoint.advance_after_commit(2, account.session_generation() + 1, 13, 0, 102, 3, 800).unwrap_err().code, "COMMUNICATIONS_UPDATE_CURSOR_VERSION_CONFLICT");
+        assert_eq!(
+            checkpoint
+                .advance_after_commit(2, account.session_generation(), 11, 0, 102, 3, 800)
+                .unwrap_err()
+                .code,
+            "COMMUNICATIONS_UPDATE_CURSOR_REGRESSION"
+        );
+        assert_eq!(
+            checkpoint
+                .advance_after_commit(2, account.session_generation() + 1, 13, 0, 102, 3, 800)
+                .unwrap_err()
+                .code,
+            "COMMUNICATIONS_UPDATE_CURSOR_VERSION_CONFLICT"
+        );
         checkpoint.mark_gap(900).unwrap();
         assert_eq!(checkpoint.status(), SyncStatus::Gap);
         checkpoint.resolve_gap(3, 1_000).unwrap();
