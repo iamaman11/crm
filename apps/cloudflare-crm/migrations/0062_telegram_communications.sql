@@ -230,28 +230,6 @@ AFTER UPDATE ON crm_telegram_conversations BEGIN
     NEW.conversation_id,datetime('now'),NEW.updated_request_id,NEW.updated_by);
 END;
 
--- A mutation receipt can only certify the exact resource version written in
--- the same D1 batch. It cannot be attached to a different resource or tenant.
-CREATE TRIGGER crm_telegram_mutation_receipt_insert_guard
-BEFORE INSERT ON crm_telegram_mutation_receipts BEGIN
-  SELECT CASE WHEN NOT (
-    (NEW.resource_kind='account' AND EXISTS (
-      SELECT 1 FROM crm_telegram_accounts a
-      WHERE a.tenant=NEW.tenant AND a.account_id=NEW.resource_id
-        AND a.version=NEW.resource_version
-    ))
-    OR (NEW.resource_kind='grant' AND EXISTS (
-      SELECT 1 FROM crm_telegram_account_grants g
-      WHERE g.tenant=NEW.tenant AND g.grant_id=NEW.resource_id
-        AND g.version=NEW.resource_version
-    ))
-    OR (NEW.resource_kind='conversation' AND EXISTS (
-      SELECT 1 FROM crm_telegram_conversations c
-      WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.resource_id
-        AND c.version=NEW.resource_version
-    ))
-  ) THEN RAISE(ABORT,'COMMUNICATIONS_MUTATION_RECEIPT_RESOURCE_VERSION_MISMATCH') END;
-END;
 
 CREATE INDEX crm_telegram_conversations_inbox
   ON crm_telegram_conversations(tenant,account_id,status,last_message_at DESC,conversation_id);
@@ -449,6 +427,29 @@ CREATE TABLE crm_telegram_mutation_receipts (
 
 CREATE INDEX crm_telegram_mutation_receipts_resource
   ON crm_telegram_mutation_receipts(tenant,resource_kind,resource_id,created_at);
+
+-- A mutation receipt can only certify the exact resource version written in
+-- the same D1 batch. It cannot be attached to a different resource or tenant.
+CREATE TRIGGER crm_telegram_mutation_receipt_insert_guard
+BEFORE INSERT ON crm_telegram_mutation_receipts BEGIN
+  SELECT CASE WHEN NOT (
+    (NEW.resource_kind='account' AND EXISTS (
+      SELECT 1 FROM crm_telegram_accounts a
+      WHERE a.tenant=NEW.tenant AND a.account_id=NEW.resource_id
+        AND a.version=NEW.resource_version
+    ))
+    OR (NEW.resource_kind='grant' AND EXISTS (
+      SELECT 1 FROM crm_telegram_account_grants g
+      WHERE g.tenant=NEW.tenant AND g.grant_id=NEW.resource_id
+        AND g.version=NEW.resource_version
+    ))
+    OR (NEW.resource_kind='conversation' AND EXISTS (
+      SELECT 1 FROM crm_telegram_conversations c
+      WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.resource_id
+        AND c.version=NEW.resource_version
+    ))
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_MUTATION_RECEIPT_RESOURCE_VERSION_MISMATCH') END;
+END;
 
 CREATE TRIGGER crm_telegram_mutation_receipt_no_update
 BEFORE UPDATE ON crm_telegram_mutation_receipts
