@@ -2106,9 +2106,7 @@ impl OutboxItem {
                     .map(|snapshot| (grant, Some(snapshot.version()))),
                 GrantSubject::Employee(_) => None,
             })
-            .min_by(|(left, _), (right, _)| {
-                left.grant_id().as_str().cmp(right.grant_id().as_str())
-            })
+            .min_by(|(left, _), (right, _)| left.grant_id().as_str().cmp(right.grant_id().as_str()))
             .ok_or_else(|| {
                 conflict(
                     "COMMUNICATIONS_OUTBOX_NOT_AUTHORIZED",
@@ -3383,7 +3381,10 @@ mod tests {
                 800,
             )
             .unwrap_err();
-        assert_eq!(changed_roster.code, "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE");
+        assert_eq!(
+            changed_roster.code,
+            "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE"
+        );
 
         let removed_member = outbox
             .claim(
@@ -3402,7 +3403,10 @@ mod tests {
                 800,
             )
             .unwrap_err();
-        assert_eq!(removed_member.code, "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE");
+        assert_eq!(
+            removed_member.code,
+            "COMMUNICATIONS_OUTBOX_AUTHORIZATION_STALE"
+        );
         assert_eq!(outbox.state(), OutboxState::Queued);
     }
 
