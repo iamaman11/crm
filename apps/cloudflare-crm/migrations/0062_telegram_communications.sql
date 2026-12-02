@@ -84,6 +84,10 @@ CREATE TABLE crm_telegram_conversations (
   account_id TEXT NOT NULL,
   peer_user_id INTEGER NOT NULL CHECK(peer_user_id > 0),
   party_id TEXT,
+  contact_point_id TEXT,
+  party_link_source TEXT CHECK(party_link_source IS NULL OR party_link_source IN ('verified_identity','manual_review','imported')),
+  assigned_kind TEXT CHECK(assigned_kind IS NULL OR assigned_kind IN ('employee','team')),
+  assigned_id TEXT,
   peer_username TEXT,
   peer_display_name TEXT,
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed','suppressed')),
@@ -96,7 +100,11 @@ CREATE TABLE crm_telegram_conversations (
   PRIMARY KEY(tenant,conversation_id),
   UNIQUE(tenant,account_id,peer_user_id),
   UNIQUE(tenant,account_id,conversation_id),
-  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id)
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id),
+  CHECK((assigned_kind IS NULL AND assigned_id IS NULL)
+     OR (assigned_kind IS NOT NULL AND assigned_id IS NOT NULL AND length(trim(assigned_id))>0)),
+  CHECK((party_id IS NULL AND party_link_source IS NULL)
+     OR (party_id IS NOT NULL AND party_link_source IS NOT NULL))
 );
 
 CREATE INDEX crm_telegram_conversations_inbox
