@@ -84,6 +84,8 @@ mod support_cases;
 mod support_depth;
 #[cfg(feature = "native")]
 mod support_sla;
+#[cfg(feature = "native")]
+mod support_routing;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -1253,6 +1255,72 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.support.v2.SlaService/EscalateCase",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/SaveSupportSkill",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/ListSupportSkills",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/SetMemberRoutingProfile",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/ListMemberRoutingProfiles",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/SaveQueueRoutingPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/GetQueueRoutingPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/GetQueueWorkload",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/PreviewCaseRouting",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/DispatchCaseRouting",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/ListCaseRoutingHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/GetRoutingReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
     (

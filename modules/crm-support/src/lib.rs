@@ -5,6 +5,7 @@ use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
 
 pub mod depth;
+pub mod routing;
 pub mod sla;
 
 pub const MODULE_ID: &str = "crm.support";

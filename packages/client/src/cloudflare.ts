@@ -25,6 +25,7 @@ import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
 import { QuoteService } from "../gen/crm/sales/v2/quote_pb";
 import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
 import { CaseDepthService, CaseService, SlaService } from "../gen/crm/support/v2/case_pb";
+import { SupportRoutingService } from "../gen/crm/support/v2/routing_pb";
 import { CustomerSuccessService } from "../gen/crm/customer_success/v2/customer_success_pb";
 import { OrderService } from "../gen/crm/orders/v2/order_pb";
 
@@ -59,6 +60,8 @@ export type { Quote, QuoteChargeInput, QuoteChargeSnapshot, QuoteConfigurationSn
 export { QuoteStatus, QuoteChargeKind, QuoteChargeSourceKind } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, ConfigurationOption, ConfigurationOptionGroup, ConfigurationBundle, ConfigurationRule, ConfigurationSnapshot, ConfigurationValidation, ConfigurationConflict, CreateCatalogConfigurationRequest, CreateCatalogConfigurationResponse, PublishCatalogConfigurationRequest, PublishCatalogConfigurationResponse, GetCatalogConfigurationRequest, GetCatalogConfigurationResponse, ListCatalogConfigurationsRequest, ListCatalogConfigurationsResponse, ValidateCatalogConfigurationRequest, ValidateCatalogConfigurationResponse } from "../gen/crm/catalog/v2/catalog_pb";
 export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback } from "../gen/crm/support/v2/case_pb";
+export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb";
+export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb";
 export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { Order } from "../gen/crm/orders/v2/order_pb";
 export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome } from "../gen/crm/orders/v2/order_pb";
@@ -124,6 +127,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     customerSuccess: createClient(CustomerSuccessService, transport),
     orders: createClient(OrderService, transport),
     supportSla: createClient(SlaService, transport),
+    supportRouting: createClient(SupportRoutingService, transport),
     supportDepth: createClient(CaseDepthService, transport),
     knowledge: createClient(KnowledgeService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
@@ -164,6 +168,36 @@ export function decodeCrmError(error: unknown): CrmFailure {
     SALES_REOPEN_OWNER_NOT_ELIGIBLE: "Ответственный недоступен. Выберите действующего ответственного для повторного открытия сделки.",
     SALES_DEAL_VERSION_CONFLICT: explanations[Code.Aborted]!,
     SALES_PIPELINE_VERSION_CONFLICT: explanations[Code.Aborted]!,
+    SUPPORT_ROUTING_NO_ELIGIBLE_MEMBER: "Нет сотрудника с нужными навыками и свободной ёмкостью.",
+    SUPPORT_ROUTING_SKILL_INVALID: "Проверьте ID, название и описание навыка.",
+    SUPPORT_ROUTING_MEMBER_INVALID: "Проверьте email сотрудника.",
+    SUPPORT_ROUTING_VERSION_EXHAUSTED: "Достигнут предел версий записи.",
+    SUPPORT_ROUTING_STRATEGY_INVALID: "Выберите поддерживаемую стратегию маршрутизации.",
+    SUPPORT_ROUTING_CURSOR_INVALID: "Не удалось продолжить историю маршрутизации. Начните просмотр сначала.",
+    SUPPORT_ROUTING_RECEIPT_NOT_FOUND: "Подтверждение операции не найдено.",
+    SUPPORT_ROUTING_COMMIT_UNCONFIRMED: "Результат операции пока не подтверждён. Не повторяйте её с новым ключом.",
+    SUPPORT_ROUTING_WRITE_FORBIDDEN: explanations[Code.PermissionDenied]!,
+    SUPPORT_ROUTING_POLICY_SKILLS_STALE: "Версии навыков в политике устарели. Обновите профиль и политику.",
+    SUPPORT_ROUTING_POLICY_VERSION_CONFLICT: explanations[Code.Aborted]!,
+    SUPPORT_ROUTING_CASE_VERSION_CONFLICT: explanations[Code.Aborted]!,
+    SUPPORT_ROUTING_VERSION_CONFLICT: explanations[Code.Aborted]!,
+    SUPPORT_ROUTING_IDEMPOTENCY_CONFLICT: "Ключ операции уже использован для другого изменения.",
+    SUPPORT_ROUTING_CASE_RESOLVED: "Решённое обращение нельзя маршрутизировать.",
+    SUPPORT_ROUTING_QUEUE_INACTIVE: "Очередь или её команда неактивна.",
+    SUPPORT_ROUTING_POLICY_NOT_CONFIGURED: "Сначала настройте политику маршрутизации очереди.",
+    SUPPORT_ROUTING_POLICY_INACTIVE: "Политика маршрутизации отключена.",
+    SUPPORT_ROUTING_MEMBER_NOT_FOUND: "Сотрудник не найден в текущей организации.",
+    SUPPORT_ROUTING_MEMBER_INELIGIBLE: "Профиль маршрутизации можно настроить только для активного сотрудника с ролью Admin.",
+    SUPPORT_ROUTING_CAPACITY_INVALID: "Ёмкость должна быть целым числом от 1 до 1000.",
+    SUPPORT_ROUTING_SKILL_NOT_FOUND: "Выбранный навык не найден.",
+    SUPPORT_ROUTING_SKILL_INACTIVE: "Нельзя назначить неактивный навык активному профилю или политике.",
+    SUPPORT_ROUTING_SKILL_ASSIGNMENTS_INVALID: "Проверьте список навыков сотрудника.",
+    SUPPORT_ROUTING_REQUIRED_SKILLS_INVALID: "Проверьте список обязательных навыков очереди.",
+    SUPPORT_ROUTING_PRECONDITION_INVALID: "Обновите запись и повторите изменение с её текущей версией.",
+    SUPPORT_ROUTING_POLICY_INVALID: "Политика маршрутизации не прошла проверку.",
+    SUPPORT_ROUTING_PROFILE_INVALID: "Профиль маршрутизации не прошёл проверку.",
+    SUPPORT_ROUTING_DECISION_INVALID: "Назначение не прошло повторную проверку. Рассчитайте маршрут заново.",
+    SUPPORT_ROUTING_WRITE_CONFLICT: explanations[Code.Aborted]!,
   };
   const fieldNames: Readonly<Record<string, string>> = {
     "deal.name":"Название сделки",

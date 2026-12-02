@@ -5,6 +5,7 @@ import {CasePriority,CaseStatus,MemberRole} from "@ultimate-crm/client/cloudflar
 import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
+import {ServiceRouting} from "./ServiceRouting";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
 import {enumValue} from "./enumFields";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -127,6 +128,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       {!queues.busy&&!catalog.queues.length&&<p>Нет очередей поддержки.</p>}
     </Card>
     <SlaConfiguration queues={catalog.queues} parentLocked={locked}/>
+    <ServiceRouting queues={catalog.queues} members={catalog.members} record={record}
+      canWrite={canWrite} parentLocked={locked||detail.stale} refreshCase={refresh}/>
     <FeedbackConfiguration parentLocked={locked}/>
     <Card title="Фильтры обращений">
       <FormGrid>

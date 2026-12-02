@@ -1,0 +1,245 @@
+syntax = "proto3";
+package crm.support.v2;
+
+import "crm/core/v2/operation.proto";
+import "crm/support/v2/case.proto";
+import "google/protobuf/timestamp.proto";
+
+message SkillRequirement {
+  string skill_id = 1;
+  int64 skill_version = 2;
+}
+
+message SupportSkill {
+  string skill_id = 1;
+  string name = 2;
+  string description = 3;
+  bool active = 4;
+  int64 version = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+message MemberRoutingProfile {
+  string member_email = 1;
+  repeated SkillRequirement skills = 2;
+  int64 max_open_cases = 3;
+  bool active = 4;
+  int64 version = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+enum RoutingStrategy {
+  ROUTING_STRATEGY_UNSPECIFIED = 0;
+  ROUTING_STRATEGY_LEAST_UTILIZED_V1 = 1;
+}
+
+message QueueRoutingPolicy {
+  string queue_id = 1;
+  bool active = 2;
+  repeated SkillRequirement required_skills = 3;
+  RoutingStrategy strategy = 4;
+  int64 version = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+enum RoutingExclusionReason {
+  ROUTING_EXCLUSION_REASON_UNSPECIFIED = 0;
+  ROUTING_EXCLUSION_REASON_QUEUE_INACTIVE = 1;
+  ROUTING_EXCLUSION_REASON_TEAM_INACTIVE = 2;
+  ROUTING_EXCLUSION_REASON_SERVICE_IDENTITY = 3;
+  ROUTING_EXCLUSION_REASON_NOT_IN_QUEUE_TEAM = 4;
+  ROUTING_EXCLUSION_REASON_MEMBER_INACTIVE = 5;
+  ROUTING_EXCLUSION_REASON_MEMBER_ROLE_UNSUPPORTED = 6;
+  ROUTING_EXCLUSION_REASON_PROFILE_NOT_CONFIGURED = 7;
+  ROUTING_EXCLUSION_REASON_PROFILE_INACTIVE = 8;
+  ROUTING_EXCLUSION_REASON_CAPACITY_NOT_CONFIGURED = 9;
+  ROUTING_EXCLUSION_REASON_MISSING_REQUIRED_SKILL = 10;
+  ROUTING_EXCLUSION_REASON_SKILL_VERSION_STALE = 11;
+  ROUTING_EXCLUSION_REASON_AT_CAPACITY = 12;
+}
+
+message RoutingCandidate {
+  string member_email = 1;
+  bool eligible = 2;
+  int64 open_case_count = 3;
+  int64 capacity = 4;
+  int64 remaining_capacity = 5;
+  repeated string matched_skill_ids = 6;
+  repeated string missing_skill_ids = 7;
+  RoutingExclusionReason exclusion_reason = 8;
+  int64 profile_version = 9;
+  repeated string stale_skill_ids = 10;
+}
+
+message CaseRoutingDecision {
+  string decision_id = 1;
+  string case_id = 2;
+  int64 case_version = 3;
+  string queue_id = 4;
+  string team_id = 5;
+  int64 policy_version = 6;
+  int64 profile_version = 7;
+  string selected_member_email = 8;
+  int64 selected_open_case_count = 9;
+  int64 selected_capacity = 10;
+  repeated SkillRequirement required_skills = 11;
+  repeated RoutingCandidate candidates = 12;
+  RoutingStrategy strategy = 13;
+  CasePriority case_priority = 14;
+  CaseStatus case_status = 15;
+  google.protobuf.Timestamp occurred_at = 16;
+  string actor = 17;
+  string request_id = 18;
+}
+
+message SaveSupportSkillRequest {
+  string skill_id = 1;
+  string name = 2;
+  string description = 3;
+  bool active = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SaveSupportSkillResponse {
+  SupportSkill skill = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListSupportSkillsRequest {
+  crm.core.v2.PageRequest page = 1;
+  bool include_inactive = 2;
+}
+message ListSupportSkillsResponse {
+  repeated SupportSkill skills = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message SetMemberRoutingProfileRequest {
+  string member_email = 1;
+  repeated string skill_ids = 2;
+  int64 max_open_cases = 3;
+  bool active = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SetMemberRoutingProfileResponse {
+  MemberRoutingProfile profile = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListMemberRoutingProfilesRequest {
+  crm.core.v2.PageRequest page = 1;
+  bool include_inactive = 2;
+}
+message ListMemberRoutingProfilesResponse {
+  repeated MemberRoutingProfile profiles = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message SaveQueueRoutingPolicyRequest {
+  string queue_id = 1;
+  bool active = 2;
+  repeated string required_skill_ids = 3;
+  RoutingStrategy strategy = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SaveQueueRoutingPolicyResponse {
+  QueueRoutingPolicy policy = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetQueueRoutingPolicyRequest {
+  string queue_id = 1;
+}
+message GetQueueRoutingPolicyResponse {
+  QueueRoutingPolicy policy = 1;
+  bool configured = 2;
+  bool current = 3;
+}
+message GetQueueWorkloadRequest {
+  string queue_id = 1;
+}
+message GetQueueWorkloadResponse {
+  string queue_id = 1;
+  int64 open_case_count = 2;
+  int64 unassigned_case_count = 3;
+  bool policy_configured = 4;
+  int64 policy_version = 5;
+  repeated RoutingCandidate candidates = 6;
+  bool policy_active = 7;
+  bool policy_current = 8;
+  string explanation = 9;
+}
+message PreviewCaseRoutingRequest {
+  string case_id = 1;
+}
+message PreviewCaseRoutingResponse {
+  Case case = 1;
+  QueueRoutingPolicy policy = 2;
+  bool policy_configured = 3;
+  repeated RoutingCandidate candidates = 4;
+  optional string selected_member_email = 5;
+  string explanation = 6;
+  bool policy_active = 7;
+  bool policy_current = 8;
+}
+message DispatchCaseRoutingRequest {
+  string case_id = 1;
+  int64 expected_policy_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message DispatchCaseRoutingResponse {
+  Case case = 1;
+  CaseRoutingDecision decision = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+}
+message ListCaseRoutingHistoryRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCaseRoutingHistoryResponse {
+  repeated CaseRoutingDecision decisions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetRoutingReceiptRequest {
+  string idempotency_key = 1;
+}
+message GetRoutingReceiptResponse {
+  string resource_kind = 1;
+  string resource_id = 2;
+  int64 resource_version = 3;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
+}
+
+service SupportRoutingService {
+  rpc SaveSupportSkill(SaveSupportSkillRequest) returns (SaveSupportSkillResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListSupportSkills(ListSupportSkillsRequest) returns (ListSupportSkillsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetMemberRoutingProfile(SetMemberRoutingProfileRequest) returns (SetMemberRoutingProfileResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListMemberRoutingProfiles(ListMemberRoutingProfilesRequest) returns (ListMemberRoutingProfilesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveQueueRoutingPolicy(SaveQueueRoutingPolicyRequest) returns (SaveQueueRoutingPolicyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetQueueRoutingPolicy(GetQueueRoutingPolicyRequest) returns (GetQueueRoutingPolicyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetQueueWorkload(GetQueueWorkloadRequest) returns (GetQueueWorkloadResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PreviewCaseRouting(PreviewCaseRoutingRequest) returns (PreviewCaseRoutingResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc DispatchCaseRouting(DispatchCaseRoutingRequest) returns (DispatchCaseRoutingResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseRoutingHistory(ListCaseRoutingHistoryRequest) returns (ListCaseRoutingHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetRoutingReceipt(GetRoutingReceiptRequest) returns (GetRoutingReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

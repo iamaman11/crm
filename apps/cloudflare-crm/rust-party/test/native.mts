@@ -17,9 +17,11 @@ import {verifyTaskDueOrdering} from "./task-due-order.mts";
 import {verifyPrivacyIntake} from "./privacy-intake.mts";
 import {verifyPrivacySubject} from "./privacy-subject.mts";
 import {verifyServiceCases} from "./service-cases.mts";
+import {verifyServiceRouting} from "./service-routing.mts";
 import {verifyServiceSla} from "./service-sla.mts";
 import {verifyServiceDepth} from "./service-depth.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
+import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
 import {verifyAutomation} from "./automation.mts";
@@ -257,10 +259,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
+ await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,partyId:id,accountId});
  await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
  await verifyServiceDepthUpgrade(cwd);
+ await verifyServiceRoutingUpgrade(cwd);
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{

@@ -192,7 +192,7 @@ fn saved<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn existing<T: serde::de::DeserializeOwned>(
+pub(super) async fn existing<T: serde::de::DeserializeOwned>(
     ctx: &Context<'_>,
     digest: &str,
 ) -> WriteResult<Option<Saved<T>>> {
@@ -211,7 +211,7 @@ async fn reject_or_replay<T: serde::de::DeserializeOwned>(
     existing(ctx, digest).await?.ok_or(error)
 }
 
-async fn finish<T: serde::de::DeserializeOwned>(
+pub(super) async fn finish<T: serde::de::DeserializeOwned>(
     ctx: &Context<'_>,
     digest: &str,
     write: Result<worker::D1Result>,
@@ -266,7 +266,7 @@ async fn valid_team(ctx: &Context<'_>, team_id: &str) -> Result<bool> {
         .is_some_and(|t| t.active))
 }
 
-async fn assignment(
+pub(super) async fn assignment(
     ctx: &Context<'_>,
     queue_id: &str,
     assignee: Option<&str>,

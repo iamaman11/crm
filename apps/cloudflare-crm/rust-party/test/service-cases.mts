@@ -9,6 +9,7 @@ import {CasePriority,CaseStatus,CaseService} from "../../../../packages/client/g
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
+import {verifyBrowserServiceRouting,verifyBrowserServiceRoutingViewer} from "./service-routing.mts";
 
 type Fixture={
   dispatch:RpcDispatch;
@@ -339,6 +340,7 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   const row=(await sql("SELECT party_id,account_id,queue_id,assignee,status,priority,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
   assert.deepEqual(row,{party_id:partyId,account_id:accountId,queue_id:queueId,assignee:adminIdentity,status:"open",priority:"high",version:7});
   checkpoint("service-cases-create-assign-note-resolve-reopen-reload");
+  await verifyBrowserServiceRouting({page,sql,tenantA,caseId,queueId,adminIdentity,runId,reloadDocument,checkpoint,assertMutation});
   return {caseId,subject};
 }
 
@@ -352,4 +354,5 @@ export async function verifyBrowserServiceCasesViewer(page:Page,base:string,case
   }
   await page.reload();
   await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();
+  await verifyBrowserServiceRoutingViewer(page);
 }
