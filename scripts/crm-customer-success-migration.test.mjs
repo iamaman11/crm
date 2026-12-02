@@ -32,7 +32,7 @@ test("Customer Success 0050 clean install and populated upgrade preserve existin
     const freshTables = fresh.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_customer_success_%' ORDER BY name",
     ).all().map(row => String(row.name));
-    assert.deepEqual(freshTables, ["crm_customer_success_events","crm_customer_success_health_snapshots","crm_customer_success_milestones","crm_customer_success_plans","crm_customer_success_receipts","crm_customer_success_review_versions","crm_customer_success_risk_evaluations","crm_customer_success_risk_requests","crm_customer_success_renewal_records","crm_customer_success_renewal_receipts","crm_customer_success_renewal_versions"], "fresh install must create the complete Customer Success schema");
+    assert.deepEqual(freshTables, ["crm_customer_success_events","crm_customer_success_health_snapshots","crm_customer_success_milestones","crm_customer_success_plans","crm_customer_success_receipts","crm_customer_success_renewal_receipts","crm_customer_success_renewal_records","crm_customer_success_renewal_versions","crm_customer_success_review_versions","crm_customer_success_risk_evaluations","crm_customer_success_risk_requests"], "fresh install must create the complete Customer Success schema");
     assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
 
     upgrade.exec("PRAGMA foreign_keys=ON");
@@ -364,7 +364,7 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
         updateState.next_action,JSON.stringify(updateState),"renewal-upgrade-update",
         "4".repeat(64),"renewal-upgrade-update",tenant,recordId,
       );
-    assert.deepEqual(db.prepare("SELECT version,action FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? ORDER BY version").all(tenant,recordId),
+    assert.deepEqual(db.prepare("SELECT version,action FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? ORDER BY version").all(tenant,recordId).map(row=>({...row})),
       [{version:1,action:"create"},{version:2,action:"update"}]);
     assert.throws(()=>db.exec("UPDATE crm_customer_success_renewal_versions SET state='{}'"),/HISTORY_IMMUTABLE/);
     assert.throws(()=>db.exec("DELETE FROM crm_customer_success_renewal_receipts"),/RECEIPT_IMMUTABLE/);
