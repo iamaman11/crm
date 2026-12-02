@@ -19,14 +19,14 @@ CREATE TABLE crm_telegram_accounts (
   session_ref TEXT,
   session_key_version INTEGER CHECK(session_key_version IS NULL OR session_key_version > 0),
   session_generation INTEGER NOT NULL DEFAULT 1 CHECK(session_generation > 0),
-  lease_owner TEXT,
+  lease_owner TEXT CHECK(lease_owner IS NULL OR length(trim(lease_owner)) > 0),
   lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0),
   lease_expires_at INTEGER CHECK(lease_expires_at IS NULL OR lease_expires_at >= 0),
   version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
   created_at INTEGER NOT NULL CHECK(created_at >= 0),
   updated_at INTEGER NOT NULL CHECK(updated_at >= created_at),
   created_by TEXT NOT NULL CHECK(length(trim(created_by)) > 0 AND created_by NOT LIKE 'service:%'),
-  updated_by TEXT NOT NULL CHECK(length(trim(updated_by)) > 0 AND updated_by NOT LIKE 'service:%'),
+  updated_by TEXT NOT NULL CHECK(length(trim(updated_by)) > 0),
   request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
   PRIMARY KEY(tenant, account_id),
   CHECK(
@@ -283,33 +283,124 @@ END;
 CREATE TRIGGER crm_telegram_account_version_guard
 BEFORE UPDATE ON crm_telegram_accounts BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
-    OR NEW.owner_identity IS NOT OLD.owner_identity OR NEW.mode IS NOT OLD.mode
+    OR NEW.owner_identity IS NOT OLD.owner_identity
+    OR NEW.expected_telegram_user_id IS NOT OLD.expected_telegram_user_id
+    OR NEW.mode IS NOT OLD.mode
     OR NEW.assignment_kind IS NOT OLD.assignment_kind OR NEW.assignment_id IS NOT OLD.assignment_id
     OR NEW.created_at IS NOT OLD.created_at OR NEW.created_by IS NOT OLD.created_by
     OR NEW.version<>OLD.version+1 OR NEW.session_generation<OLD.session_generation
+    OR NEW.lease_generation<OLD.lease_generation
     OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_IMMUTABLE_FIELDS') END;
+
+  -- A new generation fences the previous session before reauth or logout.
   SELECT CASE WHEN NEW.session_generation<>OLD.session_generation
     AND NOT (
       NEW.session_generation=OLD.session_generation+1
-      AND OLD.status IN ('active','sync_gap','pending_identity_review')
-      AND NEW.status IN ('reauth_required','revocation_pending')
+      AND (
+        (OLD.status IN ('active','sync_gap','pending_identity_review')
+          AND NEW.status IN ('reauth_required','revocation_pending'))
+        OR (OLD.status='reauth_required' AND NEW.status='revocation_pending')
+      )
     )
     THEN RAISE(ABORT,'COMMUNICATIONS_SESSION_GENERATION_TRANSITION_INVALID') END;
-  SELECT CASE WHEN OLD.status IN ('active','sync_gap','pending_identity_review')
-      AND NEW.status IN ('reauth_required','revocation_pending')
-      AND NEW.session_generation<>OLD.session_generation+1
+  SELECT CASE WHEN (
+      (OLD.status IN ('active','sync_gap','pending_identity_review')
+        AND NEW.status IN ('reauth_required','revocation_pending'))
+      OR (OLD.status='reauth_required' AND NEW.status='revocation_pending')
+    ) AND NEW.session_generation<>OLD.session_generation+1
     THEN RAISE(ABORT,'COMMUNICATIONS_SESSION_GENERATION_NOT_FENCED') END;
-  SELECT CASE WHEN OLD.telegram_user_id IS NOT NULL AND NEW.telegram_user_id IS NOT OLD.telegram_user_id
+
+  SELECT CASE WHEN OLD.telegram_user_id IS NOT NULL
+      AND NEW.telegram_user_id IS NOT OLD.telegram_user_id
     THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_IDENTITY_IMMUTABLE') END;
+  SELECT CASE WHEN OLD.telegram_user_id IS NULL AND NEW.telegram_user_id IS NOT NULL
+      AND OLD.status<>'pending_qr'
+    THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_IDENTITY_SET_OUTSIDE_QR') END;
+
+  -- Session reference and key version move together and only at lifecycle
+  -- boundaries: QR completion, reauth cleanup/reconnect, or completed logout.
+  SELECT CASE WHEN
+      (NEW.session_ref IS NOT OLD.session_ref)
+      <> (NEW.session_key_version IS NOT OLD.session_key_version)
+    THEN RAISE(ABORT,'COMMUNICATIONS_SESSION_REFERENCE_KEY_VERSION_MISMATCH') END;
+  SELECT CASE WHEN NEW.session_ref IS NOT OLD.session_ref AND NOT (
+      (OLD.status='pending_qr' AND NEW.status IN ('pending_identity_review','active')
+        AND OLD.session_ref IS NULL AND NEW.session_ref IS NOT NULL)
+      OR (OLD.status='reauth_required' AND NEW.status='reauth_required'
+        AND OLD.session_ref IS NOT NULL AND NEW.session_ref IS NULL)
+      OR (OLD.status='reauth_required' AND NEW.status='active'
+        AND OLD.session_ref IS NULL AND NEW.session_ref IS NOT NULL)
+      OR (OLD.status='revocation_pending' AND NEW.status='revoked'
+        AND OLD.session_ref IS NOT NULL AND NEW.session_ref IS NULL)
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_SESSION_REFERENCE_TRANSITION_INVALID') END;
+
+  -- Lifecycle changes do not acquire, renew or release the process lease.
+  -- Lease operations are separate, service-authenticated, same-state updates.
+  SELECT CASE WHEN OLD.status<>NEW.status AND (
+      NEW.lease_owner IS NOT OLD.lease_owner
+      OR NEW.lease_generation<>OLD.lease_generation
+      OR NEW.lease_expires_at IS NOT OLD.lease_expires_at
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_LEASE_LIFECYCLE_CONFLICT') END;
+
   SELECT CASE WHEN NOT (
     (OLD.status='pending_qr' AND NEW.status IN ('pending_identity_review','active'))
     OR (OLD.status='pending_identity_review' AND NEW.status IN ('active','revocation_pending'))
     OR (OLD.status='active' AND NEW.status IN ('sync_gap','reauth_required','revocation_pending'))
     OR (OLD.status='sync_gap' AND NEW.status IN ('active','reauth_required','revocation_pending'))
-    OR (OLD.status='reauth_required' AND NEW.status IN ('active','revoked'))
+    OR (OLD.status='reauth_required' AND NEW.status='active'
+      AND OLD.session_ref IS NULL AND OLD.session_key_version IS NULL)
+    OR (OLD.status='reauth_required' AND NEW.status='revocation_pending'
+      AND OLD.session_ref IS NOT NULL AND OLD.session_key_version IS NOT NULL)
     OR (OLD.status='revocation_pending' AND NEW.status='revoked')
     OR (OLD.status='revoked' AND NEW.status='pending_qr')
+    OR (
+      OLD.status='reauth_required' AND NEW.status='reauth_required'
+      AND OLD.session_ref IS NOT NULL AND NEW.session_ref IS NULL
+      AND OLD.session_key_version IS NOT NULL AND NEW.session_key_version IS NULL
+      AND NEW.telegram_user_id IS OLD.telegram_user_id
+      AND NEW.session_generation=OLD.session_generation
+      AND NEW.lease_owner IS OLD.lease_owner
+      AND NEW.lease_generation=OLD.lease_generation
+      AND NEW.lease_expires_at IS OLD.lease_expires_at
+      AND NEW.updated_by='service:telegram-runtime'
+    )
+    OR (
+      OLD.status=NEW.status
+      AND NEW.session_ref IS OLD.session_ref
+      AND NEW.session_key_version IS OLD.session_key_version
+      AND NEW.telegram_user_id IS OLD.telegram_user_id
+      AND NEW.session_generation=OLD.session_generation
+      AND NEW.updated_by='service:telegram-runtime'
+      AND (
+        -- First lease acquisition.
+        (OLD.lease_owner IS NULL AND NEW.lease_owner IS NOT NULL
+          AND NEW.lease_expires_at>NEW.updated_at
+          AND NEW.lease_generation=OLD.lease_generation+1
+          AND NEW.status NOT IN ('revoked','disabled'))
+        -- Renewal by the current owner does not change the fencing generation.
+        OR (OLD.lease_owner IS NOT NULL AND NEW.lease_owner IS OLD.lease_owner
+          AND OLD.lease_expires_at IS NOT NULL
+          AND NEW.lease_expires_at>OLD.lease_expires_at
+          AND NEW.lease_expires_at>NEW.updated_at
+          AND NEW.lease_generation=OLD.lease_generation
+          AND NEW.status NOT IN ('revoked','disabled'))
+        -- Takeover is allowed only after the previous lease has expired.
+        OR (OLD.lease_owner IS NOT NULL AND NEW.lease_owner IS NOT NULL
+          AND NEW.lease_owner IS NOT OLD.lease_owner
+          AND OLD.lease_expires_at IS NOT NULL
+          AND OLD.lease_expires_at<=NEW.updated_at
+          AND NEW.lease_expires_at>NEW.updated_at
+          AND NEW.lease_generation=OLD.lease_generation+1
+          AND NEW.status NOT IN ('revoked','disabled'))
+        -- Release preserves the fencing generation.
+        OR (OLD.lease_owner IS NOT NULL AND NEW.lease_owner IS NULL
+          AND NEW.lease_expires_at IS NULL
+          AND NEW.lease_generation=OLD.lease_generation)
+      )
+    )
   ) THEN RAISE(ABORT,'COMMUNICATIONS_ACCOUNT_TRANSITION_INVALID') END;
 END;
 
@@ -321,9 +412,30 @@ AFTER INSERT ON crm_telegram_accounts BEGIN
 END;
 
 CREATE TRIGGER crm_telegram_account_audit_update
-AFTER UPDATE ON crm_telegram_accounts BEGIN
+AFTER UPDATE ON crm_telegram_accounts
+WHEN NEW.status IS NOT OLD.status
+  OR NEW.session_ref IS NOT OLD.session_ref
+  OR NEW.session_generation<>OLD.session_generation
+  OR NEW.telegram_user_id IS NOT OLD.telegram_user_id
+BEGIN
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.account.update',
+    NEW.account_id,datetime('now'),NEW.request_id,NEW.updated_by);
+END;
+
+-- Audit lease ownership changes (acquire/takeover/release), not periodic
+-- renewals. This keeps diagnostics useful without flooding business audit.
+CREATE TRIGGER crm_telegram_account_lease_audit
+AFTER UPDATE ON crm_telegram_accounts
+WHEN NEW.lease_owner IS NOT OLD.lease_owner
+BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,
+    CASE
+      WHEN OLD.lease_owner IS NULL THEN 'communications.telegram.account.lease.acquire'
+      WHEN NEW.lease_owner IS NULL THEN 'communications.telegram.account.lease.release'
+      ELSE 'communications.telegram.account.lease.takeover'
+    END,
     NEW.account_id,datetime('now'),NEW.request_id,NEW.updated_by);
 END;
 
