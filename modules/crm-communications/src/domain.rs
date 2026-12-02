@@ -257,7 +257,7 @@ impl TelegramSessionLease {
     }
 
     pub fn is_active_for(&self, account_id: &TelegramAccountId, now_unix_nanos: i64) -> bool {
-        self.account_id == *account_id && self.expires_at_unix_nanos > now_unix_nanos
+        &self.account_id == account_id && self.expires_at_unix_nanos > now_unix_nanos
     }
 
     pub fn owner(&self) -> &SessionLeaseOwner {
