@@ -1054,9 +1054,9 @@ pub(super) async fn dispatch(
     });
     let saved: support_cases::Saved<support_cases::Case> =
         match support_cases::finish(ctx, &fingerprint, write).await {
-        Ok(saved) => saved,
-        Err(error) => return Ok(Err(error)),
-    };
+            Ok(saved) => saved,
+            Err(error) => return Ok(Err(error)),
+        };
     let Some(decision) = decision(ctx.db, ctx.tenant, case_id, saved.record.version).await? else {
         return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
     };
