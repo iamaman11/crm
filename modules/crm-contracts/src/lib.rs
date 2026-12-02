@@ -190,7 +190,7 @@ impl Contract {
     }
 
     pub fn terms_as_of(&self, at: i64) -> Option<&Revision> {
-        self.revisions.iter().rev().find(|r| r.terms.effective_from <= at)
+        revision_at(&self.revisions, at)
     }
 
     pub fn state_as_of(&self, at: i64) -> EffectiveState {
@@ -208,9 +208,51 @@ impl Contract {
     }
 }
 
+// A successor supersedes the prior terms at its own effective instant.
+// The recorded prior revision and its original expiry are not rewritten.
+fn revision_at(revisions: &[Revision], at: i64) -> Option<&Revision> {
+    revisions
+        .iter()
+        .rev()
+        .find(|revision| revision.terms.effective_from <= at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn successor_supersedes_at_exact_boundary_without_rewriting_history() {
+        let first = Revision {
+            version: 1,
+            terms: Terms {
+                effective_from: 10,
+                expires_at: 40,
+                terms: "original".into(),
+                obligations: vec!["delivery".into()],
+                renewal_reference: None,
+            },
+            reason: "initial".into(),
+        };
+        let second = Revision {
+            version: 3,
+            terms: Terms {
+                effective_from: 20,
+                expires_at: 50,
+                terms: "amended".into(),
+                obligations: vec!["renewal".into()],
+                renewal_reference: Some("manual-reference".into()),
+            },
+            reason: "amend".into(),
+        };
+        let revisions = vec![first.clone(), second.clone()];
+        assert!(revision_at(&revisions, 9).is_none());
+        assert_eq!(revision_at(&revisions, 10), Some(&first));
+        assert_eq!(revision_at(&revisions, 19), Some(&first));
+        assert_eq!(revision_at(&revisions, 20), Some(&second));
+        assert_eq!(revision_at(&revisions, 50), Some(&second));
+        assert_eq!(revisions[0].terms.expires_at, 40);
+    }
+
     #[test]
     fn terms_intervals_are_half_open_and_text_is_bounded() {
         let terms = Terms { effective_from: 10, expires_at: 20, terms: " terms ".into(), obligations: vec!["delivery".into()], renewal_reference: None };
