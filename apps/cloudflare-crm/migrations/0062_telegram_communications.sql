@@ -230,6 +230,7 @@ CREATE TABLE crm_telegram_update_receipts (
   session_generation INTEGER NOT NULL CHECK(session_generation > 0),
   update_key TEXT NOT NULL CHECK(length(update_key) BETWEEN 1 AND 256),
   update_type TEXT NOT NULL CHECK(length(update_type) BETWEEN 1 AND 128),
+  pts_count INTEGER NOT NULL CHECK(pts_count >= 0),
   payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32),
   received_at INTEGER NOT NULL CHECK(received_at >= 0),
   processed_at INTEGER NOT NULL CHECK(processed_at >= received_at),
@@ -440,6 +441,26 @@ CREATE TRIGGER crm_telegram_update_receipt_no_delete
 BEFORE DELETE ON crm_telegram_update_receipts
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_UPDATE_RECEIPT_IMMUTABLE'); END;
 
+CREATE TRIGGER crm_telegram_update_receipt_generation_guard
+BEFORE INSERT ON crm_telegram_update_receipts BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_telegram_accounts a
+    WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id
+      AND a.session_generation=NEW.session_generation
+      AND a.status IN ('active','sync_gap')
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_UPDATE_RECEIPT_GENERATION_STALE') END;
+END;
+
+CREATE TRIGGER crm_telegram_sync_state_insert_guard
+BEFORE INSERT ON crm_telegram_sync_state BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_telegram_accounts a
+    WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id
+      AND a.session_generation=NEW.session_generation
+      AND a.status IN ('active','sync_gap')
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_GENERATION_STALE') END;
+END;
+
 CREATE TRIGGER crm_telegram_sync_state_update_guard
 BEFORE UPDATE ON crm_telegram_sync_state BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
@@ -447,6 +468,17 @@ BEFORE UPDATE ON crm_telegram_sync_state BEGIN
     OR NEW.pts<OLD.pts OR NEW.qts<OLD.qts OR NEW.date<OLD.date OR NEW.seq<OLD.seq
     OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_REGRESSION') END;
+  SELECT CASE WHEN (NEW.pts<>OLD.pts OR NEW.qts<>OLD.qts
+      OR NEW.date<>OLD.date OR NEW.seq<>OLD.seq)
+    AND NOT EXISTS (
+      SELECT 1 FROM crm_telegram_update_receipts r
+      WHERE r.tenant=NEW.tenant AND r.account_id=NEW.account_id
+        AND r.session_generation=NEW.session_generation
+        AND r.cursor_pts=NEW.pts AND r.pts_count=NEW.pts-OLD.pts
+        AND r.cursor_qts=NEW.qts AND r.cursor_date=NEW.date
+        AND r.cursor_seq=NEW.seq AND r.processed_at<=NEW.updated_at
+    )
+    THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_NOT_DURABLY_ACKNOWLEDGED') END;
 END;
 
 CREATE TRIGGER crm_telegram_sync_state_no_delete
