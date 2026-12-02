@@ -2371,6 +2371,24 @@ mod tests {
     }
 
     #[test]
+    fn reauthentication_can_enter_revocation_before_session_cleanup() {
+        let mut account = active_account();
+        account.require_reauthentication(2, 300).unwrap();
+        assert_eq!(account.status(), AccountStatus::ReauthRequired);
+        assert!(account.session_ref().is_some());
+
+        account.begin_revocation(3, 400).unwrap();
+        assert_eq!(account.status(), AccountStatus::RevocationPending);
+        assert_eq!(account.session_generation(), 3);
+        assert!(account.session_ref().is_some());
+
+        account.complete_revocation(4, 500).unwrap();
+        assert_eq!(account.status(), AccountStatus::Revoked);
+        assert!(account.session_ref().is_none());
+        assert_eq!(account.session_generation(), 3);
+    }
+
+    #[test]
     fn unregistered_identity_waits_for_explicit_review() {
         let mut account = TelegramAccount::create(CreateTelegramAccount {
             tenant_id: tenant(),
