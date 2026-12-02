@@ -680,9 +680,9 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
           <TextField label="Версия источника" value={sourceVersion} onChange={event=>setSourceVersion(event.target.value)}/>
           <TextField label="Период с (UTC)" value={periodStart} onChange={event=>setPeriodStart(event.target.value)}/>
           <TextField label="Период по (UTC)" value={periodEnd} onChange={event=>setPeriodEnd(event.target.value)}/>
-          <TextField label="Срок решения (UTC)" value={dueDate} onChange={event=>setDueDate(event.target.value)}/>
           <TextField label="Заменяет запись (необязательно)" value={supersedesId} onChange={event=>setSupersedesId(event.target.value)}/>
         </>:null}
+        <TextField label="Срок решения (UTC)" value={dueDate} onChange={event=>setDueDate(event.target.value)}/>
         <TextField label="Ответственный identity" value={ownerIdentity} onChange={event=>setOwnerIdentity(event.target.value)}/>
         <SelectField label="Решение" value={String(decision)} onChange={event=>setDecision(Number(event.target.value) as RenewalDecision)}>
           {Object.values(RenewalDecision).filter(value=>typeof value==="number"&&value!==0).map(value=>

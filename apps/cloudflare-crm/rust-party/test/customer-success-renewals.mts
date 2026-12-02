@@ -119,6 +119,9 @@ export async function verifyCustomerSuccessRenewals({
   assert.equal(afterClose.body.currentDeal?.status,DealStatus.WON);
   assert.equal(afterClose.body.currentDeal?.version,2n);
 
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
+    ...renewalInput,expectedDealVersion:2n,precondition:pre("renewal-different-deal-version"),
+  })).status,409,"a new key must not hide a changed Deal snapshot version");
   const lateInput={...renewalInput,precondition:pre("renewal-late-signal")};
   const late=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,lateInput);
   assert.equal(late.body.item?.coordination?.recordId,recordId);

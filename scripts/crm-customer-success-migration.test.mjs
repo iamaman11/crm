@@ -166,8 +166,9 @@ test("Customer Success 0057 populated upgrade preserves snapshots and enforces r
 test("Customer Success 0061 populated upgrade preserves plans, health, reviews and risk playbooks", () => {
   const db = new DatabaseSync(":memory:");
   const targetRenewal = "0061_customer_success_renewal_coordination.sql";
-  const renewalIndex = migrationNames.indexOf(targetRenewal);
-  assert.notEqual(renewalIndex, -1, "0061 must be part of the D1 migration ledger");
+  assert.ok(migrationNames.includes(targetRenewal), "0061 must be part of the D1 migration ledger");
+  const renewalPredecessors = migrationNames.filter(name => Number(name.slice(0,4)) <= 57);
+  assert.equal(renewalPredecessors.length, 57, "0061 proof must use exactly frozen migrations 0001–0057");
   const tenant = "tenant-renewal-upgrade";
   const actor = "renewal-migration@example.test";
   const accountId = "account-renewal-upgrade";
@@ -177,7 +178,7 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
   const playbookId = "playbook-renewal-upgrade";
   try {
     db.exec("PRAGMA foreign_keys=ON");
-    apply(db, migrationNames.slice(0, renewalIndex));
+    apply(db, renewalPredecessors);
     db.prepare("INSERT INTO crm_tenants(id,name) VALUES(?,?)").run(tenant,"Renewal upgrade tenant");
     db.prepare("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)")
       .run(actor,tenant,"admin");
@@ -366,6 +367,13 @@ test("Customer Success 0061 populated upgrade preserves plans, health, reviews a
       );
     assert.deepEqual(db.prepare("SELECT version,action FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? ORDER BY version").all(tenant,recordId).map(row=>({...row})),
       [{version:1,action:"create"},{version:2,action:"update"}]);
+    const partialLinkState = {...updateState,version:3,updated_at_unix_nanos:550,
+      linked_deal_snapshot:{deal_id:"partial-deal",version:null,status:null,updated_at_unix_nanos:null}};
+    assert.throws(()=>db.prepare(`UPDATE crm_customer_success_renewal_records SET linked_deal_id='partial-deal',
+      version=3,state=?,updated_at=550,idem_key='renewal-partial-link',
+      idem_digest=?,request_id='renewal-partial-link' WHERE tenant=? AND id=?`).run(
+        JSON.stringify(partialLinkState),"7".repeat(64),tenant,recordId),/CHECK/);
+    assert.equal(db.prepare("SELECT version FROM crm_customer_success_renewal_records WHERE tenant=? AND id=?").get(tenant,recordId).version,2);
     assert.throws(()=>db.exec("UPDATE crm_customer_success_renewal_versions SET state='{}'"),/HISTORY_IMMUTABLE/);
     assert.throws(()=>db.exec("DELETE FROM crm_customer_success_renewal_receipts"),/RECEIPT_IMMUTABLE/);
     assert.throws(()=>db.exec("DELETE FROM crm_customer_success_renewal_records"),/IMMUTABLE/);

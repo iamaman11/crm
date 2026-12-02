@@ -331,14 +331,7 @@ impl RenewalCoordination {
             && self.next_action == other.next_action
             && self.reason == other.reason
             && self.evidence == other.evidence
-            && self
-                .linked_deal_snapshot
-                .as_ref()
-                .map(|value| value.deal_id.as_str())
-                == other
-                    .linked_deal_snapshot
-                    .as_ref()
-                    .map(|value| value.deal_id.as_str())
+            && self.linked_deal_snapshot == other.linked_deal_snapshot
             && self.supersedes_record_id == other.supersedes_record_id
     }
 

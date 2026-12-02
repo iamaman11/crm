@@ -550,20 +550,23 @@ impl CustomerSuccessV2Service {
                 ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HISTORY_READ_FAILED")
             })?
         {
-            let duplicate_link = match input.linked_deal_id.as_ref() {
-                Some(deal_id) => Some(
-                    original
-                        .linked_deal_snapshot
-                        .clone()
-                        .filter(|snapshot| snapshot.deal_id.as_str() == deal_id.as_str())
-                        .unwrap_or(RenewalDealSnapshot {
-                            deal_id: deal_id.clone(),
-                            version: input.expected_deal_version.unwrap_or(1),
-                            status: SalesDealStatus::Open,
-                            updated_at_unix_nanos: 0,
-                        }),
-                ),
-                None => None,
+            let duplicate_link = match (
+                input.linked_deal_id.as_deref(),
+                input.expected_deal_version,
+                original.linked_deal_snapshot.as_ref(),
+            ) {
+                (Some(deal_id), Some(version), Some(snapshot))
+                    if deal_id == snapshot.deal_id && version == snapshot.version =>
+                {
+                    Some(snapshot.clone())
+                }
+                (None, None, None) => None,
+                _ => {
+                    return Err(ConnectError::new(
+                        connectrpc::error::ErrorCode::Aborted,
+                        "CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT",
+                    ));
+                }
             };
             let duplicate = RenewalCoordination::create(CreateRenewalCoordination {
                 tenant_id: self.actor.tenant.clone(),

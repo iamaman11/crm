@@ -64,9 +64,9 @@ CREATE TABLE crm_customer_success_renewal_records (
       AND linked_deal_status_snapshot IS NULL AND linked_deal_updated_at IS NULL)
     OR
     (linked_deal_id IS NOT NULL AND length(trim(linked_deal_id))>0
-      AND linked_deal_version>0
-      AND linked_deal_status_snapshot IN ('open','won','lost')
-      AND linked_deal_updated_at>=0)
+      AND linked_deal_version IS NOT NULL AND linked_deal_version>0
+      AND linked_deal_status_snapshot IS NOT NULL AND linked_deal_status_snapshot IN ('open','won','lost')
+      AND linked_deal_updated_at IS NOT NULL AND linked_deal_updated_at>=0)
   ),
   CHECK(supersedes_record_id IS NULL OR supersedes_record_id<>id),
   CHECK(json_extract(state,'$.record_id') IS id),

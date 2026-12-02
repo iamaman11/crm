@@ -15,9 +15,10 @@ export async function verifyCustomerSuccessRenewalUpgrade(cwd:string){
   const migrations=join(root,"migrations");
   const source=join(cwd,"../migrations");
   const target="0061_customer_success_renewal_coordination.sql";
-  const names=readdirSync(source).filter(name=>name.endsWith(".sql")).sort();
+  const names=readdirSync(source).filter(name=>name.endsWith(".sql")&&
+    (name===target||Number(name.slice(0,4))<=57)).sort();
   const index=names.indexOf(target);
-  assert.ok(index>=0,"0061 must be in the Cloudflare D1 migration ledger");
+  assert.equal(index,57,"0061 proof must use exactly frozen migrations 0001–0057");
   mkdirSync(migrations);
   for(const name of names.slice(0,index))copyFileSync(join(source,name),join(migrations,name));
   const configPath=join(root,"wrangler.jsonc");
