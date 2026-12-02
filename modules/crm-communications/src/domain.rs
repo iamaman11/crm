@@ -2876,7 +2876,6 @@ mod tests {
             &account,
             &conversation,
             &permit,
-            &inbound,
             &outbox,
             1_100,
             1_200,
