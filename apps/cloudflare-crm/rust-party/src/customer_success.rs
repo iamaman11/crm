@@ -1183,7 +1183,7 @@ pub(crate) async fn has_renewal_successor(
     let row = bind(db,
         "SELECT 1 AS present FROM crm_customer_success_renewal_records WHERE tenant=? AND supersedes_record_id=? LIMIT 1",
         &[text(tenant), text(record_id)])?.first::<PresentRow>(None).await?;
-    Ok(row.is_some())
+    Ok(row.is_some_and(|row| row.present == 1))
 }
 
 pub(crate) async fn is_active_identity(
@@ -1194,7 +1194,7 @@ pub(crate) async fn is_active_identity(
     let row = bind(db,
         "SELECT 1 AS present FROM crm_users WHERE tenant_id=? AND lower(email)=lower(?) AND active=1 LIMIT 1",
         &[text(tenant), text(identity)])?.first::<PresentRow>(None).await?;
-    Ok(row.is_some())
+    Ok(row.is_some_and(|row| row.present == 1))
 }
 
 pub(crate) async fn customer_review_source_account(
@@ -1267,12 +1267,14 @@ pub(crate) async fn save_renewal(
             if !original.same_create_intent(record) {
                 return Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT")));
             }
-            let original_request_id = bind(ctx.db,
+            let Some(original_request_id) = bind(ctx.db,
                 "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
                 &[text(ctx.tenant), text(&record.record_id)])?
                 .first::<RequestRow>(None).await?
                 .map(|row| row.request_id)
-                .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))?;
+            else {
+                return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
+            };
             return Ok(renewal_alias_receipt(
                 ctx,
                 fingerprint,
@@ -1353,12 +1355,14 @@ pub(crate) async fn save_renewal(
         Err(error) if create => {
             match get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await {
                 Ok(Some(original)) if original.same_create_intent(record) => {
-                    let original_request_id = bind(ctx.db,
+                    let Some(original_request_id) = bind(ctx.db,
                     "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
                     &[text(ctx.tenant), text(&record.record_id)])?
                     .first::<RequestRow>(None).await?
                     .map(|row| row.request_id)
-                    .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound))?;
+                    else {
+                        return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
+                    };
                     Ok(renewal_alias_receipt(
                         ctx,
                         fingerprint,
@@ -1400,7 +1404,7 @@ pub(crate) async fn list_renewals(
         _ => "due_date_epoch_day ASC,updated_at DESC",
     };
     let sql = format!(
-        "SELECT state FROM crm_customer_success_renewal_records r WHERE tenant=?1 AND (?2 IS NULL OR account_id=?2) AND (?3 IS NULL OR plan_id=?3) AND (?4 IS NULL OR opportunity_kind=?4) AND (?5 IS NULL OR decision=?5) AND (?6 IS NULL OR owner_identity=?6) AND (?7 IS NULL OR due_date_epoch_day>=?7) AND (?8 IS NULL OR due_date_epoch_day<=?8) AND (?9 IS NULL OR (?9=1 AND r.linked_deal_id IS NOT NULL) OR (?9=0 AND r.linked_deal_id IS NULL)) AND (?10=1 OR NOT EXISTS(SELECT 1 FROM crm_customer_success_renewal_records child WHERE child.tenant=r.tenant AND child.supersedes_record_id=r.id)) ORDER BY {order},id ASC LIMIT ?11 OFFSET ?12"
+        "SELECT state FROM crm_customer_success_renewal_records r WHERE tenant=?1 AND (?2 IS NULL OR account_id=?2) AND (?3 IS NULL OR plan_id=?3) AND (?4 IS NULL OR opportunity_kind=?4) AND (?5 IS NULL OR decision=?5) AND (?6 IS NULL OR owner_identity=?6) AND (?7 IS NULL OR due_date_epoch_day>=?7) AND (?8 IS NULL OR due_date_epoch_day<=?8) AND (?9 IS NULL OR (CAST(?9 AS INTEGER)=1 AND r.linked_deal_id IS NOT NULL) OR (CAST(?9 AS INTEGER)=0 AND r.linked_deal_id IS NULL)) AND (CAST(?10 AS INTEGER)=1 OR NOT EXISTS(SELECT 1 FROM crm_customer_success_renewal_records child WHERE child.tenant=r.tenant AND child.supersedes_record_id=r.id)) ORDER BY {order},id ASC LIMIT ?11 OFFSET ?12"
     );
     let mut rows = bind(
         db,
