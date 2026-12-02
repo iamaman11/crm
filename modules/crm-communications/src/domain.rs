@@ -1,5 +1,6 @@
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 const MAX_ACTOR_IDENTITY_BYTES: usize = 256;
 const MAX_IDEMPOTENCY_KEY_BYTES: usize = 120;
@@ -991,8 +992,17 @@ impl EncryptedBody {
 }
 
 /// Telegram text is limited in UTF-16 code units, not UTF-8 bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TelegramText(String);
+
+impl fmt::Debug for TelegramText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TelegramText")
+            .field("utf16_units", &self.0.encode_utf16().count())
+            .finish()
+    }
+}
 
 impl TelegramText {
     pub fn try_new(value: impl Into<String>) -> Result<Self, SdkError> {
@@ -1391,6 +1401,7 @@ impl ReplyPermit {
             || source_message.conversation_id != conversation.conversation_id
             || source_message.direction != MessageDirection::Inbound
             || source_message.origin != MessageOrigin::Telegram
+            || source_message.state == MessageState::Tombstoned
             || expires_at_unix_nanos <= issued_at_unix_nanos
             || issued_at_unix_nanos < source_message.occurred_at_unix_nanos
         {
@@ -2746,6 +2757,14 @@ mod tests {
         assert!(conversation.assigned_to().is_some());
         assert!(!account.can_read_for(&staff, &[], &[]));
         assert_eq!(conversation.version(), 2);
+    }
+
+    #[test]
+    fn telegram_text_debug_never_contains_customer_content() {
+        let text = TelegramText::try_new("private customer content").unwrap();
+        let debug = format!("{text:?}");
+        assert!(!debug.contains("private customer content"));
+        assert!(debug.contains("utf16_units"));
     }
 
     #[test]
