@@ -20,11 +20,10 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {TaskPriority} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import type {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 
 type Sql=(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
 type Fixture={
-  dispatch:RpcDispatch;sql:Sql;accountId:string;dealId:string;admin:string;viewer:string;tenantB:string;saleCreate:ReturnType<typeof dealCreationInput>;
+  dispatch:RpcDispatch;sql:Sql;accountId:string;dealId:string;admin:string;viewer:string;tenantB:string;
   customerSuccessAccountId:string;planId:string;snapshotId:string;latestSnapshotId:string;reviewId:string;playbookId:string;
   inactivePlanId:string;renewalDateEpochDays:number;ownerIdentity:string;
 };
@@ -38,7 +37,7 @@ const count=async(sql:Sql,statement:string,...bindings:(string|number)[])=>{
 };
 
 export async function verifyCustomerSuccessRenewals({
-  dispatch,sql,dealId,admin,viewer,tenantB,saleCreate,customerSuccessAccountId,planId,
+  dispatch,sql,dealId,admin,viewer,tenantB,customerSuccessAccountId,planId,
   snapshotId,latestSnapshotId,reviewId,playbookId,inactivePlanId,renewalDateEpochDays,ownerIdentity,
 }:Fixture){
   const cs=CustomerSuccessService.method;
@@ -439,12 +438,15 @@ export async function verifyCustomerSuccessRenewals({
     accountId:foreignAccountId,name:"Foreign Customer Success Account "+suffix,
     primaryPartyId:foreignPartyId,precondition:pre("renewal-foreign-account"),
   });
-  await fixtureRpc(dispatch,DealService.method.createDeal,tenantB,{
-    ...saleCreate,dealId:foreignDealId,accountId:foreignAccountId,primaryContactId:"",
+  const foreignDeal=await fixtureRpc(dispatch,DealService.method.createDeal,tenantB,{
+    dealId:foreignDealId,name:"Foreign renewal Deal "+suffix,accountId:foreignAccountId,
     stage:{pipelineId:foreignPipelineId,stageId:"lead"},
     owner:{owner:{case:"assigneeIdentity",value:"native-b@example.test"}},
     precondition:pre("renewal-foreign-deal"),
   });
+  assert.equal(foreignDeal.body.deal?.dealId,foreignDealId);
+  assert.equal(foreignDeal.body.deal?.accountId,foreignAccountId);
+  assert.equal(foreignDeal.body.deal?.version,1n);
   assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
     planId,opportunityKind:RenewalOpportunityKind.RENEWAL,
     sourceKind:RenewalSourceKind.MANUAL,sourceId:"cs-foreign-deal-link-"+suffix,sourceVersion:1n,
