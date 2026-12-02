@@ -268,49 +268,6 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     teamMemberIdentity, 1, createdAt, createdAt, requestId(operation),
   );
 
-  // The D1 boundary must reject stale team membership/version both when the
-  // adapter claims a queued reply and again immediately before provider send.
-  const staleTeamOutboxId = "telegram-outbox-stale-team-" + accountId;
-  await insertTeamOutbox(
-    staleTeamOutboxId, "reply-stale-team-" + accountId, 9101, 1, 530,
-    "outbox-stale-team-create",
-  );
-  await sql(
-    "UPDATE crm_access_teams SET state=?,version=2,idem_key=?,idem_digest=?," +
-      "request_id=?,actor=? WHERE tenant='tenant-a' AND id=?",
-    teamState(2), "team-update-" + accountId, "team-update-digest-" + accountId,
-    requestId("team-update"), identity, teamId,
-  );
-  await assert.rejects(() => sql(
-    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
-      "lease_expires_at=650,session_lease_owner='adapter-2'," +
-      "session_lease_generation=2,version=2,updated_at=535 " +
-      "WHERE tenant='tenant-a' AND outbox_id=?",
-    staleTeamOutboxId,
-  ));
-
-  const staleMemberOutboxId = "telegram-outbox-stale-member-" + accountId;
-  await insertTeamOutbox(
-    staleMemberOutboxId, "reply-stale-member-" + accountId, 9102, 2, 540,
-    "outbox-stale-member-create",
-  );
-  await sql(
-    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
-      "lease_expires_at=650,session_lease_owner='adapter-2'," +
-      "session_lease_generation=2,version=2,updated_at=545 " +
-      "WHERE tenant='tenant-a' AND outbox_id=?",
-    staleMemberOutboxId,
-  );
-  await sql(
-    "UPDATE crm_users SET version=2 WHERE tenant_id='tenant-a' AND email=?",
-    teamMemberIdentity,
-  );
-  await assert.rejects(() => sql(
-    "UPDATE crm_telegram_outbox SET state='sending',version=3,updated_at=555 " +
-      "WHERE tenant='tenant-a' AND outbox_id=?",
-    staleMemberOutboxId,
-  ));
-
   await sql(
     "INSERT INTO crm_telegram_outbox (" +
       "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
@@ -384,6 +341,49 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "WHERE tenant='tenant-a' AND outbox_id=?",
     outboxId,
   );
+
+  // The D1 boundary must reject stale team membership/version both when the
+  // adapter claims a queued reply and again immediately before provider send.
+  const staleTeamOutboxId = "telegram-outbox-stale-team-" + accountId;
+  await insertTeamOutbox(
+    staleTeamOutboxId, "reply-stale-team-" + accountId, 9101, 1, 530,
+    "outbox-stale-team-create",
+  );
+  await sql(
+    "UPDATE crm_access_teams SET state=?,version=2,idem_key=?,idem_digest=?," +
+      "request_id=?,actor=? WHERE tenant='tenant-a' AND id=?",
+    teamState(2), "team-update-" + accountId, "team-update-digest-" + accountId,
+    requestId("team-update"), identity, teamId,
+  );
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=650,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=535 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleTeamOutboxId,
+  ));
+
+  const staleMemberOutboxId = "telegram-outbox-stale-member-" + accountId;
+  await insertTeamOutbox(
+    staleMemberOutboxId, "reply-stale-member-" + accountId, 9102, 2, 540,
+    "outbox-stale-member-create",
+  );
+  await sql(
+    "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
+      "lease_expires_at=650,session_lease_owner='adapter-2'," +
+      "session_lease_generation=2,version=2,updated_at=545 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleMemberOutboxId,
+  );
+  await sql(
+    "UPDATE crm_users SET version=2 WHERE tenant_id='tenant-a' AND email=?",
+    teamMemberIdentity,
+  );
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_outbox SET state='sending',version=3,updated_at=555 " +
+      "WHERE tenant='tenant-a' AND outbox_id=?",
+    staleMemberOutboxId,
+  ));
 
   // Revoking and reissuing the same employee grant must not revive an old
   // queued intent. The original outbox remains bound to grantId/version 1.
