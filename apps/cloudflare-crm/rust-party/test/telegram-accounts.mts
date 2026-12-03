@@ -37,7 +37,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     const response = await fixtureRpc(dispatch, rpc.createTelegramAccount, admin, {
       accountId: id,
       ownerIdentity: ownerEmail,
-      mode: TelegramAccountMode.TELEGRAM_ACCOUNT_MODE_SHARED,
+      mode: TelegramAccountMode.SHARED,
       expectedTelegramUserId: expectedId,
       precondition: { idempotencyKey: "telegram-create-" + randomUUID() },
     });
@@ -144,8 +144,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     return response.body.grant;
   };
 
-  const readGrant = await setGrant(TelegramAccountPermission.TELEGRAM_ACCOUNT_PERMISSION_READ, "read");
-  const replyGrant = await setGrant(TelegramAccountPermission.TELEGRAM_ACCOUNT_PERMISSION_REPLY, "reply");
+  const readGrant = await setGrant(TelegramAccountPermission.READ, "read");
+  const replyGrant = await setGrant(TelegramAccountPermission.REPLY, "reply");
   const visible = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(visible.status, 200);
   assert.ok(visible.body.accounts.some((item: any) => item.accountId === activeAccountId));
