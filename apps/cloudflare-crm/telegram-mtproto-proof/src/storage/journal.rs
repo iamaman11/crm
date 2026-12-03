@@ -490,6 +490,11 @@ mod tests {
             .unwrap();
         assert_eq!(journal.inbound_messages().unwrap().len(), 2);
         assert_eq!(journal.resolve_message_id(10, 17).unwrap(), MessagePeerResolution::Ambiguous);
+        journal
+            .0
+            .change(|snapshot| apply_event(snapshot, &RecoveryEvent::ExcludedMessage { message_id: 99 }))
+            .unwrap();
+        assert_eq!(journal.resolve_message_id(10, 99).unwrap(), MessagePeerResolution::Excluded);
         let wrong_peer = ReplyIntent::new(21, 17, 92, Zeroizing::new("wrong conversation".into())).unwrap();
         assert!(journal.mark_sending(10, inbound, &wrong_peer).is_err());
         drop(session);
