@@ -114,8 +114,12 @@ export function validateRuntime(sourceSha,available,bound,evidence){
  }
  for(const path of policies.keys())if(!registered.has(path))fail("policy without registered RPC "+path);
  for(const path of success)if(!registered.has(path))fail("executed RPC without registration "+path);
- requireMatchingPaths("typed write receipt coverage vs idempotent Buf methods",
-  evidence.committed_rpc_calls,expected.filter(path=>
+ const committed=evidence.committed_rpc_calls;
+ const unchanged=evidence.no_change_rpc_calls;
+ if(!Array.isArray(committed))fail("typed write outcome coverage vs idempotent Buf methods: expected an array of RPC paths");
+ if(!Array.isArray(unchanged))fail("typed no-change coverage vs idempotent Buf methods: expected an array of RPC paths");
+ requireMatchingPaths("typed write outcome coverage vs idempotent Buf methods",
+  [...committed,...unchanged],expected.filter(path=>
    available.get(path).idempotency===MethodOptions_IdempotencyLevel.IDEMPOTENT),bound);
  requireMatchingPaths("authentication denial coverage vs registered methods",
   evidence.unauthenticated_denials,registered,bound);
