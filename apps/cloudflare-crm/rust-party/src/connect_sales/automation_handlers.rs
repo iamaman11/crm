@@ -64,12 +64,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             second_approver: policy
                 .map(|value| value.second_approver.clone())
                 .unwrap_or_default(),
-            approval_delay_seconds: policy
-                .map(|value| value.delay_seconds)
-                .unwrap_or_default(),
-            approval_expiry_seconds: policy
-                .map(|value| value.expiry_seconds)
-                .unwrap_or_default(),
+            approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
+            approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
         };
         let saved = automation::put(
             &self.d1()?,
@@ -450,7 +446,9 @@ impl AutomationV2Service {
             None => Ok(Decision::AUTOMATION_APPROVAL_DECISION_UNSPECIFIED),
             Some("approve") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_APPROVE),
             Some("reject") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_REJECT),
-            _ => Err(ConnectError::internal("AUTOMATION_APPROVAL_DECISION_INVALID")),
+            _ => Err(ConnectError::internal(
+                "AUTOMATION_APPROVAL_DECISION_INVALID",
+            )),
         }
     }
     fn approval_evidence(
@@ -481,7 +479,11 @@ impl AutomationV2Service {
             "cancelled" => Status::AUTOMATION_APPROVAL_GATE_STATUS_CANCELLED,
             "committed" => Status::AUTOMATION_APPROVAL_GATE_STATUS_COMMITTED,
             "reconciling" => Status::AUTOMATION_APPROVAL_GATE_STATUS_RECONCILING,
-            _ => return Err(ConnectError::internal("AUTOMATION_APPROVAL_GATE_STATUS_INVALID")),
+            _ => {
+                return Err(ConnectError::internal(
+                    "AUTOMATION_APPROVAL_GATE_STATUS_INVALID",
+                ));
+            }
         };
         Ok(auto_wire::AutomationApprovalGate {
             mode: Self::approval_mode(&row.mode)?.into(),

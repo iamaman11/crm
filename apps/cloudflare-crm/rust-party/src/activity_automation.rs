@@ -1836,7 +1836,9 @@ pub(super) async fn decide_approval(
     let tenant = &principal.tenant;
     let actor = &principal.identity;
     if actor.starts_with("service:") {
-        return Err(ConnectError::permission_denied("AUTOMATION_HUMAN_APPROVER_REQUIRED"));
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_HUMAN_APPROVER_REQUIRED",
+        ));
     }
     if run_request(db, tenant, key).await?.is_some() {
         return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
@@ -1852,7 +1854,9 @@ pub(super) async fn decide_approval(
     .await?
     .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
     if run.task_id != input.task_id {
-        return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_INTENT_MISMATCH"));
+        return Err(ConnectError::failed_precondition(
+            "AUTOMATION_APPROVAL_INTENT_MISMATCH",
+        ));
     }
     let gate = run.approval_gate()?.ok_or_else(|| {
         ConnectError::failed_precondition("AUTOMATION_APPROVAL_GATE_NOT_CONFIGURED")
@@ -1862,7 +1866,9 @@ pub(super) async fn decide_approval(
     } else if actor == &gate.second_approver && gate.mode != "single" {
         2
     } else {
-        return Err(ConnectError::permission_denied("AUTOMATION_APPROVER_NOT_ASSIGNED"));
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_APPROVER_NOT_ASSIGNED",
+        ));
     };
     // The pinned run identity and exact immutable Task payload bind the decision.
     let digest = format!(
@@ -1907,7 +1913,9 @@ pub(super) async fn decide_approval(
             && (gate.second_decision.is_some()
                 || (gate.mode == "serial" && gate.first_decision.as_deref() != Some("approve"))))
     {
-        return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED"));
+        return Err(ConnectError::failed_precondition(
+            "AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED",
+        ));
     }
     let _write = bind(
         db,
@@ -1954,7 +1962,9 @@ pub(super) async fn decide_approval(
         || (slot == 1 && gate.first_decision.is_some())
         || (slot == 2 && gate.second_decision.is_some())
     {
-        return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED"));
+        return Err(ConnectError::failed_precondition(
+            "AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED",
+        ));
     }
     Err(ConnectError::unavailable(
         "AUTOMATION_APPROVAL_COMMIT_UNCONFIRMED",
