@@ -278,7 +278,11 @@ impl R2Committer {
                         return;
                     }
                 };
-                let store = match R2SnapshotStore::build(endpoint) {
+                let store = {
+                    let _runtime_guard = runtime.enter();
+                    R2SnapshotStore::build(endpoint)
+                };
+                let store = match store {
                     Ok(store) => store,
                     Err(_) => {
                         let _ = ready_sender.send(false);
