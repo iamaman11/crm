@@ -56,10 +56,21 @@ before production-scale history.
 
 ## Runtime lifecycle
 
-The DO configuration is immutable for one generation and key version. A
-different generation requires a separate authorized lifecycle transition;
-it cannot overwrite an existing scope. The internal TCP gateway carries the
-configured generation and rejects stale Container bindings. Account-mode
+One working account has one persistent MTProto authorization, with no
+CRM-imposed session expiration or periodic QR/password prompt. Container and
+DO restarts, idle shutdowns, updates and network interruptions restore the
+same encrypted R2 session and retain its generation. QR/2FA is an explicit
+owner action for initial connection or re-authorization, never a background
+refresh of an already authorized account.
+
+The DO configuration is immutable for one generation and key version.
+Only an explicit authorized disconnect retires the current generation.
+It fences the local session even if Telegram logout is unavailable or
+unconfirmed; the external logout outcome remains distinct and must not be
+reported as confirmed. A new generation can be configured only after this
+retirement and successful stopping of the previous Container. The old R2
+namespace and TCP bindings remain inaccessible. The internal TCP gateway
+rejects stale Container bindings. Account-mode
 Containers use the Cloudflare `standard-1` instance with a five-minute idle
 timeout; actual tunnel requests renew it. The staging smoke uses `lite` and
 a 60-second timeout.
@@ -75,10 +86,10 @@ Account-mode Container startup now creates or restores the real
 Grammers ProofRuntime from the encrypted R2 snapshot and reports metadata-only
 runtime status. This path requires the Worker secrets/configuration described
 above; they have not been provisioned by this code change. The private v1 control interface exposes QR start/progress, binary 2FA,
-status, recovery initialization and one difference step. It validates
+status, recovery initialization, one difference step and session revocation. It validates
 request ID, generation and protocol version, and refuses smoke scope.
 The Container serializes provider operations and returns typed redacted
 outcomes. The CRM Connect handlers and owner authorization are still required;
 there is no public control endpoint. Inbound ingestion, replies, outbox
-reconciliation and session revocation remain open. No physical account acceptance has
+reconciliation remain open. Physical revocation and reconnection have not been accepted. No physical account acceptance has
 been performed. Do not authorize real accounts yet.

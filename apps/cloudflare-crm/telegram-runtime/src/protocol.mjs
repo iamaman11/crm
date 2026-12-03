@@ -211,10 +211,10 @@ export function sameRuntimeScope(left, right) {
   );
 }
 
-// A configured generation cannot be silently replaced. A new one requires
-// confirmed retirement of its predecessor, with the same account mode.
-export function canAdvanceRuntimeScope(current, next, confirmedRevocation) {
-  return confirmedRevocation === true &&
+// Only an explicit local disconnect permits replacing a generation.
+// Telegram logout confirmation is independent of the local retirement fence.
+export function canAdvanceRuntimeScope(current, next, locallyRetired) {
+  return locallyRetired === true &&
     current?.mode === "account" && next?.mode === "account" &&
     next.generation === current.generation + 1 &&
     next.keyVersion >= current.keyVersion;

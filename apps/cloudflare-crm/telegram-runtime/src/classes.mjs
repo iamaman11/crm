@@ -262,6 +262,15 @@ export class TelegramRuntime extends DurableObject {
         }
         return empty(409);
       }
+      // A transient startup failure is not an executed command. Explicit
+      // disconnect remains available even when Telegram or R2 is unavailable.
+      let port = null;
+      try {
+        port = await this.ensureContainer(scope);
+      } catch {
+        if (command !== "revoke") return empty(503);
+      }
+      if (port === null && command !== "revoke") return empty(503);
       // Status is read-only. PollQr can consume provider updates and export
       // a replacement QR, so it must also have a fresh operation identity.
       if (command !== "status") {
@@ -272,8 +281,6 @@ export class TelegramRuntime extends DurableObject {
           return this.controlResponse(metadata, replayControlResult(attempt));
         }
       }
-      const port = await this.ensureContainer(scope);
-      if (port === null) return empty(503);
       if (command === "revoke") {
         // Persist the barrier before the external RPC. On a crash, never
         // restart this generation or silently repeat a possibly accepted logout.
@@ -281,6 +288,7 @@ export class TelegramRuntime extends DurableObject {
           requestId: metadata.requestId, confirmed: false,
         });
         this.revokingGeneration = scope.generation;
+        if (port === null) return this.retiredResponse(metadata, { confirmed: false }, false);
       }
       const response = await port.fetch(new Request(`http://container${path}`, {
         method: "POST",
@@ -337,7 +345,7 @@ export class TelegramRuntime extends DurableObject {
   retiredResponse(metadata, retired, statusOnly) {
     const result = statusOnly
       ? { kind: "status", status: {
-        telegram_user_id: null, auth_phase: retired.confirmed ? "revoked" : "failed",
+        telegram_user_id: null, auth_phase: retired.confirmed ? "revoked" : "reauth_required",
         runner_alive: false, send_ready: false,
       } }
       : retired.confirmed
@@ -456,7 +464,7 @@ export class TelegramRuntime extends DurableObject {
     const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     if (current && !sameRuntimeScope(current, next)) {
       const retired = await this.ctx.storage.get(revocationKey(current.generation));
-      if (!canAdvanceRuntimeScope(current, next, retired?.confirmed)) return empty(409);
+      if (!canAdvanceRuntimeScope(current, next, Boolean(retired))) return empty(409);
       // The old generation is already durably fenced. Do not publish the
       // successor until its predecessor has been stopped.
       await this.stopRetiredContainer();

@@ -137,7 +137,19 @@ where
     /// A repeated start reuses a live challenge; only acceptance or expiry
     /// permits a second export.
     pub async fn begin_qr(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
-        if !self.allow_qr || now <= 0 {
+        if now <= 0 {
+            return Err(ProviderError::InvalidTransition);
+        }
+        // A connected account never exports another QR. Returning the already
+        // verified identity makes repeated connect actions harmless.
+        if self.phase == Phase::Verified {
+            let telegram_user_id = self
+                .account_id
+                .and_then(|account| account.bare_id())
+                .ok_or(ProviderError::IdentityMismatch)?;
+            return Ok(AuthProgress::Verified { telegram_user_id });
+        }
+        if !self.allow_qr {
             return Err(ProviderError::InvalidTransition);
         }
         match self.phase {

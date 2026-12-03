@@ -139,7 +139,7 @@ test("control accepts only the closed command set and bounded bodies", async () 
   }), 3), null);
 });
 
-test("a successor generation requires confirmed retirement and cannot roll back", () => {
+test("a successor generation requires explicit local retirement and cannot roll back", () => {
   const scope = (generation, key_version = 1, mode = "account") =>
     parseRuntimeScope({ generation, key_version, mode });
   assert.equal(canAdvanceRuntimeScope(scope(7), scope(8), true), true);
