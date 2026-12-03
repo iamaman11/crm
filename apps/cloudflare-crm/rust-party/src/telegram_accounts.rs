@@ -5,7 +5,7 @@ use crate::telegram_runtime::{RuntimeClientError, runtime_name};
 use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, RuntimeCommand};
 use crm_communications::{
     AccountAssignment, AccountMode, AccountStatus, ActorIdentity, CreateTelegramAccount,
-    TelegramAccount, TelegramAccountId, TelegramUserId, TenantId,
+    GrantPermission, TelegramAccount, TelegramAccountId, TelegramUserId, TenantId,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -350,7 +350,9 @@ pub async fn start_account(
         "INSERT INTO crm_telegram_accounts \
          (tenant,account_id,owner_identity,expected_telegram_user_id,mode,assignment_kind,assignment_id,\
           status,created_at,updated_at,created_by,updated_by,request_id) \
-         VALUES (?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?)",
+         SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,? \
+         WHERE EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=? AND u.email=? \
+         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(input.account_id.as_str()),
@@ -364,6 +366,8 @@ pub async fn start_account(
             JsValue::from_str(&actor.identity),
             JsValue::from_str(&actor.identity),
             JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&actor.identity),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
@@ -373,14 +377,15 @@ pub async fn start_account(
         "INSERT INTO crm_telegram_mutation_receipts \
          (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,\
           resource_version,original_request_id,created_at) \
-         VALUES (?,'account.start_connection',?,?,'account',?,1,?,CAST(? AS INTEGER))",
+         SELECT tenant,'account.start_connection',?,?,'account',account_id,version,request_id,updated_at \
+         FROM crm_telegram_accounts WHERE tenant=? AND account_id=? AND request_id=? AND version=1 \
+         AND changes()=1",
         &[
-            JsValue::from_str(&actor.tenant),
             JsValue::from_str(key),
             digest_bytes.buffer().into(),
+            JsValue::from_str(&actor.tenant),
             JsValue::from_str(input.account_id.as_str()),
             JsValue::from_str(request_id),
-            JsValue::from_str(&timestamp.to_string()),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
@@ -394,6 +399,73 @@ pub async fn start_account(
         Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
         _ => Err(OwnerConnectionError::CommitUnconfirmed),
     }
+}
+
+/// Effective rights are a projection of live Workforce and account grants.
+/// Admin status or account ownership alone never grants access to messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountAccess {
+    pub read: bool,
+    pub reply: bool,
+}
+
+impl AccountAccess {
+    fn from_grant(status: AccountStatus, grant: GrantPermission) -> Self {
+        Self {
+            read: matches!(status, AccountStatus::Active | AccountStatus::SyncGap),
+            reply: status == AccountStatus::Active && grant == GrantPermission::Reply,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct EffectiveGrant {
+    status: AccountStatus,
+    permission: GrantPermission,
+}
+
+/// This check is for reads and UI projection. A queued send must still
+/// recheck current membership and grants atomically in its D1 write.
+pub async fn account_access(
+    env: &Env,
+    actor: &Actor,
+    account_id: &str,
+) -> Result<AccountAccess> {
+    let account_id = TelegramAccountId::try_new(account_id)
+        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    if actor.identity.starts_with("service:") {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let grant = bind(
+        &db,
+        "SELECT a.status,g.permission FROM crm_telegram_accounts a \
+         JOIN crm_telegram_account_grants g ON g.tenant=a.tenant AND g.account_id=a.account_id \
+         JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \
+         WHERE a.tenant=? AND a.account_id=? AND g.status='active' \
+         AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \
+         AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \
+         (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \
+         JOIN json_each(tm.state,'$.member_emails') m WHERE tm.tenant=a.tenant \
+         AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email))) \
+         ORDER BY CASE g.permission WHEN 'reply' THEN 0 ELSE 1 END LIMIT 1",
+        &[
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id.as_str()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<EffectiveGrant>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    Ok(grant.map_or(
+        AccountAccess {
+            read: false,
+            reply: false,
+        },
+        |grant| AccountAccess::from_grant(grant.status, grant.permission),
+    ))
 }
 
 fn confirmed_status(row: &AccountRow, user_id: i64) -> Result<&'static str> {
@@ -575,6 +647,38 @@ mod tests {
             bound_user: None,
             version: "1".into(),
         }
+    }
+
+    #[test]
+    fn effective_rights_require_a_grant_and_an_eligible_account_state() {
+        assert_eq!(
+            AccountAccess::from_grant(AccountStatus::Active, GrantPermission::Reply),
+            AccountAccess {
+                read: true,
+                reply: true,
+            }
+        );
+        assert_eq!(
+            AccountAccess::from_grant(AccountStatus::SyncGap, GrantPermission::Reply),
+            AccountAccess {
+                read: true,
+                reply: false,
+            }
+        );
+        assert_eq!(
+            AccountAccess::from_grant(AccountStatus::Active, GrantPermission::Read),
+            AccountAccess {
+                read: true,
+                reply: false,
+            }
+        );
+        assert_eq!(
+            AccountAccess::from_grant(AccountStatus::Revoked, GrantPermission::Reply),
+            AccountAccess {
+                read: false,
+                reply: false,
+            }
+        );
     }
 
     #[test]
