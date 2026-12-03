@@ -204,7 +204,7 @@ impl R2SnapshotStore {
         let store = Self::with_endpoint(&endpoint)?;
         let scope = ProofScope::new(900_001, 1, 1)?;
         let key = Zeroizing::new([0x5a; 32]);
-        let snapshot = Snapshot::fresh();
+        let snapshot = Snapshot::fresh(scope);
         let plaintext =
             Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| StoreError::Corrupt)?);
         let envelope = seal(scope, &key, &plaintext)?;

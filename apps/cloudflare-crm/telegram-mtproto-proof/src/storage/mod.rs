@@ -738,17 +738,21 @@ mod tests {
 
         let (endpoint, server) = r2::mock_server().await;
         let remote = R2SnapshotStore::with_test_endpoint(&endpoint).unwrap();
+        let scope = ProofScope::for_crm_scope([0xA7; 32], 1, 1).unwrap();
         let cursor = RecoveryCursor::new(1, 1, 1, 1).unwrap();
 
-        let store = ProofStore::create_r2(scope(), key(), remote.clone())
+        let store = ProofStore::create_r2(scope, key(), remote.clone())
             .await
             .unwrap();
         let (session, mut journal) = store.into_parts();
+        assert_eq!(session.telegram_user_id().unwrap(), None);
+        assert!(journal.checkpoint(10).is_err());
+        session.bind_telegram_identity(10).unwrap();
         journal.initialize(10, cursor).unwrap();
         drop(session);
         drop(journal);
 
-        let restored = ProofStore::restore_r2(scope(), key(), remote.clone())
+        let restored = ProofStore::restore_r2(scope, key(), remote.clone())
             .await
             .unwrap();
         let (session, journal) = restored.into_parts();
@@ -756,7 +760,8 @@ mod tests {
             journal.checkpoint(10).unwrap(),
             crate::RecoveryCheckpoint::Current(cursor)
         );
-        assert!(session.scope() == scope());
+        assert_eq!(session.telegram_user_id().unwrap(), Some(10));
+        assert!(session.scope() == scope);
         drop(session);
         drop(journal);
         server.abort();
@@ -781,6 +786,8 @@ mod tests {
 
     #[test]
     fn crm_scope_binds_telegram_identity_only_after_authorization_and_persists_it() {
+        use crate::RecoveryJournal;
+
         let scope = ProofScope::for_crm_scope([0xA5; 32], 1, 1).unwrap();
         let directory = private_directory();
         let key = || Zeroizing::new([4; 32]);
