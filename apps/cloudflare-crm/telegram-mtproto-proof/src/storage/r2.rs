@@ -73,6 +73,7 @@ impl R2SnapshotStore {
 
     fn build(endpoint: Url) -> Result<Self, StoreError> {
         let client = Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
             .build()
