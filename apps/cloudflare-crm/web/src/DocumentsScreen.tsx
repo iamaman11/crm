@@ -11,17 +11,18 @@ import {accountHref} from "./routes";
 import type {CommercialSourceKind} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
-const kinds=[Kind.PROPOSAL,Kind.ORDER,Kind.CONTRACT,Kind.PAYMENT_REQUEST] as const;
+const kinds=[Kind.PROPOSAL,Kind.ORDER,Kind.CONTRACT,Kind.PAYMENT_REQUEST,Kind.FULFILLMENT_ACT,Kind.CONTRACT_ADDENDUM] as const;
 const statuses=[Status.DRAFT,Status.ISSUED,Status.VOID,Status.CANCELLED] as const;
 const names:Partial<Record<Kind,string>>={
   [Kind.PROPOSAL]:"Коммерческое предложение",[Kind.ORDER]:"Заказ",
-  [Kind.CONTRACT]:"Договор",[Kind.PAYMENT_REQUEST]:"Счёт на оплату"
+  [Kind.CONTRACT]:"Договор",[Kind.PAYMENT_REQUEST]:"Счёт на оплату",
+  [Kind.FULFILLMENT_ACT]:"Акт исполнения заказа",[Kind.CONTRACT_ADDENDUM]:"Дополнительное соглашение"
 };
 const statusNames:Partial<Record<Status,string>>={
   [Status.DRAFT]:"Черновик",[Status.ISSUED]:"Выпущен",[Status.VOID]:"Аннулирован",[Status.CANCELLED]:"Отменён"
 };
 const sourceLabel=(kind:CommercialSourceKind)=>kind==="quote"?"Коммерческое предложение":kind==="order"?"Заказ":"Договор";
-const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":kind===Kind.CONTRACT?"contract":"order";
+const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":(kind===Kind.CONTRACT||kind===Kind.CONTRACT_ADDENDUM)?"contract":"order";
 const sourceFrom=(kind:SourceKind):CommercialSourceKind=>kind===SourceKind.QUOTE?"quote":kind===SourceKind.CONTRACT?"contract":"order";
 const sourceKey=(t:DocumentTemplate)=>t.templateId+"/"+t.revision.toString();
 const money=(d:CommercialDocument,amount:bigint)=>moneyText({minorUnits:amount,currencyCode:d.currency},new Map([[d.currency,d.precision]]));
@@ -91,13 +92,13 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       const o=(await api.orders.getOrder({orderId:sourceLookup},{signal})).order;
       if(!o)throw Error("Заказ не найден");
       return {kind:SourceKind.ORDER,sourceId:o.orderId,sourceVersion:o.version,
-        accountId:o.accountId,eligible:o.status===OrderStatus.CONFIRMED||o.status===OrderStatus.FULFILLED};
+        accountId:o.accountId,eligible:chosen?.kind===Kind.FULFILLMENT_ACT?o.status===OrderStatus.FULFILLED:o.status===OrderStatus.CONFIRMED||o.status===OrderStatus.FULFILLED};
     }
     const c=(await api.contracts.getContract({contractId:sourceLookup},{signal})).contract;
     if(!c)throw Error("Договор не найден");
     return {kind:SourceKind.CONTRACT,sourceId:c.contractId,sourceVersion:c.version,
-      accountId:c.source?.accountId??"",eligible:c.effectiveState!==ContractState.TERMINATED&&!c.termination};
-  },[sourceKind,sourceLookup,lookupVersion]));
+      accountId:c.source?.accountId??"",eligible:c.effectiveState!==ContractState.TERMINATED&&!c.termination&&(chosen?.kind!==Kind.CONTRACT_ADDENDUM||(!!c.execution&&c.revisions.length>1&&c.revisions.at(-1)?.version===c.version))};
+  },[sourceKind,sourceLookup,lookupVersion,chosen?.kind]));
   const history=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.documents.listDocumentHistory({documentId:selected.documentId,page:{pageSize:10,pageToken:historyCursor}},{signal}):
     Promise.resolve(undefined),[selected,historyCursor]));
@@ -148,7 +149,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
     setNote(d.note);setReplacement(d.documentId);setId(newId());documentMutation.changed();
   };
   return <>
-    <PageHeader title="Документы" description="Коммерческие документы, счета на оплату и неизменяемые выпущенные редакции. Суммы берутся из утверждённых источников CRM."/>
+    <PageHeader title="Документы" description="Коммерческие предложения, заказы, договоры, счета, акты и допсоглашения. Суммы берутся из утверждённых источников CRM."/>
     <MutationNotice state={templateMutation}/>
     <MutationNotice state={documentMutation}/>
     <Card title="Шаблоны документов">

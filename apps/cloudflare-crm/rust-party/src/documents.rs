@@ -434,7 +434,7 @@ async fn source(
             );
             (quote.calculation, account_id, terms)
         }
-        Kind::Order | Kind::PaymentRequest => {
+        Kind::Order | Kind::PaymentRequest | Kind::FulfillmentAct => {
             let order = orders::get(db, tenant, &reference.id)
                 .await
                 .map_err(|_| storage())?
@@ -465,9 +465,37 @@ async fn source(
                     ))
                     .unwrap_or_default()
             );
+            let terms = if kind == Kind::FulfillmentAct {
+                use crm_orders::{OperationKind, OperationOutcome, OperationStatus, OrderStatus};
+                if order.status != OrderStatus::Fulfilled {
+                    return Err(conflict("DOCUMENT_FULFILLMENT_REQUIRED"));
+                }
+                let op = order
+                    .operations
+                    .iter()
+                    .rev()
+                    .find(|o| {
+                        o.kind == OperationKind::Fulfillment
+                            && o.status == OperationStatus::Acknowledged
+                            && o.outcome == Some(OperationOutcome::Accepted)
+                    })
+                    .ok_or_else(|| conflict("DOCUMENT_FULFILLMENT_REQUIRED"))?;
+                let at = op.outcome_at_unix_nanos.ok_or_else(storage)?;
+                let origin = op.outcome_source.as_deref().ok_or_else(storage)?;
+                let evidence = op.outcome_reference.as_deref().ok_or_else(storage)?;
+                format!(
+                    "{terms}\nИсполнение зарегистрировано: {} (UTC). Операция: {}. Источник: {}. Подтверждение: {}.",
+                    crm_documents::utc_date(at),
+                    op.operation_id,
+                    origin,
+                    evidence
+                )
+            } else {
+                terms
+            };
             (order.quote.quote.calculation, order.account_id, terms)
         }
-        Kind::Contract => {
+        Kind::Contract | Kind::ContractAddendum => {
             let contract = contracts::get(db, tenant, &reference.id)
                 .await
                 .map_err(|_| storage())?
@@ -489,6 +517,30 @@ async fn source(
             let terms = match &t.renewal_reference {
                 Some(value) => format!("{terms}\nПродление: {value}"),
                 None => terms,
+            };
+            let terms = if kind == Kind::ContractAddendum {
+                if contract.execution.is_none() || contract.revisions.len() < 2 {
+                    return Err(conflict("DOCUMENT_AMENDMENT_REQUIRED"));
+                }
+                let latest = contract.revisions.last().ok_or_else(storage)?;
+                if latest.version != contract.version {
+                    return Err(conflict("DOCUMENT_AMENDMENT_REQUIRED"));
+                }
+                let previous = &contract.revisions[contract.revisions.len() - 2];
+                format!(
+                    "Изменение условий договора {}, редакция {} → {}. Причина: {}.\nПредыдущие условия ({}–{} UTC):\n{}\n{}\n{}\nНовые условия:\n{terms}",
+                    contract.contract_id,
+                    previous.version,
+                    latest.version,
+                    latest.reason,
+                    crm_documents::utc_date(previous.terms.effective_from),
+                    crm_documents::utc_date(previous.terms.expires_at),
+                    previous.terms.terms,
+                    previous.terms.obligations.join("\n"),
+                    previous.terms.renewal_reference.as_deref().unwrap_or("")
+                )
+            } else {
+                terms
             };
             (
                 contract.source.quote.quote.calculation,
@@ -725,9 +777,9 @@ async fn append(
         " AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND json_extract(state,'$.status')='active' AND json_extract(state,'$.name')=?)))",
         " AND (? NOT IN ('create','edit','issue') OR COALESCE((SELECT json_extract(t.state,'$.archived') FROM crm_document_templates t WHERE t.tenant=? AND t.template_id=? ORDER BY t.revision DESC LIMIT 1),0)=0)",
         " AND (?<>'issue' OR COALESCE((SELECT document_id FROM crm_document_heads WHERE tenant=? AND kind=? AND source_id=? AND status='void'",
-        " AND (?='payment_request' OR source_version=CAST(? AS INTEGER)) ORDER BY sequence DESC LIMIT 1),?) IS ?)",
+        " AND (? IN ('payment_request','fulfillment_act') OR source_version=CAST(? AS INTEGER)) ORDER BY sequence DESC LIMIT 1),?) IS ?)",
         " AND (?<>'issue' OR (CAST(? AS INTEGER)=COALESCE((SELECT MAX(sequence) FROM crm_document_events WHERE tenant=? AND action='issue'),0)+1",
-        " AND NOT EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND kind=? AND source_id=? AND status='issued' AND (?='payment_request' OR source_version=CAST(? AS INTEGER)))))",
+        " AND NOT EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND kind=? AND source_id=? AND status='issued' AND (? IN ('payment_request','fulfillment_act') OR source_version=CAST(? AS INTEGER)))))",
         " AND (?<>'create' OR ? IS NULL OR NOT EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND replaces_id=? AND status<>'cancelled'))"),
         &[text(tenant),text(&next.id),number(next.version),text(next.template.kind.as_str()),text(next.status.as_str()),
         text(&next.facts.source.account_id),text(&next.facts.source.id),number(next.facts.source.version),text(&next.template.id),number(next.template.revision),

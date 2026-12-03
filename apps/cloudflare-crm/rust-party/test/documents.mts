@@ -166,6 +166,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     {kind:DocumentKind.PROPOSAL,source:{kind:DocumentSourceKind.QUOTE,sourceId:quote.quoteId,sourceVersion:quote.version,accountId}},
     {kind:DocumentKind.ORDER,source:orderSource},
     {kind:DocumentKind.CONTRACT,source:{kind:DocumentSourceKind.CONTRACT,sourceId:contract.contractId,sourceVersion:contract.version,accountId}},
+    {kind:DocumentKind.FULFILLMENT_ACT,source:orderSource},
   ];
   const issuedIds:string[]=[];
   let staleContractDraft: string|undefined;
@@ -173,7 +174,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind)};
     await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:t,precondition:key()});
     const documentId="doc-"+randomUUID();
-    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,precondition:key()});
+    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,...(item.kind===DocumentKind.FULFILLMENT_ACT?{note:Array.from({length:85},(_,i)=>"Строка для проверки печати "+String(i+1)).join("\n")} :{}),precondition:key()});
     issuedIds.push(documentId);
     if(item.kind===DocumentKind.CONTRACT){
       staleContractDraft="doc-"+randomUUID();
@@ -193,6 +194,19 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.equal(current.totalMinor,current.template?.kind===DocumentKind.PROPOSAL?quote.calculation?.netAmount?.minorUnits:order.quoteCalculation?.netAmount?.minorUnits);
     const downloaded=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId,version:current.version})).body;
     assert.equal(downloaded.sha256,hash(downloaded.content));
+    if(current.template?.kind===DocumentKind.FULFILLMENT_ACT){
+      assert.ok(current.number.startsWith("ACT-"));
+      assert.ok(current.sourceTerms.includes("Исполнение зарегистрировано"));
+      assert.ok(Buffer.from(downloaded.content).toString("utf8").includes("Не подтверждает подпись"));
+      const browser=await chromium.launch({headless:true});
+      try{
+        const page=await browser.newPage();
+        await page.setContent(Buffer.from(downloaded.content).toString("utf8"));
+        const pdf=await page.pdf({preferCSSPageSize:true,printBackground:true});
+        assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
+        assert.ok((pdf.toString("latin1").match(/\/Type\s*\/Page\b/g)??[]).length>1);
+      }finally{await browser.close();}
+    }
   }
   // Reuse the subsequent Subscription fixture's real source termination,
   // rather than altering the contract twice or breaking its time intervals.
@@ -241,6 +255,28 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,four_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true}));
   return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
+}
+
+export async function verifyDocumentAddendum(f:Fixture,contractId:string){
+  const {dispatch,admin,viewer,tenantB}=f;
+  const contract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
+  assert.ok(contract?.execution&&contract.revisions.length>=2&&contract.source?.accountId);
+  const template={templateId:"tpl-"+randomUUID(),revision:1n,kind:DocumentKind.CONTRACT_ADDENDUM,
+    title:"QA additional agreement",issuer:{name:"Synthetic supplier"},introduction:"Recorded amendment"};
+  await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template,precondition:key()});
+  const documentId="doc-"+randomUUID();
+  const input={documentId,templateId:template.templateId,templateRevision:1n,
+    source:{kind:DocumentSourceKind.CONTRACT,sourceId:contractId,sourceVersion:contract.version,accountId:contract.source.accountId},precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,viewer,input)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,tenantB,input)).status,404);
+  const draft=(await fixtureRpc(dispatch,rpc.createDocument,admin,input)).body.document;
+  assert.ok(draft?.sourceTerms.includes("Предыдущие условия"));
+  assert.ok(draft.sourceTerms.includes(contract.revisions.at(-1)?.terms?.terms??"missing terms"));
+  const issued=(await fixtureRpc(dispatch,rpc.issueDocument,admin,{documentId,precondition:pre(1n)})).body.document;
+  assert.ok(issued?.number?.startsWith("ADD-"));
+  const file=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId,version:issued.version})).body;
+  assert.ok(Buffer.from(file.content).toString("utf8").includes("не подтверждает подписание"));
+  return {documentId,version:issued.version,sha256:file.sha256};
 }
 
 export async function verifyDocumentSourceChange(f:Fixture,proof:Awaited<ReturnType<typeof verifyDocuments>>){

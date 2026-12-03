@@ -15,6 +15,8 @@ pub enum Kind {
     Order,
     Contract,
     PaymentRequest,
+    FulfillmentAct,
+    ContractAddendum,
 }
 impl Kind {
     pub fn as_str(self) -> &'static str {
@@ -23,6 +25,8 @@ impl Kind {
             Self::Order => "order",
             Self::Contract => "contract",
             Self::PaymentRequest => "payment_request",
+            Self::FulfillmentAct => "fulfillment_act",
+            Self::ContractAddendum => "contract_addendum",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -31,6 +35,8 @@ impl Kind {
             Self::Order => "OR",
             Self::Contract => "CT",
             Self::PaymentRequest => "INV",
+            Self::FulfillmentAct => "ACT",
+            Self::ContractAddendum => "ADD",
         }
     }
     pub fn title(self) -> &'static str {
@@ -39,13 +45,15 @@ impl Kind {
             Self::Order => "Заказ",
             Self::Contract => "Договор",
             Self::PaymentRequest => "Счёт на оплату",
+            Self::FulfillmentAct => "Акт исполнения заказа",
+            Self::ContractAddendum => "Дополнительное соглашение",
         }
     }
     pub fn source_kind(self) -> SourceKind {
         match self {
             Self::Proposal => SourceKind::Quote,
-            Self::Order | Self::PaymentRequest => SourceKind::Order,
-            Self::Contract => SourceKind::Contract,
+            Self::Order | Self::PaymentRequest | Self::FulfillmentAct => SourceKind::Order,
+            Self::Contract | Self::ContractAddendum => SourceKind::Contract,
         }
     }
 }
@@ -389,6 +397,12 @@ impl Document {
         }
         if t.kind == Kind::PaymentRequest {
             html.push_str("<p>Счёт на оплату. Не подтверждает оплату и не является налоговой счёт-фактурой.</p>");
+        }
+        if t.kind == Kind::FulfillmentAct {
+            html.push_str("<p>Отражает зафиксированное исполнение заказа в CRM. Не подтверждает подпись или независимую приёмку покупателем.</p>");
+        }
+        if t.kind == Kind::ContractAddendum {
+            html.push_str("<p>Отражает зарегистрированное изменение условий договора. Суммы приведены из исходного договора; документ не подтверждает подписание соглашения или изменение суммы.</p>");
         }
         for (label, party) in [("Поставщик", &t.issuer), ("Покупатель", &f.buyer)]
         {

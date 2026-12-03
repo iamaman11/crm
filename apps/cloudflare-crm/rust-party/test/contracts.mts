@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {verifySubscriptions} from "./subscriptions.mts";
-import {verifyDocuments,verifyDocumentSourceChange} from "./documents.mts";
+import {verifyDocuments,verifyDocumentAddendum,verifyDocumentSourceChange} from "./documents.mts";
+import {DocumentService} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {chromium} from "playwright";
 import {ContractService,ContractState} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -73,11 +74,13 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal(after.body.contract?.effectiveRevision,3n);
   assert.equal(after.body.contract?.revisions[0]?.terms?.terms,"Initial terms");
   assert.equal(after.body.contract?.revisions[1]?.terms?.terms,winner.terms.terms);
+  const addendum=await verifyDocumentAddendum(f,contractId);
   const terminate={contractId,effectiveAt:ts(stop),reason:"Contract ending",precondition:pre(3n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,viewer,terminate)).status,403);
   assert.equal((await fixtureRpc(dispatch,rpc.terminateContract,admin,terminate)).body.contract?.version,4n);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop-1)})).body.contract?.effectiveState,ContractState.ACTIVE);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop)})).body.contract?.effectiveState,ContractState.TERMINATED);
+  assert.equal((await fixtureRpc(dispatch,DocumentService.method.downloadDocument,viewer,{documentId:addendum.documentId,version:addendum.version})).body.sha256,addendum.sha256);
   const replay=await fixtureRpc(dispatch,rpc.amendContract,admin,winner);
   assert.equal(replay.body.receipt?.replayed,true);
   assert.equal(replay.body.contract?.version,3n,"replay must return own snapshot, not mutable latest");
