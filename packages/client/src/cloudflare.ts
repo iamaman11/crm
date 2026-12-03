@@ -14,6 +14,13 @@ import { DataQualityDefinitionService, DataQualityEvaluationService, DataQuality
 import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb";
+import {
+  TelegramAccountService,
+  TelegramAccountMode, TelegramAccountStatus, TelegramAccountPermission,
+  TelegramAccountGrantStatus, TelegramConnectionPhase,
+  TelegramConversationStatus, TelegramConversationLinkSource,
+  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramOutboxStatus,
+} from "../gen/crm/communications/v2/telegram_pb";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb";
 
@@ -77,6 +84,10 @@ export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb";
 export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb";
+export type {
+  TelegramAccount, TelegramAccountGrant, TelegramConversation, TelegramMessage,
+  TelegramOutboxItem, TelegramConversationEntry,
+} from "../gen/crm/communications/v2/telegram_pb";
 export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb";
 
 export { AccountStatus } from "../gen/crm/accounts/v2/account_pb";
@@ -88,6 +99,12 @@ export { MemberRole } from "../gen/crm/access/v2/member_pb";
 export { InteractionKind } from "../gen/crm/activities/v2/interaction_pb";
 export { DealStatus, DealEventKind, ProbabilitySource, ForecastCategory } from "../gen/crm/sales/v2/deal_pb";
 export { CommunicationChannel, ConsentEffect, ConsentStatus, EvaluationReason } from "../gen/crm/consents/v2/consent_pb";
+export {
+  TelegramAccountMode, TelegramAccountStatus, TelegramAccountPermission,
+  TelegramAccountGrantStatus, TelegramConnectionPhase,
+  TelegramConversationStatus, TelegramConversationLinkSource,
+  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramOutboxStatus,
+} from "../gen/crm/communications/v2/telegram_pb";
 export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
@@ -121,6 +138,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     },
     identityResolution: createClient(IdentityResolutionService, transport),
     consents: createClient(ConsentAuthorizationService, transport),
+    telegramAccounts: createClient(TelegramAccountService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     privacy: createClient(PrivacyCaseService, transport),
