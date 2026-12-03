@@ -16,7 +16,7 @@ use grammers_session::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -159,6 +159,7 @@ struct Snapshot {
     library_updates: UpdatesState,
     checkpoint: Checkpoint,
     messages: BTreeMap<String, MessageRecord>,
+    excluded_message_ids: BTreeSet<i32>,
     replies: BTreeMap<i64, ReplyRecord>,
 }
 
@@ -175,6 +176,7 @@ impl Snapshot {
             library_updates: UpdatesState::default(),
             checkpoint: Checkpoint::Absent,
             messages: BTreeMap::new(),
+            excluded_message_ids: BTreeSet::new(),
             replies: BTreeMap::new(),
         }
     }

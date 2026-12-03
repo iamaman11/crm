@@ -1,7 +1,8 @@
 use super::{Checkpoint, CursorRecord, Snapshot, Store, StoreError};
 use crate::{
-    InboundIdentity, ProviderError, ProviderHold, RecoveryCheckpoint, RecoveryCursor,
-    RecoveryEvent, RecoveryJournal, RecoveryPage, ReplyIntent, ReplyJournal, SendOutcome,
+    InboundIdentity, MessagePeerResolution, ProviderError, ProviderHold, RecoveryCheckpoint,
+    RecoveryCursor, RecoveryEvent, RecoveryJournal, RecoveryPage, ReplyIntent, ReplyJournal,
+    SendOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
@@ -56,7 +57,8 @@ pub(super) fn message_key(peer_user_id: i64, message_id: i32) -> String {
 }
 
 pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
-    if snapshot.messages.len() > MAX_JOURNAL_MESSAGES
+    if snapshot.messages.len() + snapshot.excluded_message_ids.len() > MAX_JOURNAL_MESSAGES
+        || snapshot.excluded_message_ids.iter().any(|id| *id <= 0)
         || snapshot.replies.len() > MAX_JOURNAL_REPLIES
         || snapshot.messages.iter().any(|(key, message)| {
             message.peer_user_id <= 0
@@ -239,17 +241,22 @@ impl RecoveryJournal for ProofJournal {
         }).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
-    fn peer_for_message_id(&self, account: i64, id: i32) -> Result<Option<i64>, ProviderError> {
+    fn resolve_message_id(&self, account: i64, id: i32) -> Result<MessagePeerResolution, ProviderError> {
         self.0.require_account(account)?;
         self.0.journal_read(|snapshot| {
             let mut peer = None;
             for message in snapshot.messages.values().filter(|message| message.message_id == id) {
                 if peer.is_some_and(|known| known != message.peer_user_id) {
-                    return Ok(None);
+                    return Ok(MessagePeerResolution::Ambiguous);
                 }
                 peer = Some(message.peer_user_id);
             }
-            Ok(peer)
+            match (peer, snapshot.excluded_message_ids.contains(&id)) {
+                (Some(_), true) => Ok(MessagePeerResolution::Ambiguous),
+                (Some(peer_user_id), false) => Ok(MessagePeerResolution::Private(peer_user_id)),
+                (None, true) => Ok(MessagePeerResolution::Excluded),
+                (None, false) => Ok(MessagePeerResolution::Unknown),
+            }
         }).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
@@ -382,6 +389,11 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             message.deleted = true;
             Ok(())
         }
+        RecoveryEvent::ExcludedMessage { message_id } => {
+            if *message_id <= 0 { return Err(StoreError::InvalidState); }
+            snapshot.excluded_message_ids.insert(*message_id);
+            Ok(())
+        }
         RecoveryEvent::AcceptedMapping { random_id, message_id } => {
             if *message_id <= 0 { return Err(StoreError::InvalidState); }
             let reply = snapshot.replies.get_mut(random_id).ok_or(StoreError::InvalidState)?;
@@ -477,7 +489,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(journal.inbound_messages().unwrap().len(), 2);
-        assert_eq!(journal.peer_for_message_id(10, 17).unwrap(), None);
+        assert_eq!(journal.resolve_message_id(10, 17).unwrap(), MessagePeerResolution::Ambiguous);
         let wrong_peer = ReplyIntent::new(21, 17, 92, Zeroizing::new("wrong conversation".into())).unwrap();
         assert!(journal.mark_sending(10, inbound, &wrong_peer).is_err());
         drop(session);

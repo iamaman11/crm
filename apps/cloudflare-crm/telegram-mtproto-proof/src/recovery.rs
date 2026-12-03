@@ -81,6 +81,14 @@ pub enum RecoveryOutcome {
     SyncGap,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessagePeerResolution {
+    Private(i64),
+    Excluded,
+    Ambiguous,
+    Unknown,
+}
+
 /// Scoped provider observations, not CRM business DTOs. No Debug/Serialize
 /// implementation: message bodies must not enter diagnostics.
 pub enum RecoveryEvent {
@@ -101,6 +109,9 @@ pub enum RecoveryEvent {
     },
     Deleted {
         peer_user_id: i64,
+        message_id: i32,
+    },
+    ExcludedMessage {
         message_id: i32,
     },
     AcceptedMapping {
@@ -147,8 +158,8 @@ impl RecoveryPage {
 pub trait RecoveryJournal {
     fn checkpoint(&self, account_id: i64) -> Result<RecoveryCheckpoint, ProviderError>;
     fn initialize(&mut self, account_id: i64, cursor: RecoveryCursor) -> Result<(), ProviderError>;
-    /// Resolve only when exactly one private conversation owns this message ID.
-    fn peer_for_message_id(&self, account_id: i64, message_id: i32) -> Result<Option<i64>, ProviderError>;
+    /// Resolve an unscoped Telegram delete ID without guessing its conversation.
+    fn resolve_message_id(&self, account_id: i64, message_id: i32) -> Result<MessagePeerResolution, ProviderError>;
     fn tracks_random_id(&self, account_id: i64, random_id: i64) -> Result<bool, ProviderError>;
     fn commit_page(&mut self, account_id: i64, page: &RecoveryPage) -> Result<(), ProviderError>;
     fn mark_gap(&mut self, account_id: i64, before: RecoveryCursor, provider_pts: i32) -> Result<(), ProviderError>;
@@ -341,27 +352,61 @@ fn project_page<J: RecoveryJournal>(
     )?;
     let mut page = RecoveryPage { before, after, events: Vec::new(), skipped: excluded_encrypted, more };
     let mut seen: BTreeMap<i32, BTreeSet<i64>> = BTreeMap::new();
+    let mut seen_excluded = BTreeSet::new();
     for message in messages {
-        append_message(&mut page, &mut seen, account_id, known_peers, allowed_peers, message)?;
+        append_message(
+            &mut page, &mut seen, &mut seen_excluded, account_id,
+            known_peers, allowed_peers, message,
+        )?;
     }
+
+    // Resolve every new/edit message before processing peer-less delete updates,
+    // independent of the order in which Telegram interleaves those updates.
+    let mut deferred = Vec::new();
     for update in updates {
         use tl::enums::Update;
         match update {
             Update::NewMessage(update) => append_message(
-                &mut page, &mut seen, account_id, known_peers, allowed_peers, update.message,
+                &mut page, &mut seen, &mut seen_excluded, account_id,
+                known_peers, allowed_peers, update.message,
             )?,
             Update::EditMessage(update) => append_message(
-                &mut page, &mut seen, account_id, known_peers, allowed_peers, update.message,
+                &mut page, &mut seen, &mut seen_excluded, account_id,
+                known_peers, allowed_peers, update.message,
             )?,
+            other => deferred.push(other),
+        }
+    }
+
+    for update in deferred {
+        use tl::enums::Update;
+        match update {
             Update::DeleteMessages(update) => {
                 for message_id in update.messages {
-                    let peer_user_id = match seen.get(&message_id) {
-                        Some(peers) if peers.len() == 1 => *peers.first().unwrap(),
-                        Some(_) => return Err(ProviderError::RecoveryPeerUnresolved),
-                        None => journal.peer_for_message_id(account_id, message_id)?
-                            .ok_or(ProviderError::RecoveryPeerUnresolved)?,
+                    let resolution = if seen_excluded.contains(&message_id) {
+                        if seen.contains_key(&message_id) {
+                            MessagePeerResolution::Ambiguous
+                        } else {
+                            MessagePeerResolution::Excluded
+                        }
+                    } else if let Some(peers) = seen.get(&message_id) {
+                        if peers.len() == 1 {
+                            MessagePeerResolution::Private(*peers.first().unwrap())
+                        } else {
+                            MessagePeerResolution::Ambiguous
+                        }
+                    } else {
+                        journal.resolve_message_id(account_id, message_id)?
                     };
-                    page.events.push(RecoveryEvent::Deleted { peer_user_id, message_id });
+                    match resolution {
+                        MessagePeerResolution::Private(peer_user_id) => {
+                            page.events.push(RecoveryEvent::Deleted { peer_user_id, message_id });
+                        }
+                        MessagePeerResolution::Excluded => page.skipped += 1,
+                        MessagePeerResolution::Ambiguous | MessagePeerResolution::Unknown => {
+                            return Err(ProviderError::RecoveryPeerUnresolved);
+                        }
+                    }
                 }
             }
             Update::MessageId(update) => {
@@ -388,50 +433,67 @@ fn user_peer(peer: &tl::enums::Peer, user_id: i64) -> bool {
 fn append_message(
     page: &mut RecoveryPage,
     seen: &mut BTreeMap<i32, BTreeSet<i64>>,
+    seen_excluded: &mut BTreeSet<i32>,
     account_id: i64,
     known_peers: &BTreeSet<i64>,
     allowed_peers: &BTreeSet<i64>,
     raw: tl::enums::Message,
 ) -> Result<(), ProviderError> {
-    let tl::enums::Message::Message(message) = raw else {
-        page.skipped += 1;
-        return Ok(());
+    let message = match raw {
+        tl::enums::Message::Message(message) => message,
+        tl::enums::Message::Service(message) => {
+            return exclude_message(page, seen_excluded, message.id);
+        }
+        _ => return Err(ProviderError::RecoveryPeerUnresolved),
     };
-    let tl::enums::Peer::User(peer) = message.peer_id else {
-        page.skipped += 1;
-        return Ok(());
+    let message_id = message.id;
+    let peer_user_id = match message.peer_id {
+        tl::enums::Peer::User(peer) => peer.user_id,
+        _ => return exclude_message(page, seen_excluded, message_id),
     };
-    let peer_user_id = peer.user_id;
-    if peer_user_id == account_id {
-        page.skipped += 1;
-        return Ok(());
+    if message_id <= 0 || message.date <= 0 {
+        return Err(ProviderError::RecoveryPeerUnresolved);
     }
-    if peer_user_id <= 0 || message.id <= 0 || message.date <= 0
-        || !known_peers.contains(&peer_user_id)
-    {
+    if peer_user_id == account_id {
+        return exclude_message(page, seen_excluded, message_id);
+    }
+    if peer_user_id <= 0 || !known_peers.contains(&peer_user_id) {
         return Err(ProviderError::RecoveryPeerUnresolved);
     }
     if !allowed_peers.contains(&peer_user_id) {
-        page.skipped += 1;
-        return Ok(());
+        return exclude_message(page, seen_excluded, message_id);
     }
     let sender = if message.out { account_id } else { peer_user_id };
     if message.from_id.as_ref().is_some_and(|from| !user_peer(from, sender)) {
         return Err(ProviderError::RecoveryPeerUnresolved);
     }
-    seen.entry(message.id).or_default().insert(peer_user_id);
+    seen.entry(message_id).or_default().insert(peer_user_id);
     let text = Zeroizing::new(message.message);
     if text.trim().is_empty() || message.media.is_some() {
         page.events.push(RecoveryEvent::UnsupportedMessage {
-            peer_user_id, message_id: message.id, outgoing: message.out,
+            peer_user_id, message_id, outgoing: message.out,
             sent_at: message.date, edited_at: message.edit_date,
         });
     } else {
         page.events.push(RecoveryEvent::Text {
-            peer_user_id, message_id: message.id, outgoing: message.out,
+            peer_user_id, message_id, outgoing: message.out,
             sent_at: message.date, edited_at: message.edit_date, text,
         });
     }
+    Ok(())
+}
+
+fn exclude_message(
+    page: &mut RecoveryPage,
+    seen_excluded: &mut BTreeSet<i32>,
+    message_id: i32,
+) -> Result<(), ProviderError> {
+    if message_id <= 0 {
+        return Err(ProviderError::RecoveryPeerUnresolved);
+    }
+    seen_excluded.insert(message_id);
+    page.events.push(RecoveryEvent::ExcludedMessage { message_id });
+    page.skipped += 1;
     Ok(())
 }
 
@@ -458,8 +520,13 @@ mod tests {
             Err(ProviderError::InvalidTransition)
         }
 
-        fn peer_for_message_id(&self, _: i64, id: i32) -> Result<Option<i64>, ProviderError> {
-            Ok((id == 11).then_some(2))
+        fn resolve_message_id(&self, _: i64, id: i32) -> Result<MessagePeerResolution, ProviderError> {
+            Ok(match id {
+                11 => MessagePeerResolution::Private(2),
+                13 => MessagePeerResolution::Excluded,
+                14 => MessagePeerResolution::Ambiguous,
+                _ => MessagePeerResolution::Unknown,
+            })
         }
 
         fn tracks_random_id(&self, _: i64, id: i64) -> Result<bool, ProviderError> {
@@ -600,6 +667,27 @@ mod tests {
         assert!(matches!(result, Err(ProviderError::RecoveryPeerUnresolved)));
     }
 
+    #[test]
+    fn excluded_deletion_is_skipped_but_ambiguous_deletion_blocks_the_page() {
+        let before = RecoveryCursor::new(1, 0, 100, 1).unwrap();
+        let after = RecoveryCursor::new(2, 0, 101, 2).unwrap();
+        let journal = Journal { cursor: before, fail_commit: false, gap: false };
+        let project_delete = |message_id| {
+            project_page(
+                &journal, 1, &BTreeSet::new(), &BTreeSet::new(),
+                before, after, false, Vec::new(),
+                vec![tl::enums::Update::DeleteMessages(tl::types::UpdateDeleteMessages {
+                    messages: vec![message_id], pts: 2, pts_count: 1,
+                })],
+                0,
+            )
+        };
+        let excluded = project_delete(13).unwrap();
+        assert_eq!(excluded.skipped(), 1);
+        assert!(excluded.events().is_empty());
+        assert!(matches!(project_delete(14), Err(ProviderError::RecoveryPeerUnresolved)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn encrypted_journal_commits_events_and_cursor_together_and_fences_stale_pages() {
@@ -641,7 +729,7 @@ mod tests {
             journal.checkpoint(10).unwrap(),
             RecoveryCheckpoint::Current(after)
         );
-        assert_eq!(journal.peer_for_message_id(10, 17).unwrap(), Some(20));
+        assert_eq!(journal.resolve_message_id(10, 17).unwrap(), MessagePeerResolution::Private(20));
     }
 
     #[test]
