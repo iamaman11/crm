@@ -27,7 +27,7 @@ pub enum Phase {
 
 /// Ephemeral owner-only credential. Intentionally not Debug, Clone or Serialize.
 pub struct LoginChallenge {
-    uri: Zeroizing<String>,
+    uri: Arc<Zeroizing<String>>,
     expires_at: i64,
 }
 
@@ -38,6 +38,13 @@ impl LoginChallenge {
 
     pub fn expires_at(&self) -> i64 {
         self.expires_at
+    }
+
+    fn duplicate(&self) -> Self {
+        Self {
+            uri: Arc::clone(&self.uri),
+            expires_at: self.expires_at,
+        }
     }
 }
 
@@ -63,6 +70,7 @@ pub struct NativeTransport<S: Session> {
     pub(crate) phase: Phase,
     pub(crate) send_gate: SendGate,
     pub(crate) recovery_ready: bool,
+    current_challenge: Option<LoginChallenge>,
 }
 
 impl<S: IdentitySession> NativeTransport<S>
@@ -118,6 +126,7 @@ where
                 phase: Phase::New,
                 send_gate: SendGate::Ready,
                 recovery_ready: false,
+                current_challenge: None,
             },
             runner,
             updates,
@@ -125,10 +134,27 @@ where
     }
 
     /// The caller must drive the runner and retain the same update receiver.
-    /// No polling. A second export is allowed only on token acceptance or expiry.
+    /// A repeated start reuses a live challenge; only acceptance or expiry
+    /// permits a second export.
     pub async fn begin_qr(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
-        if self.phase != Phase::New || !self.allow_qr || now <= 0 {
+        if !self.allow_qr || now <= 0 {
             return Err(ProviderError::InvalidTransition);
+        }
+        match self.phase {
+            Phase::New => {}
+            Phase::Waiting { expires_at } if now < expires_at => {
+                return self
+                    .current_login_challenge(now)
+                    .map(AuthProgress::OwnerConfirmation)
+                    .ok_or(ProviderError::InvalidTransition);
+            }
+            Phase::Waiting { .. } => {
+                return self
+                    .on_expiry(now)
+                    .await?
+                    .ok_or(ProviderError::InvalidTransition);
+            }
+            _ => return Err(ProviderError::InvalidTransition),
         }
         self.phase = Phase::Failed;
         if self
@@ -140,6 +166,13 @@ where
             return self.complete_identity().await;
         }
         self.export_step(now).await
+    }
+
+    pub(crate) fn current_login_challenge(&self, now: i64) -> Option<LoginChallenge> {
+        if !matches!(self.phase, Phase::Waiting { expires_at } if now > 0 && now < expires_at) {
+            return None;
+        }
+        self.current_challenge.as_ref().map(LoginChallenge::duplicate)
     }
 
     /// Restore a previously authorized session without issuing a new QR.
@@ -155,7 +188,14 @@ where
             .await
             .map_err(|error| self.provider_error(&error, ProviderError::AuthorizationFailed))?
         {
-            self.phase = Phase::ReauthRequired;
+            // A persisted but never bound session is an interrupted initial
+            // login, not a revoked working account. Require a fresh owner QR.
+            if self.account_id.is_none() {
+                self.allow_qr = true;
+                self.phase = Phase::New;
+            } else {
+                self.phase = Phase::ReauthRequired;
+            }
             return Err(ProviderError::ReauthRequired);
         }
         self.complete_identity().await
@@ -185,6 +225,7 @@ where
     }
 
     async fn export_step(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
+        self.current_challenge = None;
         self.phase = Phase::Failed;
         let mut request = tl::functions::auth::ExportLoginToken {
             api_id: self.api_id,
@@ -216,6 +257,7 @@ where
                 self.phase = Phase::Waiting {
                     expires_at: challenge.expires_at,
                 };
+                self.current_challenge = Some(challenge.duplicate());
                 Ok(AuthProgress::OwnerConfirmation(challenge))
             }
             LoginToken::Success(_) => self.complete_identity().await,
@@ -256,6 +298,7 @@ where
         let expires_at = now
             .checked_add(120)
             .ok_or(ProviderError::InvalidTransition)?;
+        self.current_challenge = None;
         self.phase = Phase::PasswordRequired { expires_at };
         Ok(AuthProgress::PasswordRequired { expires_at })
     }
@@ -328,6 +371,7 @@ where
             .cache_peer(PeerInfo::from(&Peer::User(user)))
             .await
             .map_err(|_| ProviderError::SessionStorage)?;
+        self.current_challenge = None;
         self.phase = Phase::Verified;
         Ok(AuthProgress::Verified { telegram_user_id })
     }
@@ -339,6 +383,7 @@ where
     ) -> ProviderError {
         match ProviderHold::from_error(error) {
             Some(ProviderHold::ReauthRequired) => {
+                self.current_challenge = None;
                 self.phase = Phase::ReauthRequired;
                 self.recovery_ready = false;
                 ProviderError::ReauthRequired
@@ -397,7 +442,7 @@ fn make_challenge(
     }
     let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(token));
     Ok(LoginChallenge {
-        uri: Zeroizing::new(format!("tg://login?token={}", encoded.as_str())),
+        uri: Arc::new(Zeroizing::new(format!("tg://login?token={}", encoded.as_str()))),
         expires_at,
     })
 }
@@ -442,6 +487,15 @@ mod tests {
         let challenge = make_challenge(&[251, 255], 150, 100).unwrap();
         assert_eq!(challenge.uri(), "tg://login?token=-_8");
         assert_eq!(challenge.expires_at(), 150);
+    }
+
+    #[test]
+    fn repeated_challenge_shares_the_ephemeral_secret() {
+        let challenge = make_challenge(&[1, 2, 3], 150, 100).unwrap();
+        let repeated = challenge.duplicate();
+        assert!(Arc::ptr_eq(&challenge.uri, &repeated.uri));
+        assert_eq!(challenge.uri(), repeated.uri());
+        assert_eq!(challenge.expires_at(), repeated.expires_at());
     }
 
     #[test]

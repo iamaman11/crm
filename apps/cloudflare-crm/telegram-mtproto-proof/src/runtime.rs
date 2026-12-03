@@ -9,7 +9,12 @@ use crate::{
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::{runtime::Handle, sync::mpsc::Receiver, task::JoinHandle, time::timeout};
+use tokio::{
+    runtime::Handle,
+    sync::mpsc::{Receiver, error::TryRecvError},
+    task::JoinHandle,
+    time::timeout,
+};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +120,34 @@ impl ProofRuntime {
     pub async fn begin_qr(&mut self) -> Result<AuthProgress, ProviderError> {
         self.ensure_runner()?;
         self.transport.begin_qr(unix_now()?).await
+    }
+
+    /// Observe at most a bounded batch of queued login notifications.
+    /// No sleep or duplicate export on an empty queue.
+    pub async fn poll_login_progress(&mut self) -> Result<Option<AuthProgress>, ProviderError> {
+        self.ensure_runner()?;
+        let Phase::Waiting { expires_at } = self.transport.phase else {
+            return Ok(None);
+        };
+        for _ in 0..64 {
+            match self.updates.try_recv() {
+                Ok(batch) => {
+                    if let Some(progress) = self.transport.on_update(&batch, unix_now()?).await? {
+                        return Ok(Some(progress));
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Err(ProviderError::UpdateStreamClosed),
+            }
+        }
+        let now = unix_now()?;
+        if now >= expires_at {
+            return self.transport.on_expiry(now).await;
+        }
+        Ok(self
+            .transport
+            .current_login_challenge(now)
+            .map(AuthProgress::OwnerConfirmation))
     }
 
     pub async fn resume_existing(&mut self) -> Result<AuthProgress, ProviderError> {

@@ -193,7 +193,9 @@ where
             .account_id
             .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
-        if !self.allow_qr || journal.checkpoint(account_id)? != RecoveryCheckpoint::Absent {
+        // The authenticated store may have been restored after identity binding
+        // but before its first recovery baseline. Never overwrite an existing cursor.
+        if journal.checkpoint(account_id)? != RecoveryCheckpoint::Absent {
             return Err(ProviderError::InvalidTransition);
         }
         let state = self
