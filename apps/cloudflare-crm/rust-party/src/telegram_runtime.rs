@@ -98,7 +98,12 @@ impl RuntimeClient {
             request_id,
             ControlRequest {
                 command,
-                ..ControlRequest::default()
+                after: None,
+                limit: None,
+                peer_user_id: None,
+                inbound_message_id: None,
+                random_id: None,
+                text: None,
             },
         )
         .await
@@ -119,7 +124,10 @@ impl RuntimeClient {
                 command: RuntimeCommand::ListMessages,
                 after,
                 limit: Some(limit),
-                ..ControlRequest::default()
+                peer_user_id: None,
+                inbound_message_id: None,
+                random_id: None,
+                text: None,
             },
         )
         .await
@@ -145,11 +153,12 @@ impl RuntimeClient {
             request_id,
             ControlRequest {
                 command: RuntimeCommand::SendReply,
+                after: None,
+                limit: None,
                 peer_user_id: Some(peer_user_id),
                 inbound_message_id: Some(inbound_message_id),
                 random_id: Some(random_id),
                 text: Some(text),
-                ..ControlRequest::default()
             },
         )
         .await
@@ -167,8 +176,12 @@ impl RuntimeClient {
             request_id,
             ControlRequest {
                 command: RuntimeCommand::GetReplyOutcome,
+                after: None,
+                limit: None,
+                peer_user_id: None,
+                inbound_message_id: None,
                 random_id: Some(random_id),
-                ..ControlRequest::default()
+                text: None,
             },
         )
         .await
