@@ -1133,6 +1133,11 @@ pub struct AccountSnapshot {
     pub created_at: String,
     pub updated_at: String,
     pub generation: String,
+    pub session_ref: Option<String>,
+    pub key_version: Option<String>,
+    pub lease_owner: Option<String>,
+    pub lease_generation: Option<String>,
+    pub lease_expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1162,7 +1167,10 @@ pub async fn account_snapshot(
         "SELECT account_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
          CAST(telegram_user_id AS TEXT) AS telegram_user_id,mode,assignment_kind,assignment_id,\
          status,CAST(version AS TEXT) AS version,CAST(created_at AS TEXT) AS created_at,\
-         CAST(updated_at AS TEXT) AS updated_at,CAST(session_generation AS TEXT) AS generation FROM crm_telegram_accounts \
+         CAST(updated_at AS TEXT) AS updated_at,CAST(session_generation AS TEXT) AS generation,\
+         session_ref,CAST(session_key_version AS TEXT) AS key_version,lease_owner,\
+         CAST(lease_generation AS TEXT) AS lease_generation,\
+         CAST(lease_expires_at AS TEXT) AS lease_expires_at FROM crm_telegram_accounts \
          WHERE tenant=? AND account_id=?",
         &[
             JsValue::from_str(&actor.tenant),
