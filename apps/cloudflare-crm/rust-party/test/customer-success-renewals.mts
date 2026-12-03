@@ -531,6 +531,8 @@ export async function verifyCustomerSuccessRenewals({
   const winnerIndex=outcomes.findIndex(result=>result.status===200);
   const winningInput=candidates[winnerIndex];
   const winningResult=outcomes[winnerIndex];
+  const losingInput=candidates[1-winnerIndex];
+  assert.ok(winningInput && winningResult && losingInput);
   assert.equal(winningResult.body?.item?.coordination?.version,2n);
   assert.equal(winningResult.body?.item?.coordination?.nextAction,winningInput.nextAction);
   const committed=await state();
@@ -543,7 +545,7 @@ export async function verifyCustomerSuccessRenewals({
   assert.equal(winningReceipt.state,committed.head[0]?.state);
   assert.equal(winningReceipt.state,committed.versions[1]?.state);
   assert.equal(winningReceipt.original_request_id,winningResult.body?.receipt?.requestId);
-  assert.equal(committed.receipts.some(row=>row.key===candidates[1-winnerIndex].precondition.idempotencyKey),false);
+  assert.equal(committed.receipts.some(row=>row.key===losingInput.precondition.idempotencyKey),false);
   assert.ok(committed.audits.some(row=>row.request_id===winningReceipt.original_request_id));
 
   // Inject a late statement failure at receipt insertion, after the history
