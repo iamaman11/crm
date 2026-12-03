@@ -169,9 +169,10 @@ async fn run(runtime: &mut ProofRuntime, mut request: ControlRequest) -> Control
         }
         RuntimeCommand::ListMessages => {
             match runtime.messages_after(request.after, request.limit.unwrap_or(100)) {
-                Ok((items, next_cursor, revision)) => ControlResult::Messages {
+                Ok((items, next_cursor, has_more, revision)) => ControlResult::Messages {
                     items,
                     next_cursor,
+                    has_more,
                     revision,
                 },
                 Err(error) => rejected(error),
