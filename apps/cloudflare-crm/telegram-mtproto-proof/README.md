@@ -50,8 +50,10 @@ notification-driven catch-up, reply and shutdown/revocation. It never accepts
 an alternate journal. Only the trusted local owner may call the in-process
 2FA method with a zeroizing password after a provider PasswordRequired
 challenge. It expires after 120 seconds and allows one attempt; Grammers
-handles SRP. There is no password collection endpoint. The local operator terminal is the
-only executable proof interface. Exact live random-id mappings reconcile recorded intentions without
+handles SRP. There is no password collection endpoint. The local Unix operator is an
+optional developer harness only, not the CRM deployment path. CRM physical
+acceptance must use the Cloudflare Container runtime and owner-authenticated
+CRM UI after those components are implemented. Exact live random-id mappings reconcile recorded intentions without
 advancing the authoritative difference cursor. A live uncertain send releases
 the transport gate only after successful catch-up and the exact durable
 accepted receipt. Failed/ambiguous prewrite remains blocked for that instance;
@@ -100,17 +102,12 @@ confirmed test reply, `outcome <random-id>` and `status` for metadata. `quit`
 shuts down; `revoke` requires explicit confirmation. No send is automatic.
 Do not overwrite a gap, remove the lock or recreate an unresolved generation.
 
-Physical acceptance: two separate test account directories A/B and an
-independent recipient C. For each, the owner scans QR (one with 2FA), verifies
-account identity, closes the official owner client, initializes baseline and
-has C write in the existing private chat. Recover, reply once and have C
-verify the same chat and sender/profile in official mobile and Desktop clients.
-Record only sanitized test evidence and versions. Quit/restore with the same
-scope/key and prove new incoming updates and a distinct reply. Test an
-interrupted observation and revocation; verify that the revoked generation
-cannot restore and confirm logout in official Telegram. Do not retry UNKNOWN
-or any provider hold. Stop on mismatch. The native executable and this procedure
-require CI and live proof before acceptance.
+The commands above are optional local developer-harness checks only. They do
+not prove Cloudflare Container execution, owner-facing QR/2FA, R2-backed
+runtime restoration, CRM inbox/outbox behavior or delivery. The actual CRM
+physical acceptance procedure is [PHYSICAL-ACCEPTANCE.md](./PHYSICAL-ACCEPTANCE.md)
+and must be run through Cloudflare and the CRM UI once its prerequisites are
+implemented. Do not treat local operator success as CRM acceptance.
 
 The native proof lock is committed from actual Cargo resolution. CI checks the
 isolated graph using the existing pinned cargo-deny scanner and repository
