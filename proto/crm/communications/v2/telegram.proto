@@ -5,8 +5,7 @@ package crm.communications.v2;
 import "crm/core/v2/operation.proto";
 import "google/protobuf/timestamp.proto";
 
-// Typed Telegram DTOs. The Connect service is activated together with its
-// native handlers, policy and runtime acceptance in the next implementation slice.
+// Typed Telegram DTOs and Connect operations owned by crm-communications.
 
 // Telegram user accounts are connected through MTProto QR login. Bot API
 // credentials and caller-supplied tenant identifiers are never accepted.
@@ -216,6 +215,7 @@ message TelegramControlAttemptReceipt {
   bool replayed = 3;
   string original_request_id = 4;
   uint64 generation = 5;
+  string failure_code = 6;
 }
 
 message StartOwnerConnectionRequest {
@@ -265,6 +265,9 @@ message ConfirmAccountConnectionRequest {
 message ConfirmAccountConnectionResponse {
   TelegramAccount account = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+  bool changed = 3;
+  TelegramConnectionPhase connection_phase = 4;
+  string failure_code = 5;
 }
 
 message GetAccountConnectionStatusRequest {
@@ -274,6 +277,7 @@ message GetAccountConnectionStatusRequest {
 message GetAccountConnectionStatusResponse {
   TelegramAccount account = 1;
   TelegramConnectionPhase connection_phase = 2;
+  string failure_code = 3;
 }
 
 message SetAccountGrantRequest {
@@ -306,6 +310,8 @@ message DisconnectAccountRequest {
 message DisconnectAccountResponse {
   TelegramAccount account = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+  bool local_access_revoked = 3;
+  bool provider_logout_confirmed = 4;
 }
 
 message ListAccessibleAccountsRequest {
