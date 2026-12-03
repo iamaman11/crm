@@ -294,6 +294,12 @@ function run(mode,variant="valid"){
  if(mode==="deploy"){
    rmSync(join(out,"deployed.json"));
    copyFileSync(new URL("../wrangler.jsonc",import.meta.url),join(app,"wrangler.jsonc"));
+   copyFileSync(new URL("../worker-entrypoint.mjs",import.meta.url),join(app,"worker-entrypoint.mjs"));
+   mkdirSync(join(app,"telegram-runtime/src"),{recursive:true});
+   copyFileSync(new URL("../telegram-runtime/src/classes.mjs",import.meta.url),
+     join(app,"telegram-runtime/src/classes.mjs"));
+   copyFileSync(new URL("../telegram-runtime/Dockerfile",import.meta.url),
+     join(app,"telegram-runtime/Dockerfile"));
    mkdirSync(join(app,"rust-party/build"),{recursive:true});mkdirSync(join(app,"dist"));
    writeFileSync(join(app,"rust-party/build/index.js"),"synthetic wrapper");
    writeFileSync(join(app,"rust-party/build/index_bg.wasm"),"synthetic wasm");
