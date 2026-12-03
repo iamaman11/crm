@@ -280,7 +280,11 @@ fn control_receipt(
 ) -> std::result::Result<core_v2::MutationReceipt, ConnectError> {
     let replayed = matches!(
         failure_code,
-        Some("control_replay_requires_status" | "control_request_conflict" | "control_outcome_unknown")
+        Some(
+            "control_replay_requires_status"
+                | "control_request_conflict"
+                | "control_outcome_unknown"
+        )
     );
     Ok(core_v2::MutationReceipt {
         request_id: request_id.to_owned(),
