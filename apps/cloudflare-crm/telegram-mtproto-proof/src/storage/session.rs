@@ -10,13 +10,8 @@ use zeroize::Zeroize;
 pub struct ProofSession(pub(super) Arc<Store>);
 
 pub(super) fn is_allowed_dc_option(dc: &DcOption) -> bool {
-    crate::is_allowed_telegram_dc(
-        std::net::IpAddr::V4(*dc.ipv4.ip()),
-        dc.ipv4.port(),
-    ) && crate::is_allowed_telegram_dc(
-        std::net::IpAddr::V6(*dc.ipv6.ip()),
-        dc.ipv6.port(),
-    )
+    crate::is_allowed_telegram_dc(std::net::IpAddr::V4(*dc.ipv4.ip()), dc.ipv4.port())
+        && crate::is_allowed_telegram_dc(std::net::IpAddr::V6(*dc.ipv6.ip()), dc.ipv6.port())
 }
 
 pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
@@ -215,13 +210,10 @@ mod tests {
     async fn dc_option_updates_cannot_expand_the_tcp_egress_allowlist() {
         let directory = super::super::tests::private_directory();
         let scope = ProofScope::new(10, 20, 1, 1).unwrap();
-        let (session, _journal) = ProofStore::create(
-            directory.path(),
-            scope,
-            Zeroizing::new([9; 32]),
-        )
-        .unwrap()
-        .into_parts();
+        let (session, _journal) =
+            ProofStore::create(directory.path(), scope, Zeroizing::new([9; 32]))
+                .unwrap()
+                .into_parts();
         let dc_id = session.home_dc_id().unwrap();
         let original = session.dc_option(dc_id).unwrap().unwrap();
         let mut changed = original.clone();
