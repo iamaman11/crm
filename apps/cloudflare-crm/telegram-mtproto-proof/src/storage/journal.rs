@@ -199,6 +199,7 @@ impl ProofJournal {
         (
             Vec<crate::runtime_contract::RuntimeMessage>,
             Option<crate::runtime_contract::MessageCursor>,
+            bool,
             u64,
         ),
         ProviderError,
@@ -232,16 +233,12 @@ impl ProofJournal {
                 }
                 let has_more = items.len() > usize::from(limit);
                 items.truncate(usize::from(limit));
-                let next = if has_more {
-                    items.last().map(|message| crate::runtime_contract::MessageCursor {
-                        sent_at: message.sent_at,
-                        peer_user_id: message.peer_user_id,
-                        message_id: message.message_id,
-                    })
-                } else {
-                    None
-                };
-                Ok((items, next, snapshot.revision))
+                let next = items.last().map(|message| crate::runtime_contract::MessageCursor {
+                    sent_at: message.sent_at,
+                    peer_user_id: message.peer_user_id,
+                    message_id: message.message_id,
+                });
+                Ok((items, next, has_more, snapshot.revision))
             })
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
