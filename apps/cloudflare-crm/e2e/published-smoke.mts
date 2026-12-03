@@ -255,6 +255,16 @@ export async function publishedSmoke({base,sourceSha,versionKey,tenantA,adminIde
     steps.push("party-create");
     phase="party-reload";
     await open(page,"/#parties","Люди и организации");
+    // The persistent tenant may contain more than one page of records.
+    // Search through the real UI instead of assuming a random ID sorts first.
+    await page.getByLabel("Поиск участников",{exact:true}).fill(name);
+    const found=page.waitForResponse(response=>
+      new URL(response.url()).pathname===fixtureRpcPath(PartyService.method.listParties)&&response.request().method()==="POST");
+    await page.getByRole("button",{name:"Найти",exact:true}).click();
+    const searchResponse=await found;
+    await assertVersionKey(searchResponse);
+    assert.equal(searchResponse.status(),200,"Published Party search must succeed");
+    assert.equal(searchResponse.headers()["x-crm-source-sha"],sourceSha);
     const heading=page.getByRole("heading",{name,exact:true});
     await heading.waitFor();
     steps.push("party-reload");
