@@ -15,7 +15,9 @@ fn kind(value: buffa::EnumValue<wire::DocumentKind>) -> RpcResult<Option<Kind>> 
         buffa::EnumValue::Known(W::DOCUMENT_KIND_CONTRACT) => Ok(Some(Kind::Contract)),
         buffa::EnumValue::Known(W::DOCUMENT_KIND_PAYMENT_REQUEST) => Ok(Some(Kind::PaymentRequest)),
         buffa::EnumValue::Known(W::DOCUMENT_KIND_FULFILLMENT_ACT) => Ok(Some(Kind::FulfillmentAct)),
-        buffa::EnumValue::Known(W::DOCUMENT_KIND_CONTRACT_ADDENDUM) => Ok(Some(Kind::ContractAddendum)),
+        buffa::EnumValue::Known(W::DOCUMENT_KIND_CONTRACT_ADDENDUM) => {
+            Ok(Some(Kind::ContractAddendum))
+        }
         _ => Err(ConnectError::invalid_argument("DOCUMENT_KIND_INVALID")),
     }
 }
