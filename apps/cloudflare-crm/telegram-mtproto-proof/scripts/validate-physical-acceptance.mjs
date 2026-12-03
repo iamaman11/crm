@@ -22,7 +22,6 @@ const ACCOUNT_FLAGS = [
   "owner_consent",
   "qr_authorized",
   "identity_verified",
-  "two_factor_verified",
   "owner_client_closed",
   "baseline_initialized",
   "initial_inbound_recovered",
@@ -89,6 +88,17 @@ function requireTrueFlags(value, flags, path, errors) {
   }
 }
 
+function requireAccount(value, path, errors) {
+  const keys = [...ACCOUNT_FLAGS, "two_factor_verified"];
+  if (!exactKeys(value, keys, path, errors)) return;
+  for (const flag of ACCOUNT_FLAGS) {
+    if (value[flag] !== true) errors.push(`${path}.${flag}: must be true`);
+  }
+  if (typeof value.two_factor_verified !== "boolean") {
+    errors.push(`${path}.two_factor_verified: must be boolean`);
+  }
+}
+
 function validUtcTimestamp(value) {
   return typeof value === "string" &&
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) &&
@@ -130,8 +140,8 @@ export function validatePhysicalAcceptance(evidence) {
   }
 
   if (exactKeys(evidence.accounts, ["A", "B"], "accounts", errors)) {
-    requireTrueFlags(evidence.accounts.A, ACCOUNT_FLAGS, "accounts.A", errors);
-    requireTrueFlags(evidence.accounts.B, ACCOUNT_FLAGS, "accounts.B", errors);
+    requireAccount(evidence.accounts.A, "accounts.A", errors);
+    requireAccount(evidence.accounts.B, "accounts.B", errors);
     if (["A", "B"].includes(evidence.two_factor_account) &&
         evidence.accounts[evidence.two_factor_account]?.two_factor_verified !== true) {
       errors.push("two_factor_account: selected account did not complete 2FA");
