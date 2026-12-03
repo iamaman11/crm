@@ -216,6 +216,20 @@ export class TelegramRuntime extends DurableObject {
       if (!secret && parseControlCommand(bytes) === null) return empty(400);
       const port = await this.ensureContainer(scope);
       if (port === null) return empty(503);
+      // A password attempt has an irreversible external effect. Claim it
+      // durably before forwarding; never persist the password or its hash.
+      // An uncertain outcome is reconciled via Status, not by resending it.
+      if (secret) {
+        const claimed = await this.ctx.storage.transaction(async (txn) => {
+          const current = await txn.get(RUNTIME_SCOPE_KEY);
+          if (!sameRuntimeScope(current ?? null, scope)) return false;
+          const key = `telegram-2fa-attempt:${metadata.generation}:${metadata.requestId}`;
+          if (await txn.get(key) !== undefined) return false;
+          await txn.put(key, true);
+          return true;
+        });
+        if (!claimed) return empty(409);
+      }
       const response = await port.fetch(new Request(`http://container${path}`, {
         method: "POST",
         headers: {
