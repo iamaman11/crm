@@ -1,5 +1,5 @@
-//! Local encrypted proof storage; one trusted Unix directory per account.
-//! Not a CRM database, cloud lease, or production R2 implementation.
+//! Encrypted proof storage for the local harness and Cloudflare R2 adapter.
+//! Not CRM business data or a distributed account lease.
 
 mod journal;
 #[cfg(feature = "container")]
@@ -12,7 +12,7 @@ use aes_gcm::{
 };
 use grammers_session::{
     SessionData,
-    types::{DcOption, PeerInfo, UpdatesState},
+    types::{DcOption, PeerId, PeerInfo, UpdatesState},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,7 +38,7 @@ pub use r2::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
 pub use session::ProofSession;
 
 // Account-wide journal schema; intentionally incompatible with the single-peer proof.
-const MAGIC: &[u8; 8] = b"CRMTGA02";
+const MAGIC: &[u8; 8] = b"CRMTGA03";
 const MAX_PLAINTEXT: usize = 16 * 1024 * 1024;
 pub(super) const MAX_CACHED_PEERS: usize = 20_000;
 const MAX_FILE: usize = MAX_PLAINTEXT + 8 + 12 + 16;
@@ -74,42 +74,55 @@ impl std::error::Error for StoreError {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProofScope {
-    account: i64,
+    scope_id: [u8; 32],
+    expected_telegram_user_id: Option<i64>,
     generation: u64,
     key_version: u32,
 }
 
 impl ProofScope {
+    /// Local developer-harness scope bound to a known disposable Telegram user.
+    /// Cloudflare account runtimes must use for_crm_scope before QR login.
     pub fn new(account: i64, generation: u64, key_version: u32) -> Result<Self, StoreError> {
-        if grammers_session::types::PeerId::user(account).is_none()
-            || account <= 0
-            || generation == 0
-            || key_version == 0
-        {
+        if PeerId::user(account).is_none() || account <= 0 || generation == 0 || key_version == 0 {
             return Err(StoreError::InvalidScope);
         }
+        let mut scope_id = [0; 32];
+        scope_id[..8].copy_from_slice(b"LEGACY01");
+        scope_id[8..16].copy_from_slice(&account.to_be_bytes());
         Ok(Self {
-            account,
+            scope_id,
+            expected_telegram_user_id: Some(account),
             generation,
             key_version,
         })
     }
 
-    pub fn account(self) -> i64 {
-        self.account
+    /// Opaque tenant/account scope supplied by the account-scoped Durable Object.
+    /// Telegram identity is unknown until owner-authorized QR/2FA and get_me.
+    pub fn for_crm_scope(scope_id: [u8; 32], generation: u64, key_version: u32) -> Result<Self, StoreError> {
+        if scope_id == [0; 32] || generation == 0 || key_version == 0 {
+            return Err(StoreError::InvalidScope);
+        }
+        Ok(Self {
+            scope_id,
+            expected_telegram_user_id: None,
+            generation,
+            key_version,
+        })
     }
 
-    pub fn generation(self) -> u64 {
-        self.generation
-    }
+    pub fn scope_id(self) -> [u8; 32] { self.scope_id }
 
-    pub fn key_version(self) -> u32 {
-        self.key_version
-    }
+    fn expected_telegram_user_id(self) -> Option<i64> { self.expected_telegram_user_id }
+
+    pub fn generation(self) -> u64 { self.generation }
+
+    pub fn key_version(self) -> u32 { self.key_version }
 
     fn aad(self) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
-        bytes.extend(self.account.to_be_bytes());
+        bytes.extend_from_slice(&self.scope_id);
         bytes.extend(self.generation.to_be_bytes());
         bytes.extend(self.key_version.to_be_bytes());
         bytes
@@ -157,6 +170,7 @@ enum Checkpoint {
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     revision: u64,
+    telegram_user_id: Option<i64>,
     revoked: bool,
     revocation_pending: bool,
     home_dc: i32,
@@ -170,10 +184,11 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn fresh() -> Self {
+    fn fresh(scope: ProofScope) -> Self {
         let data = SessionData::default();
         Self {
             revision: 1,
+            telegram_user_id: scope.expected_telegram_user_id(),
             revoked: false,
             revocation_pending: false,
             home_dc: data.home_dc,
@@ -200,6 +215,10 @@ impl Snapshot {
 
     fn validate(&self, scope: ProofScope) -> Result<(), StoreError> {
         if self.revision == 0
+            || self.telegram_user_id.is_some_and(|id| id <= 0 || PeerId::user(id).is_none())
+            || scope
+                .expected_telegram_user_id()
+                .is_some_and(|expected| self.telegram_user_id != Some(expected))
             || !self.dc_options.contains_key(&self.home_dc)
             || self
                 .dc_options
@@ -209,7 +228,7 @@ impl Snapshot {
             || self
                 .peers
                 .iter()
-                .any(|peer| !session::is_scoped_peer(scope, peer))
+                .any(|peer| !session::is_scoped_peer(self.telegram_user_id, peer))
             || self.library_updates.pts < 0
             || self.library_updates.qts < 0
             || self.library_updates.date < 0
@@ -353,7 +372,8 @@ impl Store {
     }
 
     fn require_account(&self, account: i64) -> Result<(), ProviderError> {
-        if account != self.scope.account {
+        let state = self.state().map_err(|_| ProviderError::SessionStorage)?;
+        if state.snapshot.telegram_user_id != Some(account) {
             return Err(ProviderError::IdentityMismatch);
         }
         Ok(())
@@ -361,13 +381,24 @@ impl Store {
 
     fn require_peer(&self, account: i64, peer: i64) -> Result<(), ProviderError> {
         self.require_account(account)?;
-        if peer <= 0
-            || peer == self.scope.account
-            || grammers_session::types::PeerId::user(peer).is_none()
-        {
+        if peer <= 0 || peer == account || PeerId::user(peer).is_none() {
             return Err(ProviderError::InvalidPrivatePeer);
         }
         Ok(())
+    }
+
+    fn bind_telegram_identity(&self, telegram_user_id: i64) -> Result<(), StoreError> {
+        if telegram_user_id <= 0 || PeerId::user(telegram_user_id).is_none() {
+            return Err(StoreError::InvalidScope);
+        }
+        self.change(|snapshot| match snapshot.telegram_user_id {
+            None => {
+                snapshot.telegram_user_id = Some(telegram_user_id);
+                Ok(())
+            }
+            Some(existing) if existing == telegram_user_id => Ok(()),
+            Some(_) => Err(StoreError::InvalidScope),
+        })
     }
 }
 
@@ -445,7 +476,7 @@ impl ProofStore {
                 )
             }
             None if create => {
-                let snapshot = Snapshot::fresh();
+                let snapshot = Snapshot::fresh(scope);
                 snapshot.validate(scope)?;
                 let plaintext =
                     Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| StoreError::Corrupt)?);
@@ -518,7 +549,7 @@ impl ProofStore {
                 load(&path, scope, &key)?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
-                let snapshot = Snapshot::fresh();
+                let snapshot = Snapshot::fresh(scope);
                 snapshot.validate(scope)?;
                 let _ = persist(directory, scope, &key, &snapshot)?;
                 snapshot
@@ -577,10 +608,12 @@ impl ProofStore {
         ProviderError,
     > {
         let fresh = self.fresh;
-        let scope = self.store.scope;
         let (session, journal) = self.into_parts();
+        let expected_account_id = session
+            .telegram_user_id()
+            .map_err(|_| ProviderError::SessionStorage)?;
         let (transport, runner, updates) =
-            NativeTransport::new(session, api_id, api_hash, scope.account(), fresh)?;
+            NativeTransport::new(session, api_id, api_hash, expected_account_id, fresh)?;
         Ok((transport, journal, runner, updates))
     }
 }
@@ -697,7 +730,7 @@ mod tests {
             .await
             .unwrap();
         let (session, mut journal) = store.into_parts();
-        journal.initialize(scope().account(), cursor).unwrap();
+        journal.initialize(10, cursor).unwrap();
         drop(session);
         drop(journal);
 
@@ -706,13 +739,52 @@ mod tests {
             .unwrap();
         let (session, journal) = restored.into_parts();
         assert_eq!(
-            journal.checkpoint(scope().account()).unwrap(),
+            journal.checkpoint(10).unwrap(),
             crate::RecoveryCheckpoint::Current(cursor)
         );
         assert!(session.scope() == scope());
         drop(session);
         drop(journal);
         server.abort();
+    }
+
+    #[test]
+    fn crm_scope_aad_is_bound_to_opaque_scope_generation_and_key_version() {
+        let scope = ProofScope::for_crm_scope([0xA5; 32], 1, 1).unwrap();
+        let encrypted = seal(scope, &key(), b"account scoped payload").unwrap();
+        assert_eq!(
+            &*unseal(scope, &key(), &encrypted).unwrap(),
+            b"account scoped payload"
+        );
+        for other in [
+            ProofScope::for_crm_scope([0xA6; 32], 1, 1).unwrap(),
+            ProofScope::for_crm_scope([0xA5; 32], 2, 1).unwrap(),
+            ProofScope::for_crm_scope([0xA5; 32], 1, 2).unwrap(),
+        ] {
+            assert!(unseal(other, &key(), &encrypted).is_err());
+        }
+    }
+
+    #[test]
+    fn crm_scope_binds_telegram_identity_only_after_authorization_and_persists_it() {
+        let scope = ProofScope::for_crm_scope([0xA5; 32], 1, 1).unwrap();
+        let directory = private_directory();
+        let key = || Zeroizing::new([4; 32]);
+        let (session, journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        assert_eq!(session.telegram_user_id().unwrap(), None);
+        assert!(journal.checkpoint(900_001).is_err());
+        session.bind_telegram_identity(900_001).unwrap();
+        assert_eq!(session.telegram_user_id().unwrap(), Some(900_001));
+        drop(session);
+        drop(journal);
+
+        let (session, _journal) = ProofStore::restore(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        assert_eq!(session.telegram_user_id().unwrap(), Some(900_001));
+        assert!(session.bind_telegram_identity(900_002).is_err());
     }
 
     #[test]

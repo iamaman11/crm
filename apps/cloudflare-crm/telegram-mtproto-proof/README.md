@@ -1,15 +1,18 @@
 # Native Telegram MTProto transport proof
 
 This isolated native crate belongs to #550. The existing Worker and
-crm-communications remain the only CRM business authorities. It is not a
-deployable service, has no D1 access and is not part of the WASM dependency graph.
+crm-communications remain the only CRM business authorities. It has no D1
+access and is not part of the WASM dependency graph.
 
-ProofRuntime drives the SenderPoolRunner. The Unix-only proof store provides a
-Session and a single journal sharing one encrypted atomic snapshot and one
-native file lock. It is local test infrastructure, not an R2 production store. Drive the update receiver in
-order; observing a QR notification must not discard other updates. Never store
-or log LoginChallenge URIs, API credentials, authorization keys, raw updates,
-or message bodies. Only show the short-lived challenge to the consenting owner.
+ProofRuntime drives the SenderPoolRunner. The local Unix harness uses a
+private file-backed store; the Cloudflare Container uses the same typed
+ProofStore and RecoveryJournal with the R2 snapshot adapter. R2 mutations use
+ETag compare-and-swap and poison the store after an unconfirmed commit. The
+Cloudflare Container now boots ProofRuntime from a CRM-scoped R2 snapshot.
+Drive the update receiver in order; observing a QR notification must not
+discard other updates. Never store or log LoginChallenge URIs, API credentials,
+authorization keys, raw updates, or message bodies. Only show the short-lived
+challenge to the consenting owner.
 
 The proof transport uses one identity-verified ordinary test account and
 supports multiple ordinary private-user conversations. Each reply intention
@@ -32,11 +35,14 @@ raw TL objects to CRM. The proof store implements local durable deduplication, c
 fencing and tombstones. Cloudflare account coordination is not implemented. An edit or deletion is an observation, not an
 instruction to edit/delete anything on Telegram. Sending remains blocked until
 an actual catch-up page commits. The file lock is local to the proof volume; it is not a distributed lease.
-The store has explicit create/open modes, and an existing missing, corrupt or
-wrong-key snapshot is a hard error. Only a trusted owner-provisioned 0700
-directory and separately supplied 256-bit key may be used. AES-256-GCM binds
-the snapshot to the account, session generation and key version. Atomic
-replacement and file/directory sync precede acknowledgement. Storage errors
+The store has explicit create/restore modes, and an existing missing, corrupt
+or wrong-key snapshot is a hard error. The local harness requires a trusted
+owner-provisioned 0700 directory and separately supplied 256-bit key. The
+Cloudflare runtime uses a per-tenant/account opaque Durable Object scope and a
+256-bit HKDF-derived session key. AES-256-GCM binds the snapshot to that opaque
+scope, session generation and key version; the Telegram numeric user ID is
+stored only inside the encrypted snapshot after verified owner authorization.
+Local atomic replacement or R2 ETag compare-and-swap precedes acknowledgement. Storage errors
 poison the current handle; no fallback to older data. The proof permits one
 reply intention per recovered inbound message and does not retry unknown sends.
 This bounded proof is not the final multi-employee CRM outbox.
@@ -71,7 +77,9 @@ remain UNKNOWN. Provider authorization failures require a new explicit owner
 attempt, not automatic QR. Local diagnostics expose scope, generation, runner,
 auth phase, durable checkpoint, receipt counts and blocking reason without
 message contents or credentials. Cancelling shutdown cannot detach the runner.
-Physical validation of the owner-only presentation/input and 2FA is open.
+The Container now starts the R2-backed ProofRuntime and exposes metadata-only
+internal status. Owner-only QR/2FA Connect operations and physical validation
+of the owner-facing presentation/input remain open.
 
 Do not deploy or use with employee/customer accounts. Physical proof requires the agreed disposable account setup, a verified
 runner and restart cycle, and explicit owner confirmation. Compilation and native tests do not establish
@@ -123,9 +131,10 @@ proof of live Telegram behavior.
 
 The Cloudflare-only disposable-account procedure is documented in
 [PHYSICAL-ACCEPTANCE.md](./PHYSICAL-ACCEPTANCE.md). Physical acceptance is
-not executable yet: the Container still needs the real ProofRuntime, Connect
-RPC and owner-facing QR/2FA UI. The local Unix operator is an optional
-developer harness, not a CRM deployment dependency.
+not executable yet: Connect RPC handlers and owner-facing QR/2FA UI remain
+open, as do live message ingestion, send, revoke and CRM outbox integration.
+The local Unix operator is an optional developer harness, not a CRM deployment
+dependency.
 
 Completed evidence must be sanitized and checked with
 `scripts/validate-physical-acceptance.mjs`. Its strict allowlist excludes

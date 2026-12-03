@@ -2,6 +2,7 @@ import { connect } from "cloudflare:sockets";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
+  deriveTelegramSessionKey,
   isAllowedTelegramDc,
   matchesRuntimeGeneration,
   isTunnelId,
@@ -20,7 +21,36 @@ const MAX_TUNNEL_QUEUE_BYTES = 1024 * 1024;
 const TUNNEL_READ_WAIT_MS = 55_000;
 const RUNTIME_SCOPE_KEY = "telegram-runtime-scope-v1";
 const NETWORK_POLICY_KEY = "telegram-network-policy-version";
-const NETWORK_POLICY_VERSION = 2;
+const NETWORK_POLICY_VERSION = 3;
+
+async function accountContainerEnv(env, scopeId, scope) {
+  const apiId = String(env.TELEGRAM_API_ID ?? "");
+  const apiHash = String(env.TELEGRAM_API_HASH ?? "");
+  const masterKey = String(env.TELEGRAM_SESSION_MASTER_KEY ?? "");
+  if (
+    !/^[1-9][0-9]*$/.test(apiId) ||
+    !Number.isSafeInteger(Number(apiId)) ||
+    Number(apiId) > 2_147_483_647 ||
+    !/^[0-9a-f]{32}$/i.test(apiHash)
+  ) return null;
+
+  const sessionKey = await deriveTelegramSessionKey(
+    masterKey,
+    scopeId,
+    scope.generation,
+    scope.keyVersion,
+  );
+  if (sessionKey === null) return null;
+  return {
+    CRM_TELEGRAM_RUNTIME_MODE: "account",
+    CRM_TELEGRAM_SCOPE_ID: scopeId,
+    CRM_TELEGRAM_GENERATION: String(scope.generation),
+    CRM_TELEGRAM_KEY_VERSION: String(scope.keyVersion),
+    CRM_TELEGRAM_SESSION_KEY: sessionKey,
+    CRM_TELEGRAM_API_ID: apiId,
+    CRM_TELEGRAM_API_HASH: apiHash,
+  };
+}
 
 const noStore = { "cache-control": "no-store" };
 const empty = (status) => new Response(null, { status, headers: noStore });
@@ -149,7 +179,7 @@ export class TelegramRuntime extends DurableObject {
     const url = new URL(request.url);
     if (url.pathname === "/v1/runtime/configure") return this.configure(request);
     if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
-    if (!["/health", "/r2-probe", "/telegram-egress-probe"].includes(url.pathname)) return empty(404);
+    if (!["/health", "/r2-probe", "/telegram-egress-probe", "/internal/mtproto/status"].includes(url.pathname)) return empty(404);
 
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     if (!scope) return empty(409);
@@ -158,8 +188,8 @@ export class TelegramRuntime extends DurableObject {
     const image = container?.images?.base;
     if (!container || !image) return empty(503);
 
-    // The old staging smoke had direct internet enabled and no real session.
-    // Destroy it once before applying the deny-by-default network policy.
+    // Restart older Container instances when either the deny-by-default
+    // network policy or the account-runtime startup contract changes.
     const policyVersion = await this.ctx.storage.get(NETWORK_POLICY_KEY);
     if (container.running && policyVersion !== NETWORK_POLICY_VERSION) {
       await container.destroy();
@@ -174,11 +204,17 @@ export class TelegramRuntime extends DurableObject {
       this.ctx.exports.TcpGateway({ props: { scopeId, generation: scope.generation } }),
     );
 
+    const runtimeEnv = scope.mode === "account"
+      ? await accountContainerEnv(this.env, scopeId, scope)
+      : { CRM_TELEGRAM_RUNTIME_MODE: "smoke" };
+    if (runtimeEnv === null) return empty(503);
+
     if (!container.running) {
       await container.start({
         image,
         instance: scope.mode === "account" ? "standard-1" : "lite",
         enableInternet: false,
+        env: runtimeEnv,
       });
     }
     await container.setInactivityTimeout(
@@ -194,6 +230,10 @@ export class TelegramRuntime extends DurableObject {
           signal: AbortSignal.timeout(1_000),
         });
         if (response.ok) {
+          if (scope.mode === "account") {
+            const health = await response.json();
+            if (health.mtproto_runtime !== "ready") continue;
+          }
           ready = true;
           break;
         }

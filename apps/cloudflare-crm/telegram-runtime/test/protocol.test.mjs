@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   accountRuntimeName,
+  deriveTelegramSessionKey,
   isAllowedTelegramDc,
   isTunnelId,
   matchesRuntimeGeneration,
@@ -10,6 +11,20 @@ import {
   sameRuntimeScope,
   sessionObjectKey,
 } from "../src/protocol.mjs";
+
+test("session encryption key is derived per opaque account scope and generation", async () => {
+  const master = "11".repeat(32);
+  const scopeA = "aa".repeat(32);
+  const scopeB = "bb".repeat(32);
+  const first = await deriveTelegramSessionKey(master, scopeA, 1, 1);
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(first, await deriveTelegramSessionKey(master, scopeA, 1, 1));
+  assert.notEqual(first, await deriveTelegramSessionKey(master, scopeB, 1, 1));
+  assert.notEqual(first, await deriveTelegramSessionKey(master, scopeA, 2, 1));
+  assert.notEqual(first, await deriveTelegramSessionKey(master, scopeA, 1, 2));
+  assert.equal(await deriveTelegramSessionKey("invalid", scopeA, 1, 1), null);
+  assert.equal(await deriveTelegramSessionKey(master, "invalid", 1, 1), null);
+});
 
 test("account runtime names are stable, opaque and tenant scoped", async () => {
   const first = await accountRuntimeName("tenant-a", "telegram-account-1");

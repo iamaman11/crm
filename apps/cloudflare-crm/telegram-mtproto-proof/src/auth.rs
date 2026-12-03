@@ -47,6 +47,10 @@ pub enum AuthProgress {
     Verified { telegram_user_id: i64 },
 }
 
+pub(crate) trait IdentitySession: Session {
+    fn bind_telegram_identity(&self, telegram_user_id: i64) -> Result<(), ProviderError>;
+}
+
 /// One native sender pool, one session, one update receiver and one
 /// identity-verified Telegram account with multiple private conversations.
 pub struct NativeTransport<S: Session> {
@@ -55,13 +59,13 @@ pub struct NativeTransport<S: Session> {
     api_id: i32,
     api_hash: Zeroizing<String>,
     pub(crate) allow_qr: bool,
-    pub(crate) account_id: PeerId,
+    pub(crate) account_id: Option<PeerId>,
     pub(crate) phase: Phase,
     pub(crate) send_gate: SendGate,
     pub(crate) recovery_ready: bool,
 }
 
-impl<S: Session> NativeTransport<S>
+impl<S: IdentitySession> NativeTransport<S>
 where
     S::Error: Error + Send + Sync + 'static,
 {
@@ -69,18 +73,19 @@ where
         session: Arc<S>,
         api_id: i32,
         api_hash: Zeroizing<String>,
-        expected_account_id: i64,
+        expected_account_id: Option<i64>,
         allow_qr: bool,
     ) -> Result<(Self, SenderPoolRunner, Receiver<UpdatesLike>), ProviderError> {
         if api_id <= 0
             || api_hash.len() != 32
             || !api_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || expected_account_id <= 0
+            || expected_account_id.is_some_and(|id| id <= 0 || PeerId::user(id).is_none())
         {
             return Err(ProviderError::InvalidConfiguration);
         }
-        let account_id =
-            PeerId::user(expected_account_id).ok_or(ProviderError::InvalidConfiguration)?;
+        let account_id = expected_account_id
+            .map(|id| PeerId::user(id).ok_or(ProviderError::InvalidConfiguration))
+            .transpose()?;
         let proxy_url = match std::env::var("CRM_TELEGRAM_SOCKS5_PROXY") {
             Ok(proxy) if proxy == "socks5://127.0.0.1:1080" => Some(proxy),
             Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
@@ -287,7 +292,7 @@ where
         drop(password);
         match result {
             Ok(user) => {
-                if user.id() != self.account_id || user.is_bot() || user.deleted() {
+                if self.account_id.is_some_and(|expected| user.id() != expected) || user.is_bot() || user.deleted() {
                     return Err(ProviderError::IdentityMismatch);
                 }
                 self.complete_identity().await
@@ -303,10 +308,14 @@ where
             .get_me()
             .await
             .map_err(|error| self.provider_error(&error, ProviderError::AuthorizationFailed))?;
-        if user.id() != self.account_id || user.is_bot() || user.deleted() {
+        if self.account_id.is_some_and(|expected| user.id() != expected) || user.is_bot() || user.deleted() {
             return Err(ProviderError::IdentityMismatch);
         }
         let telegram_user_id = user.id().bare_id().ok_or(ProviderError::IdentityMismatch)?;
+        self.session
+            .bind_telegram_identity(telegram_user_id)
+            .map_err(|_| ProviderError::SessionStorage)?;
+        self.account_id = Some(user.id());
         self.session
             .cache_peer(PeerInfo::from(&Peer::User(user)))
             .await

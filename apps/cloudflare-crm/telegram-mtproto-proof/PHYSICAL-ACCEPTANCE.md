@@ -2,12 +2,13 @@
 
 ## Status: NOT EXECUTABLE YET
 
-The procedure is prepared but must not be run yet. The current Container
-proves health, synthetic encrypted R2 round-trip and one allowlisted Telegram
-DC TCP handshake. It does **not** start the full Grammers ProofRuntime from
-R2, expose CRM QR/2FA challenge RPCs, ingest messages, send replies or revoke
-sessions. A passing Container egress probe is not a Telegram login or delivery
-acceptance.
+The procedure is prepared but must not be run yet. Account-mode Container
+startup now creates or restores the Grammers ProofRuntime from the encrypted
+R2 snapshot using an HKDF-derived per-account key. A metadata-only internal
+status endpoint reports runtime readiness and verified Telegram identity.
+The Container still does **not** expose CRM QR/2FA Connect operations, ingest
+messages, send replies, reconcile CRM outbox or revoke sessions. A passing
+runtime health or egress probe is not Telegram login or delivery acceptance.
 
 The local Unix proof operator is an optional developer harness only. It is not
 part of the CRM runtime and is not a prerequisite. There is no Windows porting
@@ -31,21 +32,25 @@ requirement, WSL requirement or VM requirement.
 
 ## Prerequisites before physical execution
 
-1. The Container starts the real `ProofRuntime` using
+1. Configure the Worker secret `TELEGRAM_SESSION_MASTER_KEY` as 32 random
+   bytes encoded in hex, plus the Telegram application API ID and API hash.
+   Account-mode startup fails closed if any are absent. The DO derives a
+   per-account HKDF-SHA256 key; no root key is stored in R2 or DO storage.
+2. The Container starts the real `ProofRuntime` using
    `ProofStore::restore_r2` or `ProofStore::create_r2`; no synthetic session
    or fixed test identity may be used.
-2. Connect RPC handlers exist for creating a connection, retrieving a
+3. Connect RPC handlers exist for creating a connection, retrieving a
    short-lived QR challenge, submitting a 2FA challenge, reading connection
    state, and revoking a connection.
-3. The CRM UI exposes these operations to the account owner. QR and 2FA
+4. The CRM UI exposes these operations to the account owner. QR and 2FA
    challenge material is delivered only to the owner, with no-store semantics,
    short expiry and no logging. It is never stored in D1.
-4. The Worker verifies the authenticated Telegram identity with `get_me`
+5. The Worker verifies the authenticated Telegram identity with `get_me`
    before marking a connection active.
-5. The Container's real Grammers updates, outbox sends, UNKNOWN reconciliation,
+6. The Container's real Grammers updates, outbox sends, UNKNOWN reconciliation,
    generation fencing and shutdown/restart recovery are connected to the CRM
    domain and R2 journal.
-6. Three consenting disposable Telegram accounts are available: two owners
+7. Three consenting disposable Telegram accounts are available: two owners
    (A and B) and one independent recipient (C). Never use employee, customer,
    personal production or shared business accounts.
 

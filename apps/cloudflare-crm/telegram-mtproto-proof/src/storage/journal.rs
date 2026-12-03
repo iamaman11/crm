@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn tombstone_prevents_late_replay_and_conflicting_mapping_fails() {
-        let mut snapshot = Snapshot::fresh();
+        let mut snapshot = Snapshot::fresh(ProofScope::new(10, 1, 1).unwrap());
         let event = || RecoveryEvent::Text {
             peer_user_id: 20,
             message_id: 17,

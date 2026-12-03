@@ -33,7 +33,7 @@ pub enum SendReadiness {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProofDiagnostics {
-    pub account_id: i64,
+    pub telegram_user_id: Option<i64>,
     pub generation: u64,
     pub key_version: u32,
     pub auth: Phase,
@@ -211,7 +211,7 @@ impl ProofRuntime {
         let runner_alive = self.ensure_runner().is_ok();
         let journal = self.journal.status();
         ProofDiagnostics {
-            account_id: scope.account(),
+            telegram_user_id: self.transport.account_id.and_then(|id| id.bare_id()),
             generation: scope.generation(),
             key_version: scope.key_version(),
             auth: self.transport.phase,
@@ -231,7 +231,7 @@ impl ProofRuntime {
         let account = self
             .transport
             .account_id
-            .bare_id()
+            .and_then(|id| id.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         self.journal.checkpoint(account)
     }

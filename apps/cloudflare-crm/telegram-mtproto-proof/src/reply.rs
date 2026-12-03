@@ -1,4 +1,7 @@
-use crate::{NativeTransport, ProviderError, ProviderHold, auth::Phase};
+use crate::{
+    auth::{IdentitySession, Phase},
+    NativeTransport, ProviderError, ProviderHold,
+};
 use grammers_client::{message::Message, peer::Peer};
 use grammers_session::{Session, types::PeerId};
 use grammers_tl_types as tl;
@@ -130,7 +133,7 @@ pub trait ReplyJournal {
     ) -> Result<(), ProviderError>;
 }
 
-impl<S: Session> NativeTransport<S>
+impl<S: IdentitySession> NativeTransport<S>
 where
     S::Error: Error + Send + Sync + 'static,
 {
@@ -144,7 +147,7 @@ where
         self.verify_current_account().await?;
         let account_user_id = self
             .account_id
-            .bare_id()
+            .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         if peer_user_id <= 0 || peer_user_id == account_user_id || message_id <= 0 {
             return Err(ProviderError::InvalidReply);
@@ -190,7 +193,7 @@ where
             .await?;
         let account_id = self
             .account_id
-            .bare_id()
+            .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         let peer_id =
             PeerId::user(intent.peer_user_id()).ok_or(ProviderError::InvalidPrivatePeer)?;

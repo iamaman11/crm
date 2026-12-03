@@ -3,6 +3,50 @@ import TELEGRAM_DC_IPS from "../telegram-dc-allowlist.json" with { type: "json" 
 const allowedTelegramDcIps = new Set(TELEGRAM_DC_IPS);
 const scopeKeys = ["generation", "key_version", "mode"];
 
+export async function deriveTelegramSessionKey(masterKeyHex, scopeId, generation, keyVersion) {
+  if (
+    typeof masterKeyHex !== "string" ||
+    !/^[0-9a-f]{64}$/i.test(masterKeyHex) ||
+    typeof scopeId !== "string" ||
+    !/^[0-9a-f]{64}$/.test(scopeId) ||
+    !Number.isSafeInteger(generation) ||
+    generation <= 0 ||
+    !Number.isSafeInteger(keyVersion) ||
+    keyVersion <= 0
+  ) return null;
+
+  const decodeHex = (hex) => {
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let index = 0; index < bytes.length; index++) {
+      bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+    }
+    return bytes;
+  };
+  const master = decodeHex(masterKeyHex);
+  const salt = decodeHex(scopeId);
+  const info = new TextEncoder().encode(
+    `crm-telegram-session-v1\0${generation}\0${keyVersion}`,
+  );
+  let derived;
+  try {
+    const key = await crypto.subtle.importKey("raw", master, "HKDF", false, ["deriveBits"]);
+    derived = new Uint8Array(await crypto.subtle.deriveBits({
+      name: "HKDF",
+      hash: "SHA-256",
+      salt,
+      info,
+    }, key, 256));
+    return Array.from(derived, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  } finally {
+    master.fill(0);
+    salt.fill(0);
+    info.fill(0);
+    derived?.fill(0);
+  }
+}
+
 export async function accountRuntimeName(tenantId, accountId) {
   if (
     typeof tenantId !== "string" ||

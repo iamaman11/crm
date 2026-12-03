@@ -72,8 +72,10 @@ harness; its platform limitation is not a CRM deployment prerequisite.
 
 ## Current acceptance boundary
 
-The current Container proves health, synthetic R2 round-trip and the
-allowlisted Telegram DC TCP gateway. It still does not start the full
-Grammers ProofRuntime from R2 or expose QR/2FA, message ingestion, sending,
-CRM outbox reconciliation or revocation. No physical account acceptance has
+Account-mode Container startup now creates or restores the real
+Grammers ProofRuntime from the encrypted R2 snapshot and reports metadata-only
+runtime status. This path requires the Worker secrets/configuration described
+above; they have not been provisioned by this code change. The Container still
+does not expose owner QR/2FA operations, ingest messages, send replies,
+reconcile CRM outbox or revoke sessions. No physical account acceptance has
 been performed. Do not authorize real accounts yet.

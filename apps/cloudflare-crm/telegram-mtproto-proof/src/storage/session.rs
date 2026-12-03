@@ -14,14 +14,17 @@ pub(super) fn is_allowed_dc_option(dc: &DcOption) -> bool {
         && crate::is_allowed_telegram_dc(std::net::IpAddr::V6(*dc.ipv6.ip()), dc.ipv6.port())
 }
 
-pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
+pub(super) fn is_scoped_peer(telegram_user_id: Option<i64>, peer: &PeerInfo) -> bool {
+    let Some(telegram_user_id) = telegram_user_id else {
+        return false;
+    };
     match peer {
         PeerInfo::User {
             id, bot, is_self, ..
         } => {
             *bot != Some(true)
-                && ((*id == scope.account && *is_self != Some(false))
-                    || (*id != scope.account && *is_self != Some(true)))
+                && ((*id == telegram_user_id && *is_self != Some(false))
+                    || (*id != telegram_user_id && *is_self != Some(true)))
         }
         _ => false,
     }
@@ -30,6 +33,14 @@ pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
 impl ProofSession {
     pub fn scope(&self) -> ProofScope {
         self.0.scope
+    }
+
+    pub(super) fn telegram_user_id(&self) -> Result<Option<i64>, StoreError> {
+        self.0.read(|snapshot| Ok(snapshot.telegram_user_id))
+    }
+
+    pub(super) fn bind_telegram_identity(&self, telegram_user_id: i64) -> Result<(), StoreError> {
+        self.0.bind_telegram_identity(telegram_user_id)
     }
 
     fn begin_revocation(&self) -> Result<(), StoreError> {
@@ -50,6 +61,13 @@ impl ProofSession {
             snapshot.revocation_pending = false;
             Ok(())
         })
+    }
+}
+
+impl crate::auth::IdentitySession for ProofSession {
+    fn bind_telegram_identity(&self, telegram_user_id: i64) -> Result<(), ProviderError> {
+        ProofSession::bind_telegram_identity(self, telegram_user_id)
+            .map_err(|_| ProviderError::SessionStorage)
     }
 }
 
@@ -148,12 +166,12 @@ impl Session for ProofSession {
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {
         Box::pin(async move {
-            let scope = self.0.scope;
-            if matches!(&peer, PeerInfo::User { id, is_self: Some(true), .. } if *id != scope.account)
+            let telegram_user_id = self.0.read(|snapshot| Ok(snapshot.telegram_user_id))?;
+            if matches!(&peer, PeerInfo::User { id, is_self: Some(true), .. } if telegram_user_id != Some(*id))
             {
                 return Err(StoreError::InvalidScope);
             }
-            if !is_scoped_peer(scope, &peer) {
+            if !is_scoped_peer(telegram_user_id, &peer) {
                 // Out-of-scope peer metadata is deliberately not retained.
                 return self.0.read(|_| Ok(()));
             }

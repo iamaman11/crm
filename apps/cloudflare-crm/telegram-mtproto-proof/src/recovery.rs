@@ -1,7 +1,10 @@
 //! Provider catch-up with one authoritative, caller-owned durable cursor.
 //! The proof never asks Grammers to advance session update state automatically.
 
-use crate::{NativeTransport, ProviderError};
+use crate::{
+    auth::IdentitySession,
+    NativeTransport, ProviderError,
+};
 use grammers_client::peer::{Peer, User};
 use grammers_session::{Session, types::PeerInfo};
 use grammers_tl_types as tl;
@@ -177,7 +180,7 @@ pub trait RecoveryJournal {
     ) -> Result<(), ProviderError>;
 }
 
-impl<S: Session> NativeTransport<S>
+impl<S: IdentitySession> NativeTransport<S>
 where
     S::Error: Error + Send + Sync + 'static,
 {
@@ -191,7 +194,7 @@ where
         self.verify_current_account().await?;
         let account_id = self
             .account_id
-            .bare_id()
+            .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         if !self.allow_qr || journal.checkpoint(account_id)? != RecoveryCheckpoint::Absent {
             return Err(ProviderError::InvalidTransition);
@@ -217,7 +220,7 @@ where
         self.verify_current_account().await?;
         let account_id = self
             .account_id
-            .bare_id()
+            .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         let before = match journal.checkpoint(account_id)? {
             RecoveryCheckpoint::Absent => return Err(ProviderError::RecoveryCheckpointAbsent),
@@ -300,7 +303,7 @@ where
     ) -> Result<(BTreeSet<i64>, BTreeSet<i64>), ProviderError> {
         let account_id = self
             .account_id
-            .bare_id()
+            .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         let mut candidates = BTreeSet::new();
         for message in messages {
