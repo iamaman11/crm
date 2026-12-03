@@ -5,8 +5,10 @@ const scopeKeys = ["generation", "key_version", "mode"];
 export const CONTROL_PATH = "/v1/runtime/control";
 export const TWO_FACTOR_PATH = "/v1/runtime/control/2fa";
 export const MAX_PASSWORD_BYTES = 4096;
+export const MAX_CONTROL_BODY_BYTES = 20_000;
 const controlCommands = new Set([
   "start_qr", "poll_qr", "initialize_recovery", "recover_once", "revoke", "status",
+  "list_messages", "send_reply", "get_reply_outcome",
 ]);
 
 export function parseControlMetadata(headers, scope) {
@@ -27,8 +29,10 @@ export function parseControlCommand(bytes) {
     const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (
       value === null || typeof value !== "object" || Array.isArray(value) ||
-      Object.keys(value).length !== 1 || !Object.hasOwn(value, "command") ||
-      !controlCommands.has(value.command)
+      !Object.hasOwn(value, "command") || !controlCommands.has(value.command) ||
+      Object.keys(value).some((key) => !new Set([
+        "command", "after", "limit", "peer_user_id", "inbound_message_id", "random_id", "text",
+      ]).has(key))
     ) return null;
     return value.command;
   } catch {
@@ -75,6 +79,10 @@ export function controlCompletion(command, metadata, response) {
       ["initialized", "caught_up", "more", "sync_gap"].includes(result.outcome)) {
     return { state: "completed", command, outcome: result.outcome };
   }
+  if (result.kind === "send_outcome" && result.outcome &&
+      ["accepted", "unknown", "held"].includes(result.outcome.state)) {
+    return { state: "completed", command, resultKind: "send_outcome", outcome: result.outcome };
+  }
   if (result.kind === "rejected" && typeof result.code === "string") {
     return { state: "completed", command, code: result.code };
   }
@@ -83,6 +91,9 @@ export function controlCompletion(command, metadata, response) {
 }
 
 export function replayControlResult(attempt) {
+  if (attempt.state === "completed" && attempt.resultKind === "send_outcome") {
+    return { kind: "send_outcome", outcome: attempt.outcome };
+  }
   if (attempt.state === "completed" && attempt.outcome !== undefined) {
     return { kind: "recovery", outcome: attempt.outcome };
   }
