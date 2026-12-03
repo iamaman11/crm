@@ -1,6 +1,6 @@
 use super::{Checkpoint, CursorRecord, Snapshot, Store, StoreError};
 use crate::{
-    InboundIdentity, ProviderError, RecoveryCheckpoint, RecoveryCursor, RecoveryEvent,
+    InboundIdentity, ProviderError, ProviderHold, RecoveryCheckpoint, RecoveryCursor, RecoveryEvent,
     RecoveryJournal, RecoveryPage, ReplyIntent, ReplyJournal, SendOutcome,
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ impl Drop for MessageRecord {
 enum ReplyState {
     Sending,
     Unknown,
+    Held(ProviderHold),
     Accepted { message_id: i32 },
 }
 
@@ -59,6 +60,7 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
     }
     let mut accepted = BTreeSet::new();
     let mut inbound = BTreeSet::new();
+    let mut pending = 0;
     for (random_id, reply) in &snapshot.replies {
         if *random_id == 0
             || reply.inbound_message_id <= 0
@@ -82,14 +84,72 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
             {
                 return Err(StoreError::InvalidState);
             }
+        } else {
+            pending += 1;
+            if pending > 1 {
+                return Err(StoreError::InvalidState);
+            }
         }
     }
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingState {
+    Unknown,
+    Held(ProviderHold),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingReply {
+    pub random_id: i64,
+    pub state: PendingState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalStatus {
+    pub revision: u64,
+    pub checkpoint: RecoveryCheckpoint,
+    pub accepted: usize,
+    pub pending: Option<PendingReply>,
+}
+
 pub struct ProofJournal(pub(super) Arc<Store>);
 
 impl ProofJournal {
+    pub(crate) fn status(&self) -> Result<JournalStatus, ProviderError> {
+        self.0
+            .journal_read(|snapshot| {
+                let checkpoint = match snapshot.checkpoint {
+                    Checkpoint::Absent => RecoveryCheckpoint::Absent,
+                    Checkpoint::Current(cursor) => RecoveryCheckpoint::Current(cursor.cursor()?),
+                    Checkpoint::Gap { .. } => RecoveryCheckpoint::Gap,
+                };
+                let mut accepted = 0;
+                let mut pending = None;
+                for (&random_id, reply) in &snapshot.replies {
+                    let state = match reply.state {
+                        ReplyState::Accepted { .. } => {
+                            accepted += 1;
+                            continue;
+                        }
+                        ReplyState::Sending | ReplyState::Unknown => PendingState::Unknown,
+                        ReplyState::Held(hold) => PendingState::Held(hold),
+                    };
+                    if pending.replace(PendingReply { random_id, state }).is_some() {
+                        return Err(StoreError::InvalidState);
+                    }
+                }
+                Ok(JournalStatus {
+                    revision: snapshot.revision,
+                    checkpoint,
+                    accepted,
+                    pending,
+                })
+            })
+            .map_err(|_| ProviderError::JournalUnconfirmed)
+    }
+
     /// Metadata-only observations; no body or credentials in diagnostics.
     pub(crate) fn inbound_messages(&self) -> Result<Vec<InboundIdentity>, ProviderError> {
         self.0
@@ -142,6 +202,7 @@ impl ProofJournal {
                     .map(|reply| match reply.state {
                         ReplyState::Accepted { message_id } => SendOutcome::Accepted { message_id },
                         ReplyState::Sending | ReplyState::Unknown => SendOutcome::Unknown,
+                        ReplyState::Held(hold) => SendOutcome::Held(hold),
                     }))
             })
             .map_err(|_| ProviderError::JournalUnconfirmed)
@@ -299,6 +360,7 @@ impl ReplyJournal for ProofJournal {
                     }
                     SendOutcome::Accepted { .. } => return Err(StoreError::InvalidState),
                     SendOutcome::Unknown => ReplyState::Unknown,
+                    SendOutcome::Held(hold) => ReplyState::Held(hold),
                 };
                 Ok(())
             })
@@ -364,6 +426,8 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 .get_mut(random_id)
                 .ok_or(StoreError::InvalidState)?;
             match reply.state {
+                // A contradictory receipt cannot silently lift a provider hold.
+                ReplyState::Held(_) => return Err(StoreError::InvalidState),
                 ReplyState::Accepted { message_id: known } if known != *message_id => {
                     return Err(StoreError::InvalidState);
                 }
@@ -495,6 +559,64 @@ mod tests {
             .into_parts();
         assert_eq!(journal.checkpoint(10).unwrap(), RecoveryCheckpoint::Gap);
         assert!(journal.checkpoint(11).is_err());
+    }
+
+    #[test]
+    fn provider_hold_survives_restart_and_blocks_new_intentions() {
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        for message_id in [17, 18] {
+            journal
+                .0
+                .change(|snapshot| {
+                    apply_event(
+                        snapshot,
+                        &RecoveryEvent::Text {
+                            message_id,
+                            outgoing: false,
+                            sent_at: 101,
+                            edited_at: None,
+                            text: Zeroizing::new("fixture".into()),
+                        },
+                    )
+                })
+                .unwrap();
+        }
+        let intent = ReplyIntent::new(17, 91, Zeroizing::new("fixture".into())).unwrap();
+        let inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 17,
+        };
+        journal.mark_sending(10, inbound, &intent).unwrap();
+        let hold = ProviderHold::FloodWait { seconds: Some(31) };
+        journal.record_outcome(10, 91, SendOutcome::Held(hold)).unwrap();
+        drop(session);
+        drop(journal);
+        let (_session, mut journal) = ProofStore::restore(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Held(hold)));
+        assert_eq!(
+            journal.status().unwrap().pending,
+            Some(PendingReply {
+                random_id: 91,
+                state: PendingState::Held(hold),
+            })
+        );
+        assert!(journal.observe_mapping(91, 42).is_err());
+        let next = ReplyIntent::new(18, 92, Zeroizing::new("fixture".into())).unwrap();
+        let next_inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 18,
+        };
+        assert!(journal.mark_sending(10, next_inbound, &next).is_err());
     }
 
     #[test]

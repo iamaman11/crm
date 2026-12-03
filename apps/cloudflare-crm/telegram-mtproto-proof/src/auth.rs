@@ -1,7 +1,7 @@
-use crate::{ProviderError, reply::SendGate};
+use crate::{ProviderError, ProviderHold, reply::SendGate};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use grammers_client::{Client, SignInError, client::PasswordToken, peer::Peer};
-use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, SenderPoolRunner};
+use grammers_mtsender::{ConnectionParams, InvocationError, NoRetries, SenderPool, SenderPoolRunner};
 use grammers_session::{
     Session,
     types::{PeerId, PeerInfo},
@@ -13,12 +13,13 @@ use tokio::sync::mpsc::Receiver;
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub enum Phase {
     New,
     Waiting { expires_at: i64 },
     PasswordRequired { expires_at: i64 },
     Verified,
     Failed,
+    ReauthRequired,
     Revoked,
 }
 
@@ -144,9 +145,10 @@ where
             .client
             .is_authorized()
             .await
-            .map_err(|_| ProviderError::AuthorizationFailed)?
+            .map_err(|error| self.provider_error(&error, ProviderError::AuthorizationFailed))?
         {
-            return Err(ProviderError::AuthorizationFailed);
+            self.phase = Phase::ReauthRequired;
+            return Err(ProviderError::ReauthRequired);
         }
         self.complete_identity().await
     }
@@ -297,7 +299,7 @@ where
             .client
             .get_me()
             .await
-            .map_err(|_| ProviderError::AuthorizationFailed)?;
+            .map_err(|error| self.provider_error(&error, ProviderError::AuthorizationFailed))?;
         if user.id() != self.account_id || user.is_bot() || user.deleted() {
             return Err(ProviderError::IdentityMismatch);
         }
@@ -308,6 +310,22 @@ where
             .map_err(|_| ProviderError::SessionStorage)?;
         self.phase = Phase::Verified;
         Ok(AuthProgress::Verified { telegram_user_id })
+    }
+
+    pub(crate) fn provider_error(
+        &mut self,
+        error: &InvocationError,
+        fallback: ProviderError,
+    ) -> ProviderError {
+        match ProviderHold::from_error(error) {
+            Some(ProviderHold::ReauthRequired) => {
+                self.phase = Phase::ReauthRequired;
+                self.recovery_ready = false;
+                ProviderError::ReauthRequired
+            }
+            Some(hold) => ProviderError::ProviderHeld(hold),
+            None => fallback,
+        }
     }
 
     pub(crate) async fn verify_current_account(&mut self) -> Result<(), ProviderError> {

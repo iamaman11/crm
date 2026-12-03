@@ -1,4 +1,4 @@
-use crate::{NativeTransport, ProviderError, auth::Phase};
+use crate::{NativeTransport, ProviderError, ProviderHold, auth::Phase};
 use grammers_client::{message::Message, peer::Peer};
 use grammers_session::{Session, types::PeerId};
 use grammers_tl_types as tl;
@@ -78,6 +78,7 @@ impl ReplyIntent {
 pub enum SendOutcome {
     Accepted { message_id: i32 },
     Unknown,
+    Held(ProviderHold),
 }
 
 /// A failed prewrite remains fail-closed until a deliberate restart.
@@ -142,7 +143,7 @@ where
             .client
             .get_messages_by_id(peer, &[message_id])
             .await
-            .map_err(|_| ProviderError::ProviderRead)?;
+            .map_err(|error| self.provider_error(&error, ProviderError::ProviderRead))?;
         let mut messages = messages.into_iter();
         let message = messages
             .next()
@@ -194,9 +195,17 @@ where
         request.message.zeroize();
         let outcome = match response {
             Ok(updates) => classify_response(&updates, intent.random_id()),
-            // Conservative proof classification: even RPC errors are UNKNOWN
-            // until the exact provider rejection semantics have been reviewed.
-            Err(_) => SendOutcome::Unknown,
+            // Never retry an uncertain call or bypass a provider hold.
+            Err(error) => match ProviderHold::from_error(&error) {
+                Some(hold) => {
+                    if hold == ProviderHold::ReauthRequired {
+                        self.phase = Phase::ReauthRequired;
+                        self.recovery_ready = false;
+                    }
+                    SendOutcome::Held(hold)
+                }
+                None => SendOutcome::Unknown,
+            },
         };
         journal
             .record_outcome(account_id, intent.random_id(), outcome)

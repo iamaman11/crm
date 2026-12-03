@@ -2,9 +2,9 @@
 //! background polling, arbitrary peer selection or raw journal injection.
 
 use crate::{
-    AuthProgress, InboundIdentity, NativeTransport, ProofJournal, ProofSession, ProofStore,
-    ProviderError, RecoveryCheckpoint, RecoveryJournal, RecoveryOutcome, ReplyIntent, SendOutcome,
-    auth::Phase, reply::SendGate,
+    AuthProgress, InboundIdentity, JournalStatus, NativeTransport, PendingState, ProofJournal,
+    ProofSession, ProofStore, ProviderError, ProviderHold, RecoveryCheckpoint, RecoveryJournal,
+    RecoveryOutcome, ReplyIntent, SendOutcome, auth::Phase, reply::SendGate,
 };
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
@@ -16,6 +16,68 @@ use zeroize::Zeroizing;
 pub enum UpdateWake {
     Idle,
     Recovery(RecoveryOutcome),
+}
+
+/// Local, metadata-only projection; no provider payload, body or credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendReadiness {
+    RunnerUnavailable,
+    IdentityUnverified,
+    JournalUnavailable,
+    JournalUnconfirmed,
+    ProviderHeld(ProviderHold),
+    AwaitingReceipt { random_id: i64 },
+    RecoveryRequired,
+    Ready,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProofDiagnostics {
+    pub account_id: i64,
+    pub peer_id: i64,
+    pub generation: u64,
+    pub key_version: u32,
+    pub auth: Phase,
+    pub runner_alive: bool,
+    pub journal: Result<JournalStatus, ProviderError>,
+    pub send: SendReadiness,
+}
+
+fn send_readiness(
+    runner_alive: bool,
+    phase: Phase,
+    journal: Result<JournalStatus, ProviderError>,
+    gate: SendGate,
+    recovery_ready: bool,
+) -> SendReadiness {
+    if !runner_alive {
+        return SendReadiness::RunnerUnavailable;
+    }
+    let Ok(journal) = journal else {
+        return SendReadiness::JournalUnavailable;
+    };
+    if let Some(pending) = journal.pending {
+        return match pending.state {
+            PendingState::Held(hold) => SendReadiness::ProviderHeld(hold),
+            PendingState::Unknown => SendReadiness::AwaitingReceipt {
+                random_id: pending.random_id,
+            },
+        };
+    }
+    if phase != Phase::Verified {
+        return SendReadiness::IdentityUnverified;
+    }
+    match gate {
+        SendGate::JournalUnconfirmed => return SendReadiness::JournalUnconfirmed,
+        SendGate::AwaitingReceipt(random_id) => {
+            return SendReadiness::AwaitingReceipt { random_id };
+        }
+        SendGate::Ready => {}
+    }
+    if !recovery_ready || !matches!(journal.checkpoint, RecoveryCheckpoint::Current(_)) {
+        return SendReadiness::RecoveryRequired;
+    }
+    SendReadiness::Ready
 }
 
 pub struct ProofRuntime {
@@ -145,6 +207,28 @@ impl ProofRuntime {
         }
     }
 
+    pub fn diagnostics(&self) -> ProofDiagnostics {
+        let scope = self.transport.session.scope();
+        let runner_alive = self.ensure_runner().is_ok();
+        let journal = self.journal.status();
+        ProofDiagnostics {
+            account_id: scope.account(),
+            peer_id: scope.peer(),
+            generation: scope.generation(),
+            key_version: scope.key_version(),
+            auth: self.transport.phase,
+            runner_alive,
+            journal,
+            send: send_readiness(
+                runner_alive,
+                self.transport.phase,
+                journal,
+                self.transport.send_gate,
+                self.transport.recovery_ready,
+            ),
+        }
+    }
+
     pub fn checkpoint(&self) -> Result<RecoveryCheckpoint, ProviderError> {
         let account = self
             .transport
@@ -174,6 +258,12 @@ impl ProofRuntime {
             RecoveryOutcome::More => return Err(ProviderError::InvalidTransition),
             RecoveryOutcome::SyncGap => return Err(ProviderError::RecoveryGapActive),
         }
+        if let Some(pending) = self.journal.status()?.pending {
+            return Err(match pending.state {
+                PendingState::Unknown => ProviderError::UnresolvedSend,
+                PendingState::Held(hold) => ProviderError::ProviderHeld(hold),
+            });
+        }
         self.transport.send_reply(&mut self.journal, intent).await
     }
 
@@ -191,9 +281,12 @@ impl ProofRuntime {
 
     async fn shutdown_inner(&mut self) -> Result<(), ProviderError> {
         self.transport.disconnect();
-        if let Some(runner) = self.runner.take() {
+        // Keep ownership across the await. Dropping this future must not detach
+        // the runner: Drop still aborts the task if shutdown was cancelled.
+        if let Some(runner) = self.runner.as_mut() {
             runner.await.map_err(|_| ProviderError::RunnerUnavailable)?;
         }
+        self.runner.take();
         Ok(())
     }
 }
@@ -254,6 +347,36 @@ mod tests {
         let mut prewrite = SendGate::JournalUnconfirmed;
         prewrite.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
         assert_eq!(prewrite, SendGate::JournalUnconfirmed);
+    }
+
+    #[test]
+    fn diagnostics_never_claim_ready_without_durable_catchup() {
+        let current = JournalStatus {
+            revision: 1,
+            checkpoint: RecoveryCheckpoint::Current(
+                crate::RecoveryCursor::new(10, 0, 100, 1).unwrap(),
+            ),
+            accepted: 0,
+            pending: None,
+        };
+        let status = |journal, ready| {
+            send_readiness(true, Phase::Verified, journal, SendGate::Ready, ready)
+        };
+        assert_eq!(status(Ok(current), false), SendReadiness::RecoveryRequired);
+        assert_eq!(status(Ok(current), true), SendReadiness::Ready);
+        let hold = ProviderHold::PeerFlood;
+        let held = JournalStatus {
+            pending: Some(crate::PendingReply {
+                random_id: 9,
+                state: PendingState::Held(hold),
+            }),
+            ..current
+        };
+        assert_eq!(status(Ok(held), true), SendReadiness::ProviderHeld(hold));
+        assert_eq!(
+            status(Err(ProviderError::JournalUnconfirmed), true),
+            SendReadiness::JournalUnavailable
+        );
     }
 
     #[test]

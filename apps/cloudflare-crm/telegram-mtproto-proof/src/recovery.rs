@@ -198,7 +198,7 @@ where
             .client
             .invoke(&tl::functions::updates::GetState {})
             .await
-            .map_err(|_| ProviderError::ProviderRead)?;
+            .map_err(|error| self.provider_error(&error, ProviderError::ProviderRead))?;
         journal
             .initialize(account_id, RecoveryCursor::from_state(state)?)
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
@@ -230,7 +230,7 @@ where
             .client
             .invoke(&difference_request(before))
             .await
-            .map_err(|_| ProviderError::ProviderRead)?;
+            .map_err(|error| self.provider_error(&error, ProviderError::ProviderRead))?;
         let page = match response {
             tl::enums::updates::Difference::TooLong(gap) => {
                 if gap.pts < before.pts {

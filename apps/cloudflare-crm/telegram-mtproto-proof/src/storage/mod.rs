@@ -30,7 +30,7 @@ use grammers_session::updates::UpdatesLike;
 use journal::{MessageRecord, ReplyRecord};
 use tokio::sync::mpsc::Receiver;
 
-pub use journal::ProofJournal;
+pub use journal::{JournalStatus, PendingReply, PendingState, ProofJournal};
 pub use session::ProofSession;
 
 const MAGIC: &[u8; 8] = b"CRMTGP01";
@@ -102,6 +102,14 @@ impl ProofScope {
 
     pub fn peer(self) -> i64 {
         self.peer
+    }
+
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
+
+    pub fn key_version(self) -> u32 {
+        self.key_version
     }
 
     fn aad(self) -> Vec<u8> {

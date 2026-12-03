@@ -56,6 +56,16 @@ advancing the authoritative difference cursor. A live uncertain send releases
 the transport gate only after successful catch-up and the exact durable
 accepted receipt. Failed/ambiguous prewrite remains blocked for that instance;
 restart does not bypass the durable journal. No provider trace logging.
+
+Known provider holds (FLOOD_WAIT with optional provider seconds, PEER_FLOOD,
+and invalid/revoked/expired authorizations) are typed and persisted with the
+send intention. The bounded proof does not retry or automatically release a
+hold, even after its duration; this is deliberately stricter than the future
+CRM retry policy. A contradictory receipt fails closed. Unclassified responses
+remain UNKNOWN. Provider authorization failures require a new explicit owner
+attempt, not automatic QR. Local diagnostics expose scope, generation, runner,
+auth phase, durable checkpoint, receipt counts and blocking reason without
+message contents or credentials. Cancelling shutdown cannot detach the runner.
 Physical validation of the owner-only presentation/input and 2FA is open.
 
 Do not deploy or use with employee/customer accounts. Physical proof requires the agreed disposable account setup, a verified
