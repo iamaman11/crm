@@ -259,7 +259,10 @@ CREATE TRIGGER crm_activity_automation_task_approval_guard
 BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
- JOIN crm_activity_automation_approval_state g ON g.tenant=a.tenant AND g.run_seq=a.seq
- WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND g.gate_status<>'ready'
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND COALESCE(json_extract(v.state,'$.approval_mode'),'none')<>'none'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+  WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready')
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_NOT_READY'); END;

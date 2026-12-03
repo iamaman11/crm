@@ -180,6 +180,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   });
   const approvalMutation=useMutation({
     storageKey:"crm.automation.approval.pending.v1",
+    readOnlyRecovery:true,
     lookup:async({resourceId,key},signal)=>{
       const source=parseRunResource(resourceId);
       return (await api.automations.getAutomationRun({
@@ -211,7 +212,6 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const pending=ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
   const decide=(run:AutomationRun,decision:AutomationApprovalDecision)=>{
-    approvalMutation.changed();
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
       ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,
       expectedTaskId:run.taskId,decision,precondition:{idempotencyKey:approvalMutation.key}
@@ -314,6 +314,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
           {trigger===AutomationTrigger.DEAL_CREATED&&<fieldset>
             <legend>Согласование новой сделки</legend>
+            <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
                 if(next===AutomationApprovalMode.SINGLE)setSecondApprover("");ruleMutation.changed();}}>

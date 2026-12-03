@@ -26,6 +26,7 @@ import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
 import {verifyAutomation} from "./automation.mts";
+import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyCustomerDataOperationsJobs} from "./customer-data-operations-jobs.mts";
@@ -303,6 +304,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyLifecycle({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB});
  const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled};
  await verifyAutomation(automationFixture);
+ await verifyAutomationApprovals({...automationFixture,jwt});
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  // A separate human reviewer, enrolled only in the isolated native fixture.
  const reviewerEmail="native-quote-reviewer@example.test";

@@ -628,6 +628,9 @@ async fn verify_run_request(
     event: &str,
     digest: &str,
 ) -> Result<bool, ConnectError> {
+    if decision_receipt(db, tenant, key).await?.is_some() {
+        return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
+    }
     match run_request(db, tenant, key).await? {
         None => Ok(false),
         Some(saved) => {
