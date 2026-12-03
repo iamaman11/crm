@@ -1,7 +1,7 @@
 use super::{Checkpoint, CursorRecord, Snapshot, Store, StoreError};
 use crate::{
-    InboundIdentity, ProviderError, ProviderHold, RecoveryCheckpoint, RecoveryCursor, RecoveryEvent,
-    RecoveryJournal, RecoveryPage, ReplyIntent, ReplyJournal, SendOutcome,
+    InboundIdentity, ProviderError, ProviderHold, RecoveryCheckpoint, RecoveryCursor,
+    RecoveryEvent, RecoveryJournal, RecoveryPage, ReplyIntent, ReplyJournal, SendOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
@@ -596,7 +596,9 @@ mod tests {
         };
         journal.mark_sending(10, inbound, &intent).unwrap();
         let hold = ProviderHold::FloodWait { seconds: Some(31) };
-        journal.record_outcome(10, 91, SendOutcome::Held(hold)).unwrap();
+        journal
+            .record_outcome(10, 91, SendOutcome::Held(hold))
+            .unwrap();
         drop(session);
         drop(journal);
         let (_session, mut journal) = ProofStore::restore(directory.path(), scope, key())

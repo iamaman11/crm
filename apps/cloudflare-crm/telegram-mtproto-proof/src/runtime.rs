@@ -359,9 +359,8 @@ mod tests {
             accepted: 0,
             pending: None,
         };
-        let status = |journal, ready| {
-            send_readiness(true, Phase::Verified, journal, SendGate::Ready, ready)
-        };
+        let status =
+            |journal, ready| send_readiness(true, Phase::Verified, journal, SendGate::Ready, ready);
         assert_eq!(status(Ok(current), false), SendReadiness::RecoveryRequired);
         assert_eq!(status(Ok(current), true), SendReadiness::Ready);
         let hold = ProviderHold::PeerFlood;

@@ -14,7 +14,9 @@ mod runtime;
 #[cfg(unix)]
 mod storage;
 
-pub use auth::{AuthProgress, LoginChallenge, NativeTransport, Phase as AuthState, login_token_present};
+pub use auth::{
+    AuthProgress, LoginChallenge, NativeTransport, Phase as AuthState, login_token_present,
+};
 pub use provider::ProviderHold;
 pub use recovery::{
     RecoveryCheckpoint, RecoveryCursor, RecoveryEvent, RecoveryJournal, RecoveryOutcome,
@@ -24,7 +26,10 @@ pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
 #[cfg(unix)]
 pub use runtime::{ProofDiagnostics, ProofRuntime, SendReadiness, UpdateWake};
 #[cfg(unix)]
-pub use storage::{JournalStatus, PendingReply, PendingState, ProofJournal, ProofScope, ProofSession, ProofStore, StoreError};
+pub use storage::{
+    JournalStatus, PendingReply, PendingState, ProofJournal, ProofScope, ProofSession, ProofStore,
+    StoreError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderError {

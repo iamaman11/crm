@@ -19,10 +19,12 @@ impl ProviderHold {
                 Some(Self::FloodWait { seconds: rpc.value })
             }
             "PEER_FLOOD" => Some(Self::PeerFlood),
-            "AUTH_KEY_UNREGISTERED" | "AUTH_KEY_INVALID" | "AUTH_KEY_DUPLICATED"
-            | "SESSION_REVOKED" | "SESSION_EXPIRED" | "USER_DEACTIVATED" => {
-                Some(Self::ReauthRequired)
-            }
+            "AUTH_KEY_UNREGISTERED"
+            | "AUTH_KEY_INVALID"
+            | "AUTH_KEY_DUPLICATED"
+            | "SESSION_REVOKED"
+            | "SESSION_EXPIRED"
+            | "USER_DEACTIVATED" => Some(Self::ReauthRequired),
             _ => None,
         }
     }
@@ -69,7 +71,13 @@ mod tests {
                 Some(ProviderHold::ReauthRequired)
             );
         }
-        assert_eq!(ProviderHold::from_error(&error(500, "INTERNAL", None)), None);
-        assert_eq!(ProviderHold::from_error(&error(400, "FLOOD_WAIT", Some(1))), None);
+        assert_eq!(
+            ProviderHold::from_error(&error(500, "INTERNAL", None)),
+            None
+        );
+        assert_eq!(
+            ProviderHold::from_error(&error(400, "FLOOD_WAIT", Some(1))),
+            None
+        );
     }
 }

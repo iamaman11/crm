@@ -50,8 +50,8 @@ notification-driven catch-up, reply and shutdown/revocation. It never accepts
 an alternate journal. Only the trusted local owner may call the in-process
 2FA method with a zeroizing password after a provider PasswordRequired
 challenge. It expires after 120 seconds and allows one attempt; Grammers
-handles SRP. There is no password collection endpoint or operator terminal
-yet. Exact live random-id mappings reconcile recorded intentions without
+handles SRP. There is no password collection endpoint. The local operator terminal is the
+only executable proof interface. Exact live random-id mappings reconcile recorded intentions without
 advancing the authoritative difference cursor. A live uncertain send releases
 the transport gate only after successful catch-up and the exact durable
 accepted receipt. Failed/ambiguous prewrite remains blocked for that instance;
@@ -74,3 +74,40 @@ a successful Telegram session or prove delivery.
 
 Sources: https://core.telegram.org/api/qr-login and the versioned 0.12.0
 Grammers client, session, and sender documentation on docs.rs.
+
+## Local operator proof (not production)
+
+Build the isolated crate with `cargo build --locked --manifest-path
+apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml`. Run its binary in a
+trusted native Unix terminal; no session recorder, CI, redirect, remote
+terminal logging, screenshot or clipboard. Owner and recipient consent are
+required. No employee or customer accounts. The QR is ephemeral on an alternate
+screen; hidden input uses rpassword. The application hash, independent 256-bit
+store key, 2FA password and test reply never go in arguments or environment.
+Only non-secret scope and API ID are command arguments. Supply the key via a
+trusted separate key custodian, not a password or a key stored in the account
+directory. The operator must create the private 0700 directory beforehand.
+
+```text
+crm-telegram-mtproto-proof create <private-directory> <account-id> <peer-id> <generation> <key-version> <api-id>
+crm-telegram-mtproto-proof restore <private-directory> <account-id> <peer-id> <generation> <key-version> <api-id>
+```
+
+Run `baseline` only after verified fresh authorization and before the independent
+recipient writes. Use `recover` for one durable page, `wait 60` for an actual
+update event, `inbound` for message IDs, `reply <message-id>` for one explicitly
+confirmed test reply, `outcome <random-id>` and `status` for metadata. `quit`
+shuts down; `revoke` requires explicit confirmation. No send is automatic.
+Do not overwrite a gap, remove the lock or recreate an unresolved generation.
+
+Physical acceptance: two separate test account directories A/B and an
+independent recipient C. For each, the owner scans QR (one with 2FA), verifies
+account identity, closes the official owner client, initializes baseline and
+has C write in the existing private chat. Recover, reply once and have C
+verify the same chat and sender/profile in official mobile and Desktop clients.
+Record only sanitized test evidence and versions. Quit/restore with the same
+scope/key and prove new incoming updates and a distinct reply. Test an
+interrupted observation and revocation; verify that the revoked generation
+cannot restore and confirm logout in official Telegram. Do not retry UNKNOWN
+or any provider hold. Stop on mismatch. The native executable and this procedure
+require CI and live proof before acceptance.
