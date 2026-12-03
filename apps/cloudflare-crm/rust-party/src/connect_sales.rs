@@ -48,6 +48,7 @@ use proto::crm::activities::v2 as task_wire;
 use proto::crm::activities::v2 as interaction_wire;
 use proto::crm::catalog::v2 as catalog_wire;
 use proto::crm::consents::v2 as consent_wire;
+use proto::crm::communications::v2 as telegram_wire;
 use proto::crm::contact_points::v2 as contact_wire;
 use proto::crm::core::v2 as core_v2;
 use proto::crm::data_quality::v2 as quality_wire;
@@ -78,6 +79,7 @@ mod sales_handlers;
 mod sales_quote_handlers;
 mod subscription_handlers;
 mod task_handlers;
+mod telegram_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
 mod data_operations_handlers;
@@ -850,6 +852,16 @@ struct ConsentV2Service {
 
 impl OwnedService for ConsentV2Service {
     const OWNER: &'static str = crm_consents::MODULE_ID;
+}
+
+struct TelegramV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+
+impl OwnedService for TelegramV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
 }
 impl ConsentV2Service {
     fn d1(&self) -> std::result::Result<D1Database, ConnectError> {
@@ -1881,6 +1893,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(ConsentV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(TelegramV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),
