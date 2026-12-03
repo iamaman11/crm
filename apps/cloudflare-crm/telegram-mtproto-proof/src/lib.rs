@@ -10,11 +10,11 @@ mod provider;
 mod recovery;
 mod reply;
 #[cfg(unix)]
-mod telegram_dc;
-#[cfg(unix)]
 mod runtime;
 #[cfg(unix)]
 mod storage;
+#[cfg(unix)]
+mod telegram_dc;
 
 pub use auth::{
     AuthProgress, LoginChallenge, NativeTransport, Phase as AuthState, login_token_present,
@@ -26,8 +26,6 @@ pub use recovery::{
 };
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
 #[cfg(unix)]
-pub use telegram_dc::is_allowed_telegram_dc;
-#[cfg(unix)]
 pub use runtime::{ProofDiagnostics, ProofRuntime, SendReadiness, UpdateWake};
 #[cfg(unix)]
 pub use storage::{
@@ -36,6 +34,8 @@ pub use storage::{
 };
 #[cfg(all(unix, feature = "container"))]
 pub use storage::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
+#[cfg(unix)]
+pub use telegram_dc::is_allowed_telegram_dc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderError {
