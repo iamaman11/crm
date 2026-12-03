@@ -718,7 +718,7 @@ mod tests {
         let (session, journal) = restored.into_parts();
         assert_eq!(
             journal.checkpoint(scope().account()).unwrap(),
-            RecoveryCheckpoint::Current(cursor)
+            crate::RecoveryCheckpoint::Current(cursor)
         );
         assert_eq!(session.scope(), scope());
         drop(session);
