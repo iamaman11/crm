@@ -183,7 +183,7 @@ function main() {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   } catch {
-    process.stderr.write("TELEGRAM_PHYSICAL_ACCEPTANCE=INVALID checked_out_source_unavailable\\n");
+    process.stderr.write("TELEGRAM_PHYSICAL_ACCEPTANCE=INVALID checked_out_source_unavailable\n");
     process.exitCode = 1;
     return;
   }
