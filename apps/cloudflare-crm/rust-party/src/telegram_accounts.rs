@@ -126,26 +126,7 @@ async fn load_owner(
         return Err(OwnerConnectionError::NotAuthorized);
     }
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
-    // Cast int64 identifiers to text before crossing the D1/JS boundary.
-    // The tenant and owner are always derived from verified Access identity.
-    let row = bind(
-        &db,
-        "SELECT owner_identity,status,CAST(session_generation AS TEXT) AS generation,\
-         session_key_version AS key_version,\
-         CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
-         CAST(telegram_user_id AS TEXT) AS bound_user,CAST(version AS TEXT) AS version \
-         FROM crm_telegram_accounts \
-         WHERE tenant=? AND account_id=?",
-        &[
-            JsValue::from_str(&actor.tenant),
-            JsValue::from_str(account_id.as_str()),
-        ],
-    )
-    .map_err(|_| OwnerConnectionError::Storage)?
-    .first::<AccountRow>(None)
-    .await
-    .map_err(|_| OwnerConnectionError::Storage)?
-    .ok_or(OwnerConnectionError::NotAuthorized)?;
+    let row = account_row(&db, actor, account_id).await?;
     row.authorize(actor, operation)?;
     let generation = row
         .generation
@@ -161,6 +142,33 @@ async fn load_owner(
         key_version,
     )?;
     Ok((row, runtime))
+}
+
+async fn account_row(
+    db: &D1Database,
+    actor: &Actor,
+    account_id: &TelegramAccountId,
+) -> Result<AccountRow> {
+    // Cast int64 identifiers to text before crossing the D1/JS boundary.
+    // The tenant and owner are always derived from verified Access identity.
+    bind(
+        db,
+        "SELECT owner_identity,status,CAST(session_generation AS TEXT) AS generation,\
+         session_key_version AS key_version,\
+         CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
+         CAST(telegram_user_id AS TEXT) AS bound_user,CAST(version AS TEXT) AS version \
+         FROM crm_telegram_accounts \
+         WHERE tenant=? AND account_id=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id.as_str()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<AccountRow>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .ok_or(OwnerConnectionError::NotAuthorized)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +233,7 @@ fn confirm_digest(actor: &Actor, account_id: &str, version: i64) -> String {
 enum Mutation {
     Start,
     Confirm,
+    Disconnect,
     SetGrant,
     RevokeGrant,
 }
@@ -234,6 +243,7 @@ impl Mutation {
         match self {
             Self::Start => "account.start_connection",
             Self::Confirm => "account.confirm_connection",
+            Self::Disconnect => "account.disconnect",
             Self::SetGrant => "account.grant.set",
             Self::RevokeGrant => "account.grant.revoke",
         }
@@ -869,6 +879,192 @@ fn hex_digest_bytes(digest: &str) -> Result<Vec<u8>> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisconnectState {
+    Pending,
+    ProviderUnconfirmed,
+    Revoked,
+    AlreadySuperseded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisconnectOutcome {
+    pub receipt: Confirmation,
+    pub state: DisconnectState,
+}
+
+fn previous_generation(generation: &str) -> Result<u64> {
+    generation
+        .parse::<u64>()
+        .ok()
+        .and_then(|value| value.checked_sub(1))
+        .filter(|value| *value > 0)
+        .ok_or(OwnerConnectionError::InvalidState)
+}
+
+/// Explicit admin disconnect. D1 first denies messaging and advances the
+/// fence. Only then may the old generation attempt provider logout.
+/// An immutable receipt confirms the local intent, not Telegram logout.
+pub async fn disconnect_account(
+    env: &Env,
+    actor: &Actor,
+    account_id: &str,
+    request_id: &str,
+    expected_version: i64,
+    key: &str,
+) -> Result<DisconnectOutcome> {
+    require_admin(actor)?;
+    if expected_version <= 0 || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let id =
+        TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let digest = confirm_digest(actor, id.as_str(), expected_version);
+    let existing = mutation_receipt(
+        &db,
+        actor,
+        id.as_str(),
+        key,
+        &digest,
+        request_id,
+        Mutation::Disconnect,
+    )
+    .await?;
+    let receipt = if let Some(receipt) = existing {
+        receipt
+    } else {
+        let row = account_row(&db, actor, &id).await?;
+        if row.version.parse::<i64>().ok() != Some(expected_version) {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        if !matches!(
+            row.status,
+            AccountStatus::Active
+                | AccountStatus::SyncGap
+                | AccountStatus::PendingIdentityReview
+                | AccountStatus::ReauthRequired
+        ) || row.key_version.is_none()
+        {
+            return Err(OwnerConnectionError::InvalidState);
+        }
+        let next = expected_version
+            .checked_add(1)
+            .ok_or(OwnerConnectionError::VersionConflict)?;
+        let update = bind(
+            &db,
+            "UPDATE crm_telegram_accounts SET status='revocation_pending',\
+             session_generation=session_generation+1,version=version+1,\
+             updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,request_id=? \
+             WHERE tenant=? AND account_id=? AND version=CAST(? AS INTEGER) \
+             AND status IN ('active','sync_gap','pending_identity_review','reauth_required') \
+             AND session_ref IS NOT NULL AND session_generation=CAST(? AS INTEGER) \
+             AND EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=crm_telegram_accounts.tenant \
+             AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%') \
+             AND NOT EXISTS (SELECT 1 FROM crm_telegram_mutation_receipts m \
+             WHERE m.tenant=crm_telegram_accounts.tenant AND m.operation='account.disconnect' \
+             AND m.idempotency_key=?)",
+            &[
+                JsValue::from_str(&now_nanos().to_string()),
+                JsValue::from_str(&actor.identity),
+                JsValue::from_str(request_id),
+                JsValue::from_str(&actor.tenant),
+                JsValue::from_str(id.as_str()),
+                JsValue::from_str(&expected_version.to_string()),
+                JsValue::from_str(&row.generation),
+                JsValue::from_str(&actor.identity),
+                JsValue::from_str(key),
+            ],
+        )
+        .map_err(|_| OwnerConnectionError::Storage)?;
+        let bytes = js_sys::Uint8Array::from(hex_digest_bytes(&digest)?.as_slice());
+        let receipt = bind(
+            &db,
+            "INSERT INTO crm_telegram_mutation_receipts \
+             (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,\
+              resource_version,original_request_id,created_at) \
+             SELECT tenant,'account.disconnect',?,?,'account',account_id,version,request_id,updated_at \
+             FROM crm_telegram_accounts WHERE tenant=? AND account_id=? \
+             AND request_id=? AND version=CAST(? AS INTEGER) AND changes()=1",
+            &[
+                JsValue::from_str(key),
+                bytes.buffer().into(),
+                JsValue::from_str(&actor.tenant),
+                JsValue::from_str(id.as_str()),
+                JsValue::from_str(request_id),
+                JsValue::from_str(&next.to_string()),
+            ],
+        )
+        .map_err(|_| OwnerConnectionError::Storage)?;
+        let _write = db.batch(vec![update, receipt]).await;
+        mutation_receipt(
+            &db,
+            actor,
+            id.as_str(),
+            key,
+            &digest,
+            request_id,
+            Mutation::Disconnect,
+        )
+        .await?
+        .ok_or(OwnerConnectionError::CommitUnconfirmed)?
+    };
+    let row = account_row(&db, actor, &id).await?;
+    let state = match row.status {
+        AccountStatus::Revoked => DisconnectState::Revoked,
+        AccountStatus::RevocationPending
+            if row.version.parse::<i64>().ok() == Some(receipt.version) =>
+        {
+            let generation = previous_generation(&row.generation)?;
+            let runtime = RuntimeClient::new(
+                env,
+                &actor.tenant,
+                id.as_str(),
+                generation,
+                row.key_version.ok_or(OwnerConnectionError::InvalidState)?,
+            )?;
+            match runtime.execute(request_id, RuntimeCommand::Revoke).await {
+                Ok(ControlResult::Auth {
+                    progress: AuthProgress::Revoked,
+                }) => {
+                    let update = bind(
+                        &db,
+                        "UPDATE crm_telegram_accounts SET status='revoked',session_ref=NULL,\
+                         session_key_version=NULL,version=version+1,\
+                         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+                         updated_by='service:telegram-runtime',request_id=? \
+                         WHERE tenant=? AND account_id=? AND status='revocation_pending' \
+                         AND version=CAST(? AS INTEGER) AND session_generation=CAST(? AS INTEGER)",
+                        &[
+                            JsValue::from_str(&now_nanos().to_string()),
+                            JsValue::from_str(request_id),
+                            JsValue::from_str(&actor.tenant),
+                            JsValue::from_str(id.as_str()),
+                            JsValue::from_str(&receipt.version.to_string()),
+                            JsValue::from_str(&row.generation),
+                        ],
+                    )
+                    .map_err(|_| OwnerConnectionError::Storage)?;
+                    let _write = update.run().await;
+                    let current = account_row(&db, actor, &id).await?;
+                    if current.status == AccountStatus::Revoked {
+                        DisconnectState::Revoked
+                    } else {
+                        DisconnectState::Pending
+                    }
+                }
+                Ok(ControlResult::Rejected {
+                    code: crate::telegram_runtime_contract::FailureCode::RevocationUnconfirmed,
+                    ..
+                }) => DisconnectState::ProviderUnconfirmed,
+                _ => DisconnectState::Pending,
+            }
+        }
+        _ => DisconnectState::AlreadySuperseded,
+    };
+    Ok(DisconnectOutcome { receipt, state })
+}
+
 struct Password(Vec<u8>);
 
 impl Drop for Password {
@@ -918,6 +1114,20 @@ mod tests {
             bound_user: None,
             version: "1".into(),
         }
+    }
+
+    #[test]
+    fn disconnect_targets_the_previous_generation_only() {
+        assert_eq!(previous_generation("2"), Ok(1));
+        assert_eq!(previous_generation("5"), Ok(4));
+        assert_eq!(
+            previous_generation("1"),
+            Err(OwnerConnectionError::InvalidState)
+        );
+        assert_eq!(
+            previous_generation("invalid"),
+            Err(OwnerConnectionError::InvalidState)
+        );
     }
 
     #[test]

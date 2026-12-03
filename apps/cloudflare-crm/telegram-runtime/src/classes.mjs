@@ -257,7 +257,9 @@ export class TelegramRuntime extends DurableObject {
         if (command === "status") {
           return this.retiredResponse(metadata, retired, true);
         }
-        if (command === "revoke" && retired.requestId === metadata.requestId) {
+        if (command === "revoke") {
+          // A retry only observes the existing fence, never repeats logout.
+          await this.stopRetiredContainer();
           return this.retiredResponse(metadata, retired, false);
         }
         return empty(409);

@@ -93,3 +93,11 @@ outcomes. The CRM Connect handlers and owner authorization are still required;
 there is no public control endpoint. Inbound ingestion, replies, outbox
 reconciliation remain open. Physical revocation and reconnection have not been accepted. No physical account acceptance has
 been performed. Do not authorize real accounts yet.
+
+The CRM account disconnect first commits the D1 revocation_pending state and
+advances its generation, denying message access. It then asks the previous
+Runtime generation to retire. The receipt certifies the local intent only.
+A confirmed Telegram logout allows the CRM record to become revoked; an
+unconfirmed logout remains visible as pending and cannot release the live
+identity for another tenant. A repeated request reads the durable retirement
+barrier without repeating the provider logout.
