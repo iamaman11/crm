@@ -284,6 +284,7 @@ impl ProofRuntime {
         (
             Vec<crate::runtime_contract::RuntimeMessage>,
             Option<crate::runtime_contract::MessageCursor>,
+            bool,
             u64,
         ),
         ProviderError,
