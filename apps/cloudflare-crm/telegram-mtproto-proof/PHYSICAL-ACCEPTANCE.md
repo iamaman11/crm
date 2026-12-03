@@ -90,10 +90,14 @@ directory, key, generation, account ID, peer ID and API ID:
 10. Have C send a second distinct test message. Run `recover`, verify the
     inbound, and send one explicitly confirmed reply. C verifies the same
     sender and chat again in mobile and Desktop.
-11. Test interruption recovery: after C sends a message, stop the process
-    before explicitly committing the catch-up page. Restore the same
-    generation and recover from the last durable cursor. The message must be
-    recovered without resetting the cursor or skipping the observation.
+11. Test restart catch-up: stop the proof process cleanly. While it is stopped,
+    have C send a new message. Restore the same generation and recover from
+    the last durable cursor. The message must be recovered without resetting
+    the cursor or skipping the observation. This proves catch-up for messages
+    received while the process is offline; it does not simulate a crash between
+    receiving a provider difference page and committing the journal. That
+    mid-page failure boundary remains software fault-injection coverage, not
+    physical acceptance evidence.
 12. Run `revoke` and explicitly confirm. Verify in the official Telegram
     client that the session is logged out. A subsequent `restore` of the same
     generation must fail closed. Do not recreate that generation.
