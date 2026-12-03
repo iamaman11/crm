@@ -74,7 +74,11 @@ pub(super) fn history_cursor(value: &str) -> Result<i64> {
     if value.is_empty() {
         return Ok(0);
     }
-    value.parse::<i64>().ok().filter(|v| *v > 0).ok_or_else(|| invalid("DOCUMENT_CURSOR_INVALID"))
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| invalid("DOCUMENT_CURSOR_INVALID"))
 }
 
 pub(super) struct Context<'a> {
@@ -227,7 +231,12 @@ async fn template(db: &D1Database, tenant: &str, template_id: &str, rev: i64) ->
         .map_err(|_| storage())?.first::<Row>(None).await.map_err(|_| storage())?.ok_or_else(missing)?;
     decode(&r.state)
 }
-pub(super) async fn get_template(db: &D1Database, tenant: &str, template_id: &str, revision: Option<i64>) -> Result<Template> {
+pub(super) async fn get_template(
+    db: &D1Database,
+    tenant: &str,
+    template_id: &str,
+    revision: Option<i64>,
+) -> Result<Template> {
     id(template_id)?;
     if let Some(rev) = revision {
         return template(db, tenant, template_id, rev).await;
@@ -237,28 +246,57 @@ pub(super) async fn get_template(db: &D1Database, tenant: &str, template_id: &st
         .map_err(|_| storage())?.first::<Row>(None).await.map_err(|_| storage())?.ok_or_else(missing)?;
     decode(&row.state)
 }
-pub(super) async fn template_evidence(db: &D1Database, tenant: &str, template_id: &str, key: &str) -> Result<Option<(i64, String)>> {
-    Ok(receipt(db, tenant, key).await.map_err(|_| storage())?.filter(|r| r.resource_type=="template" && r.resource_id==template_id)
-        .map(|r| (r.resource_version,r.original_request_id)))
+pub(super) async fn template_evidence(
+    db: &D1Database,
+    tenant: &str,
+    template_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(receipt(db, tenant, key)
+        .await
+        .map_err(|_| storage())?
+        .filter(|r| r.resource_type == "template" && r.resource_id == template_id)
+        .map(|r| (r.resource_version, r.original_request_id)))
 }
 pub(super) async fn templates(
-    db: &D1Database, tenant: &str, kind: Option<Kind>, cursor: &str, size: u32,
+    db: &D1Database,
+    tenant: &str,
+    kind: Option<Kind>,
+    cursor: &str,
+    size: u32,
 ) -> Result<Vec<Template>> {
     page_size(size)?;
     if !cursor.is_empty() {
-        let (key, rev) = cursor.split_once('/').ok_or_else(|| invalid("DOCUMENT_CURSOR_INVALID"))?;
+        let (key, rev) = cursor
+            .split_once('/')
+            .ok_or_else(|| invalid("DOCUMENT_CURSOR_INVALID"))?;
         id(key)?;
         if rev.len() != 20 || rev.parse::<i64>().ok().is_none_or(|r| r <= 0) {
             return Err(invalid("DOCUMENT_CURSOR_INVALID"));
         }
     }
     let filter = kind.map(Kind::as_str).unwrap_or("");
-    let rows = bind(db, concat!(
-        "SELECT state FROM crm_document_templates WHERE tenant=? AND (?='' OR kind=?)",
-        " AND template_id||'/'||printf('%020d',revision)>?",
-        " ORDER BY template_id||'/'||printf('%020d',revision) LIMIT CAST(? AS INTEGER)"),
-        &[text(tenant),text(filter),text(filter),text(cursor),number(i64::from(size)+1)])
-        .map_err(|_| storage())?.all().await.map_err(|_| storage())?.results::<Row>().map_err(|_| storage())?;
+    let rows = bind(
+        db,
+        concat!(
+            "SELECT state FROM crm_document_templates WHERE tenant=? AND (?='' OR kind=?)",
+            " AND template_id||'/'||printf('%020d',revision)>?",
+            " ORDER BY template_id||'/'||printf('%020d',revision) LIMIT CAST(? AS INTEGER)"
+        ),
+        &[
+            text(tenant),
+            text(filter),
+            text(filter),
+            text(cursor),
+            number(i64::from(size) + 1),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<Row>()
+    .map_err(|_| storage())?;
     rows.into_iter().map(|r| decode(&r.state)).collect()
 }
 
@@ -271,16 +309,25 @@ fn quantity(micros: i64) -> String {
     if rest == 0 {
         whole.to_string()
     } else {
-        format!("{whole}.{rest:06}").trim_end_matches('0').to_owned()
+        format!("{whole}.{rest:06}")
+            .trim_end_matches('0')
+            .to_owned()
     }
 }
-fn projection(source: SourceRef, buyer: PartyDetails, calculation: QuoteCalculation, terms: String) -> Result<Facts> {
+fn projection(
+    source: SourceRef,
+    buyer: PartyDetails,
+    calculation: QuoteCalculation,
+    terms: String,
+) -> Result<Facts> {
     calculation.verify().map_err(|_| storage())?;
     let mut lines = Vec::with_capacity(calculation.lines.len());
     for line in &calculation.lines {
         let gross = line.price.exact_total().map_err(|_| storage())?;
         let charges = line.charges.iter().try_fold(0_i64, |sum, c| {
-            let amount = c.exact_amount(&calculation.currency_code).map_err(|_| storage())?;
+            let amount = c
+                .exact_amount(&calculation.currency_code)
+                .map_err(|_| storage())?;
             sum.checked_add(amount).ok_or_else(storage)
         })?;
         let net = minor(&line.net_minor)?;
@@ -290,7 +337,10 @@ fn projection(source: SourceRef, buyer: PartyDetails, calculation: QuoteCalculat
                 details.push(format!("{}: {}", option.group_label, option.option_label));
             }
             if !configuration.selected_bundle_ids.is_empty() {
-                details.push(format!("Комплектация: {}", configuration.selected_bundle_ids.join(", ")));
+                details.push(format!(
+                    "Комплектация: {}",
+                    configuration.selected_bundle_ids.join(", ")
+                ));
             }
         }
         for charge in &line.charges {
@@ -298,9 +348,17 @@ fn projection(source: SourceRef, buyer: PartyDetails, calculation: QuoteCalculat
                 crm_sales::quotes::QuoteChargeKind::Tax => "Налог",
                 crm_sales::quotes::QuoteChargeKind::Fee => "Сбор",
             };
-            details.push(format!("{category}: {} — {} {}", charge.label,
-                crm_documents::format_minor(charge.exact_amount(&calculation.currency_code).map_err(|_| storage())?, calculation.currency_precision),
-                calculation.currency_code));
+            details.push(format!(
+                "{category}: {} — {} {}",
+                charge.label,
+                crm_documents::format_minor(
+                    charge
+                        .exact_amount(&calculation.currency_code)
+                        .map_err(|_| storage())?,
+                    calculation.currency_precision
+                ),
+                calculation.currency_code
+            ));
         }
         lines.push(Line {
             details: details.join("\n"),
@@ -330,7 +388,11 @@ fn projection(source: SourceRef, buyer: PartyDetails, calculation: QuoteCalculat
 // Use the current owner event, pin its version, and never trust caller money
 // or a caller-selected account. Source CAS is repeated in the D1 guard.
 async fn source(
-    db: &D1Database, tenant: &str, kind: Kind, reference: SourceRef, mut buyer: PartyDetails,
+    db: &D1Database,
+    tenant: &str,
+    kind: Kind,
+    reference: SourceRef,
+    mut buyer: PartyDetails,
 ) -> Result<Facts> {
     id(&reference.id)?;
     id(&reference.account_id)?;
@@ -340,50 +402,107 @@ async fn source(
     }
     let (calculation, account_id, terms) = match kind {
         Kind::Proposal => {
-            let row = sales_quotes::get(db, tenant, &reference.id, None).await.map_err(|_| storage())?.ok_or_else(missing)?;
-            if row.version != reference.version || !matches!(row.status, QuoteStatus::Approved | QuoteStatus::Accepted) {
+            let row = sales_quotes::get(db, tenant, &reference.id, None)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(missing)?;
+            if row.version != reference.version
+                || !matches!(row.status, QuoteStatus::Approved | QuoteStatus::Accepted)
+            {
                 return Err(conflict("DOCUMENT_QUOTE_NOT_ELIGIBLE"));
             }
             let quote = row.revision_snapshot().map_err(|_| storage())?;
             if row.status != QuoteStatus::Accepted && quote.expires_at_unix_nanos <= now_nanos() {
                 return Err(conflict("DOCUMENT_QUOTE_EXPIRED"));
             }
-            let account_id = quote.calculation.lines.first().and_then(|l| l.price.customer_account_id.clone());
-            let terms = format!("Предложение {}, редакция {}. Срок действия: {} (UTC).", quote.quote_id, quote.revision, crm_documents::utc_date(quote.expires_at_unix_nanos));
+            let account_id = quote
+                .calculation
+                .lines
+                .first()
+                .and_then(|l| l.price.customer_account_id.clone());
+            let terms = format!(
+                "Предложение {}, редакция {}. Срок действия: {} (UTC).",
+                quote.quote_id,
+                quote.revision,
+                crm_documents::utc_date(quote.expires_at_unix_nanos)
+            );
             (quote.calculation, account_id, terms)
         }
         Kind::Order | Kind::PaymentRequest => {
-            let order = orders::get(db, tenant, &reference.id).await.map_err(|_| storage())?.ok_or_else(missing)?;
-            if order.version != reference.version || !matches!(order.status, crm_orders::OrderStatus::Confirmed | crm_orders::OrderStatus::Fulfilled) {
+            let order = orders::get(db, tenant, &reference.id)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(missing)?;
+            if order.version != reference.version
+                || !matches!(
+                    order.status,
+                    crm_orders::OrderStatus::Confirmed | crm_orders::OrderStatus::Fulfilled
+                )
+            {
                 return Err(conflict("DOCUMENT_ORDER_NOT_ELIGIBLE"));
             }
             order.quote.validate().map_err(|_| storage())?;
-            let terms = format!("Заказ {}, версия {}.{}{}", order.order_id, order.version,
-                order.customer_reference.as_deref().map(|v| format!(" Номер заказа клиента: {v}.")).unwrap_or_default(),
-                order.requested_delivery_at_unix_nanos.map(|v| format!(" Запрошенная дата поставки: {} (UTC).", crm_documents::utc_date(v))).unwrap_or_default());
+            let terms = format!(
+                "Заказ {}, версия {}.{}{}",
+                order.order_id,
+                order.version,
+                order
+                    .customer_reference
+                    .as_deref()
+                    .map(|v| format!(" Номер заказа клиента: {v}."))
+                    .unwrap_or_default(),
+                order
+                    .requested_delivery_at_unix_nanos
+                    .map(|v| format!(
+                        " Запрошенная дата поставки: {} (UTC).",
+                        crm_documents::utc_date(v)
+                    ))
+                    .unwrap_or_default()
+            );
             (order.quote.quote.calculation, order.account_id, terms)
         }
         Kind::Contract => {
-            let contract = contracts::get(db, tenant, &reference.id).await.map_err(|_| storage())?.ok_or_else(missing)?;
+            let contract = contracts::get(db, tenant, &reference.id)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(missing)?;
             if contract.version != reference.version || contract.termination.is_some() {
                 return Err(conflict("DOCUMENT_CONTRACT_NOT_ELIGIBLE"));
             }
             contract.source.quote.validate().map_err(|_| storage())?;
             let t = contract.latest_terms().map_err(|_| storage())?;
-            let terms = format!("Договор {}, версия {}. Действует с {} по {} (UTC).\n{}\n{}", contract.contract_id, contract.version,
-                crm_documents::utc_date(t.effective_from),crm_documents::utc_date(t.expires_at),t.terms,t.obligations.join("\n"));
+            let terms = format!(
+                "Договор {}, версия {}. Действует с {} по {} (UTC).\n{}\n{}",
+                contract.contract_id,
+                contract.version,
+                crm_documents::utc_date(t.effective_from),
+                crm_documents::utc_date(t.expires_at),
+                t.terms,
+                t.obligations.join("\n")
+            );
             let terms = match &t.renewal_reference {
                 Some(value) => format!("{terms}\nПродление: {value}"),
                 None => terms,
             };
-            (contract.source.quote.quote.calculation, contract.source.account_id, terms)
+            (
+                contract.source.quote.quote.calculation,
+                contract.source.account_id,
+                terms,
+            )
         }
     };
-    if account_id.as_deref() != Some(reference.account_id.as_str()) ||
-        calculation.lines.iter().any(|l| l.price.customer_account_id.as_deref() != Some(reference.account_id.as_str())) {
+    if account_id.as_deref() != Some(reference.account_id.as_str())
+        || calculation
+            .lines
+            .iter()
+            .any(|l| l.price.customer_account_id.as_deref() != Some(reference.account_id.as_str()))
+    {
         return Err(missing());
     }
-    let account = accounts::load(db, tenant, &reference.account_id).await.map_err(|_| storage())?.ok_or_else(missing)?;
+    let account = accounts::load(db, tenant, &reference.account_id)
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(missing)?;
     if account.status() != crm_customer_accounts::AccountStatus::Active {
         return Err(conflict("DOCUMENT_ACCOUNT_INACTIVE"));
     }
@@ -394,7 +513,12 @@ async fn source(
     projection(reference, buyer, calculation, terms)
 }
 
-pub(super) async fn get(db: &D1Database, tenant: &str, document_id: &str, rev: Option<i64>) -> Result<Document> {
+pub(super) async fn get(
+    db: &D1Database,
+    tenant: &str,
+    document_id: &str,
+    rev: Option<i64>,
+) -> Result<Document> {
     id(document_id)?;
     if let Some(v) = rev {
         version(v)?;
@@ -404,9 +528,17 @@ pub(super) async fn get(db: &D1Database, tenant: &str, document_id: &str, rev: O
         .map_err(|_| storage())?.first::<Row>(None).await.map_err(|_| storage())?.ok_or_else(missing)?;
     decode(&row.state)
 }
-pub(super) async fn evidence(db: &D1Database, tenant: &str, document_id: &str, key: &str) -> Result<Option<(i64, String)>> {
-    Ok(receipt(db, tenant, key).await.map_err(|_| storage())?.filter(|r| r.resource_type=="document" && r.resource_id==document_id)
-        .map(|r| (r.resource_version,r.original_request_id)))
+pub(super) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    document_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(receipt(db, tenant, key)
+        .await
+        .map_err(|_| storage())?
+        .filter(|r| r.resource_type == "document" && r.resource_id == document_id)
+        .map(|r| (r.resource_version, r.original_request_id)))
 }
 
 #[derive(Serialize)]
@@ -421,20 +553,38 @@ pub(super) struct Create {
 }
 pub(super) async fn create(ctx: &Context<'_>, input: Create) -> Result<Saved<Document>> {
     ctx.admin().await?;
-    let digest = hash(&("create",&ctx.actor.identity,&input))?;
-    if let Some(saved) = prior(ctx,&digest,"document").await? {
+    let digest = hash(&("create", &ctx.actor.identity, &input))?;
+    if let Some(saved) = prior(ctx, &digest, "document").await? {
         return Ok(saved);
     }
-    let template = template(ctx.db,&ctx.actor.tenant,&input.template_id,input.template_revision).await?;
-    let facts = source(ctx.db,&ctx.actor.tenant,template.kind,input.source,input.buyer).await?;
-    let draft = Document::draft(input.id,template,facts,input.note,input.replaces_id).map_err(invalid)?;
+    let template = template(
+        ctx.db,
+        &ctx.actor.tenant,
+        &input.template_id,
+        input.template_revision,
+    )
+    .await?;
+    let facts = source(
+        ctx.db,
+        &ctx.actor.tenant,
+        template.kind,
+        input.source,
+        input.buyer,
+    )
+    .await?;
+    let draft = Document::draft(input.id, template, facts, input.note, input.replaces_id)
+        .map_err(invalid)?;
     if let Some(replaces_id) = &draft.replaces_id {
-        let old = get(ctx.db,&ctx.actor.tenant,replaces_id,None).await?;
-        if old.status != Status::Void || old.template.kind != draft.template.kind || old.facts.source.id != draft.facts.source.id || old.facts.source.account_id != draft.facts.source.account_id {
+        let old = get(ctx.db, &ctx.actor.tenant, replaces_id, None).await?;
+        if old.status != Status::Void
+            || old.template.kind != draft.template.kind
+            || old.facts.source.id != draft.facts.source.id
+            || old.facts.source.account_id != draft.facts.source.account_id
+        {
             return Err(conflict("DOCUMENT_REPLACEMENT_INVALID"));
         }
     }
-    append(ctx,draft,0,"create",&digest).await
+    append(ctx, draft, 0, "create", &digest).await
 }
 
 #[derive(Serialize)]
@@ -443,39 +593,60 @@ pub(super) enum Change {
     Issue,
     Void(String),
 }
-pub(super) async fn change(ctx: &Context<'_>, document_id: &str, expected: i64, action: Change) -> Result<Saved<Document>> {
+pub(super) async fn change(
+    ctx: &Context<'_>,
+    document_id: &str,
+    expected: i64,
+    action: Change,
+) -> Result<Saved<Document>> {
     ctx.admin().await?;
     id(document_id)?;
     version(expected)?;
-    let digest = hash(&(&ctx.actor.identity,document_id,expected,&action))?;
-    if let Some(saved) = prior(ctx,&digest,"document").await? {
+    let digest = hash(&(&ctx.actor.identity, document_id, expected, &action))?;
+    if let Some(saved) = prior(ctx, &digest, "document").await? {
         return Ok(saved);
     }
-    let current = get(ctx.db,&ctx.actor.tenant,document_id,None).await?;
+    let current = get(ctx.db, &ctx.actor.tenant, document_id, None).await?;
     if current.version != expected {
         return Err(conflict("DOCUMENT_VERSION_CONFLICT"));
     }
-    let (next,label) = match action {
-        Change::Edit(note) => (current.edit(note).map_err(invalid)?,"edit"),
-        Change::Void(reason) => (current.void(reason).map_err(invalid)?,"void"),
+    let (next, label) = match action {
+        Change::Edit(note) => (current.edit(note).map_err(invalid)?, "edit"),
+        Change::Void(reason) => (current.void(reason).map_err(invalid)?, "void"),
         Change::Issue => {
             // Validate current owner version and state. Do not replace the
             // original draft's captured buyer/template/price information.
-            source(ctx.db,&ctx.actor.tenant,current.template.kind,current.facts.source.clone(),
-                current.facts.buyer.clone()).await?;
+            source(
+                ctx.db,
+                &ctx.actor.tenant,
+                current.template.kind,
+                current.facts.source.clone(),
+                current.facts.buyer.clone(),
+            )
+            .await?;
             // A changed customer name or commercial source requires a new
             // draft; never silently replace the reviewed document facts.
             #[derive(Deserialize)]
-            struct Count { maximum: i64 }
+            struct Count {
+                maximum: i64,
+            }
             let maximum = bind(ctx.db,"SELECT COALESCE(MAX(sequence),0) maximum FROM crm_document_events WHERE tenant=? AND action='issue'",
                 &[text(&ctx.actor.tenant)]).map_err(|_| storage())?.first::<Count>(None).await.map_err(|_| storage())?.ok_or_else(storage)?.maximum;
-            let seq = maximum.checked_add(1).ok_or_else(|| conflict("DOCUMENT_SEQUENCE_OVERFLOW"))?;
-            (current.issue(seq,now()).map_err(invalid)?,"issue")
+            let seq = maximum
+                .checked_add(1)
+                .ok_or_else(|| conflict("DOCUMENT_SEQUENCE_OVERFLOW"))?;
+            (current.issue(seq, now()).map_err(invalid)?, "issue")
         }
     };
-    append(ctx,next,expected,label,&digest).await
+    append(ctx, next, expected, label, &digest).await
 }
-async fn append(ctx: &Context<'_>, next: Document, expected: i64, action: &str, digest: &str) -> Result<Saved<Document>> {
+async fn append(
+    ctx: &Context<'_>,
+    next: Document,
+    expected: i64,
+    action: &str,
+    digest: &str,
+) -> Result<Saved<Document>> {
     let state = encode(&next)?;
     // Bound serialized snapshots below D1's row limit even after HTML escaping.
     if state.len() > 750_000 {
@@ -508,7 +679,7 @@ async fn append(ctx: &Context<'_>, next: Document, expected: i64, action: &str, 
         text(next.template.kind.as_str()),text(&next.facts.source.id),text(next.template.kind.as_str()),number(next.facts.source.version),
         text(action),optional(next.replaces_id.as_deref()),text(tenant),optional(next.replaces_id.as_deref())])
         .map_err(|_| storage())?.run().await;
-    finish(ctx,digest,"document",next,write).await
+    finish(ctx, digest, "document", next, write).await
 }
 pub(super) struct Filter<'a> {
     pub account: &'a str,
@@ -542,7 +713,13 @@ pub(super) struct HistoryRow {
     pub created_at_ms: i64,
     pub version: i64,
 }
-pub(super) async fn history(db: &D1Database, tenant: &str, document_id: &str, cursor: i64, size: u32) -> Result<Vec<HistoryRow>> {
+pub(super) async fn history(
+    db: &D1Database,
+    tenant: &str,
+    document_id: &str,
+    cursor: i64,
+    size: u32,
+) -> Result<Vec<HistoryRow>> {
     id(document_id)?;
     page_size(size)?;
     bind(db, "SELECT state,action,actor,request_id,created_at_ms,version FROM crm_document_events WHERE tenant=? AND document_id=? AND version>CAST(? AS INTEGER) ORDER BY version LIMIT CAST(? AS INTEGER)",
@@ -558,14 +735,30 @@ pub(super) struct Download {
     pub digest: String,
     pub current_status: Status,
 }
-pub(super) async fn download(db: &D1Database, tenant: &str, document_id: &str, version: i64) -> Result<Download> {
-    let doc = get(db,tenant,document_id,Some(version)).await?;
-    let current = get(db,tenant,document_id,None).await?;
-    let html = if doc.status == Status::Draft { doc.render() } else { doc.issued_html.clone().ok_or_else(storage)? };
+pub(super) async fn download(
+    db: &D1Database,
+    tenant: &str,
+    document_id: &str,
+    version: i64,
+) -> Result<Download> {
+    let doc = get(db, tenant, document_id, Some(version)).await?;
+    let current = get(db, tenant, document_id, None).await?;
+    let html = if doc.status == Status::Draft {
+        doc.render()
+    } else {
+        doc.issued_html.clone().ok_or_else(storage)?
+    };
     // Draft previews are explicitly marked, and voided historical originals
     // retain exact bytes with current status returned separately.
     let content = html.into_bytes();
-    let digest = format!("{:x}",Sha256::digest(&content));
-    Ok(Download { filename: format!("{}.html",doc.number.unwrap_or_else(||format!("draft-{}",doc.id))),
-        content,digest,current_status:current.status })
+    let digest = format!("{:x}", Sha256::digest(&content));
+    Ok(Download {
+        filename: format!(
+            "{}.html",
+            doc.number.unwrap_or_else(|| format!("draft-{}", doc.id))
+        ),
+        content,
+        digest,
+        current_status: current.status,
+    })
 }

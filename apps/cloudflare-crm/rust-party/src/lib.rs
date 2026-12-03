@@ -53,11 +53,11 @@ mod data_quality;
 #[cfg(feature = "native")]
 mod diagnostics;
 #[cfg(feature = "native")]
+mod documents;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
-#[cfg(feature = "native")]
-mod documents;
 #[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
