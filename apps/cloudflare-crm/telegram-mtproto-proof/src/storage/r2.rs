@@ -202,7 +202,9 @@ impl R2SnapshotStore {
         getrandom::fill(&mut nonce).map_err(|_| StoreError::Unavailable)?;
         let endpoint = format!("{PROBE_ENDPOINT}{}", hex(&nonce));
         let store = Self::with_endpoint(&endpoint)?;
-        let scope = ProofScope::new(900_001, 1, 1)?;
+        let mut scope_id = [0u8; 32];
+        scope_id[..16].copy_from_slice(&nonce);
+        let scope = ProofScope::for_crm_scope(scope_id, 1, 1)?;
         let key = Zeroizing::new([0x5a; 32]);
         let snapshot = Snapshot::fresh(scope);
         let plaintext =
