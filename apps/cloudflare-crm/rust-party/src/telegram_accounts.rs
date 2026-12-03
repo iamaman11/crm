@@ -5,7 +5,8 @@ use crate::telegram_runtime::{RuntimeClientError, runtime_name};
 use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, RuntimeCommand};
 use crm_communications::{
     AccountAssignment, AccountMode, AccountStatus, ActorIdentity, CreateTelegramAccount,
-    GrantPermission, TelegramAccount, TelegramAccountId, TelegramUserId, TenantId,
+    GrantId, GrantPermission, GrantSubject, TelegramAccount, TelegramAccountId, TelegramUserId,
+    TenantId,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -221,28 +222,32 @@ fn confirm_digest(actor: &Actor, account_id: &str, version: i64) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum AccountMutation {
+enum Mutation {
     Start,
     Confirm,
+    SetGrant,
+    RevokeGrant,
 }
 
-impl AccountMutation {
+impl Mutation {
     fn name(self) -> &'static str {
         match self {
             Self::Start => "account.start_connection",
             Self::Confirm => "account.confirm_connection",
+            Self::SetGrant => "account.grant.set",
+            Self::RevokeGrant => "account.grant.revoke",
         }
     }
 }
 
-async fn account_receipt(
+async fn mutation_receipt(
     db: &D1Database,
     actor: &Actor,
     account_id: &str,
     key: &str,
     digest: &str,
     request_id: &str,
-    operation: AccountMutation,
+    operation: Mutation,
 ) -> Result<Option<Confirmation>> {
     let receipt = bind(
         db,
@@ -343,14 +348,14 @@ pub async fn start_account(
     }
     let digest = format!("{:X}", hasher.finalize());
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
-    if let Some(receipt) = account_receipt(
+    if let Some(receipt) = mutation_receipt(
         &db,
         actor,
         input.account_id.as_str(),
         key,
         &digest,
         request_id,
-        AccountMutation::Start,
+        Mutation::Start,
     )
     .await?
     {
@@ -402,14 +407,14 @@ pub async fn start_account(
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
     let _write = db.batch(vec![insert, receipt]).await;
-    match account_receipt(
+    match mutation_receipt(
         &db,
         actor,
         input.account_id.as_str(),
         key,
         &digest,
         request_id,
-        AccountMutation::Start,
+        Mutation::Start,
     )
     .await
     {
@@ -482,6 +487,238 @@ pub async fn account_access(env: &Env, actor: &Actor, account_id: &str) -> Resul
     ))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantMutation {
+    pub grant_id: GrantId,
+    pub receipt: Confirmation,
+}
+
+fn grant_digest(fields: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    for field in fields {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field.as_bytes());
+    }
+    format!("{:X}", hash.finalize())
+}
+
+fn new_grant_id(actor: &Actor, key: &str) -> Result<GrantId> {
+    let hash = grant_digest(&[&actor.tenant, &actor.identity, key]);
+    GrantId::try_new(format!("telegram-grant-{}", hash.to_ascii_lowercase()))
+        .map_err(|_| OwnerConnectionError::InvalidInput)
+}
+
+/// Admin grants READ or REPLY to a current employee/team. D1 atomically
+/// enforces Workforce membership and Personal assignment constraints.
+pub async fn set_grant(
+    env: &Env,
+    actor: &Actor,
+    account_id: &TelegramAccountId,
+    subject: &GrantSubject,
+    permission: GrantPermission,
+    request_id: &str,
+    key: &str,
+) -> Result<GrantMutation> {
+    require_admin(actor)?;
+    if !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let id = new_grant_id(actor, key)?;
+    let (kind, subject_id) = match subject {
+        GrantSubject::Employee(identity) => ("employee", identity.as_str()),
+        GrantSubject::Team(team) => ("team", team.as_str()),
+    };
+    let permission = match permission {
+        GrantPermission::Read => "read",
+        GrantPermission::Reply => "reply",
+    };
+    let digest = grant_digest(&[
+        &actor.tenant,
+        &actor.identity,
+        account_id.as_str(),
+        kind,
+        subject_id,
+        permission,
+    ]);
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    if let Some(receipt) = mutation_receipt(
+        &db,
+        actor,
+        id.as_str(),
+        key,
+        &digest,
+        request_id,
+        Mutation::SetGrant,
+    )
+    .await?
+    {
+        return Ok(GrantMutation {
+            grant_id: id,
+            receipt,
+        });
+    }
+    let now = now_nanos().to_string();
+    let insert = bind(
+        &db,
+        "INSERT INTO crm_telegram_account_grants \
+         (tenant,grant_id,account_id,subject_kind,subject_id,permission,status,\
+          created_at,updated_at,created_by,updated_by,request_id) \
+         SELECT ?,?,?,?,?,?,'active',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,? \
+         WHERE EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=? AND u.email=? \
+         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(account_id.as_str()),
+            JsValue::from_str(kind),
+            JsValue::from_str(subject_id),
+            JsValue::from_str(permission),
+            JsValue::from_str(&now),
+            JsValue::from_str(&now),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let receipt = grant_receipt_statement(
+        &db,
+        actor,
+        &id,
+        key,
+        &digest,
+        request_id,
+        Mutation::SetGrant,
+        1,
+    )?;
+    let _write = db.batch(vec![insert, receipt]).await;
+    finish_grant(&db, actor, id, key, &digest, request_id, Mutation::SetGrant).await
+}
+
+fn grant_receipt_statement(
+    db: &D1Database,
+    actor: &Actor,
+    id: &GrantId,
+    key: &str,
+    digest: &str,
+    request_id: &str,
+    operation: Mutation,
+    version: i64,
+) -> Result<worker::d1::D1PreparedStatement> {
+    let bytes = js_sys::Uint8Array::from(hex_digest_bytes(digest)?.as_slice());
+    bind(
+        db,
+        "INSERT INTO crm_telegram_mutation_receipts \
+         (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,\
+          resource_version,original_request_id,created_at) \
+         SELECT tenant,?,?,?,'grant',grant_id,version,request_id,updated_at \
+         FROM crm_telegram_account_grants WHERE tenant=? AND grant_id=? \
+         AND request_id=? AND version=CAST(? AS INTEGER) AND changes()=1",
+        &[
+            JsValue::from_str(operation.name()),
+            JsValue::from_str(key),
+            bytes.buffer().into(),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&version.to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)
+}
+
+async fn finish_grant(
+    db: &D1Database,
+    actor: &Actor,
+    id: GrantId,
+    key: &str,
+    digest: &str,
+    request_id: &str,
+    operation: Mutation,
+) -> Result<GrantMutation> {
+    match mutation_receipt(db, actor, id.as_str(), key, digest, request_id, operation).await {
+        Ok(Some(receipt)) => Ok(GrantMutation {
+            grant_id: id,
+            receipt,
+        }),
+        Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
+        _ => Err(OwnerConnectionError::CommitUnconfirmed),
+    }
+}
+
+/// Revoking a grant preserves the account authorization and the audit history.
+pub async fn revoke_grant(
+    env: &Env,
+    actor: &Actor,
+    id: GrantId,
+    expected_version: i64,
+    request_id: &str,
+    key: &str,
+) -> Result<GrantMutation> {
+    require_admin(actor)?;
+    if expected_version <= 0 || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let version = expected_version.to_string();
+    let digest = grant_digest(&[&actor.tenant, &actor.identity, id.as_str(), &version]);
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    if let Some(receipt) = mutation_receipt(
+        &db,
+        actor,
+        id.as_str(),
+        key,
+        &digest,
+        request_id,
+        Mutation::RevokeGrant,
+    )
+    .await?
+    {
+        return Ok(GrantMutation {
+            grant_id: id,
+            receipt,
+        });
+    }
+    let next = expected_version
+        .checked_add(1)
+        .ok_or(OwnerConnectionError::VersionConflict)?;
+    let update = bind(
+        &db,
+        "UPDATE crm_telegram_account_grants SET status='revoked',version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,request_id=? \
+         WHERE tenant=? AND grant_id=? AND status='active' AND version=CAST(? AS INTEGER) \
+         AND EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=crm_telegram_account_grants.tenant \
+         AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%') \
+         AND NOT EXISTS (SELECT 1 FROM crm_telegram_mutation_receipts m \
+         WHERE m.tenant=crm_telegram_account_grants.tenant AND m.operation='account.grant.revoke' \
+         AND m.idempotency_key=?)",
+        &[
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(&version),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(key),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let receipt = grant_receipt_statement(
+        &db,
+        actor,
+        &id,
+        key,
+        &digest,
+        request_id,
+        Mutation::RevokeGrant,
+        next,
+    )?;
+    let _write = db.batch(vec![update, receipt]).await;
+    finish_grant(&db, actor, id, key, &digest, request_id, Mutation::RevokeGrant).await
+}
+
 fn confirmed_status(row: &AccountRow, user_id: i64) -> Result<&'static str> {
     row.verify_identity(user_id)?;
     match row.status {
@@ -511,14 +748,14 @@ pub async fn confirm_connection(
     let (row, runtime) = load_owner(env, actor, &id, OwnerOperation::Confirm).await?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     let digest = confirm_digest(actor, id.as_str(), expected_version);
-    if let Some(receipt) = account_receipt(
+    if let Some(receipt) = mutation_receipt(
         &db,
         actor,
         id.as_str(),
         idempotency_key,
         &digest,
         request_id,
-        AccountMutation::Confirm,
+        Mutation::Confirm,
     )
     .await?
     {
@@ -604,14 +841,14 @@ pub async fn confirm_connection(
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
     let write = db.batch(vec![update, receipt]).await;
-    match account_receipt(
+    match mutation_receipt(
         &db,
         actor,
         id.as_str(),
         idempotency_key,
         &digest,
         request_id,
-        AccountMutation::Confirm,
+        Mutation::Confirm,
     )
     .await
     {
@@ -681,6 +918,18 @@ mod tests {
             bound_user: None,
             version: "1".into(),
         }
+    }
+
+    #[test]
+    fn grant_identity_is_stable_and_actor_scoped() {
+        let admin = actor("admin@example.test");
+        let first = new_grant_id(&admin, "grant-key-1").unwrap();
+        assert_eq!(first, new_grant_id(&admin, "grant-key-1").unwrap());
+        assert_ne!(first, new_grant_id(&admin, "grant-key-2").unwrap());
+        assert_ne!(
+            first,
+            new_grant_id(&actor("other@example.test"), "grant-key-1").unwrap()
+        );
     }
 
     #[test]
