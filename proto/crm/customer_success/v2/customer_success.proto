@@ -4,6 +4,7 @@ package crm.customer_success.v2;
 
 import "crm/activities/v2/task.proto";
 import "crm/core/v2/operation.proto";
+import "crm/sales/v2/deal.proto";
 import "google/protobuf/timestamp.proto";
 
 enum SuccessPlanStatus {
@@ -588,6 +589,185 @@ message ListRiskEvaluationsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+enum RenewalOpportunityKind {
+  RENEWAL_OPPORTUNITY_KIND_UNSPECIFIED = 0;
+  RENEWAL_OPPORTUNITY_KIND_RENEWAL = 1;
+  RENEWAL_OPPORTUNITY_KIND_EXPANSION = 2;
+  RENEWAL_OPPORTUNITY_KIND_CHURN = 3;
+}
+
+enum RenewalSourceKind {
+  RENEWAL_SOURCE_KIND_UNSPECIFIED = 0;
+  RENEWAL_SOURCE_KIND_MANUAL = 1;
+  RENEWAL_SOURCE_KIND_HEALTH_SNAPSHOT = 2;
+  RENEWAL_SOURCE_KIND_RISK_EVALUATION = 3;
+  RENEWAL_SOURCE_KIND_CUSTOMER_REVIEW = 4;
+}
+
+enum RenewalDecision {
+  RENEWAL_DECISION_UNSPECIFIED = 0;
+  RENEWAL_DECISION_OPEN = 1;
+  RENEWAL_DECISION_PROCEED = 2;
+  RENEWAL_DECISION_DEFERRED = 3;
+  RENEWAL_DECISION_NO_GO = 4;
+  RENEWAL_DECISION_RENEWED = 5;
+  RENEWAL_DECISION_NOT_RENEWING = 6;
+  RENEWAL_DECISION_EXPANDED = 7;
+  RENEWAL_DECISION_NOT_EXPANDED = 8;
+  RENEWAL_DECISION_CHURNED = 9;
+  RENEWAL_DECISION_RETAINED = 10;
+}
+
+enum RenewalQueueSort {
+  RENEWAL_QUEUE_SORT_UNSPECIFIED = 0;
+  RENEWAL_QUEUE_SORT_DUE_DATE_ASC = 1;
+  RENEWAL_QUEUE_SORT_DUE_DATE_DESC = 2;
+  RENEWAL_QUEUE_SORT_UPDATED_DESC = 3;
+  RENEWAL_QUEUE_SORT_OWNER_ASC = 4;
+}
+
+enum RenewalLinkFilter {
+  RENEWAL_LINK_FILTER_UNSPECIFIED = 0;
+  RENEWAL_LINK_FILTER_LINKED = 1;
+  RENEWAL_LINK_FILTER_UNLINKED = 2;
+}
+
+// The Deal snapshot is immutable evidence captured when a human links the
+// existing Sales record. GetRenewalCoordination separately returns current_deal.
+message RenewalDealSnapshot {
+  string deal_id = 1;
+  int64 version = 2;
+  crm.sales.v2.DealStatus status = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+message RenewalCoordination {
+  string record_id = 1;
+  string plan_id = 2;
+  string account_id = 3;
+  int64 account_version = 4;
+  int64 plan_version = 5;
+  RenewalOpportunityKind opportunity_kind = 6;
+  RenewalSourceKind source_kind = 7;
+  string source_id = 8;
+  int64 source_version = 9;
+  int32 period_start_epoch_day = 10;
+  int32 period_end_epoch_day = 11;
+  int32 due_date_epoch_day = 12;
+  string owner_identity = 13;
+  RenewalDecision decision = 14;
+  string next_action = 15;
+  optional string reason = 16;
+  optional string evidence = 17;
+  optional RenewalDealSnapshot linked_deal_snapshot = 18;
+  optional string supersedes_record_id = 19;
+  int64 version = 20;
+  google.protobuf.Timestamp created_at = 21;
+  google.protobuf.Timestamp updated_at = 22;
+}
+
+message RenewalQueueItem {
+  RenewalCoordination coordination = 1;
+  RenewalReadiness readiness = 2;
+  optional string latest_health_snapshot_id = 3;
+  bool plan_version_stale = 4;
+  optional string superseded_by_record_id = 5;
+}
+
+message CreateRenewalCoordinationRequest {
+  string plan_id = 1;
+  RenewalOpportunityKind opportunity_kind = 2;
+  RenewalSourceKind source_kind = 3;
+  string source_id = 4;
+  int64 source_version = 5;
+  int32 period_start_epoch_day = 6;
+  int32 period_end_epoch_day = 7;
+  int32 due_date_epoch_day = 8;
+  string owner_identity = 9;
+  RenewalDecision decision = 10;
+  string next_action = 11;
+  optional string reason = 12;
+  optional string evidence = 13;
+  optional string linked_deal_id = 14;
+  optional int64 expected_deal_version = 15;
+  optional string supersedes_record_id = 16;
+  crm.core.v2.MutationPrecondition precondition = 17;
+}
+message CreateRenewalCoordinationResponse {
+  RenewalQueueItem item = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message UpdateRenewalCoordinationRequest {
+  string record_id = 1;
+  int64 expected_version = 2;
+  int32 due_date_epoch_day = 3;
+  string owner_identity = 4;
+  RenewalDecision decision = 5;
+  string next_action = 6;
+  optional string reason = 7;
+  optional string evidence = 8;
+  optional string linked_deal_id = 9;
+  optional int64 expected_deal_version = 10;
+  crm.core.v2.MutationPrecondition precondition = 11;
+}
+message UpdateRenewalCoordinationResponse {
+  RenewalQueueItem item = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetRenewalCoordinationRequest {
+  string record_id = 1;
+}
+message GetRenewalCoordinationResponse {
+  RenewalQueueItem item = 1;
+  // Live typed Sales read; never substituted for the immutable link snapshot.
+  crm.sales.v2.Deal current_deal = 2;
+}
+
+message ListRenewalCoordinationsRequest {
+  string account_id = 1;
+  string plan_id = 2;
+  RenewalOpportunityKind opportunity_kind = 3;
+  RenewalDecision decision = 4;
+  string owner_identity = 5;
+  optional int32 due_from_epoch_day = 6;
+  optional int32 due_to_epoch_day = 7;
+  bool include_superseded = 8;
+  RenewalQueueSort sort = 9;
+  crm.core.v2.PageRequest page = 10;
+  RenewalLinkFilter link_filter = 11;
+}
+message ListRenewalCoordinationsResponse {
+  repeated RenewalQueueItem items = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+}
+
+message RenewalCoordinationVersion {
+  RenewalCoordination coordination = 1;
+  string action = 2;
+  string actor = 3;
+  string request_id = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+}
+message ListRenewalCoordinationHistoryRequest {
+  string record_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListRenewalCoordinationHistoryResponse {
+  repeated RenewalCoordinationVersion versions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetRenewalMutationRequest {
+  string record_id = 1;
+  string receipt_idempotency_key = 2;
+}
+message GetRenewalMutationResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
 message GetReviewMutationRequest {
   string account_id = 1;
   string resource_id = 2;
@@ -598,6 +778,24 @@ message GetReviewMutationResponse {
 }
 
 service CustomerSuccessService {
+  rpc CreateRenewalCoordination(CreateRenewalCoordinationRequest) returns (CreateRenewalCoordinationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateRenewalCoordination(UpdateRenewalCoordinationRequest) returns (UpdateRenewalCoordinationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetRenewalCoordination(GetRenewalCoordinationRequest) returns (GetRenewalCoordinationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListRenewalCoordinations(ListRenewalCoordinationsRequest) returns (ListRenewalCoordinationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListRenewalCoordinationHistory(ListRenewalCoordinationHistoryRequest) returns (ListRenewalCoordinationHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetRenewalMutation(GetRenewalMutationRequest) returns (GetRenewalMutationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetReviewMutation(GetReviewMutationRequest) returns (GetReviewMutationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

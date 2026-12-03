@@ -92,6 +92,87 @@ mod sales_export;
 mod sales_history;
 
 impl SalesV2Service {
+    async fn write_forecast(
+        &self,
+        quota: &str,
+        key: &str,
+        expected: Option<i64>,
+        command: crate::sales_forecast::Command,
+        operation: &'static str,
+    ) -> std::result::Result<
+        (sale_wire::SalesForecastRevision, core_v2::MutationReceipt),
+        ConnectError,
+    > {
+        let db = self.d1()?;
+        let saved = crate::sales_forecast::mutate(
+            &crate::sales_forecast::Context {
+                db: &db,
+                tenant: &self.tenant,
+                actor: &self.actor,
+                admin: self.admin,
+                request_id: &self.request_id,
+                key,
+            },
+            quota,
+            expected,
+            command,
+        )
+        .await
+        .map_err(|error| diagnostics::mutation_error(operation, &self.request_id, error))?;
+        let receipt = diagnostics::receipt(
+            operation,
+            &self.request_id,
+            Some(&saved.original_request_id),
+            saved.revision.version,
+            saved.replayed,
+            None,
+        );
+        Ok((Self::forecast_revision_wire(saved.revision)?, receipt))
+    }
+
+    fn forecast_revision_wire(
+        value: crm_sales::ForecastRevision,
+    ) -> std::result::Result<sale_wire::SalesForecastRevision, ConnectError> {
+        use crm_sales::ForecastDecision as D;
+        use sale_wire::SalesForecastDecision as W;
+        let invalid = || ConnectError::internal("SALES_FORECAST_REVISION_INVALID");
+        Ok(sale_wire::SalesForecastRevision {
+            version: value.version,
+            submission_version: value.submission_version,
+            source: Some(Self::report_wire(value.source)?).into(),
+            scenarios: value
+                .scenarios
+                .into_iter()
+                .map(|s| sale_wire::SalesForecastScenario {
+                    adjustment: Some(sale_wire::SalesForecastAdjustment {
+                        name: s.adjustment.name,
+                        adjustment_minor_units: s.adjustment.adjustment_minor_units,
+                        reason: s.adjustment.reason,
+                        ..Default::default()
+                    })
+                    .into(),
+                    total_minor_units_times_basis_points: s.total_minor_units_times_basis_points,
+                    ..Default::default()
+                })
+                .collect(),
+            status: match value.status {
+                D::Submitted => W::SALES_FORECAST_DECISION_SUBMITTED,
+                D::InReview => W::SALES_FORECAST_DECISION_IN_REVIEW,
+                D::Approved => W::SALES_FORECAST_DECISION_APPROVED,
+                D::Rejected => W::SALES_FORECAST_DECISION_REJECTED,
+                D::Superseded => W::SALES_FORECAST_DECISION_SUPERSEDED,
+            }
+            .into(),
+            submitted_by: value.submitted_by,
+            submitted_at_unix_nanos: value.submitted_at.parse().map_err(|_| invalid())?,
+            reviewer: value.reviewer,
+            actor: value.actor,
+            changed_at_unix_nanos: value.changed_at.parse().map_err(|_| invalid())?,
+            decision_reason: value.decision_reason,
+            ..Default::default()
+        })
+    }
+
     async fn capability_member_version(
         &self,
         db: &worker::D1Database,
@@ -1791,6 +1872,181 @@ impl sale_wire::DealService for SalesV2Service {
     ) -> ServiceResult<sale_wire::GetSalesQuotaPerformanceResponse> {
         let (result, _) = self.quota_performance(req.to_owned_message()).await?;
         RpcResponse::ok(result)
+    }
+
+    #[worker::send]
+    async fn submit_sales_forecast(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::SubmitSalesForecastRequest>,
+    ) -> ServiceResult<sale_wire::SubmitSalesForecastResponse> {
+        let input = req.to_owned_message();
+        let quota = Self::id(&input.quota_id)?;
+        let report = Self::id(&input.report_id)?;
+        let pre = input.precondition.as_option();
+        let (key, expected) =
+            wire_precondition(pre, pre.is_some_and(|p| p.expected_version.is_none()))?;
+        let command = crate::sales_forecast::Command::Submit {
+            report_id: report,
+            quota_version: input.quota_version,
+            currency_code: input.currency_code,
+            adjustments: input
+                .adjustments
+                .into_iter()
+                .map(|a| crm_sales::ForecastAdjustment {
+                    name: a.name,
+                    adjustment_minor_units: a.adjustment_minor_units,
+                    reason: a.reason,
+                })
+                .collect(),
+        };
+        let (forecast, receipt) = self
+            .write_forecast(&quota, &key, expected, command, "SubmitSalesForecast")
+            .await?;
+        RpcResponse::ok(sale_wire::SubmitSalesForecastResponse {
+            forecast: Some(forecast).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn decide_sales_forecast(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::DecideSalesForecastRequest>,
+    ) -> ServiceResult<sale_wire::DecideSalesForecastResponse> {
+        let input = req.to_owned_message();
+        let quota = Self::id(&input.quota_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        use crm_sales::ForecastAction as D;
+        use sale_wire::SalesForecastAction as W;
+        let action = match input.action {
+            v if v == W::SALES_FORECAST_ACTION_REVIEW => D::Review,
+            v if v == W::SALES_FORECAST_ACTION_APPROVE => D::Approve,
+            v if v == W::SALES_FORECAST_ACTION_REJECT => D::Reject,
+            v if v == W::SALES_FORECAST_ACTION_SUPERSEDE => D::Supersede,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_FORECAST_ACTION_INVALID",
+                ));
+            }
+        };
+        let (forecast, receipt) = self
+            .write_forecast(
+                &quota,
+                &key,
+                expected,
+                crate::sales_forecast::Command::Decide {
+                    action,
+                    reason: input.reason,
+                },
+                "DecideSalesForecast",
+            )
+            .await?;
+        RpcResponse::ok(sale_wire::DecideSalesForecastResponse {
+            forecast: Some(forecast).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_sales_forecast(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetSalesForecastRequest>,
+    ) -> ServiceResult<sale_wire::GetSalesForecastResponse> {
+        let input = req.to_owned_message();
+        let quota = Self::id(&input.quota_id)?;
+        let size = Self::performance_page_size(input.page_size)?;
+        if input.after_version < 0 || input.version.is_some_and(|v| v < 1) {
+            return Err(ConnectError::invalid_argument(
+                "SALES_FORECAST_VERSION_INVALID",
+            ));
+        }
+        let db = self.d1()?;
+        let fail = |_| ConnectError::internal("SALES_FORECAST_READ_FAILED");
+        if sales_territories::get(&db, &self.tenant, sales_territories::Kind::Quota, &quota)
+            .await
+            .map_err(fail)?
+            .is_none()
+        {
+            return Err(ConnectError::not_found("SALES_QUOTA_NOT_FOUND"));
+        }
+        let mut confirmed = None;
+        let forecast = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
+            let event = crate::sales_forecast::receipt(&db, &self.tenant, key)
+                .await
+                .map_err(fail)?;
+            if let Some(event) = event {
+                let revision = event.revision().map_err(fail)?;
+                if revision.source.quota.quota_id == quota && !event.original_request_id.is_empty()
+                {
+                    confirmed = Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        original_request_id: event.original_request_id,
+                        resource_version: revision.version,
+                        ..Default::default()
+                    });
+                    Some(revision)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            crate::sales_forecast::get(&db, &self.tenant, &quota, input.version)
+                .await
+                .map_err(fail)?
+        };
+        let current_projection = input.version.is_none() && input.receipt_idempotency_key.is_none();
+        let can_submit = current_projection
+            && self.admin
+            && !self.actor.starts_with("service:")
+            && forecast.as_ref().is_none_or(|f| {
+                matches!(
+                    f.status,
+                    crm_sales::ForecastDecision::Rejected | crm_sales::ForecastDecision::Superseded
+                )
+            });
+        let mut allowed_actions = Vec::new();
+        if current_projection && self.admin && !self.actor.starts_with("service:") {
+            use crm_sales::ForecastDecision as D;
+            use sale_wire::SalesForecastAction as W;
+            if let Some(f) = &forecast {
+                if f.status == D::Submitted && f.submitted_by != self.actor {
+                    allowed_actions.push(W::SALES_FORECAST_ACTION_REVIEW.into());
+                }
+                if f.status == D::InReview && f.reviewer.as_deref() == Some(self.actor.as_str()) {
+                    allowed_actions.push(W::SALES_FORECAST_ACTION_APPROVE.into());
+                    allowed_actions.push(W::SALES_FORECAST_ACTION_REJECT.into());
+                }
+                if matches!(f.status, D::Submitted | D::InReview | D::Approved) {
+                    allowed_actions.push(W::SALES_FORECAST_ACTION_SUPERSEDE.into());
+                }
+            }
+        }
+        let (history, next) =
+            crate::sales_forecast::history(&db, &self.tenant, &quota, input.after_version, size)
+                .await
+                .map_err(fail)?;
+        RpcResponse::ok(sale_wire::GetSalesForecastResponse {
+            forecast: forecast
+                .map(Self::forecast_revision_wire)
+                .transpose()?
+                .into(),
+            history: history
+                .into_iter()
+                .map(Self::forecast_revision_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            next_after_version: next,
+            confirmed_mutation: confirmed.into(),
+            can_submit,
+            allowed_actions,
+            ..Default::default()
+        })
     }
 
     #[worker::send]

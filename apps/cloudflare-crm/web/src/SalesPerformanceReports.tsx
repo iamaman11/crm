@@ -9,6 +9,7 @@ import type {CurrencyCatalog} from "./money";
 import {inputDate} from "./calendarInput";
 import {dealHref,salesPerformanceReportHref} from "./routes";
 import {navigateTo} from "./navigation";
+import {SalesForecastGovernance} from "./SalesForecastGovernance";
 import {SalesExportButton} from "./SalesExportButton";
 import styles from "./App.module.css";
 import {forecastCategoryText,probabilitySourceText} from "./DealRecord";
@@ -150,6 +151,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         <SalesExportButton key={report.reportId+":actual"} disabled={!saved.data.actualHistoryAvailable} label="Скачать факты CSV" request={{kind:SalesAnalyticsExportKind.REPORT_ACTUALS,scope:{case:"report",value:{reportId:report.reportId}}}}/>
         <SalesExportButton key={report.reportId+":forecast"} label="Скачать прогноз CSV" request={{kind:SalesAnalyticsExportKind.REPORT_FORECAST,scope:{case:"report",value:{reportId:report.reportId}}}}/>
       </div>}
+      <SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>
       <h5>Исторические коммерческие факты</h5>
       {!saved.data.actualHistoryAvailable?<p role="alert">Исходная история больше не подтверждается. Сохранённые итоги не пересчитаны; детализация недоступна.</p>:
         <><ul>{saved.data.actualFacts.map(f=><li key={f.dealId+":"+f.dealVersion.toString()}><a href={dealHref(f.dealId)}>Сделка {f.dealId}</a> · v{f.dealVersion.toString()} · {f.reversal?"Сторно":"Закрытие"} · {f.signedMinorUnits===undefined?"Сумма неизвестна":money(f.signedMinorUnits,code,currencies)}</li>)}</ul>

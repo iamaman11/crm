@@ -17,9 +17,12 @@ import {verifyTaskDueOrdering} from "./task-due-order.mts";
 import {verifyPrivacyIntake} from "./privacy-intake.mts";
 import {verifyPrivacySubject} from "./privacy-subject.mts";
 import {verifyServiceCases} from "./service-cases.mts";
+import {verifyServiceRouting} from "./service-routing.mts";
 import {verifyServiceSla} from "./service-sla.mts";
 import {verifyServiceDepth} from "./service-depth.mts";
+import {verifySalesForecastUpgrade} from "./sales-forecast-upgrade.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
+import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
 import {verifyAutomation} from "./automation.mts";
@@ -30,8 +33,12 @@ import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
+import {verifyContracts} from "./contracts.mts";
+import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
+import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
+import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
 import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -257,11 +264,19 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
- await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
+ await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
+ const customerSuccessContext=await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
+ await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,...customerSuccessContext});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
  await verifyServiceDepthUpgrade(cwd);
- await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount});
+ await verifyServiceRoutingUpgrade(cwd);
+ await verifyCustomerSuccessRenewalUpgrade(cwd);
+ await verifySalesForecastUpgrade(cwd);
+ const forecastReviewerEmail="native-forecast-reviewer@example.test";
+ await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",forecastReviewerEmail,"tenant-a","admin");
+ const forecastReviewer=jwt(forecastReviewerEmail);
+ await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount,forecastReviewer});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(rpcFetch,sales.listDeals,viewer,{...filter,page:{pageSize,pageToken}});
@@ -283,7 +298,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    task:{id:taskMid,other:taskLast,key:taskMidInput.precondition.idempotencyKey,headers:taskCreated.headers}});
  await verifySalesOwner({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB,jwt});
  await verifySalesCoverage({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
- await verifySalesCommercial({dispatch:rpcFetch,sql,statement,batch,accountId,admin,viewer,tenantB});
+ await verifySalesCommercial({dispatch:rpcFetch,sql,statement,batch,accountId,admin,viewer,tenantB,forecastReviewer});
  await verifyLifecycle({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB});
  const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled};
  await verifyAutomation(automationFixture);
@@ -298,6 +313,11 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
  await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
+ const contractFixtureId=await verifyContracts({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha});
+ const contractSeed=(await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=1","tenant-a",contractFixtureId))[0];
+ assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
+ const orderSeed=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",contractSeed.order_id);
+ await verifyContractsUpgrade(cwd,orderSeed,contractSeed);
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.

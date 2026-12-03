@@ -1,0 +1,77 @@
+schema_version: crm.module/v1
+module_id: crm.contracts
+version: 0.1.0
+display_name: CRM Contracts
+description: Independent Order-backed commercial contract lifecycle.
+owner:
+  team: commercial-operations
+  contact: crm-owner@example.com
+  codeowners:
+    - '@iamaman11'
+runtime:
+  kind: in_process
+  entrypoint: modules/crm-contracts
+platform:
+  minimum_version: 0.1.0
+dependencies:
+  required:
+    - module_id: crm.orders
+      version_range: '>=0.1.0, <1.0.0'
+    - module_id: crm.customer-accounts
+      version_range: '>=0.3.0, <1.0.0'
+  optional: []
+  conflicts: []
+provides:
+  capabilities:
+    - id: contracts.contract.create
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.CreateContract }
+    - id: contracts.contract.execute
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.ExecuteContract }
+    - id: contracts.contract.amend
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.AmendContract }
+    - id: contracts.contract.terminate
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.TerminateContract }
+    - id: contracts.contract.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.GetContract }
+    - id: contracts.contract.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.ListContracts }
+    - id: contracts.contract.history
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.ListContractHistory }
+  events: []
+  objects: [contracts.contract]
+  ui_extensions:
+    - id: contracts.navigation
+      type: navigation.item
+      version: 1.0.0
+      permission: contracts.contract.get
+      fallback: hide
+consumes:
+  capabilities:
+    - id: orders.order.get
+      version: 1.0.0
+    - id: accounts.account.get
+      version: 2.0.0
+  events: []
+storage:
+  record_types: [contracts.contract]
+  private_state_namespaces: [crm.contracts]
+security:
+  data_classes: [internal, confidential, financial]
+  network_egress: []
+  secret_handles: []
+quotas:
+  maximum_bulk_records: 10000
+  maximum_workflow_actions_per_transaction: 100
+lifecycle:
+  upgrade_policy: manual
+  rollback_policy: supported
+  uninstall_policy: retain_business_records
+  migrations_path: apps/cloudflare-crm/migrations
+  retained_record_types: [contracts.contract]

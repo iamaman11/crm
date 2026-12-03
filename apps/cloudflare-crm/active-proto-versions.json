@@ -2,8 +2,10 @@
   "minimum_version": 2,
   "domain_minimums": {
     "catalog": 2,
+    "contracts": 2,
     "data_quality": 2,
+    "orders": 2,
     "parties": 3,
-    "orders": 2
+    "support": 2
   }
 }

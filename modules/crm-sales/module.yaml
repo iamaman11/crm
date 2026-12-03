@@ -256,6 +256,21 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.GetSalesQuotaPerformance
+    - id: sales.forecast.submit
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.SubmitSalesForecast
+    - id: sales.forecast.decide
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.DecideSalesForecast
+    - id: sales.forecast.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetSalesForecast
     - id: sales.performance_report.preview
       version: 2.0.0
       binding:

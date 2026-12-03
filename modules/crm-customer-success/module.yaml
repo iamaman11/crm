@@ -2,7 +2,7 @@ schema_version: crm.module/v1
 module_id: crm.customer-success
 version: 0.1.0
 display_name: CRM Customer Success
-description: Tenant-scoped customer onboarding, success plans, explainable health snapshots and renewal readiness.
+description: Tenant-scoped onboarding, success plans, explainable health and readiness, and versioned renewal/expansion coordination.
 owner:
   team: customer-success
   contact: crm-owner@example.com
@@ -161,6 +161,36 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_success.v2.CustomerSuccessService.GetReviewMutation
+    - id: customer_success.renewal_coordination.create
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.CreateRenewalCoordination
+    - id: customer_success.renewal_coordination.update
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.UpdateRenewalCoordination
+    - id: customer_success.renewal_coordination.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.GetRenewalCoordination
+    - id: customer_success.renewal_coordination.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListRenewalCoordinations
+    - id: customer_success.renewal_coordination.history.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.ListRenewalCoordinationHistory
+    - id: customer_success.renewal_coordination.mutation.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_success.v2.CustomerSuccessService.GetRenewalMutation
   events: []
   objects:
     - customer_success.success_plan
@@ -170,6 +200,7 @@ provides:
     - customer_success.customer_review
     - customer_success.risk_playbook
     - customer_success.risk_evaluation
+    - customer_success.renewal_coordination
   ui_extensions: []
 consumes:
   capabilities:
@@ -209,6 +240,7 @@ storage:
     - customer_success.customer_review
     - customer_success.risk_playbook
     - customer_success.risk_evaluation
+    - customer_success.renewal_coordination
   private_state_namespaces:
     - crm.customer-success
 security:
@@ -231,3 +263,4 @@ lifecycle:
     - customer_success.customer_review
     - customer_success.risk_playbook
     - customer_success.risk_evaluation
+    - customer_success.renewal_coordination

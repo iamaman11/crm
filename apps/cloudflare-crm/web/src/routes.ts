@@ -22,6 +22,7 @@ export const sectionLabels={
   data:"Импорт и экспорт",
   catalog:"Каталог и цены",
   orders:"Заказы",
+  contracts:"Договоры",
   knowledge:"База знаний",
   "customer-success":"Успех клиентов",
   quality:"Качество данных",

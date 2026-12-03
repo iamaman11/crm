@@ -29,6 +29,7 @@ macro_rules! typed_call {
     }};
 }
 
+mod renewal_handlers;
 mod review_handlers;
 
 pub(super) struct CustomerSuccessV2Service {
@@ -892,6 +893,65 @@ impl CustomerSuccessV2Service {
 
 #[allow(refining_impl_trait)]
 impl wire::CustomerSuccessService for CustomerSuccessV2Service {
+    #[worker::send]
+    async fn create_renewal_coordination(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::CreateRenewalCoordinationRequest>,
+    ) -> ServiceResult<wire::CreateRenewalCoordinationResponse> {
+        self.create_renewal_coordination_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn update_renewal_coordination(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::UpdateRenewalCoordinationRequest>,
+    ) -> ServiceResult<wire::UpdateRenewalCoordinationResponse> {
+        self.update_renewal_coordination_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn get_renewal_coordination(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetRenewalCoordinationRequest>,
+    ) -> ServiceResult<wire::GetRenewalCoordinationResponse> {
+        self.get_renewal_coordination_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn list_renewal_coordinations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListRenewalCoordinationsRequest>,
+    ) -> ServiceResult<wire::ListRenewalCoordinationsResponse> {
+        self.list_renewal_coordinations_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn list_renewal_coordination_history(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListRenewalCoordinationHistoryRequest>,
+    ) -> ServiceResult<wire::ListRenewalCoordinationHistoryResponse> {
+        self.list_renewal_coordination_history_impl(req.to_owned_message())
+            .await
+    }
+
+    #[worker::send]
+    async fn get_renewal_mutation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetRenewalMutationRequest>,
+    ) -> ServiceResult<wire::GetRenewalMutationResponse> {
+        self.get_renewal_mutation_impl(req.to_owned_message()).await
+    }
+
     #[worker::send]
     async fn get_review_mutation(
         &self,

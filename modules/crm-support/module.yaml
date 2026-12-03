@@ -2,7 +2,7 @@ schema_version: crm.module/v1
 module_id: crm.support
 version: 0.1.0
 display_name: CRM Service Cases
-description: Manual intake and internal case management.
+description: Governed Support case lifecycle, skill-based routing, capacity and SLA management.
 owner:
   team: crm-service
   contact: crm-owner@example.com
@@ -229,8 +229,67 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseDepthService.GetCaseDepthReceipt
+    - id: support.routing.save.skill
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.SaveSupportSkill
+    - id: support.routing.list.skills
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.ListSupportSkills
+    - id: support.routing.set.member.profile
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.SetMemberRoutingProfile
+    - id: support.routing.list.member.profiles
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.ListMemberRoutingProfiles
+    - id: support.routing.save.queue.policy
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.SaveQueueRoutingPolicy
+    - id: support.routing.get.queue.policy
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.GetQueueRoutingPolicy
+    - id: support.routing.get.queue.workload
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.GetQueueWorkload
+    - id: support.routing.preview.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.PreviewCaseRouting
+    - id: support.routing.dispatch.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.DispatchCaseRouting
+    - id: support.routing.list.case.history
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.ListCaseRoutingHistory
+    - id: support.routing.get.receipt
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.SupportRoutingService.GetRoutingReceipt
   events: []
   objects:
+    - support.skill
+    - support.member_routing_profile
+    - support.queue_routing_policy
+    - support.case_routing_decision
     - support.case
     - support.queue
     - support.business_calendar
@@ -255,6 +314,10 @@ consumes:
   events: []
 storage:
   record_types:
+    - support.skill
+    - support.member_routing_profile
+    - support.queue_routing_policy
+    - support.case_routing_decision
     - support.case
     - support.queue
     - support.business_calendar
@@ -279,6 +342,10 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   retained_record_types:
+    - support.skill
+    - support.member_routing_profile
+    - support.queue_routing_policy
+    - support.case_routing_decision
     - support.case
     - support.queue
     - support.business_calendar
