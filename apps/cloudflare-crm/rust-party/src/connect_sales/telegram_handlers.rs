@@ -2,7 +2,7 @@
 //! Tenant and human identity come only from the verified Access actor.
 //! The domain owner remains crm-communications; Runtime is a private transport.
 use super::*;
-use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult};
+use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlMetadata, ControlResult};
 use crm_communications::{
     AccountAssignment, AccountMode, GrantId, GrantPermission, GrantSubject, TelegramAccountId,
     TelegramUserId, TeamReference, ActorIdentity,
@@ -178,6 +178,39 @@ fn receipt(value: &telegram_accounts::Confirmation, request_id: &str) -> core_v2
     }
 }
 
+fn control_operation_id(value: &str) -> std::result::Result<(), ConnectError> {
+    if ControlMetadata::new(value, 1).is_some() {
+        Ok(())
+    } else {
+        Err(ConnectError::invalid_argument("TELEGRAM_OPERATION_ID_INVALID"))
+    }
+}
+
+fn control_receipt(
+    snapshot: &telegram_accounts::AccountSnapshot,
+    request_id: &str,
+    operation_id: &str,
+) -> std::result::Result<telegram_wire::TelegramControlAttemptReceipt, ConnectError> {
+    Ok(telegram_wire::TelegramControlAttemptReceipt {
+        request_id: request_id.to_owned(),
+        resource_version: snapshot.version.parse()
+            .map_err(|_| ConnectError::internal("TELEGRAM_ACCOUNT_VERSION_INVALID"))?,
+        replayed: false,
+        original_request_id: operation_id.to_owned(),
+        generation: snapshot.generation.parse()
+            .map_err(|_| ConnectError::internal("TELEGRAM_SESSION_GENERATION_INVALID"))?,
+        ..Default::default()
+    })
+}
+
+struct SensitiveBytes(Vec<u8>);
+
+impl Drop for SensitiveBytes {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
 fn account_id(value: &str) -> std::result::Result<TelegramAccountId, ConnectError> {
     TelegramAccountId::try_new(value)
         .map_err(|_| ConnectError::invalid_argument("TELEGRAM_ACCOUNT_ID_INVALID"))
@@ -227,11 +260,11 @@ fn grant_permission(value: buffa::EnumValue<telegram_wire::TelegramAccountPermis
 
 impl telegram_wire::TelegramAccountService for TelegramV2Service {
     #[worker::send]
-    async fn start_account_connection(
+    async fn create_telegram_account(
         &self,
         _ctx: RequestContext,
-        req: ServiceRequest<'_, telegram_wire::StartAccountConnectionRequest>,
-    ) -> ServiceResult<telegram_wire::StartAccountConnectionResponse> {
+        req: ServiceRequest<'_, telegram_wire::CreateTelegramAccountRequest>,
+    ) -> ServiceResult<telegram_wire::CreateTelegramAccountResponse> {
         let input = req.to_owned_message();
         let id = account_id(&input.account_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
@@ -254,7 +287,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             &self.actor,
             telegram_accounts::StartAccount {
                 account_id: id.clone(),
-                owner: owner.clone(),
+                owner,
                 mode,
                 assignment,
                 expected_user,
@@ -267,30 +300,73 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        let mut projection = ConnectionProjection {
-            phase: telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_NEW,
-            login_uri: None,
-            expires_at: None,
-        };
-        if owner.as_str() == self.actor.identity {
-            projection = connection_projection(
-                telegram_accounts::connection(
-                    &self.env,
-                    &self.actor,
-                    id.as_str(),
-                    &self.request_id,
-                    telegram_accounts::OwnerRead::Start,
-                )
-                .await
-                .map_err(owner_error)?,
-            )?;
-        }
-        Ok(RpcResponse::ok(telegram_wire::StartAccountConnectionResponse {
+        Ok(RpcResponse::ok(telegram_wire::CreateTelegramAccountResponse {
+            account: Some(account(&snapshot)?).into(),
+            receipt: Some(receipt(&saved, &self.request_id)).into(),
+            ..Default::default()
+        }))
+    }
+
+    #[worker::send]
+    async fn start_owner_connection(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::StartOwnerConnectionRequest>,
+    ) -> ServiceResult<telegram_wire::StartOwnerConnectionResponse> {
+        let input = req.to_owned_message();
+        control_operation_id(&input.operation_id)?;
+        let id = account_id(&input.account_id)?;
+        let result = telegram_accounts::connection(
+            &self.env,
+            &self.actor,
+            id.as_str(),
+            &input.operation_id,
+            telegram_accounts::OwnerRead::Start,
+        )
+        .await
+        .map_err(owner_error)?;
+        let projection = connection_projection(result)?;
+        let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
+            .await
+            .map_err(owner_error)?;
+        Ok(RpcResponse::ok(telegram_wire::StartOwnerConnectionResponse {
             account: Some(account(&snapshot)?).into(),
             login_uri: projection.login_uri.into(),
             login_uri_expires_at: projection.expires_at.into(),
-            receipt: Some(receipt(&saved, &self.request_id)).into(),
             connection_phase: projection.phase.into(),
+            receipt: Some(control_receipt(&snapshot, &self.request_id, &input.operation_id)?).into(),
+            ..Default::default()
+        }))
+    }
+
+    #[worker::send]
+    async fn poll_owner_connection(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::PollOwnerConnectionRequest>,
+    ) -> ServiceResult<telegram_wire::PollOwnerConnectionResponse> {
+        let input = req.to_owned_message();
+        control_operation_id(&input.operation_id)?;
+        let id = account_id(&input.account_id)?;
+        let result = telegram_accounts::connection(
+            &self.env,
+            &self.actor,
+            id.as_str(),
+            &input.operation_id,
+            telegram_accounts::OwnerRead::Poll,
+        )
+        .await
+        .map_err(owner_error)?;
+        let projection = connection_projection(result)?;
+        let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
+            .await
+            .map_err(owner_error)?;
+        Ok(RpcResponse::ok(telegram_wire::PollOwnerConnectionResponse {
+            account: Some(account(&snapshot)?).into(),
+            login_uri: projection.login_uri.into(),
+            login_uri_expires_at: projection.expires_at.into(),
+            connection_phase: projection.phase.into(),
+            receipt: Some(control_receipt(&snapshot, &self.request_id, &input.operation_id)?).into(),
             ..Default::default()
         }))
     }
@@ -302,26 +378,31 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         req: ServiceRequest<'_, telegram_wire::CompleteAccountPasswordRequest>,
     ) -> ServiceResult<telegram_wire::CompleteAccountPasswordResponse> {
         let mut input = req.to_owned_message();
-        let password = std::mem::take(&mut input.password);
-        if password.is_empty() || password.len() > crate::telegram_runtime_contract::MAX_PASSWORD_BYTES {
+        let mut password = SensitiveBytes(std::mem::take(&mut input.password));
+        control_operation_id(&input.operation_id)?;
+        let id = account_id(&input.account_id)?;
+        if password.0.is_empty()
+            || password.0.len() > crate::telegram_runtime_contract::MAX_PASSWORD_BYTES
+        {
             return Err(ConnectError::invalid_argument("TELEGRAM_PASSWORD_INVALID"));
         }
         let result = telegram_accounts::complete_password(
             &self.env,
             &self.actor,
-            &input.account_id,
-            &self.request_id,
-            password,
+            id.as_str(),
+            &input.operation_id,
+            std::mem::take(&mut password.0),
         )
         .await
         .map_err(owner_error)?;
-        let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, &input.account_id)
+        let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
         let projection = connection_projection(result)?;
         Ok(RpcResponse::ok(telegram_wire::CompleteAccountPasswordResponse {
             account: Some(account(&snapshot)?).into(),
             connection_phase: projection.phase.into(),
+            receipt: Some(control_receipt(&snapshot, &self.request_id, &input.operation_id)?).into(),
             ..Default::default()
         }))
     }
@@ -372,45 +453,36 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        let mut projection = ConnectionProjection {
-            phase: match snapshot.status.as_str() {
-                "pending_qr" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_NEW,
-                "pending_identity_review" | "active" | "sync_gap" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_VERIFIED,
-                "reauth_required" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_REAUTH_REQUIRED,
-                "revocation_pending" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_REVOKED,
-                "revoked" | "disabled" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_REVOKED,
-                _ => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_FAILED,
-            },
-            login_uri: None,
-            expires_at: None,
+        let projection = if snapshot.owner_identity == self.actor.identity
+            && snapshot.status != "revoked"
+            && snapshot.status != "disabled"
+        {
+            connection_projection(
+                telegram_accounts::connection(
+                    &self.env,
+                    &self.actor,
+                    id.as_str(),
+                    &self.request_id,
+                    telegram_accounts::OwnerRead::Status,
+                )
+                .await
+                .map_err(owner_error)?,
+            )?
+        } else {
+            ConnectionProjection {
+                phase: match snapshot.status.as_str() {
+                    "pending_qr" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_NEW,
+                    "pending_identity_review" | "active" | "sync_gap" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_VERIFIED,
+                    "reauth_required" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_REAUTH_REQUIRED,
+                    "revocation_pending" | "revoked" | "disabled" => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_REVOKED,
+                    _ => telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_FAILED,
+                },
+                login_uri: None,
+                expires_at: None,
+            }
         };
-        if snapshot.owner_identity == self.actor.identity && snapshot.status != "revoked" && snapshot.status != "disabled" {
-            let status = telegram_accounts::connection(
-                &self.env,
-                &self.actor,
-                id.as_str(),
-                &self.request_id,
-                telegram_accounts::OwnerRead::Status,
-            )
-            .await
-            .map_err(owner_error)?;
-            let phase = connection_projection(status)?;
-            projection = match phase.phase {
-                telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_NEW => connection_projection(
-                    telegram_accounts::connection(&self.env, &self.actor, id.as_str(), &self.request_id, telegram_accounts::OwnerRead::Start)
-                        .await.map_err(owner_error)?
-                )?,
-                telegram_wire::TelegramConnectionPhase::TELEGRAM_CONNECTION_PHASE_WAITING_FOR_QR => connection_projection(
-                    telegram_accounts::connection(&self.env, &self.actor, id.as_str(), &self.request_id, telegram_accounts::OwnerRead::Poll)
-                        .await.map_err(owner_error)?
-                )?,
-                _ => phase,
-            };
-        }
         Ok(RpcResponse::ok(telegram_wire::GetAccountConnectionStatusResponse {
             account: Some(account(&snapshot)?).into(),
-            login_uri: projection.login_uri.into(),
-            login_uri_expires_at: projection.expires_at.into(),
             connection_phase: projection.phase.into(),
             ..Default::default()
         }))
