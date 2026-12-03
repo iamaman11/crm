@@ -248,11 +248,13 @@ export class TelegramRuntime extends DurableObject {
     const contentType = secret ? "application/octet-stream" : "application/json";
     if (request.headers.get("content-type") !== contentType) return empty(415);
     let bytes;
+    let sensitiveBody = secret;
     try {
       bytes = await readControlBody(request, secret ? MAX_PASSWORD_BYTES : MAX_CONTROL_BODY_BYTES);
       if (!bytes) return empty(413);
       const command = secret ? "complete_owner_password" : parseControlCommand(bytes);
       if (command === null) return empty(400);
+      if (command === "send_reply") sensitiveBody = true;
       const retired = await this.ctx.storage.get(revocationKey(scope.generation));
       if (retired) {
         if (command === "status") return this.retiredResponse(metadata, retired, true);
@@ -341,7 +343,7 @@ export class TelegramRuntime extends DurableObject {
     } catch {
       return empty(502);
     } finally {
-      if (secret) bytes?.fill(0);
+      if (sensitiveBody) bytes?.fill(0);
       if (this.revokingGeneration === scope.generation) {
         this.revokingGeneration = null;
         await this.stopRetiredContainer();
