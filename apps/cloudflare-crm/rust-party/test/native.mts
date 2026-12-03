@@ -5,6 +5,7 @@ import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-qual
 import {verifyKnowledge} from "./knowledge.mts";
 import {verifyConsent} from "./consent.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
+import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
 import {verifyOverdueTasks} from "./task-overdue.mts";
@@ -102,6 +103,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
 
  const {r3Contact}=await verifyConsent({dispatch:rpcFetch,sql,id,contactId,pagingPersonId,admin,viewer,tenantB,knownService});
  await verifyTelegramAccountStorage({sql});
+ await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.

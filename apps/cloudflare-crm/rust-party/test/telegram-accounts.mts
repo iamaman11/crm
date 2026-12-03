@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { TelegramAccountService } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import { fixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
-  dispatch: Parameters<typeof fixtureRpc>[0];
+  dispatch: RpcDispatch;
   sql: (query: string, ...params: string[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
   admin: string;
   viewer: string;
@@ -12,7 +13,7 @@ type Fixture = {
   jwt: (email: string) => string;
 };
 
-const receipt = (value: any, response: Response, version: bigint) => {
+const receipt = (value: any, response: { headers: Pick<Headers, "get"> }, version: bigint) => {
   assert.ok(value, "mutation/control receipt is required");
   assert.equal(value.requestId, response.headers.get("x-request-id"));
   assert.equal(value.resourceVersion, version);
