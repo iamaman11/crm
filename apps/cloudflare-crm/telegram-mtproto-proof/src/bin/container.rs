@@ -47,7 +47,11 @@ async fn r2_probe() -> Result<Json<R2ProbeStatus>, StatusCode> {
 async fn telegram_egress_probe() -> Result<Json<EgressProbe>, StatusCode> {
     socks5::probe()
         .await
-        .map(|()| Json(EgressProbe { allowlisted_dc_tcp: true }))
+        .map(|()| {
+            Json(EgressProbe {
+                allowlisted_dc_tcp: true,
+            })
+        })
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
