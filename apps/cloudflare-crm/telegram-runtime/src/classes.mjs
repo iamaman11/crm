@@ -130,6 +130,19 @@ export class TelegramRuntime extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sockets = new Map();
+
+    // A Durable Object restart does not preserve the Container inactivity
+    // timeout. Reapply the persisted scope's policy when the process survives.
+    const container = ctx.container;
+    if (container?.running) {
+      void ctx.blockConcurrencyWhile(async () => {
+        const scope = await ctx.storage.get(RUNTIME_SCOPE_KEY);
+        if (!scope) return;
+        await container.setInactivityTimeout(
+          scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
+        );
+      });
+    }
   }
 
   async fetch(request) {
@@ -225,15 +238,6 @@ export class TelegramRuntime extends DurableObject {
       action !== "open" &&
       !/^(read|write|close)\/[0-9a-f-]{36}$/.test(action)
     ) return empty(404);
-
-    // Only real tunnel operations renew the Container inactivity window.
-    // The Rust adapter no longer sends a periodic heartbeat while idle.
-    const container = this.ctx.container;
-    if (container?.running) {
-      await container.setInactivityTimeout(
-        scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
-      );
-    }
 
     if (action === "open") {
       if (request.method !== "POST") return empty(405);

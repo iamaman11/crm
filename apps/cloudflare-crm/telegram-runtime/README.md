@@ -29,10 +29,12 @@ Windows installation is part of the runtime.
 
 The internal TCP gateway has bounded per-DO socket count, bounded queues,
 single-reader long polling, a 1 MiB backpressure ceiling and 64 KiB write
-chunks. There is no periodic heartbeat: actual open/read/write/close requests
-renew the Container inactivity timeout. Account mode uses a five-minute idle
-window, longer than the 55-second maximum long-poll interval, so active
-Telegram traffic keeps the Container alive while an idle Container can stop.
+chunks. There is no periodic heartbeat: real open/read/write/close requests
+keep the Durable Object active, and Cloudflare measures the configured
+Container inactivity timeout from the point the DO becomes inactive. Account
+mode uses a five-minute idle window, longer than the 55-second maximum
+long-poll interval, so active Telegram traffic keeps the Container alive while
+an idle Container can stop.
 The staging egress probe opens and immediately closes one allowlisted DC TCP
 connection; it does not authenticate or exchange Telegram messages.
 
