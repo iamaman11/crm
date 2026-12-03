@@ -578,6 +578,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.activities.v2.AutomationService/DecideAutomationApproval",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.activities.v2.AutomationService/PutAutomationRule",
         RpcPolicy {
             permission: RpcPermission::Write,

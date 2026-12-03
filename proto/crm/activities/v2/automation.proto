@@ -132,6 +132,7 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_ATTEMPTS_EXHAUSTED = 8;
   AUTOMATION_RUN_DISPOSITION_CANCELLED = 9;
   AUTOMATION_RUN_DISPOSITION_SOURCE_STALE = 10;
+  AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED = 11;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -194,6 +195,7 @@ message GetAutomationRunRequest {
 message GetAutomationRunResponse {
   AutomationRun run = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  AutomationApprovalDecisionEvidence confirmed_approval = 3;
 }
 message ListAutomationRunsRequest {
   string rule_id = 1;
@@ -213,9 +215,17 @@ message DecideAutomationApprovalRequest {
   AutomationApprovalDecision decision = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
 }
+message AutomationApprovalDecisionEvidence {
+  int32 slot = 1;
+  string actor = 2;
+  AutomationApprovalDecision decision = 3;
+  int64 decided_at_unix_millis = 4;
+  string original_request_id = 5;
+}
 message DecideAutomationApprovalResponse {
   AutomationRun run = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+  AutomationApprovalDecisionEvidence evidence = 3;
 }
 service AutomationService {
   rpc DecideAutomationApproval(DecideAutomationApprovalRequest) returns (DecideAutomationApprovalResponse) {

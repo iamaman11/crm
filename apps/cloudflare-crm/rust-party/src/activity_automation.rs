@@ -6,6 +6,7 @@ use super::d1_write::{self, Confirmation};
 use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{AutomationRule, AutomationSource, AutomationTrigger};
+use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority};
 use crm_module_sdk::{ActorId, RecordId};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,16 @@ pub(super) const MAX_ATTEMPTS: i64 = 5;
 const MAX_SCHEDULED_BATCH: u32 = 50;
 pub(super) const AUTOMATION_ACTOR: &str = "service:crm-automation";
 
+fn default_approval_mode() -> String {
+    "none".into()
+}
+fn no_approval(value: &str) -> bool {
+    value == "none"
+}
+fn zero(value: &i64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct RuleRow {
     pub rule_id: String,
@@ -27,6 +38,16 @@ pub(super) struct RuleRow {
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
+    #[serde(default)]
+    pub first_approver: String,
+    #[serde(default)]
+    pub second_approver: String,
+    #[serde(default)]
+    pub approval_delay_seconds: i64,
+    #[serde(default)]
+    pub approval_expiry_seconds: i64,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct RuleInput {
@@ -36,6 +57,17 @@ pub(super) struct RuleInput {
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
+    // Default omission preserves the exact pre-F2 digest for historical retries.
+    #[serde(skip_serializing_if = "no_approval")]
+    pub approval_mode: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub first_approver: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub second_approver: String,
+    #[serde(skip_serializing_if = "zero")]
+    pub approval_delay_seconds: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub approval_expiry_seconds: i64,
 }
 pub(super) struct RuleSaved {
     pub rule: RuleRow,
@@ -48,6 +80,29 @@ struct SourceRow {
     #[serde(default)]
     source_version: i64,
 }
+#[derive(Clone, Deserialize)]
+pub(super) struct ApprovalGateRow {
+    pub mode: String,
+    pub first_approver: String,
+    pub second_approver: String,
+    pub first_decision: Option<String>,
+    pub second_decision: Option<String>,
+    pub not_before_unix_millis: i64,
+    pub expires_at_unix_millis: i64,
+    pub gate_status: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct ApprovalDecisionRow {
+    pub run_seq: i64,
+    pub slot: i64,
+    pub actor: String,
+    pub decision: String,
+    pub digest: String,
+    pub request_id: String,
+    pub decided_at_unix_millis: i64,
+}
+
 #[derive(Clone, Deserialize)]
 pub(super) struct RunRow {
     pub seq: i64,
@@ -82,6 +137,8 @@ pub(super) struct RunRow {
     pub cancel_request_id: Option<String>,
     pub cancelled_by: Option<String>,
     pub cancelled_at_unix_millis: Option<i64>,
+    approval_status: Option<String>,
+    approval_gate_json: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunDisposition {
@@ -95,8 +152,15 @@ pub(super) enum RunDisposition {
     AttemptsExhausted,
     Cancelled,
     SourceStale,
+    ApprovalBlocked,
 }
 impl RunRow {
+    pub(super) fn approval_gate(&self) -> Result<Option<ApprovalGateRow>, ConnectError> {
+        self.approval_gate_json
+            .as_deref()
+            .map(|value| serde_json::from_str(value).map_err(|_| storage()))
+            .transpose()
+    }
     pub(super) fn can_cancel(&self) -> bool {
         self.status == "pending"
             && self.cancel_request_id.is_none()
@@ -113,6 +177,9 @@ impl RunRow {
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
             "pending" if self.assignee_active != 1 => Ok(RunDisposition::WaitingAssignee),
+            "pending" if self.approval_status.as_deref().is_some_and(|status| status != "ready") => {
+                Ok(RunDisposition::ApprovalBlocked)
+            }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
             "pending" if self.attempt_count >= MAX_ATTEMPTS => {
                 Ok(RunDisposition::AttemptsExhausted)
@@ -161,6 +228,16 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
     {
         return Err(invalid("ACTIVITIES_AUTOMATION_RULE_INVALID"));
     }
+    let approval = ApprovalPolicy {
+        mode: ApprovalMode::from_code(&input.approval_mode).map_err(|e| invalid_code(e.code))?,
+        first_approver: input.first_approver.clone(),
+        second_approver: input.second_approver.clone(),
+        delay_seconds: input.approval_delay_seconds,
+        expiry_seconds: input.approval_expiry_seconds,
+    };
+    approval
+        .validate(trigger == AutomationTrigger::DealCreated)
+        .map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(
         ActorId::try_new(input.assignee_email.clone())
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?,
@@ -190,6 +267,11 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         task_subject: row.task_subject.clone(),
         assignee_email: row.assignee_email.clone(),
         due_after_seconds: row.due_after_seconds,
+        approval_mode: row.approval_mode.clone(),
+        first_approver: row.first_approver.clone(),
+        second_approver: row.second_approver.clone(),
+        approval_delay_seconds: row.approval_delay_seconds,
+        approval_expiry_seconds: row.approval_expiry_seconds,
     }
 }
 fn digest(input: &RuleInput, version: Option<i64>) -> Result<String, ConnectError> {
@@ -235,7 +317,8 @@ pub(super) async fn get(
         db,
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
-            "assignee_email,due_after_seconds FROM crm_activity_automation_rules",
+            "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
+            "approval_delay_seconds,approval_expiry_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -279,14 +362,27 @@ pub(super) async fn put(
     {
         return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_NOT_ACTIVE"));
     }
+    if input.enabled && input.approval_mode != "none" {
+        for email in [&input.first_approver, &input.second_approver] {
+            if !email.is_empty()
+                && !super::access_members::get(db, tenant, email)
+                    .await
+                    .map_err(|_| storage())?
+                    .is_some_and(|member| member.active == 1 && member.role == "admin")
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_APPROVER_NOT_ACTIVE"));
+            }
+        }
+    }
     let insert = expected.is_none();
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,",
-            "due_after_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
+            "due_after_seconds,approval_mode,first_approver,second_approver,",
+            "approval_delay_seconds,approval_expiry_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),?,?,?,?)",
@@ -296,7 +392,8 @@ pub(super) async fn put(
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,enabled=?,task_subject=?,assignee_email=?,",
-            "due_after_seconds=?,published_at_unix_nanos=",
+            "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -313,6 +410,11 @@ pub(super) async fn put(
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
+            JsValue::from_str(&input.approval_mode),
+            JsValue::from_str(&input.first_approver),
+            JsValue::from_str(&input.second_approver),
+            JsValue::from_f64(input.approval_delay_seconds as f64),
+            JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -326,6 +428,11 @@ pub(super) async fn put(
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
+            JsValue::from_str(&input.approval_mode),
+            JsValue::from_str(&input.first_approver),
+            JsValue::from_str(&input.second_approver),
+            JsValue::from_f64(input.approval_delay_seconds as f64),
+            JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -370,7 +477,8 @@ pub(super) async fn list_rules(
         db,
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
-            "assignee_email,due_after_seconds FROM crm_activity_automation_rules",
+            "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
+            "approval_delay_seconds,approval_expiry_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[
@@ -427,8 +535,14 @@ const RUN_SELECT: &str = concat!(
     "(a.next_attempt_at_unix_millis>unixepoch('now')*1000) AS backoff_active,",
     "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=a.tenant",
     " AND t.id=a.task_id) AS task_exists,",
-    "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis",
-    " FROM crm_activity_automation_runs a"
+    "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis,",
+    "g.gate_status AS approval_status,CASE WHEN g.run_seq IS NULL THEN NULL ELSE json_object(",
+    "'mode',g.mode,'first_approver',g.first_approver,'second_approver',g.second_approver,",
+    "'first_decision',g.first_decision,'second_decision',g.second_decision,",
+    "'not_before_unix_millis',g.not_before_unix_millis,'expires_at_unix_millis',g.expires_at_unix_millis,",
+    "'gate_status',g.gate_status) END AS approval_gate_json",
+    " FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_approval_state g",
+    " ON g.tenant=a.tenant AND g.run_seq=a.seq"
 );
 
 async fn read_run(
@@ -760,6 +874,14 @@ async fn execute_claimed(
         }
         RunDisposition::SourceStale => {
             return Err(ConnectError::failed_precondition("AUTOMATION_SOURCE_STALE"));
+        }
+        RunDisposition::ApprovalBlocked => {
+            // Claim is durable, but a wait/decline/expiry is never a Task attempt.
+            return Ok(RunSaved {
+                original_request_id: None,
+                run: row,
+                replayed: false,
+            });
         }
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
     }
@@ -1178,6 +1300,9 @@ async fn dispatch_tenant(
             "  WHERE t.tenant=crm_activity_automation_runs.tenant",
             "   AND t.key=crm_activity_automation_runs.task_id)",
             " OR (attempt_count<? AND lease_until_unix_millis<=unixepoch('now')*1000",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
+            " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
+            " AND g.gate_status<>'ready')",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_rules r",
             "  WHERE r.tenant=crm_activity_automation_runs.tenant",
@@ -1326,7 +1451,8 @@ async fn dispatch_tenant(
             )
             .await
             {
-                Ok(_) => summary.deals_created += 1,
+                Ok(saved) if saved.run.status == "committed" => summary.deals_created += 1,
+                Ok(_) => {},
                 Err(_) => summary.failed += 1,
             }
         }
@@ -1460,6 +1586,9 @@ async fn acquire_attempt(
             " AND cancel_request_id IS NULL AND attempt_count<?",
             " AND lease_until_unix_millis<=unixepoch('now')*1000",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000 AND source_stale=0",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
+            " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
+            " AND g.gate_status<>'ready')",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
             " WHERE t.tenant=crm_activity_automation_runs.tenant",
             " AND t.key=crm_activity_automation_runs.task_id)"
@@ -1638,6 +1767,145 @@ pub(super) async fn cancel(
     Err(ConnectError::unavailable("AUTOMATION_CANCEL_UNCONFIRMED"))
 }
 
+pub(super) struct ApprovalDecisionInput<'a> {
+    pub rule_id: &'a str,
+    pub rule_version: i64,
+    pub source_id: &'a str,
+    pub task_id: &'a str,
+    pub decision: &'a str,
+}
+pub(super) struct ApprovalDecisionSaved {
+    pub run: RunRow,
+    pub decision: ApprovalDecisionRow,
+    pub replayed: bool,
+}
+
+async fn decision_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<ApprovalDecisionRow>, ConnectError> {
+    bind(
+        db,
+        concat!(
+            "SELECT run_seq,slot,actor,decision,digest,request_id,decided_at_unix_millis",
+            " FROM crm_activity_automation_approval_decisions WHERE tenant=? AND idem_key=?"
+        ),
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )
+    .map_err(|_| storage())?
+    .first::<ApprovalDecisionRow>(None)
+    .await
+    .map_err(|_| storage())
+}
+
+pub(super) async fn confirmed_approval(
+    db: &D1Database,
+    tenant: &str,
+    run: &RunRow,
+    key: &str,
+) -> Result<Option<ApprovalDecisionRow>, ConnectError> {
+    Ok(decision_receipt(db, tenant, key)
+        .await?
+        .filter(|decision| decision.run_seq == run.seq))
+}
+
+pub(super) async fn decide_approval(
+    db: &D1Database,
+    principal: &access::Actor,
+    input: ApprovalDecisionInput<'_>,
+    key: &str,
+    request_id: &str,
+) -> Result<ApprovalDecisionSaved, ConnectError> {
+    if input.rule_version < 1 || !matches!(input.decision, "approve" | "reject") {
+        return Err(invalid("ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID"));
+    }
+    let tenant = &principal.tenant;
+    let actor = &principal.identity;
+    if actor.starts_with("service:") {
+        return Err(ConnectError::permission_denied("AUTOMATION_HUMAN_APPROVER_REQUIRED"));
+    }
+    let run = get_run(db, tenant, input.rule_id, "deal_created", input.source_id, input.rule_version)
+        .await?
+        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
+    if run.task_id != input.task_id {
+        return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_INTENT_MISMATCH"));
+    }
+    let gate = run.approval_gate()?.ok_or_else(|| {
+        ConnectError::failed_precondition("AUTOMATION_APPROVAL_GATE_NOT_CONFIGURED")
+    })?;
+    let slot = if actor == &gate.first_approver {
+        1
+    } else if actor == &gate.second_approver && gate.mode != "single" {
+        2
+    } else {
+        return Err(ConnectError::permission_denied("AUTOMATION_APPROVER_NOT_ASSIGNED"));
+    };
+    // The pinned run identity and exact immutable Task payload bind the decision.
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&json!([
+            "decide_automation_approval", actor, run.rule_id, run.rule_version,
+            run.source_event_id, run.task_id, run.task_intent, slot, input.decision
+        ])).map_err(|_| storage())?)
+    );
+    let verify = |prior: &ApprovalDecisionRow| {
+        if prior.digest == digest && prior.run_seq == run.seq && prior.slot == slot
+            && prior.actor == *actor
+        {
+            Ok(())
+        } else {
+            Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"))
+        }
+    };
+    if let Some(prior) = decision_receipt(db, tenant, key).await? {
+        verify(&prior)?;
+        return Ok(ApprovalDecisionSaved { run, decision: prior, replayed: true });
+    }
+    if gate.gate_status != "waiting_approval"
+        || (slot == 1 && gate.first_decision.is_some())
+        || (slot == 2 && (gate.second_decision.is_some()
+            || (gate.mode == "serial" && gate.first_decision.as_deref() != Some("approve"))))
+    {
+        return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED"));
+    }
+    let _write = bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_approval_decisions",
+            "(tenant,run_seq,slot,actor,decision,idem_key,digest,request_id,decided_at_unix_millis)",
+            " VALUES(?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+",
+            "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(tenant), JsValue::from_f64(run.seq as f64),
+            JsValue::from_f64(slot as f64), JsValue::from_str(actor),
+            JsValue::from_str(input.decision), JsValue::from_str(key),
+            JsValue::from_str(&digest), JsValue::from_str(request_id),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    if let Some(prior) = decision_receipt(db, tenant, key).await? {
+        verify(&prior)?;
+        let replayed = prior.request_id != request_id;
+        let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
+            .await?.ok_or_else(storage)?;
+        return Ok(ApprovalDecisionSaved { run: fresh, decision: prior, replayed });
+    }
+    let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
+        .await?.ok_or_else(storage)?;
+    let gate = fresh.approval_gate()?.ok_or_else(storage)?;
+    if gate.gate_status != "waiting_approval"
+        || (slot == 1 && gate.first_decision.is_some())
+        || (slot == 2 && gate.second_decision.is_some())
+    {
+        return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED"));
+    }
+    Err(ConnectError::unavailable("AUTOMATION_APPROVAL_COMMIT_UNCONFIRMED"))
+}
+
 // Read-only recovery: a matching caller key and the original, atomic Task
 // receipt are both required. A pending run is not a committed action.
 pub(super) async fn get_run(
@@ -1679,6 +1947,9 @@ pub(super) async fn confirmed_request(
     run: &RunRow,
     key: &str,
 ) -> Result<Option<String>, ConnectError> {
+    if let Some(approval) = confirmed_approval(db, tenant, run, key).await? {
+        return Ok(Some(approval.request_id));
+    }
     if run.cancel_key.as_deref() == Some(key) && run.cancel_request_id.is_some() {
         let binding = run_request(db, tenant, key).await?;
         return Ok(binding

@@ -131,6 +131,8 @@ CREATE TABLE crm_activity_automation_approval_gates (
  mode TEXT NOT NULL CHECK(mode IN ('single','serial','parallel')),
  first_approver TEXT NOT NULL,
  second_approver TEXT NOT NULL,
+ first_member_version INTEGER NOT NULL CHECK(first_member_version>=0),
+ second_member_version INTEGER NOT NULL CHECK(second_member_version>=0),
  not_before_unix_millis INTEGER NOT NULL,
  expires_at_unix_millis INTEGER NOT NULL CHECK(expires_at_unix_millis>not_before_unix_millis),
  PRIMARY KEY(tenant,run_seq),
@@ -144,8 +146,13 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=NEW.ten
  AND r.id=NEW.rule_id AND r.version=NEW.rule_version AND r.approval_mode<>'none')
 BEGIN
  INSERT INTO crm_activity_automation_approval_gates
- (tenant,run_seq,mode,first_approver,second_approver,not_before_unix_millis,expires_at_unix_millis)
+ (tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,
+  not_before_unix_millis,expires_at_unix_millis)
  SELECT NEW.tenant,NEW.seq,r.approval_mode,r.first_approver,r.second_approver,
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.first_approver
+   AND u.active=1 AND u.role='admin'),0),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.second_approver
+   AND u.active=1 AND u.role='admin'),0),
   NEW.created_at_unix_millis+r.approval_delay_seconds*1000,
   NEW.created_at_unix_millis+r.approval_expiry_seconds*1000
  FROM crm_activity_automation_rules r
@@ -191,9 +198,9 @@ CREATE VIEW crm_activity_automation_approval_state AS
   WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=a.tenant
    AND r.id=a.rule_id AND r.version=a.rule_version AND r.enabled=1) THEN 'superseded'
   WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
-   AND u.email=g.first_approver AND u.active=1 AND u.role='admin')
+   AND u.email=g.first_approver AND u.active=1 AND u.role='admin' AND u.version=g.first_member_version)
    OR (g.second_approver<>'' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
-    AND u.email=g.second_approver AND u.active=1 AND u.role='admin')) THEN 'authority_missing'
+    AND u.email=g.second_approver AND u.active=1 AND u.role='admin' AND u.version=g.second_member_version)) THEN 'authority_missing'
   WHEN d1.decision IS NOT 'approve'
    OR (g.mode<>'single' AND d2.decision IS NOT 'approve') THEN 'waiting_approval'
   WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<g.not_before_unix_millis THEN 'waiting_time'

@@ -89,6 +89,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.activities.v2.TaskService.ListTaskWorkload
+    - id: activities.automation.approval.decide
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.DecideAutomationApproval
     - id: activities.automation.rule.put
       version: 1.0.0
       binding:
