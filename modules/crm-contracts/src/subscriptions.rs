@@ -452,12 +452,7 @@ impl Subscription {
         Ok(())
     }
 
-    pub fn check(
-        &self,
-        contract: &Contract,
-        code: &str,
-        now: i64,
-    ) -> EntitlementDecision {
+    pub fn check(&self, contract: &Contract, code: &str, now: i64) -> EntitlementDecision {
         if self.state != SubscriptionState::Active {
             return EntitlementDecision::SubscriptionInactive;
         }
@@ -619,7 +614,11 @@ mod tests {
         assert!(period.contains(10));
         assert!(period.contains(19));
         assert!(!period.contains(20));
-        assert!(SubscriptionPeriod { start: 20, end: 20 }.validate().is_err());
+        assert!(
+            SubscriptionPeriod { start: 20, end: 20 }
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
@@ -646,7 +645,10 @@ mod tests {
         assert!(sub.add_usage("support", -1).is_err());
         assert_eq!(sub, before);
         sub.add_usage("support", 2).unwrap();
-        assert_eq!(sub.balance_decision("support"), EntitlementDecision::Exhausted);
+        assert_eq!(
+            sub.balance_decision("support"),
+            EntitlementDecision::Exhausted
+        );
         assert!(sub.add_usage("support", 1).is_err());
     }
 
@@ -673,7 +675,10 @@ mod tests {
         successor.grants[0].code = "other".into();
         sub.validate_plan_change(&successor).unwrap();
         sub.plan = successor;
-        assert_eq!(sub.balance_decision("support"), EntitlementDecision::GrantMissing);
+        assert_eq!(
+            sub.balance_decision("support"),
+            EntitlementDecision::GrantMissing
+        );
         let mut readded = plan(10);
         readded.version = 3;
         sub.validate_plan_change(&readded).unwrap();
