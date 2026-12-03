@@ -380,7 +380,9 @@ pub async fn start_account(
           status,created_at,updated_at,created_by,updated_by,request_id) \
          SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,? \
          WHERE EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=? AND u.email=? \
-         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')",
+         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%') \\
+         AND EXISTS (SELECT 1 FROM crm_users owner WHERE owner.tenant_id=? \\
+         AND owner.email=? AND owner.active=1 AND owner.email NOT LIKE 'service:%')",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(input.account_id.as_str()),
@@ -396,6 +398,8 @@ pub async fn start_account(
             JsValue::from_str(request_id),
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.owner.as_str()),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
@@ -1103,6 +1107,146 @@ pub async fn complete_password(
         .await?;
     row.verify_result(&result)?;
     Ok(result)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AccountSnapshot {
+    pub account_id: String,
+    pub owner_identity: String,
+    pub expected_user: Option<String>,
+    pub telegram_user_id: Option<String>,
+    pub mode: String,
+    pub assignment_kind: Option<String>,
+    pub assignment_id: Option<String>,
+    pub status: String,
+    pub version: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GrantSnapshot {
+    pub grant_id: String,
+    pub account_id: String,
+    pub subject_kind: String,
+    pub subject_id: String,
+    pub permission: String,
+    pub status: String,
+    pub version: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub async fn account_snapshot(
+    env: &Env,
+    actor: &Actor,
+    account_id: &str,
+) -> Result<AccountSnapshot> {
+    let id = TelegramAccountId::try_new(account_id)
+        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    bind(
+        &db,
+        "SELECT account_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\\
+         CAST(telegram_user_id AS TEXT) AS telegram_user_id,mode,assignment_kind,assignment_id,\\
+         status,CAST(version AS TEXT) AS version,CAST(created_at AS TEXT) AS created_at,\\
+         CAST(updated_at AS TEXT) AS updated_at FROM crm_telegram_accounts \\
+         WHERE tenant=? AND account_id=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<AccountSnapshot>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .ok_or(OwnerConnectionError::NotAuthorized)
+}
+
+pub async fn grant_snapshot(
+    env: &Env,
+    actor: &Actor,
+    grant_id: &str,
+) -> Result<GrantSnapshot> {
+    let id = GrantId::try_new(grant_id).map_err(|_| OwnerConnectionError::InvalidInput)?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    bind(
+        &db,
+        "SELECT grant_id,account_id,subject_kind,subject_id,permission,status,\\
+         CAST(version AS TEXT) AS version,created_by,CAST(created_at AS TEXT) AS created_at,\\
+         CAST(updated_at AS TEXT) AS updated_at FROM crm_telegram_account_grants \\
+         WHERE tenant=? AND grant_id=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<GrantSnapshot>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .ok_or(OwnerConnectionError::NotAuthorized)
+}
+
+pub async fn list_accessible_accounts(
+    env: &Env,
+    actor: &Actor,
+    after: &str,
+    limit: u32,
+) -> Result<(Vec<AccountSnapshot>, Option<String>)> {
+    if actor.identity.starts_with("service:") || !(1..=100).contains(&limit) {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let rows = bind(
+        &db,
+        "SELECT a.account_id,a.owner_identity,CAST(a.expected_telegram_user_id AS TEXT) AS expected_user,\\
+         CAST(a.telegram_user_id AS TEXT) AS telegram_user_id,a.mode,a.assignment_kind,a.assignment_id,\\
+         a.status,CAST(a.version AS TEXT) AS version,CAST(a.created_at AS TEXT) AS created_at,\\
+         CAST(a.updated_at AS TEXT) AS updated_at FROM crm_telegram_accounts a \\
+         WHERE a.tenant=? AND a.account_id>? AND ( ?='admin' OR a.owner_identity=? OR EXISTS (\\
+           SELECT 1 FROM crm_telegram_account_grants g \\
+           JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \\
+           WHERE g.tenant=a.tenant AND g.account_id=a.account_id AND g.status='active' \\
+           AND a.status IN ('active','sync_gap') \\
+           AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \\
+           AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \\
+             (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \\
+               JOIN json_each(tm.state,'$.member_emails') m WHERE tm.tenant=a.tenant \\
+               AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email)))\\
+         )) ORDER BY a.account_id LIMIT ?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(after),
+            JsValue::from_str(&actor.role),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<AccountSnapshot>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let mut items = rows;
+    let next = if items.len() > limit as usize {
+        items.pop().map(|item| item.account_id)
+    } else {
+        None
+    };
+    Ok((items, next))
+}
+
+pub async fn can_view_account(env: &Env, actor: &Actor, account_id: &str) -> Result<bool> {
+    let account = account_snapshot(env, actor, account_id).await?;
+    if actor.role == "admin" || account.owner_identity == actor.identity {
+        return Ok(true);
+    }
+    Ok(account_access(env, actor, account_id).await?.read)
 }
 
 #[cfg(test)]
