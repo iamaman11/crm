@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { TelegramAccountService } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
+import {
+  TelegramAccountMode,
+  TelegramAccountPermission,
+  TelegramAccountService,
+} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import { fixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -33,7 +37,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     const response = await fixtureRpc(dispatch, rpc.createTelegramAccount, admin, {
       accountId: id,
       ownerIdentity: ownerEmail,
-      mode: 1,
+      mode: TelegramAccountMode.TELEGRAM_ACCOUNT_MODE_SHARED,
       expectedTelegramUserId: expectedId,
       precondition: { idempotencyKey: "telegram-create-" + randomUUID() },
     });
@@ -126,7 +130,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(activeRow?.status, "active");
   assert.equal(activeRow?.version, 2);
 
-  const setGrant = async (permission: number, label: string) => {
+  const setGrant = async (permission: TelegramAccountPermission, label: string) => {
     const response = await fixtureRpc(dispatch, rpc.setAccountGrant, admin, {
       accountId: activeAccountId,
       subject: { owner: { case: "assigneeIdentity", value: "native-viewer@example.test" } },
@@ -135,12 +139,13 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     });
     assert.equal(response.status, 200);
     assert.equal(response.body.grant?.permission, permission);
+    assert.ok(response.body.grant, "grant response must contain the persisted grant");
     receipt(response.body.receipt, response, 1n);
     return response.body.grant;
   };
 
-  const readGrant = await setGrant(1, "read");
-  const replyGrant = await setGrant(2, "reply");
+  const readGrant = await setGrant(TelegramAccountPermission.TELEGRAM_ACCOUNT_PERMISSION_READ, "read");
+  const replyGrant = await setGrant(TelegramAccountPermission.TELEGRAM_ACCOUNT_PERMISSION_REPLY, "reply");
   const visible = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(visible.status, 200);
   assert.ok(visible.body.accounts.some((item: any) => item.accountId === activeAccountId));
