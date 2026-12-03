@@ -20,8 +20,12 @@
     "class_name": "TelegramRuntime",
     "scheduling_policy": "durable_object",
     "images": {
-      "base": { "dockerfile": "./telegram-runtime/Dockerfile" }
-    }
+      "base": {
+        "dockerfile": "./telegram-runtime/Dockerfile",
+        "build_context": "."
+      }
+    },
+    "observability": { "enabled": true }
   }],
   "durable_objects": {
     "bindings": [{ "name": "TELEGRAM_RUNTIME", "class_name": "TelegramRuntime" }]

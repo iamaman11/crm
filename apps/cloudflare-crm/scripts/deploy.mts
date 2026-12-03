@@ -238,6 +238,8 @@ async function deploy(){
     container.class_name==="TelegramRuntime"&&container.scheduling_policy==="durable_object"&&
     isRecord(container.images)&&isRecord(container.images.base)&&
     container.images.base.dockerfile==="./telegram-runtime/Dockerfile"&&
+    container.images.base.build_context==="."&&
+    isRecord(container.observability)&&container.observability.enabled===true&&
     doBindings.length===1&&doBindings[0]?.name==="TELEGRAM_RUNTIME"&&
     doBindings[0]?.class_name==="TelegramRuntime"&&
     r2Bindings.length===1&&r2Bindings[0]?.binding==="TELEGRAM_SESSIONS"&&

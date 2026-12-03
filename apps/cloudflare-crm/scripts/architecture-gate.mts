@@ -73,8 +73,11 @@ export function validateWorkerConfig(productionValue: unknown,localValue: unknow
     container.class_name==="TelegramRuntime"&&container.scheduling_policy==="durable_object",
     "exactly one DO-managed Container attached to the existing Worker");
   const image=record(record(container.images).base);
-  check(image.dockerfile==="./telegram-runtime/Dockerfile",
-    "Container must build from the pinned native Rust Dockerfile");
+  check(image.dockerfile==="./telegram-runtime/Dockerfile"&&image.build_context===".",
+    "Container must build from the pinned native Rust Dockerfile and repository-root context");
+  const containerObservability=record(container.observability);
+  check(containerObservability.enabled===true,
+    "Telegram Container logs must remain enabled for lifecycle diagnostics");
   const doBindings=records(record(production.durable_objects).bindings);
   const doBinding=doBindings[0];
   check(doBindings.length===1&&doBinding!==undefined&&

@@ -197,7 +197,7 @@ impl R2SnapshotStore {
         let replacement = seal(scope, &key, &plaintext)?;
         let next_etag = store.compare_and_swap(&replacement, &etag).await?;
         let latest = store.load().await?.ok_or(StoreError::Missing)?;
-        if latest.bytes() != replacement {
+        if latest.etag() != next_etag || latest.bytes() != replacement {
             return Err(StoreError::Corrupt);
         }
         store.delete(latest.etag()).await?;
