@@ -279,12 +279,7 @@ impl Document {
         Ok(next)
     }
 
-    pub fn revise(
-        &self,
-        template: Template,
-        facts: Facts,
-        note: String,
-    ) -> DomainResult<Self> {
+    pub fn revise(&self, template: Template, facts: Facts, note: String) -> DomainResult<Self> {
         if self.status != Status::Draft {
             return Err("DOCUMENT_IMMUTABLE");
         }
