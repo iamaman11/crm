@@ -91,6 +91,8 @@ mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
 #[cfg(feature = "native")]
+pub mod telegram_accounts;
+#[cfg(feature = "native")]
 pub mod telegram_runtime;
 #[path = "../../telegram-runtime/contract.rs"]
 pub mod telegram_runtime_contract;
