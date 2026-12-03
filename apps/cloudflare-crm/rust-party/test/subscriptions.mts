@@ -122,7 +122,12 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   const history=await collectFixturePages(async pageToken=>{
     const {body}=await fixtureRpc(dispatch,rpc.listSubscriptionHistory,viewer,{subscriptionId,page:{pageSize:2,pageToken}});
     return {items:body.events,nextPageToken:body.pageInfo?.nextPageToken};
-  });
+  },2);
+  const singlePageHistory=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,rpc.listSubscriptionHistory,viewer,{subscriptionId,page:{pageSize:1,pageToken}});
+    return {items:body.events,nextPageToken:body.pageInfo?.nextPageToken};
+  },1);
+  assert.deepEqual(singlePageHistory,history,"history must be independent of page size");
   assert.deepEqual(history.map(e=>e.subscription?.version),[1n,2n,3n,4n,5n,6n,7n,8n]);
   assert.deepEqual(history.filter(e=>e.usage).map(e=>e.usage?.amount),[2n,6n]);
   const before=activated.body.subscription?.updatedAt;
