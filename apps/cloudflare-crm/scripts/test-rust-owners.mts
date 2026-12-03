@@ -128,14 +128,14 @@ function main(): void {
   // Isolated native provider graph: never a WASM dependency or a second pipeline.
   const proofManifest = resolve(root, "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml");
   const proofLock = resolve(dirname(proofManifest), "Cargo.lock");
-  const priorProofLock = readFileSync(proofLock, "utf8");
-  cargo(["metadata", "--format-version", "1", "--manifest-path", proofManifest], true);
-  const resolvedProofLock = readFileSync(proofLock, "utf8");
-  if (resolvedProofLock !== priorProofLock) {
-    console.log("CRM_MT_PROTO_LOCK_BEGIN");
-    console.log(resolvedProofLock);
-    console.log("CRM_MT_PROTO_LOCK_END");
-  }
+  const committedProofLock = readFileSync(proofLock, "utf8");
+  // CI must consume the reviewed lockfile, never rewrite or auto-commit it.
+  cargo(["metadata", "--locked", "--format-version", "1", "--manifest-path", proofManifest], true);
+  assert.equal(
+    readFileSync(proofLock, "utf8"),
+    committedProofLock,
+    "Telegram proof Cargo.lock must remain byte-for-byte unchanged in CI",
+  );
   cargo(["fmt", "--manifest-path", proofManifest, "--all", "--", "--check"]);
   cargo(["test", "--locked", "--manifest-path", proofManifest,
     "--target-dir", resolve(root, "target"), "--all-targets"]);

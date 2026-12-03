@@ -685,6 +685,7 @@ mod tests {
                     apply_event(
                         snapshot,
                         &RecoveryEvent::Text {
+                            peer_user_id: 20,
                             message_id,
                             outgoing: false,
                             sent_at: 101,

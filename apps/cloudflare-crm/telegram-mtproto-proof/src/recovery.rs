@@ -853,9 +853,9 @@ mod tests {
             skipped: 0,
             more: false,
         };
-        journal.commit_page(10, 20, &page).unwrap();
-        assert!(journal.commit_page(10, 20, &page).is_err());
-        assert!(journal.commit_page(10, 21, &page).is_err());
+        journal.commit_page(10, &page).unwrap();
+        assert!(journal.commit_page(10, &page).is_err());
+        assert!(journal.commit_page(11, &page).is_err());
         drop(session);
         drop(journal);
         let store = ProofStore::restore(directory.path(), scope, key()).unwrap();
