@@ -325,7 +325,7 @@ where
         self.session.bind_telegram_identity(telegram_user_id)?;
         self.account_id = Some(user.id());
         self.session
-            .cache_peer(PeerInfo::from(&Peer::User(&user)))
+            .cache_peer(PeerInfo::from(&Peer::User(user)))
             .await
             .map_err(|_| ProviderError::SessionStorage)?;
         self.phase = Phase::Verified;

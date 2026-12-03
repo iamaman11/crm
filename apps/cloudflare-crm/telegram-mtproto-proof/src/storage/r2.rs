@@ -204,7 +204,7 @@ impl R2SnapshotStore {
         let store = Self::with_endpoint(&endpoint)?;
         let mut scope_id = [0u8; 32];
         scope_id[..16].copy_from_slice(&nonce);
-        let scope = ProofScope::for_crm_scope(scope_id, 1, 1).map_err(std::io::Error::other)?;
+        let scope = ProofScope::for_crm_scope(scope_id, 1, 1)?;
         let key = Zeroizing::new([0x5a; 32]);
         let snapshot = Snapshot::fresh(scope);
         let plaintext =
