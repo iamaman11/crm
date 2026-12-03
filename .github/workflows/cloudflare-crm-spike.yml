@@ -72,11 +72,16 @@ jobs:
           TIMEFORMAT='crm.governance unit-tests elapsed_seconds=%3R'
           time python -m unittest tests.test_affected_scope tests.test_crm_module_coverage tests.test_module_manifest_validation
           TIMEFORMAT='crm.governance packet-check elapsed_seconds=%3R'
-          if [[ "$GITHUB_REF" == refs/heads/integration/parallel/* || "$GITHUB_REF" == refs/heads/feat/parallel/* ]]; then
-            # Check the complete writer/candidate branch against the frozen dev base,
-            # not merely the last push. Feature refs run Gate A but never deploy.
+          if [[ "$GITHUB_REF" == refs/heads/integration/parallel/* ]]; then
+            # An integration candidate must include the current dev base.
             git merge-base --is-ancestor origin/dev HEAD
             time python scripts/repo.py packet-check --base origin/dev
+          elif [[ "$GITHUB_REF" == refs/heads/feat/parallel/* ]]; then
+            # Feature branches remain independent until accepted. Validate their
+            # complete delta from the common ancestor without merging moving dev.
+            FEATURE_BASE="$(git merge-base origin/dev HEAD)"
+            test -n "$FEATURE_BASE"
+            time python scripts/repo.py packet-check --base origin/dev --before "$FEATURE_BASE"
           else
             time python scripts/repo.py packet-check --base origin/dev --before "$PUSH_BEFORE"
           fi

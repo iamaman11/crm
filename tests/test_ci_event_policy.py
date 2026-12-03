@@ -133,6 +133,15 @@ jobs:
                     check_workflow(path).errors,
                 )
 
+    def test_crm_feature_gate_checks_merge_base_without_syncing_dev(self) -> None:
+        source = Path(__file__).resolve().parents[1] / ".github/workflows/cloudflare-crm-spike.yml"
+        workflow = source.read_text(encoding="utf-8")
+        self.assertIn('if [[ "$GITHUB_REF" == refs/heads/integration/parallel/* ]]; then', workflow)
+        self.assertIn('elif [[ "$GITHUB_REF" == refs/heads/feat/parallel/* ]]; then', workflow)
+        self.assertIn('FEATURE_BASE="$(git merge-base origin/dev HEAD)"', workflow)
+        self.assertIn('packet-check --base origin/dev --before "$FEATURE_BASE"', workflow)
+        self.assertIn('git merge-base --is-ancestor origin/dev HEAD', workflow)
+
     def test_crm_actual_workflow_and_regressions(self) -> None:
         source = Path(__file__).resolve().parents[1] / ".github/workflows/cloudflare-crm-spike.yml"
         original = source.read_text(encoding="utf-8")
