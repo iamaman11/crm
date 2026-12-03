@@ -336,7 +336,16 @@ impl wire::DocumentService for DocumentsV2Service {
             .apply(
                 &input.document_id,
                 input.precondition.as_option(),
-                owner::Change::Edit(input.note),
+                owner::Change::Edit {
+                    note: input.note,
+                    source_version: input.source_version,
+                    template_id: input.template_id,
+                    template_revision: input.template_revision,
+                    buyer: input
+                        .buyer_details
+                        .as_option()
+                        .map(|value| party_input(Some(value))),
+                },
             )
             .await?;
         RpcResponse::ok(wire::EditDocumentDraftResponse {

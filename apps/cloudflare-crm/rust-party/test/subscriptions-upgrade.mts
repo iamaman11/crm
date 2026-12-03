@@ -118,14 +118,21 @@ export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:Readonly
     assert.deepEqual(await snapshot(f3Tables),afterF3);
     assert.deepEqual(await ledger(),[...prior,target,f2Target,f3Target]);
     console.log(JSON.stringify({event:"crm.documents.populated-d1-upgrade",result:"PASS",prior_migrations:prior.length+2,preserved_tables:afterF2Tables.length,three_new_tables:true,foreign_key_check:true,reapply:true}));
+    const draftTarget="0066_document_draft_revision.sql";
+    assert.ok(names.includes(draftTarget));
+    copyFileSync(join(source,draftTarget),join(migrations,draftTarget));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await ledger(),[...prior,target,f2Target,f3Target,draftTarget]);
+    assert.deepEqual(await snapshot(f3Tables),afterF3);
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     if(reserved)copyFileSync(join(source,reserved),join(migrations,lower));
     else writeFileSync(join(migrations,lower),"CREATE TABLE local_lower_number_probe(id INTEGER PRIMARY KEY);\n");
     await worker.applyD1Migrations("DB");
-    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target].sort());
+    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target,draftTarget].sort());
     assert.deepEqual(await snapshot(f3Tables),afterF3);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     await worker.applyD1Migrations("DB");
-    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target].sort());
+    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target,draftTarget].sort());
     console.log(JSON.stringify({event:"crm.subscriptions.populated-d1-upgrade",result:"PASS",prior_migrations:prior.length,
       preserved_tables:existing.length,order_events:orderEvents.length,contract_events:contractEvents.length,
       four_new_tables:true,receipt_audit_preserved:true,foreign_key_check:true,reapply:true,

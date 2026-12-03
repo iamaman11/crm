@@ -173,6 +173,32 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,tenantB,{page:{pageSize:10}})).body.documents.length,0);
   assert.equal((await fixtureRpc(dispatch,rpc.listDocumentTemplates,tenantB,{page:{pageSize:10}})).body.templates.length,0);
 
+  // A real source transition after creating a correction must not strand it.
+  const proposalId=issuedIds[0];assert.ok(proposalId);
+  const oldProposal=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:proposalId})).body.document;
+  assert.ok(oldProposal?.template&&oldProposal.source);
+  const oldProposalFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body;
+  await fixtureRpc(dispatch,rpc.voidDocument,admin,{documentId:proposalId,reason:"Synthetic source revision correction",precondition:pre(oldProposal.version)});
+  const correctionId="doc-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId:correctionId,templateId:oldProposal.template.templateId,templateRevision:oldProposal.template.revision,source:oldProposal.source,replacesDocumentId:proposalId,precondition:key()});
+  const now=Date.now();
+  const accepted=(await fixtureRpc(dispatch,QuoteService.method.recordCustomerAcceptance,admin,{quoteId:quote.quoteId,source:"email",evidenceRef:"synthetic-"+randomUUID(),occurredAt:{seconds:BigInt(Math.floor(now/1000)),nanos:(now%1000)*1000000},precondition:pre(quote.version)})).body.quote;
+  assert.ok(accepted&&accepted.version>quote.version);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,{documentId:correctionId,precondition:pre(1n)})).status,409);
+  const revision={...oldProposal.template,revision:oldProposal.template.revision+1n,footer:"Updated proposal footer"};
+  await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:revision,precondition:pre(oldProposal.template.revision)});
+  const refresh={documentId:correctionId,note:"Reviewed updated source",sourceVersion:accepted.version,templateId:revision.templateId,templateRevision:revision.revision,buyerDetails:{address:"Corrected address",registration:"Corrected registration"},precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.editDocumentDraft,viewer,refresh)).status,403);
+  const refreshed=(await fixtureRpc(dispatch,rpc.editDocumentDraft,admin,refresh)).body.document;
+  assert.ok(refreshed&&refreshed.version===2n&&refreshed.source?.sourceVersion===accepted.version);
+  assert.equal(refreshed.template?.revision,revision.revision);
+  assert.equal(refreshed.buyer?.address,"Corrected address");
+  assert.equal((await fixtureRpc(dispatch,rpc.editDocumentDraft,admin,refresh)).body.receipt?.replayed,true);
+  const priorDraft=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:correctionId,version:1n})).body.document;
+  assert.equal(priorDraft?.source?.sourceVersion,quote.version);
+  const corrected=(await fixtureRpc(dispatch,rpc.issueDocument,admin,{documentId:correctionId,precondition:pre(2n)})).body.document;
+  assert.ok(corrected?.number&&corrected.status===DocumentStatus.ISSUED);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body.sha256,oldProposalFile.sha256);
   await browserAcceptance(f,order,winner.documentId,template.title);
   const numbers=await sql("SELECT sequence,number FROM crm_document_events WHERE tenant=? AND action='issue' ORDER BY sequence","tenant-a");
   assert.equal(new Set(numbers.map(n=>n.number)).size,numbers.length);

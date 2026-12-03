@@ -1,0 +1,13 @@
+# Commercial documents — F3 bounded scope
+
+This owner registers commercial proposals, order documents, contract representations and payment-request invoices. Quote, Order, Contract and Account remain authoritative. The document is not a payment, tax invoice, signature, delivery or accounting fact.
+
+Published template revisions and issued HTML bytes are immutable. Draft revisions may explicitly refresh the same source identity to its current eligible version, select a published template of the same kind and edit buyer details. The operator must review the new snapshot before issuing. An ineligible or terminated source cannot be made eligible through Documents. A correction retains its original link and can refresh the same draft instead of creating duplicates.
+
+Data is stored in tenant-scoped D1 events, template revisions and exact mutation receipts; issuance and audit are atomic. Admin writes, authorized Viewer reads; download uses the authenticated typed Connect method. HTML can be printed using the browser; no server-generated PDF or general attachment support.
+
+## Privacy and retention
+
+Seller and buyer names, addresses, registration and payment details, source references, commercial amounts and notes may be confidential or personal. Historical snapshots and receipts deliberately retain them, including after void. The active Privacy preview/export/erasure workflow does not provide complete coverage of this owner; do not claim a complete erasure or export based on that workflow. No automatic retention expiry, legal hold, deletion or redaction is implemented. A separate governed retention/Privacy decision is needed before implementing these operations. Do not enter unnecessary personal data in template or note fields. No external storage, public link, scanner or external delivery is introduced.
+
+Migrations 0065 and 0066 are forward-only; 0066 replaces the draft transition guard without changing historical rows. Production A and independent Production B are required for acceptance.

@@ -589,7 +589,13 @@ pub(super) async fn create(ctx: &Context<'_>, input: Create) -> Result<Saved<Doc
 
 #[derive(Serialize)]
 pub(super) enum Change {
-    Edit(String),
+    Edit {
+        note: String,
+        source_version: Option<i64>,
+        template_id: Option<String>,
+        template_revision: Option<i64>,
+        buyer: Option<PartyDetails>,
+    },
     Issue,
     Void(String),
 }
@@ -611,7 +617,31 @@ pub(super) async fn change(
         return Err(conflict("DOCUMENT_VERSION_CONFLICT"));
     }
     let (next, label) = match action {
-        Change::Edit(note) => (current.edit(note).map_err(invalid)?, "edit"),
+        Change::Edit {
+            note,
+            source_version,
+            template_id,
+            template_revision,
+            buyer,
+        } => {
+            if current.status != Status::Draft {
+                return Err(invalid("DOCUMENT_IMMUTABLE"));
+            }
+            let template = match (template_id, template_revision) {
+                (None, None) => current.template.clone(),
+                (Some(id), Some(revision)) => {
+                    template(ctx.db, &ctx.actor.tenant, &id, revision).await?
+                }
+                _ => return Err(invalid("DOCUMENT_TEMPLATE_VERSION_REQUIRED")),
+            };
+            let mut reference = current.facts.source.clone();
+            if let Some(version) = source_version {
+                reference.version = version;
+            }
+            let buyer = buyer.unwrap_or_else(|| current.facts.buyer.clone());
+            let facts = source(ctx.db, &ctx.actor.tenant, template.kind, reference, buyer).await?;
+            (current.revise(template, facts, note).map_err(invalid)?, "edit")
+        }
         Change::Void(reason) => (current.void(reason).map_err(invalid)?, "void"),
         Change::Issue => {
             // Validate current owner version and state. Do not replace the
@@ -659,7 +689,7 @@ async fn append(
         " SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE CAST(? AS INTEGER)=COALESCE((SELECT MAX(version) FROM crm_document_events WHERE tenant=? AND document_id=?),0)",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_receipts WHERE tenant=? AND key=?)",
         " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin')",
-        " AND (? NOT IN ('create','issue') OR (EXISTS(SELECT 1 FROM crm_document_current_sources WHERE tenant=? AND source_kind=? AND source_id=? AND source_version=CAST(? AS INTEGER) AND account_id=?)",
+        " AND (? NOT IN ('create','edit','issue') OR (EXISTS(SELECT 1 FROM crm_document_current_sources WHERE tenant=? AND source_kind=? AND source_id=? AND source_version=CAST(? AS INTEGER) AND account_id=?)",
         " AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND json_extract(state,'$.status')='active' AND json_extract(state,'$.name')=?)))",
         " AND (?<>'issue' OR COALESCE((SELECT document_id FROM crm_document_heads WHERE tenant=? AND kind=? AND source_id=? AND status='void'",
         " AND (?='payment_request' OR source_version=CAST(? AS INTEGER)) ORDER BY sequence DESC LIMIT 1),?) IS ?)",

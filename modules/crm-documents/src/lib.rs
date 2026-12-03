@@ -279,6 +279,31 @@ impl Document {
         Ok(next)
     }
 
+    pub fn revise(
+        &self,
+        template: Template,
+        facts: Facts,
+        note: String,
+    ) -> DomainResult<Self> {
+        if self.status != Status::Draft {
+            return Err("DOCUMENT_IMMUTABLE");
+        }
+        if template.kind != self.template.kind
+            || facts.source.kind != self.facts.source.kind
+            || facts.source.id != self.facts.source.id
+            || facts.source.account_id != self.facts.source.account_id
+            || facts.source.version < self.facts.source.version
+        {
+            return Err("DOCUMENT_DRAFT_IDENTITY_IMMUTABLE");
+        }
+        template.validate()?;
+        facts.validate(template.kind)?;
+        let mut next = self.edit(note)?;
+        next.template = template;
+        next.facts = facts;
+        Ok(next)
+    }
+
     pub fn issue(&self, sequence: i64, now_ms: i64) -> DomainResult<Self> {
         if self.status != Status::Draft
             || sequence < 1
@@ -475,6 +500,31 @@ mod tests {
         assert_eq!(voided.issued_html, issued.issued_html);
         assert_eq!(voided.number, issued.number);
         assert!(voided.void("again".into()).is_err());
+    }
+    #[test]
+    fn revises_draft_without_changing_identity_or_history() {
+        let d = draft();
+        let mut facts = d.facts.clone();
+        facts.source.version += 1;
+        facts.buyer.address = "New address".into();
+        let mut template = d.template.clone();
+        template.revision += 1;
+        let next = d.revise(template, facts, "Updated".into()).unwrap();
+        assert_eq!(next.id, d.id);
+        assert_eq!(next.version, 2);
+        assert_eq!(next.facts.source.version, 3);
+        assert_eq!(next.template.revision, 2);
+        assert_eq!(d.facts.source.version, 2);
+        assert!(
+            next.revise(d.template.clone(), d.facts.clone(), String::new())
+                .is_err()
+        );
+        let issued = next.issue(1, 1000).unwrap();
+        assert!(
+            issued
+                .revise(next.template, next.facts, String::new())
+                .is_err()
+        );
     }
     #[test]
     fn rejects_wrong_source_and_totals() {

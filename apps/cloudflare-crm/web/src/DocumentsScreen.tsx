@@ -61,6 +61,10 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const [historical,setHistorical]=useState<CommercialDocument>();
   const [historyCursor,setHistoryCursor]=useState("");
   const [editNote,setEditNote]=useState("");
+  const [editAddress,setEditAddress]=useState("");
+  const [editRegistration,setEditRegistration]=useState("");
+  const [editTemplate,setEditTemplate]=useState<DocumentTemplate>();
+  const [editSourceVersion,setEditSourceVersion]=useState<bigint>();
   const [voidReason,setVoidReason]=useState("");
   const [exportTarget,setExportTarget]=useState<{id:string;version:bigint}>();
   const [fileLink,setFileLink]=useState<{url:string;name:string}>();
@@ -99,7 +103,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const clearFile=()=>{setExportTarget(undefined);setFileLink(undefined);};
   const refreshDocument=async(documentId:string)=>{
     const d=(await api.documents.getDocument({documentId})).document;
-    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setEditNote(d?.note??"");setVoidReason("");clearFile();
+    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setEditNote(d?.note??"");setEditAddress(d?.buyer?.address??"");setEditRegistration(d?.buyer?.registration??"");setEditTemplate(d?.template);setEditSourceVersion(d?.source?.sourceVersion);setVoidReason("");clearFile();
     await list.reload();
   };
   const refreshTemplate=async(templateId:string)=>{
@@ -243,8 +247,33 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       {admin&&!historical&&selected&&<>
         {selected.status===Status.DRAFT&&<>
           <TextField label="Изменить примечание" value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/>
+          <TextField label="Изменить адрес покупателя" value={editAddress} onChange={e=>{setEditAddress(e.target.value);documentMutation.changed();}}/>
+          <TextField label="Изменить регистрационные реквизиты покупателя" value={editRegistration} onChange={e=>{setEditRegistration(e.target.value);documentMutation.changed();}}/>
+          <SelectField label="Редакция шаблона черновика" value={editTemplate?sourceKey(editTemplate):""} disabled={busy} onChange={e=>{
+            const next=templates.data?.templates.find(t=>sourceKey(t)===e.target.value)??selected.template;
+            setEditTemplate(next);documentMutation.changed();
+          }}>
+            {selected.template&&!templates.data?.templates.some(t=>sourceKey(t)===sourceKey(selected.template!))&&<option value={sourceKey(selected.template)}>{selected.template.title} / {String(selected.template.revision)}</option>}
+            {templates.data?.templates.filter(t=>t.kind===selected.template?.kind).map(t=><option key={sourceKey(t)} value={sourceKey(t)}>{t.title} / {String(t.revision)}</option>)}
+          </SelectField>
+          <p>Версия источника черновика: {String(editSourceVersion??0n)}</p>
+          <Button variant="secondary" disabled={busy||!selected.source} onClick={async()=>{
+            const original=selected.source;if(!original)return;
+            try{
+              const k=sourceFrom(original.kind);
+              const version=k==="quote"?(await api.quotes.getQuote({quoteId:original.sourceId})).quote?.version:
+                k==="order"?(await api.orders.getOrder({orderId:original.sourceId})).order?.version:
+                (await api.contracts.getContract({contractId:original.sourceId})).contract?.version;
+              if(version===undefined)throw Error("Источник не найден");
+              setEditSourceVersion(version);documentMutation.changed();
+            }catch(error){await documentMutation.reportError(error);}
+          }}>Получить актуальную версию источника</Button>
+          <p>Сохранение создаёт новую редакцию черновика. Перед выпуском проверьте обновлённые суммы и реквизиты.</p>
           <Button disabled={busy} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.editDocumentDraft,{
-            documentId:selected.documentId,note:editNote,precondition:pre()
+            documentId:selected.documentId,note:editNote,precondition:pre(),
+            buyerDetails:{address:editAddress,registration:editRegistration},
+            ...(editSourceVersion===undefined?{}:{sourceVersion:editSourceVersion}),
+            ...(editTemplate?{templateId:editTemplate.templateId,templateRevision:editTemplate.revision}:{})
           },selected.documentId),()=>refreshDocument(selected.documentId))}>Сохранить черновик</Button>{" "}
           <Button disabled={busy} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.issueDocument,{
             documentId:selected.documentId,precondition:pre()
