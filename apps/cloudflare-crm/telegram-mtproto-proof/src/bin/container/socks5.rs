@@ -8,11 +8,12 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinSet,
 };
 
 const GATEWAY: &str = "http://crm-tcp";
 const LOCAL_PROXY: &str = "127.0.0.1:1080";
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Serialize)]
@@ -26,7 +27,7 @@ struct OpenResponse {
     tunnel_id: String,
 }
 
-pub async fn serve() -> Result<(), std::io::Error> {
+pub async fn serve(mut shutdown: watch::Receiver<bool>) -> Result<(), std::io::Error> {
     let listener = TcpListener::bind(LOCAL_PROXY).await?;
     let client = Client::builder()
         .no_proxy()
@@ -34,40 +35,66 @@ pub async fn serve() -> Result<(), std::io::Error> {
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(std::io::Error::other)?;
-
-    let heartbeat_client = client.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
-        loop {
-            interval.tick().await;
-            let _ = heartbeat_client
-                .post(format!("{GATEWAY}/heartbeat"))
-                .send()
-                .await;
-        }
-    });
+    let mut clients = JoinSet::new();
 
     loop {
-        let (stream, _) = listener.accept().await?;
-        let client = client.clone();
-        tokio::spawn(async move {
-            handle_client(stream, client).await;
-        });
+        if *shutdown.borrow() {
+            break;
+        }
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                clients.spawn(handle_client(stream, client.clone(), shutdown.clone()));
+            }
+            Some(_) = clients.join_next(), if !clients.is_empty() => {}
+        }
     }
+
+    // Give in-flight opens time to return their tunnel IDs so each client can
+    // close its remote socket. Active bridges observe shutdown and close first.
+    if tokio::time::timeout(Duration::from_secs(20), async {
+        while clients.join_next().await.is_some() {}
+    }).await.is_err() {
+        clients.abort_all();
+        while clients.join_next().await.is_some() {}
+    }
+    Ok(())
 }
 
-async fn handle_client(mut stream: TcpStream, client: Client) {
-    let target = match read_socks5_target(&mut stream).await {
-        Ok(target) => target,
-        Err(()) => return,
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    if *shutdown.borrow() {
+        return;
+    }
+    let _ = shutdown.changed().await;
+}
+
+async fn handle_client(
+    mut stream: TcpStream,
+    client: Client,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let target = tokio::select! {
+        _ = wait_for_shutdown(&mut shutdown) => return,
+        result = read_socks5_target(&mut stream) => match result {
+            Ok(target) => target,
+            Err(()) => return,
+        },
     };
 
+    // Do not cancel an in-flight open: it may already have allocated a remote
+    // socket. Bound the request, then close the returned tunnel if shutting down.
     let response = client
         .post(format!("{GATEWAY}/open"))
         .json(&OpenRequest {
             host: target.ip().to_string(),
             port: target.port(),
         })
+        .timeout(Duration::from_secs(15))
         .send()
         .await;
     let Ok(response) = response else {
@@ -86,6 +113,13 @@ async fn handle_client(mut stream: TcpStream, client: Client) {
         let _ = write_reply(&mut stream, 5).await;
         return;
     }
+    if *shutdown.borrow() {
+        let _ = client
+            .post(format!("{GATEWAY}/close/{}", opened.tunnel_id))
+            .send()
+            .await;
+        return;
+    }
 
     if write_reply(&mut stream, 0).await.is_err() {
         let _ = client
@@ -94,7 +128,7 @@ async fn handle_client(mut stream: TcpStream, client: Client) {
             .await;
         return;
     }
-    bridge(stream, client, opened.tunnel_id).await;
+    bridge(stream, client, opened.tunnel_id, shutdown).await;
 }
 
 async fn read_socks5_target(stream: &mut TcpStream) -> Result<SocketAddr, ()> {
@@ -147,7 +181,12 @@ async fn write_reply(stream: &mut TcpStream, result: u8) -> Result<(), std::io::
     stream.write_all(&[5, result, 0, 1, 0, 0, 0, 0, 0, 0]).await
 }
 
-async fn bridge(stream: TcpStream, client: Client, tunnel_id: String) {
+async fn bridge(
+    stream: TcpStream,
+    client: Client,
+    tunnel_id: String,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let (mut client_reader, mut client_writer) = stream.into_split();
     let write_client = client.clone();
     let write_id = tunnel_id.clone();
@@ -200,6 +239,10 @@ async fn bridge(stream: TcpStream, client: Client, tunnel_id: String) {
     tokio::select! {
         _ = &mut write_task => read_task.abort(),
         _ = &mut read_task => write_task.abort(),
+        _ = wait_for_shutdown(&mut shutdown) => {
+            write_task.abort();
+            read_task.abort();
+        }
     }
     let _ = client
         .post(format!("{GATEWAY}/close/{tunnel_id}"))

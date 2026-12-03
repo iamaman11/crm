@@ -2,6 +2,7 @@
 
 //! Isolated Cloudflare Container probe. Telegram TCP is reachable only through
 //! the local SOCKS5 adapter and the allowlisted Cloudflare Durable Object gateway.
+#[path = "container/socks5.rs"]
 mod socks5;
 
 use axum::{
@@ -80,14 +81,41 @@ async fn main() {
     let Ok(listener) = tokio::net::TcpListener::bind(address).await else {
         std::process::exit(1);
     };
-    let proxy = tokio::spawn(socks5::serve());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut proxy = tokio::spawn(socks5::serve(shutdown_rx));
     tokio::select! {
         result = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()) => {
-            proxy.abort();
-            if result.is_err() {
+            let result: Result<(), std::io::Error> = result;
+            let _ = shutdown_tx.send(true);
+            if let Err(error) = result {
+                eprintln!("crm-telegram-container HTTP server failed: {error}");
                 std::process::exit(1);
             }
+            match proxy.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("crm-telegram-container SOCKS5 shutdown failed: {error}");
+                    std::process::exit(1);
+                }
+                Err(error) => {
+                    eprintln!("crm-telegram-container SOCKS5 task failed: {error}");
+                    std::process::exit(1);
+                }
+            }
         }
-        _ = proxy => std::process::exit(1),
+        result = &mut proxy => {
+            match result {
+                Ok(Ok(())) => {
+                    eprintln!("crm-telegram-container SOCKS5 server stopped unexpectedly");
+                }
+                Ok(Err(error)) => {
+                    eprintln!("crm-telegram-container SOCKS5 server failed: {error}");
+                }
+                Err(error) => {
+                    eprintln!("crm-telegram-container SOCKS5 task failed: {error}");
+                }
+            }
+            std::process::exit(1);
+        }
     }
 }

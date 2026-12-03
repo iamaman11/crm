@@ -4,6 +4,7 @@ import {
   accountRuntimeName,
   isAllowedTelegramDc,
   isTunnelId,
+  matchesRuntimeGeneration,
   parseRuntimeScope,
   parseTunnelTarget,
   sameRuntimeScope,
@@ -36,6 +37,15 @@ test("runtime scope is strict and immutable", () => {
   assert.equal(parseRuntimeScope({
     generation: 1, key_version: 1, mode: "smoke", account_id: "must-not-be-here",
   }), null);
+});
+
+test("TCP gateway generation rejects stale Container bindings", () => {
+  const scope = parseRuntimeScope({ generation: 4, key_version: 2, mode: "account" });
+  assert.equal(matchesRuntimeGeneration(scope, 4), true);
+  assert.equal(matchesRuntimeGeneration(scope, 3), false);
+  assert.equal(matchesRuntimeGeneration(scope, 0), false);
+  assert.equal(matchesRuntimeGeneration(scope, Number.NaN), false);
+  assert.equal(matchesRuntimeGeneration(null, 4), false);
 });
 
 test("R2 object key is opaque and generation/key-version isolated", () => {

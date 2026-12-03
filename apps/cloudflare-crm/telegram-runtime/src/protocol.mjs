@@ -53,6 +53,17 @@ export function sameRuntimeScope(left, right) {
   );
 }
 
+export function matchesRuntimeGeneration(scope, generation) {
+  return (
+    scope !== null &&
+    typeof scope === "object" &&
+    !Array.isArray(scope) &&
+    Number.isSafeInteger(generation) &&
+    generation > 0 &&
+    scope.generation === generation
+  );
+}
+
 export function sessionObjectKey(scopeId, generation, keyVersion) {
   if (
     typeof scopeId !== "string" ||

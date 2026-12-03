@@ -29,7 +29,10 @@ Windows installation is part of the runtime.
 
 The internal TCP gateway has bounded per-DO socket count, bounded queues,
 single-reader long polling, a 1 MiB backpressure ceiling and 64 KiB write
-chunks. A 30-second heartbeat renews the DO/Container inactivity timeout.
+chunks. There is no periodic heartbeat: actual open/read/write/close requests
+renew the Container inactivity timeout. Account mode uses a five-minute idle
+window, longer than the 55-second maximum long-poll interval, so active
+Telegram traffic keeps the Container alive while an idle Container can stop.
 The staging egress probe opens and immediately closes one allowlisted DC TCP
 connection; it does not authenticate or exchange Telegram messages.
 
@@ -54,9 +57,11 @@ before production-scale history.
 
 The DO configuration is immutable for one generation and key version. A
 different generation requires a separate authorized lifecycle transition;
-it cannot overwrite an existing scope. Account-mode Containers use the
-Cloudflare `basic` instance and a six-hour inactivity timeout renewed by
-internal heartbeat. The staging smoke uses `lite` and a 60-second timeout.
+it cannot overwrite an existing scope. The internal TCP gateway carries the
+configured generation and rejects stale Container bindings. Account-mode
+Containers use the Cloudflare `standard-1` instance with a five-minute idle
+timeout; actual tunnel requests renew it. The staging smoke uses `lite` and
+a 60-second timeout.
 
 Cloudflare's `durable_object` Container scheduling policy remains public
 beta as of 2026-12-03. This architecture is STAGING-only until a separate

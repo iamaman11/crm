@@ -3,6 +3,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
   isAllowedTelegramDc,
+  matchesRuntimeGeneration,
   isTunnelId,
   parseRuntimeScope,
   parseTunnelTarget,
@@ -12,7 +13,7 @@ import {
 
 const PORT = 8080;
 const SMOKE_IDLE_TIMEOUT_MS = 60_000;
-const ACTIVE_IDLE_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+const ACTIVE_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_OBJECT_BYTES = 16 * 1024 * 1024 + 36;
 const MAX_TUNNEL_WRITE_BYTES = 64 * 1024;
 const MAX_TUNNEL_QUEUE_BYTES = 1024 * 1024;
@@ -96,11 +97,15 @@ export class R2Gateway extends WorkerEntrypoint {
 export class TcpGateway extends WorkerEntrypoint {
   async fetch(request) {
     const scopeId = String(this.ctx.props?.scopeId ?? "");
-    if (!/^[0-9a-f]{64}$/.test(scopeId)) return empty(404);
+    const generation = Number(this.ctx.props?.generation);
+    if (
+      !/^[0-9a-f]{64}$/.test(scopeId) ||
+      !Number.isSafeInteger(generation) ||
+      generation <= 0
+    ) return empty(404);
     const url = new URL(request.url);
     const allowed =
       (url.pathname === "/open" && request.method === "POST") ||
-      (url.pathname === "/heartbeat" && request.method === "POST") ||
       (/^\/(write|close)\/[0-9a-f-]{36}$/.test(url.pathname) && request.method === "POST") ||
       (/^\/read\/[0-9a-f-]{36}$/.test(url.pathname) && request.method === "GET");
     if (!allowed) return empty(404);
@@ -111,7 +116,10 @@ export class TcpGateway extends WorkerEntrypoint {
       const target = new URL(
         `https://telegram-runtime/internal/tcp${url.pathname}${url.search}`,
       );
-      return await stub.fetch(new Request(target, request));
+      const forwarded = new Request(target, request);
+      const headers = new Headers(forwarded.headers);
+      headers.set("x-crm-telegram-generation", String(generation));
+      return await stub.fetch(new Request(forwarded, { headers }));
     } catch {
       return empty(502);
     }
@@ -150,7 +158,7 @@ export class TelegramRuntime extends DurableObject {
     await container.interceptOutboundHttp("crm-r2", this.ctx.exports.R2Gateway({ props }));
     await container.interceptOutboundHttp(
       "crm-tcp",
-      this.ctx.exports.TcpGateway({ props: { scopeId } }),
+      this.ctx.exports.TcpGateway({ props: { scopeId, generation: scope.generation } }),
     );
 
     if (!container.running) {
@@ -210,17 +218,21 @@ export class TelegramRuntime extends DurableObject {
   async fetchTcp(request, url) {
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     if (!scope) return empty(409);
+    const generation = Number(request.headers.get("x-crm-telegram-generation"));
+    if (!matchesRuntimeGeneration(scope, generation)) return empty(409);
     const action = url.pathname.slice("/internal/tcp/".length);
+    if (
+      action !== "open" &&
+      !/^(read|write|close)\/[0-9a-f-]{36}$/.test(action)
+    ) return empty(404);
 
-    if (action === "heartbeat") {
-      if (request.method !== "POST") return empty(405);
-      const container = this.ctx.container;
-      if (container?.running) {
-        await container.setInactivityTimeout(
-          scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
-        );
-      }
-      return empty(204);
+    // Only real tunnel operations renew the Container inactivity window.
+    // The Rust adapter no longer sends a periodic heartbeat while idle.
+    const container = this.ctx.container;
+    if (container?.running) {
+      await container.setInactivityTimeout(
+        scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
+      );
     }
 
     if (action === "open") {
@@ -236,8 +248,9 @@ export class TelegramRuntime extends DurableObject {
       }
       const target = parseTunnelTarget(body);
       if (!target || !isAllowedTelegramDc(target.host, target.port)) return empty(403);
+      let socket;
       try {
-        const socket = connect({ hostname: target.host, port: target.port });
+        socket = connect({ hostname: target.host, port: target.port });
         await socket.opened;
         const tunnelId = crypto.randomUUID();
         const state = {
@@ -253,6 +266,13 @@ export class TelegramRuntime extends DurableObject {
         this.ctx.waitUntil(this.pumpTunnel(tunnelId, state));
         return json({ tunnel_id: tunnelId });
       } catch {
+        if (socket) {
+          try {
+            await socket.close();
+          } catch {
+            // The failed socket is already unusable.
+          }
+        }
         return empty(502);
       }
     }
@@ -310,8 +330,7 @@ export class TelegramRuntime extends DurableObject {
         if (!value || value.byteLength === 0) continue;
         const chunk = new Uint8Array(value);
         if (state.queuedBytes + chunk.byteLength > MAX_TUNNEL_QUEUE_BYTES) {
-          state.closed = true;
-          await state.socket.close();
+          await this.closeTunnel(tunnelId, state);
           break;
         }
         state.queue.push(chunk);
