@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {AutomationService,AutomationApprovalMode as Mode,AutomationApprovalDecision as Decision,
-  AutomationApprovalGateStatus as Gate} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+  AutomationApprovalGateStatus as Gate,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
-import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
-import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={
@@ -20,23 +20,28 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   const methods=AutomationService.method;
   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"f2-"+label+"-"+suffix,
     ...(expectedVersion===undefined?{}:{expectedVersion})});
-  assert.equal((await fixtureRpc(dispatch,MemberService.method.provisionMember,admin,
-    {email:second,role:1,precondition:key("member")})).status,200);
+  const enrolled=await fixtureRpc(dispatch,MemberService.method.provisionMember,admin,
+    {email:second,role:MemberRole.ADMIN,precondition:key("member")});
+  assert.equal(enrolled.status,200);
+  assert.equal(enrolled.body.member?.role,MemberRole.ADMIN);
+  assert.equal(enrolled.body.member?.active,true);
+  assert.equal(enrolled.body.member?.email,second);
   const reviewer=jwt(second);
   const tick=async()=>{const r=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
     assert.equal(r.outcome,"ok");assert.equal(r.noRetry,false);};
   const count=async(taskId:string)=>Number((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",taskId))[0]?.n);
   async function scenario(label:string,mode:Mode,delaySeconds=0n,expirySeconds=3600n){
     const ruleId="f2-rule-"+label+"-"+suffix,sourceId="f2-deal-"+label+"-"+suffix;
-    const put={ruleId,trigger:3,enabled:true,taskSubject:"F2 "+label,assigneeEmail:first,dueAfterSeconds:3600n,
+    const put={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"F2 "+label,assigneeEmail:first,dueAfterSeconds:3600n,
       approvalPolicy:{mode,firstApprover:first,secondApprover:mode===Mode.SINGLE?"":second,delaySeconds,expirySeconds},
       precondition:key(label+"-rule")};
-    const published=await fixtureRpc(dispatch,methods.putAutomationRule,admin,put);
-    assert.equal(published.status,200);assert.equal(published.body.rule?.approvalPolicy?.mode,mode);
+    const published=await fixtureRpcRace(dispatch,methods.putAutomationRule,admin,put);
+    assert.equal(published.status,200,JSON.stringify(published.errorBody));
+    assert.equal(published.body?.rule?.approvalPolicy?.mode,mode);
     assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,
       {...dealCreationInput(sourceId,accountId,contactId),name:"F2 "+label,precondition:key(label+"-deal")})).status,200);
     await tick();
-    const read={ruleId,sourceId,sourceType:3,expectedRuleVersion:1n};
+    const read={ruleId,sourceId,sourceType:AutomationTrigger.DEAL_CREATED,expectedRuleVersion:1n};
     const get=async(receiptIdempotencyKey?:string)=>(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,
       {...read,...(receiptIdempotencyKey?{receiptIdempotencyKey}:{})})).body;
     const run=(await get()).run;assert.ok(run?.approvalGate);assert.equal(run.attemptCount,0n);
