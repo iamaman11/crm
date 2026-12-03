@@ -382,7 +382,7 @@ jobs:
           set -euo pipefail
           # Explicit root config is essential: without it Wrangler walks to
           # rust-party/wrangler.jsonc and selects the nonexistent test D1.
-          npx wrangler versions upload rust-party/build/index.js \
+          npx wrangler versions upload ./worker-entrypoint.mjs \
             --config wrangler.jsonc --name crm-dev --var "GIT_SHA:$CRM_HEAD_SHA" \
             --dry-run --outdir /tmp/crm-native-party-version-proof 2>&1 | \
             tee /tmp/crm-native-party-wrangler-bindings.log
