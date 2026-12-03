@@ -2,6 +2,7 @@
 
 //! Commercial document circulation. Source owners remain authoritative;
 //! this owner registers immutable representations, not sales or payment facts.
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 pub const CRATE_NAME: &str = "crm-documents";
@@ -112,6 +113,10 @@ pub struct Template {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub compact_layout: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub logo_png_base64: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accent_color: String,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -127,8 +132,43 @@ impl Template {
             required(&self.issuer.payment_details, 2000)?;
         }
         bounded(&self.introduction, 8000)?;
-        bounded(&self.footer, 8000)
+        bounded(&self.footer, 8000)?;
+        if !self.accent_color.is_empty()
+            && (self.accent_color.len() != 6
+                || !self.accent_color.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("DOCUMENT_ACCENT_COLOR_INVALID");
+        }
+        validate_logo(&self.logo_png_base64)
+
     }
+}
+
+// A small embedded PNG, never a remote URL or executable SVG. The browser
+// decodes the image; check the bounded payload and PNG header before storage.
+fn validate_logo(value: &str) -> DomainResult<()> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    if value.len() > 21848 {
+        return Err("DOCUMENT_LOGO_INVALID");
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .map_err(|_| "DOCUMENT_LOGO_INVALID")?;
+    if bytes.len() < 45
+        || bytes.len() > 16384
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        || !bytes.ends_with(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    {
+        return Err("DOCUMENT_LOGO_INVALID");
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if width == 0 || width > 1024 || height == 0 || height > 512 {
+        return Err("DOCUMENT_LOGO_INVALID");
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +425,18 @@ impl Document {
                 "<style>body{font-size:12px}th,td{padding:4px}h1{font-size:20px}</style>",
             );
         }
+        if !t.accent_color.is_empty() {
+            html.push_str(&format!(
+                "<style>h1,h2{{color:#{}}}</style>",
+                escape(&t.accent_color)
+            ));
+        }
+        if !t.logo_png_base64.is_empty() {
+            html.push_str(&format!(
+                "<img alt=\"Логотип поставщика\" style=\"max-width:180px;max-height:90px;object-fit:contain\" src=\"data:image/png;base64,{}\">",
+                escape(&t.logo_png_base64)
+            ));
+        }
         html.push_str(&format!(
             "<h1>{}</h1><p>{} · {}</p>",
             escape(t.kind.title()),
@@ -501,6 +553,8 @@ mod tests {
                 footer: String::new(),
                 archived: false,
                 compact_layout: false,
+                logo_png_base64: String::new(),
+                accent_color: String::new(),
             },
             Facts {
                 source: SourceRef {
@@ -589,6 +643,29 @@ mod tests {
         assert!(cancelled.void("wrong".into()).is_err());
         assert!(cancelled.cancel("again".into()).is_err());
         assert!(d.issue(1, 1000).unwrap().cancel("wrong".into()).is_err());
+    }
+    #[test]
+    fn branding_is_bounded_and_pinned() {
+        let d = draft();
+        let mut template = d.template.clone();
+        template.logo_png_base64 = "data:image/svg+xml,<svg/>".into();
+        assert!(template.validate().is_err());
+        template.logo_png_base64 = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAFklEQVR4nGMU9yphIAUwkaR6VAORAABR+ADl/Zjm2AAAAABJRU5ErkJggg==".into();
+        template.accent_color = "red;".into();
+        assert!(template.validate().is_err());
+        template.accent_color = "174a74".into();
+        let branded = d
+            .revise(template, d.facts.clone(), String::new())
+            .unwrap()
+            .issue(1, 1000)
+            .unwrap();
+        let html = branded.issued_html.as_ref().unwrap();
+        assert!(html.contains("data:image/png;base64,"));
+        assert!(html.contains("color:#174a74"));
+        assert_eq!(
+            branded.void("correction".into()).unwrap().issued_html,
+            branded.issued_html
+        );
     }
     #[test]
     fn rejects_wrong_source_and_totals() {

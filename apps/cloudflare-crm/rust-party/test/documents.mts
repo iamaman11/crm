@@ -163,8 +163,14 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const latestTemplates=await fixtureRpc(dispatch,rpc.listDocumentTemplates,viewer,{kind:DocumentKind.PAYMENT_REQUEST,latestOnly:true,page:{pageSize:10}});
   assert.equal(latestTemplates.body.templates.find(t=>t.templateId===template.templateId)?.archived,true);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
-  const restore={template:{...template,revision:4n,compactLayout:true},precondition:pre(3n)};
-  assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,restore)).body.template?.archived,false);
+  const branding={logoPngBase64:"iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAFklEQVR4nGMU9yphIAUwkaR6VAORAABR+ADl/Zjm2AAAAABJRU5ErkJggg==",accentColor:"174a74"};
+  const restore={template:{...template,...branding,revision:4n,compactLayout:true},precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,admin,{...restore,template:{...restore.template,logoPngBase64:"data:image/svg+xml,<svg/>"},precondition:pre(3n)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,admin,{...restore,template:{...restore.template,accentColor:"red;"},precondition:pre(3n)})).status,400);
+  const restored=(await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,restore)).body.template;
+  assert.ok(restored&&!restored.archived);
+  assert.equal(restored.logoPngBase64,branding.logoPngBase64);
+  assert.equal(restored.accentColor,branding.accentColor);
   const filtered=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,numberQuery:issued.number.toLowerCase(),newestFirst:true,issuedFromUnixMillis:issued.issuedAtUnixMillis,issuedUntilUnixMillis:issued.issuedAtUnixMillis+1n,page:{pageSize:1}});
   assert.equal(filtered.body.documents.length,1);
   assert.equal(filtered.body.documents[0]?.documentId,winner.documentId);
@@ -182,7 +188,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const issuedIds:string[]=[];
   let staleContractDraft: string|undefined;
   for(const item of cases){
-    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind)};
+    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind),...(item.kind===DocumentKind.FULFILLMENT_ACT?branding:{})};
     await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:t,precondition:key()});
     if(item.kind===DocumentKind.FULFILLMENT_ACT){
       const orders=await fixtureRpc(dispatch,OrderService.method.listOrders,viewer,{status:OrderStatus.CANCELLED,page:{pageSize:20}});
@@ -219,6 +225,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       try{
         const page=await browser.newPage();
         await page.setContent(Buffer.from(downloaded.content).toString("utf8"));
+        const image=page.getByRole("img",{name:"Логотип поставщика",exact:true});
+        await image.waitFor();
+        assert.equal(await image.evaluate(element=>(element as HTMLImageElement).naturalWidth),16);
+        assert.equal(await page.locator("h1").evaluate(element=>getComputedStyle(element).color),"rgb(23, 74, 116)");
         const pdf=await page.pdf({preferCSSPageSize:true,printBackground:true});
         assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
         assert.ok((pdf.toString("latin1").match(/\/Type\s*\/Page\b/g)??[]).length>1);
@@ -293,10 +303,10 @@ export async function verifyDocumentAddendum(f:Fixture,contractId:string){
   assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,viewer,input)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,tenantB,input)).status,404);
   const draft=(await fixtureRpc(dispatch,rpc.createDocument,admin,input)).body.document;
-  assert.ok(draft?.sourceTerms.includes("Предыдущие условия"));
+  assert.ok(draft&&draft.sourceTerms.includes("Предыдущие условия"));
   assert.ok(draft.sourceTerms.includes(contract.revisions.at(-1)?.terms?.terms??"missing terms"));
   const issued=(await fixtureRpc(dispatch,rpc.issueDocument,admin,{documentId,precondition:pre(1n)})).body.document;
-  assert.ok(issued?.number?.startsWith("ADD-"));
+  assert.ok(issued&&issued.number?.startsWith("ADD-"));
   const file=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId,version:issued.version})).body;
   assert.ok(Buffer.from(file.content).toString("utf8").includes("не подтверждает подписание"));
   return {documentId,version:issued.version,sha256:file.sha256};

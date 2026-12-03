@@ -117,6 +117,8 @@ fn template_input(value: Option<&wire::DocumentTemplate>) -> RpcResult<Template>
         footer: v.footer.clone(),
         archived: v.archived,
         compact_layout: v.compact_layout,
+        logo_png_base64: v.logo_png_base64.clone(),
+        accent_color: v.accent_color.clone(),
     })
 }
 fn template_wire(value: Template) -> wire::DocumentTemplate {
@@ -130,6 +132,8 @@ fn template_wire(value: Template) -> wire::DocumentTemplate {
         footer: value.footer,
         archived: value.archived,
         compact_layout: value.compact_layout,
+        logo_png_base64: value.logo_png_base64,
+        accent_color: value.accent_color,
         ..Default::default()
     }
 }

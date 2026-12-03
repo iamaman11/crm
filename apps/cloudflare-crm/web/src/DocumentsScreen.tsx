@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {DocumentKind as Kind,DocumentSourceKind as SourceKind,DocumentStatus as Status,MemberRole,OrderStatus,QuoteStatus,ContractState} from "@ultimate-crm/client/cloudflare";
 import type {CommercialDocument,DocumentTemplate} from "@ultimate-crm/client/cloudflare";
@@ -26,10 +26,10 @@ const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":(
 const sourceFrom=(kind:SourceKind):CommercialSourceKind=>kind===SourceKind.QUOTE?"quote":kind===SourceKind.CONTRACT?"contract":"order";
 const sourceKey=(t:DocumentTemplate)=>t.templateId+"/"+t.revision.toString();
 const money=(d:CommercialDocument,amount:bigint)=>moneyText({minorUnits:amount,currencyCode:d.currency},new Map([[d.currency,d.precision]]));
-const emptyTemplate=()=>({id:newId(),previous:0n,kind:Kind.PAYMENT_REQUEST as Kind,title:"",name:"",address:"",registration:"",payment:"",intro:"",footer:"",archived:false,compactLayout:false});
+const emptyTemplate=()=>({id:newId(),previous:0n,kind:Kind.PAYMENT_REQUEST as Kind,title:"",name:"",address:"",registration:"",payment:"",intro:"",footer:"",archived:false,compactLayout:false,logoPngBase64:"",accentColor:""});
 function templateDraft(t:DocumentTemplate){
   return {id:t.templateId,previous:t.revision,kind:t.kind,title:t.title,name:t.issuer?.name??"",
-    address:t.issuer?.address??"",registration:t.issuer?.registration??"",payment:t.issuer?.paymentDetails??"",intro:t.introduction,footer:t.footer,archived:t.archived,compactLayout:t.compactLayout};
+    address:t.issuer?.address??"",registration:t.issuer?.registration??"",payment:t.issuer?.paymentDetails??"",intro:t.introduction,footer:t.footer,archived:t.archived,compactLayout:t.compactLayout,logoPngBase64:t.logoPngBase64,accentColor:t.accentColor};
 }
 
 export function DocumentsScreen({initialAccountId="",initialSource}:{initialAccountId?:string;initialSource?:{kind:CommercialSourceKind;id:string}|undefined}){
@@ -57,6 +57,9 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
     [account,filterKind,filterStatus,filterSource,numberQuery,issuedFrom,issuedUntil,newestFirst,cursor]));
   const [draftTemplate,setDraftTemplate]=useState<ReturnType<typeof templateDraft>>(emptyTemplate);
   const [showTemplate,setShowTemplate]=useState(false);
+  const [logoLoading,setLogoLoading]=useState(false);
+  const [logoError,setLogoError]=useState("");
+  const logoRead=useRef(0);
   const [chosen,setChosen]=useState<DocumentTemplate>();
   const [id,setId]=useState(newId);
   const [sourceKind,setSourceKind]=useState<CommercialSourceKind>(initialSource?.kind??"order");
@@ -138,7 +141,25 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const patchTemplate=(patch:Partial<ReturnType<typeof templateDraft>>)=>{
     setDraftTemplate(v=>({...v,...patch}));templateMutation.changed();
   };
-  const beginTemplate=(t?:DocumentTemplate)=>{setDraftTemplate(t?templateDraft(t):emptyTemplate());setShowTemplate(true);templateMutation.changed();};
+  const resetLogoRead=()=>{logoRead.current++;setLogoLoading(false);setLogoError("");};
+  const beginTemplate=(t?:DocumentTemplate)=>{resetLogoRead();setDraftTemplate(t?templateDraft(t):emptyTemplate());setShowTemplate(true);templateMutation.changed();};
+  const chooseLogo=(file:File|undefined)=>{
+    resetLogoRead();
+    if(!file)return;
+    if(file.type!=="image/png"||file.size>16384){setLogoError("Нужен PNG до 16 КиБ, не более 1024 × 512 пикселей.");return;}
+    const current=logoRead.current;
+    const reader=new FileReader();
+    setLogoLoading(true);
+    reader.onerror=()=>{if(current===logoRead.current){setLogoLoading(false);setLogoError("Не удалось прочитать логотип.");}};
+    reader.onload=()=>{
+      if(current!==logoRead.current)return;
+      setLogoLoading(false);
+      const result=reader.result;
+      if(typeof result!=="string"||!result.startsWith("data:image/png;base64,")){setLogoError("Не удалось прочитать PNG.");return;}
+      patchTemplate({logoPngBase64:result.slice("data:image/png;base64,".length)});
+    };
+    reader.readAsDataURL(file);
+  };
   const open=async(documentId:string)=>{
     try{await refreshDocument(documentId);documentMutation.changed();}
     catch(error){await documentMutation.reportError(error);}
@@ -185,10 +206,10 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       <Paging next={templates.data?.pageInfo?.nextPageToken??""} busy={templates.busy} onFirst={()=>setTemplateCursor("")} onNext={()=>setTemplateCursor(templates.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
     {admin&&showTemplate&&<Card title="Публикация шаблона">
-      <form aria-label="Шаблон документа" onSubmit={e=>{e.preventDefault();void templateMutation.runIntent(()=>prepareMutation(api.documents.publishDocumentTemplate,{
+      <form aria-label="Шаблон документа" onSubmit={e=>{e.preventDefault();if(logoLoading||logoError)return;void templateMutation.runIntent(()=>prepareMutation(api.documents.publishDocumentTemplate,{
         template:{templateId:draftTemplate.id,revision:draftTemplate.previous+1n,kind:draftTemplate.kind,title:draftTemplate.title,
           issuer:{name:draftTemplate.name,address:draftTemplate.address,registration:draftTemplate.registration,paymentDetails:draftTemplate.payment},
-          introduction:draftTemplate.intro,footer:draftTemplate.footer,archived:draftTemplate.archived,compactLayout:draftTemplate.compactLayout},
+          introduction:draftTemplate.intro,footer:draftTemplate.footer,archived:draftTemplate.archived,compactLayout:draftTemplate.compactLayout,logoPngBase64:draftTemplate.logoPngBase64,accentColor:draftTemplate.accentColor},
         precondition:{idempotencyKey:templateMutation.key,...(draftTemplate.previous>0n?{expectedVersion:draftTemplate.previous}:{})}
       },draftTemplate.id),()=>refreshTemplate(draftTemplate.id));}}>
         <FormGrid>
@@ -203,11 +224,17 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <label>Вводный текст<textarea rows={4} maxLength={8000} value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/></label>
           <label>Заключительный текст<textarea rows={4} maxLength={8000} value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/></label>
           <SelectField label="Оформление" value={draftTemplate.compactLayout?"compact":"standard"} onChange={e=>patchTemplate({compactLayout:e.target.value==="compact"})}><option value="standard">Стандартное</option><option value="compact">Компактное</option></SelectField>
+          <label>Логотип поставщика (PNG до 16 КиБ, 1024 × 512)<input type="file" accept="image/png" disabled={busy||logoLoading} onChange={e=>{chooseLogo(e.currentTarget.files?.[0]);e.currentTarget.value="";}}/></label>
+          {draftTemplate.logoPngBase64&&<img alt="Предпросмотр логотипа" src={"data:image/png;base64,"+draftTemplate.logoPngBase64} width={120}/>}
+          {(draftTemplate.logoPngBase64||logoError)&&<Button type="button" variant="secondary" disabled={busy} onClick={()=>{resetLogoRead();patchTemplate({logoPngBase64:""});}}>Удалить логотип</Button>}
+          {logoError&&<p role="alert">{logoError}</p>}
+          <label>Акцентный цвет<input type="color" disabled={busy} value={"#"+(draftTemplate.accentColor||"222222")} onChange={e=>patchTemplate({accentColor:e.target.value.slice(1)})}/></label>
+          <Button type="button" variant="secondary" disabled={busy} onClick={()=>patchTemplate({accentColor:""})}>Стандартный цвет</Button>
           {draftTemplate.previous>0n&&<SelectField label="Доступность шаблона" value={draftTemplate.archived?"archived":"active"} onChange={e=>patchTemplate({archived:e.target.value==="archived"})}><option value="active">Доступен</option><option value="archived">Архивировать</option></SelectField>}
         </FormGrid>
         <p>Публикация создаёт новую неизменяемую редакцию {String(draftTemplate.previous+1n)}. Архив запрещает новые документы и выпуск черновиков по этому шаблону; исторические оригиналы сохраняются.</p>
-        <Button type="submit" disabled={busy}>Опубликовать шаблон</Button>{" "}
-        <Button variant="secondary" disabled={busy} onClick={()=>setShowTemplate(false)}>Отмена</Button>
+        <Button type="submit" disabled={busy||logoLoading||!!logoError}>Опубликовать шаблон</Button>{" "}
+        <Button variant="secondary" disabled={busy} onClick={()=>{resetLogoRead();setShowTemplate(false);}}>Отмена</Button>
       </form>
     </Card>}
     {admin&&<Card title="Новый документ">
