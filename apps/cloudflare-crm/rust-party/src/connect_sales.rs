@@ -90,6 +90,7 @@ use enrichment_handlers::EnrichmentV2Service;
 use proto::crm::customer_enrichment::v2 as enrichment_wire;
 mod privacy_handlers;
 use privacy_handlers::PrivacyV2Service;
+mod document_handlers;
 mod knowledge_handlers;
 use proto::crm::customer_privacy::v2 as privacy_wire;
 mod support_case_handlers;
@@ -931,6 +932,15 @@ impl ConsentV2Service {
 // Sales v2 wraps the EXISTING crm-sales aggregate, D1 persistence and atomic
 // sales->activities delivery. Neither generated wire nor React implements
 // Deal transitions, price rounding, CAS or new business policy.
+struct DocumentsV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+impl OwnedService for DocumentsV2Service {
+    const OWNER: &'static str = crm_documents::MODULE_ID;
+}
+
 struct KnowledgeV2Service {
     env: Arc<Env>,
     actor: access::Actor,
@@ -1937,6 +1947,11 @@ pub(super) fn router(
         verified.clone(),
         request_id.to_owned(),
     )))
+    .add_service(Arc::new(DocumentsV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
     .add_service(Arc::new(KnowledgeV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

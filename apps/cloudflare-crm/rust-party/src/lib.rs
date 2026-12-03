@@ -57,6 +57,8 @@ mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
 #[cfg(feature = "native")]
+mod documents;
+#[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
@@ -415,6 +417,72 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.documents.v2.DocumentService/PublishDocumentTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetDocumentTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ListDocumentTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/CreateDocument",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/EditDocumentDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/IssueDocument",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/VoidDocument",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetDocument",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ListDocuments",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ListDocumentHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/DownloadDocument",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.catalog.v2.CatalogService/CreateCatalogConfiguration",
         RpcPolicy {

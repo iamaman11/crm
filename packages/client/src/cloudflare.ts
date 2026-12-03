@@ -12,6 +12,7 @@ import { AutomationService } from "../gen/crm/activities/v2/automation_pb";
 import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb";
 import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../gen/crm/data_quality/v3/quality_pb";
 import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb";
+import { DocumentService } from "../gen/crm/documents/v2/document_pb";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
@@ -94,6 +95,8 @@ export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
 export { CasePriority, CaseStatus } from "../gen/crm/support/v2/case_pb";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb";
+export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb";
+export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb";
 export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
@@ -142,6 +145,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     supportRouting: createClient(SupportRoutingService, transport),
     supportDepth: createClient(CaseDepthService, transport),
     knowledge: createClient(KnowledgeService, transport),
+    documents: createClient(DocumentService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
     decodeError: decodeCrmError,
   };

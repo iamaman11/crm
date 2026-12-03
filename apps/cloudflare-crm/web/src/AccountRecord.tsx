@@ -5,7 +5,7 @@ import type {Account,AccountOverview,Deal,Party} from "@ultimate-crm/client/clou
 import {api,field,dateText,newId} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
-import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref,serviceHref} from "./routes";
+import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref,serviceHref,documentsHref} from "./routes";
 import {PartyPicker,PartyName} from "./Pickers";
 import {allPipelines,stageName} from "./salesPipelineCatalog";
 import {InteractionTimeline} from "./InteractionTimeline";
@@ -71,6 +71,7 @@ export function AccountDetails({accountId}:{accountId:string}) {
       <span>{" · Ответственный: "+ownerLabel(t.owner,choices)}</span></li>)}</ul>
     {card.truncated?.tasks&&<p>Показаны первые {card.perCollectionLimit} задач.</p>}
     <a href={scopeHref("tasks",accountId)}>Все задачи клиента</a>
+    <a href={documentsHref(accountId)}>Документы клиента</a>
     <InteractionTimeline accountId={accountId}/>
   </>}</div>;
 }

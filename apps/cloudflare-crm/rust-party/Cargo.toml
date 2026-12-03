@@ -83,6 +83,7 @@ crm-identity-resolution = { path = "../../../modules/crm-identity-resolution" }
 crm-customer-data-operations = { path = "../../../modules/crm-customer-data-operations" }
 crm-data-quality = { path = "../../../modules/crm-data-quality" }
 crm-knowledge = { path = "../../../modules/crm-knowledge" }
+crm-documents = { path = "../../../modules/crm-documents" }
 crm-customer-enrichment = { path = "../../../modules/crm-customer-enrichment" }
 crm-customer-privacy = { path = "../../../modules/crm-customer-privacy" }
 crm-customer-success = { path = "../../../modules/crm-customer-success" }

@@ -19,6 +19,7 @@ members = [
   "modules/crm-consents",
   "modules/crm-identity-resolution",
   "modules/crm-knowledge",
+  "modules/crm-documents",
   "modules/crm-customer-data-operations",
   "modules/crm-data-quality",
   "modules/crm-customer-enrichment",

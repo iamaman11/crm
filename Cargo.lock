@@ -302,6 +302,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-documents"
+version = "0.1.0"
+dependencies = [
+ "crm-core-contracts",
+ "serde",
+]
+
+[[package]]
 name = "crm-identity-resolution"
 version = "0.1.0"
 dependencies = [

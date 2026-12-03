@@ -23,12 +23,14 @@ export const sectionLabels={
   catalog:"Каталог и цены",
   orders:"Заказы",
   contracts:"Договоры",
+  documents:"Документы",
   knowledge:"База знаний",
   "customer-success":"Успех клиентов",
   quality:"Качество данных",
   service:"Обращения",
 } as const;
 export type Section=keyof typeof sectionLabels;
+export type CommercialSourceKind="quote"|"order"|"contract";
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
 export type Route =
@@ -39,7 +41,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string}}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -183,6 +185,17 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"automation",partyId:"",accountId:"",
       ...(id?{interactionId:id}:{})};
+  }
+  if(path==="documents"){
+    const accountId=params.get("accountId")??"",id=params.get("sourceId")??"",kind=params.get("sourceKind");
+    const allowed=new Set(["accountId","sourceId","sourceKind"]);
+    let invalid=false;
+    params.forEach((_,key)=>{if(!allowed.has(key)||params.getAll(key).length!==1)invalid=true;});
+    if(invalid||(accountId&&!validTeamId(accountId))||(!!id!==!!kind)||
+      (id&&!validTeamId(id))||(kind!==null&&kind!=="quote"&&kind!=="order"&&kind!=="contract"))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"documents",partyId:"",accountId,
+      ...(id&&kind?{documentSource:{id,kind}}:{})};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -391,4 +404,11 @@ export function dealHref(dealId:string):string {
 export function searchHref(query:string):string {
   const term=query.trim();
   return "#search"+(term?"?"+new URLSearchParams({query:term}).toString():"");
+}
+
+export function documentsHref(accountId:string,source?:{kind:CommercialSourceKind;id:string}):string {
+  const params=new URLSearchParams();
+  if(accountId)params.set("accountId",accountId);
+  if(source){params.set("sourceKind",source.kind);params.set("sourceId",source.id);}
+  return "#documents"+(params.size?"?"+params.toString():"");
 }

@@ -1,0 +1,270 @@
+import {useCallback,useEffect,useState} from "react";
+import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
+import {DocumentKind as Kind,DocumentSourceKind as SourceKind,DocumentStatus as Status,MemberRole,OrderStatus,QuoteStatus,ContractState} from "@ultimate-crm/client/cloudflare";
+import type {CommercialDocument,DocumentTemplate} from "@ultimate-crm/client/cloudflare";
+import {api,newId} from "./api";
+import {moneyText} from "./money";
+import {enumValue} from "./enumFields";
+import {AccountPicker} from "./Pickers";
+import {accountHref} from "./routes";
+import type {CommercialSourceKind} from "./routes";
+import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
+
+const kinds=[Kind.PROPOSAL,Kind.ORDER,Kind.CONTRACT,Kind.PAYMENT_REQUEST] as const;
+const statuses=[Status.DRAFT,Status.ISSUED,Status.VOID] as const;
+const names:Partial<Record<Kind,string>>={
+  [Kind.PROPOSAL]:"Коммерческое предложение",[Kind.ORDER]:"Заказ",
+  [Kind.CONTRACT]:"Договор",[Kind.PAYMENT_REQUEST]:"Счёт на оплату"
+};
+const statusNames:Partial<Record<Status,string>>={
+  [Status.DRAFT]:"Черновик",[Status.ISSUED]:"Выпущен",[Status.VOID]:"Аннулирован"
+};
+const sourceLabel=(kind:CommercialSourceKind)=>kind==="quote"?"Коммерческое предложение":kind==="order"?"Заказ":"Договор";
+const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":kind===Kind.CONTRACT?"contract":"order";
+const sourceFrom=(kind:SourceKind):CommercialSourceKind=>kind===SourceKind.QUOTE?"quote":kind===SourceKind.CONTRACT?"contract":"order";
+const sourceKey=(t:DocumentTemplate)=>t.templateId+"/"+t.revision.toString();
+const money=(d:CommercialDocument,amount:bigint)=>moneyText({minorUnits:amount,currencyCode:d.currency},new Map([[d.currency,d.precision]]));
+const emptyTemplate=()=>({id:newId(),previous:0n,kind:Kind.PAYMENT_REQUEST as Kind,title:"",name:"",address:"",registration:"",payment:"",intro:"",footer:""});
+function templateDraft(t:DocumentTemplate){
+  return {id:t.templateId,previous:t.revision,kind:t.kind,title:t.title,name:t.issuer?.name??"",
+    address:t.issuer?.address??"",registration:t.issuer?.registration??"",payment:t.issuer?.paymentDetails??"",intro:t.introduction,footer:t.footer};
+}
+
+export function DocumentsScreen({initialAccountId="",initialSource}:{initialAccountId?:string;initialSource?:{kind:CommercialSourceKind;id:string}|undefined}){
+  const membership=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const admin=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
+  const [account,setAccount]=useState(initialAccountId);
+  const [filterKind,setFilterKind]=useState<Kind>(Kind.UNSPECIFIED);
+  const [filterStatus,setFilterStatus]=useState<Status>(Status.UNSPECIFIED);
+  const [filterSource,setFilterSource]=useState(initialSource?.id??"");
+  const [cursor,setCursor]=useState("");
+  const [templateCursor,setTemplateCursor]=useState("");
+  const [templateFilter,setTemplateFilter]=useState<Kind>(Kind.UNSPECIFIED);
+  const templates=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocumentTemplates({
+    kind:templateFilter,page:{pageSize:10,pageToken:templateCursor}},{signal}),[templateFilter,templateCursor]));
+  const list=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocuments({
+    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,page:{pageSize:10,pageToken:cursor}},{signal}),
+    [account,filterKind,filterStatus,filterSource,cursor]));
+  const [draftTemplate,setDraftTemplate]=useState(emptyTemplate);
+  const [showTemplate,setShowTemplate]=useState(false);
+  const [chosen,setChosen]=useState<DocumentTemplate>();
+  const [id,setId]=useState(newId);
+  const [sourceKind,setSourceKind]=useState<CommercialSourceKind>(initialSource?.kind??"order");
+  const [sourceId,setSourceId]=useState(initialSource?.id??"");
+  const [sourceLookup,setSourceLookup]=useState(initialSource?.id??"");
+  const [lookupVersion,setLookupVersion]=useState(0);
+  const [buyerAddress,setBuyerAddress]=useState("");
+  const [buyerRegistration,setBuyerRegistration]=useState("");
+  const [note,setNote]=useState("");
+  const [replacement,setReplacement]=useState<string>();
+  const [selected,setSelected]=useState<CommercialDocument>();
+  const [historical,setHistorical]=useState<CommercialDocument>();
+  const [historyCursor,setHistoryCursor]=useState("");
+  const [editNote,setEditNote]=useState("");
+  const [voidReason,setVoidReason]=useState("");
+  const [exportTarget,setExportTarget]=useState<{id:string;version:bigint}>();
+  const [fileLink,setFileLink]=useState<{url:string;name:string}>();
+  const source=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!sourceLookup)return undefined;
+    if(sourceKind==="quote"){
+      const q=(await api.quotes.getQuote({quoteId:sourceLookup},{signal})).quote;
+      if(!q)throw Error("Предложение не найдено");
+      return {kind:SourceKind.QUOTE,sourceId:q.quoteId,sourceVersion:q.version,
+        accountId:q.calculation?.lines[0]?.customerAccountId??"",
+        eligible:q.status===QuoteStatus.APPROVED||q.status===QuoteStatus.ACCEPTED};
+    }
+    if(sourceKind==="order"){
+      const o=(await api.orders.getOrder({orderId:sourceLookup},{signal})).order;
+      if(!o)throw Error("Заказ не найден");
+      return {kind:SourceKind.ORDER,sourceId:o.orderId,sourceVersion:o.version,
+        accountId:o.accountId,eligible:o.status===OrderStatus.CONFIRMED||o.status===OrderStatus.FULFILLED};
+    }
+    const c=(await api.contracts.getContract({contractId:sourceLookup},{signal})).contract;
+    if(!c)throw Error("Договор не найден");
+    return {kind:SourceKind.CONTRACT,sourceId:c.contractId,sourceVersion:c.version,
+      accountId:c.source?.accountId??"",eligible:c.effectiveState!==ContractState.TERMINATED&&!c.termination};
+  },[sourceKind,sourceLookup,lookupVersion]));
+  const history=useQuery(useCallback((signal:AbortSignal)=>selected?
+    api.documents.listDocumentHistory({documentId:selected.documentId,page:{pageSize:10,pageToken:historyCursor}},{signal}):
+    Promise.resolve(undefined),[selected,historyCursor]));
+  const file=useQuery(useCallback((signal:AbortSignal)=>exportTarget?
+    api.documents.downloadDocument({documentId:exportTarget.id,version:exportTarget.version},{signal}):
+    Promise.resolve(undefined),[exportTarget]));
+  useEffect(()=>{
+    if(!file.data||!exportTarget){setFileLink(undefined);return;}
+    const url=URL.createObjectURL(new Blob([Uint8Array.from(file.data.content)],{type:file.data.mediaType}));
+    setFileLink({url,name:file.data.filename});
+    return ()=>URL.revokeObjectURL(url);
+  },[file.data,exportTarget]);
+  const clearFile=()=>{setExportTarget(undefined);setFileLink(undefined);};
+  const refreshDocument=async(documentId:string)=>{
+    const d=(await api.documents.getDocument({documentId})).document;
+    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setEditNote(d?.note??"");setVoidReason("");clearFile();
+    await list.reload();
+  };
+  const refreshTemplate=async(templateId:string)=>{
+    const t=(await api.documents.getDocumentTemplate({templateId})).template;
+    setChosen(t);setShowTemplate(false);await templates.reload();
+  };
+  const documentMutation=useMutation({storageKey:"crm.documents.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.documents.getDocument({documentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:({resourceId})=>refreshDocument(resourceId)});
+  const templateMutation=useMutation({storageKey:"crm.documents.templates.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.documents.getDocumentTemplate({templateId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:({resourceId})=>refreshTemplate(resourceId)});
+  const busy=documentMutation.busy||documentMutation.pending||templateMutation.busy||templateMutation.pending;
+  const patchTemplate=(patch:Partial<ReturnType<typeof emptyTemplate>>)=>{
+    setDraftTemplate(v=>({...v,...patch}));templateMutation.changed();
+  };
+  const beginTemplate=(t?:DocumentTemplate)=>{setDraftTemplate(t?templateDraft(t):emptyTemplate());setShowTemplate(true);templateMutation.changed();};
+  const open=async(documentId:string)=>{
+    try{await refreshDocument(documentId);documentMutation.changed();}
+    catch(error){await documentMutation.reportError(error);}
+  };
+  const pre=()=>({idempotencyKey:documentMutation.key,expectedVersion:selected?.version??0n});
+  const read=source.data;
+  const canCreate=!!chosen&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&!source.error&&!source.busy;
+  const display=historical??selected;
+  const makeReplacement=(d:CommercialDocument)=>{
+    if(!d.source||!d.template)return;
+    const k=sourceFrom(d.source.kind);
+    setSourceKind(k);setSourceId(d.source.sourceId);setSourceLookup(d.source.sourceId);setLookupVersion(v=>v+1);
+    setChosen(d.template);setBuyerAddress(d.buyer?.address??"");setBuyerRegistration(d.buyer?.registration??"");
+    setNote(d.note);setReplacement(d.documentId);setId(newId());documentMutation.changed();
+  };
+  return <>
+    <PageHeader title="Документы" description="Коммерческие документы, счета на оплату и неизменяемые выпущенные редакции. Суммы берутся из утверждённых источников CRM."/>
+    <MutationNotice state={templateMutation}/>
+    <MutationNotice state={documentMutation}/>
+    <Card title="Шаблоны документов">
+      <SelectField label="Тип шаблона" value={String(templateFilter)} onChange={e=>{setTemplateFilter(enumValue(e.target.value,[Kind.UNSPECIFIED,...kinds],"Тип шаблона"));setTemplateCursor("");}}>
+        <option value={Kind.UNSPECIFIED}>Все типы</option>
+        {kinds.map(k=><option key={k} value={k}>{names[k]}</option>)}
+      </SelectField>
+      {admin&&<Button disabled={busy} onClick={()=>beginTemplate()}>Новый шаблон</Button>}
+      <QueryNotice query={templates}/>
+      {templates.data?.templates.map(t=><Card key={sourceKey(t)} title={t.title}>
+        <p>{names[t.kind]} · редакция {t.revision.toString()} · {t.issuer?.name}</p>
+        <p>{t.introduction}</p>
+        {admin&&<><Button variant="secondary" disabled={busy} onClick={()=>{setChosen(t);documentMutation.changed();}}>Использовать шаблон</Button>{" "}
+          <Button variant="secondary" disabled={busy} onClick={()=>beginTemplate(t)}>Новая редакция шаблона</Button></>}
+      </Card>)}
+      <Paging next={templates.data?.pageInfo?.nextPageToken??""} busy={templates.busy} onFirst={()=>setTemplateCursor("")} onNext={()=>setTemplateCursor(templates.data?.pageInfo?.nextPageToken??"")}/>
+    </Card>
+    {admin&&showTemplate&&<Card title="Публикация шаблона">
+      <form aria-label="Шаблон документа" onSubmit={e=>{e.preventDefault();void templateMutation.runIntent(()=>prepareMutation(api.documents.publishDocumentTemplate,{
+        template:{templateId:draftTemplate.id,revision:draftTemplate.previous+1n,kind:draftTemplate.kind,title:draftTemplate.title,
+          issuer:{name:draftTemplate.name,address:draftTemplate.address,registration:draftTemplate.registration,paymentDetails:draftTemplate.payment},
+          introduction:draftTemplate.intro,footer:draftTemplate.footer},
+        precondition:{idempotencyKey:templateMutation.key,...(draftTemplate.previous>0n?{expectedVersion:draftTemplate.previous}:{})}
+      },draftTemplate.id),()=>refreshTemplate(draftTemplate.id));}}>
+        <FormGrid>
+          <SelectField label="Вид документа" value={String(draftTemplate.kind)} disabled={busy||draftTemplate.previous>0n} onChange={e=>patchTemplate({kind:enumValue(e.target.value,kinds,"Вид документа")})}>
+            {kinds.map(k=><option key={k} value={k}>{names[k]}</option>)}
+          </SelectField>
+          <TextField label="Название шаблона" required value={draftTemplate.title} onChange={e=>patchTemplate({title:e.target.value})}/>
+          <TextField label="Наименование поставщика" required value={draftTemplate.name} onChange={e=>patchTemplate({name:e.target.value})}/>
+          <TextField label="Адрес поставщика" value={draftTemplate.address} onChange={e=>patchTemplate({address:e.target.value})}/>
+          <TextField label="Регистрационные реквизиты поставщика" value={draftTemplate.registration} onChange={e=>patchTemplate({registration:e.target.value})}/>
+          <TextField label="Платёжные реквизиты поставщика" required={draftTemplate.kind===Kind.PAYMENT_REQUEST} value={draftTemplate.payment} onChange={e=>patchTemplate({payment:e.target.value})}/>
+          <TextField label="Вводный текст" value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/>
+          <TextField label="Заключительный текст" value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/>
+        </FormGrid>
+        <p>Публикация создаёт новую неизменяемую редакцию {String(draftTemplate.previous+1n)}. Проверьте реквизиты перед публикацией.</p>
+        <Button type="submit" disabled={busy}>Опубликовать шаблон</Button>{" "}
+        <Button variant="secondary" disabled={busy} onClick={()=>setShowTemplate(false)}>Отмена</Button>
+      </form>
+    </Card>}
+    {admin&&<Card title="Новый документ">
+      <form aria-label="Новый документ" onSubmit={e=>{e.preventDefault();if(!canCreate||!chosen||!read)return;
+        void documentMutation.runIntent(()=>prepareMutation(api.documents.createDocument,{
+          documentId:id,templateId:chosen.templateId,templateRevision:chosen.revision,
+          source:{kind:read.kind,sourceId:read.sourceId,sourceVersion:read.sourceVersion,accountId:read.accountId},
+          buyerDetails:{address:buyerAddress,registration:buyerRegistration},note,
+          ...(replacement?{replacesDocumentId:replacement}:{}),precondition:{idempotencyKey:documentMutation.key}
+        },id),async()=>{await refreshDocument(id);setNote("");});}}>
+        <p>Шаблон: {chosen?chosen.title+" / редакция "+chosen.revision.toString():"Выберите опубликованный шаблон выше"}</p>
+        {replacement&&<p>Исправляет аннулированный документ {replacement}</p>}
+        <FormGrid>
+          <SelectField label="Тип источника" value={sourceKind} disabled={busy} onChange={e=>{
+            const v=e.target.value;if(v==="quote"||v==="order"||v==="contract"){setSourceKind(v);setSourceLookup("");documentMutation.changed();}
+          }}>
+            {(["quote","order","contract"] as const).map(k=><option key={k} value={k}>{sourceLabel(k)}</option>)}
+          </SelectField>
+          <TextField label="ID источника документа" required value={sourceId} onChange={e=>{setSourceId(e.target.value);documentMutation.changed();}}/>
+          <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
+          <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
+          <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
+          <TextField label="Примечание к документу" value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/>
+        </FormGrid>
+        <QueryNotice query={source}/>
+        {read&&<p>Клиент: {read.accountId?<a href={accountHref(read.accountId)}>{read.accountId}</a>:"не указан"} · Версия источника: {read.sourceVersion.toString()} · {read.eligible?"допустим":"недоступен для выпуска"}</p>}
+        <Button type="submit" disabled={busy||!canCreate}>Создать черновик документа</Button>
+      </form>
+    </Card>}
+    <Card title="Реестр документов">
+      <FormGrid>
+        <AccountPicker label="Фильтр по клиенту" value={account} required={false} onSelect={v=>{setAccount(v);setCursor("");}}/>
+        <SelectField label="Тип документа" value={String(filterKind)} onChange={e=>{setFilterKind(enumValue(e.target.value,[Kind.UNSPECIFIED,...kinds],"Тип документа"));setCursor("");}}>
+          <option value={Kind.UNSPECIFIED}>Все типы</option>
+          {kinds.map(k=><option key={k} value={k}>{names[k]}</option>)}
+        </SelectField>
+        <SelectField label="Статус документа" value={String(filterStatus)} onChange={e=>{setFilterStatus(enumValue(e.target.value,[Status.UNSPECIFIED,...statuses],"Статус"));setCursor("");}}>
+          <option value={Status.UNSPECIFIED}>Все статусы</option>
+          {statuses.map(k=><option key={k} value={k}>{statusNames[k]}</option>)}
+        </SelectField>
+        <TextField label="Фильтр по ID источника" value={filterSource} onChange={e=>{setFilterSource(e.target.value);setCursor("");}}/>
+      </FormGrid>
+      <QueryNotice query={list}/>
+      {list.data?.documents.map(d=><Card key={d.documentId} title={d.number??(d.template?.title??d.documentId)}>
+        <p>{statusNames[d.status]} · версия {d.version.toString()} · {d.buyer?.name} · {money(d,d.totalMinor)}</p>
+        <p>Источник: {d.source?.sourceId} / v{d.source?.sourceVersion.toString()}</p>
+        <Button variant="secondary" disabled={busy} onClick={()=>void open(d.documentId)}>Открыть документ {d.documentId}</Button>
+      </Card>)}
+      <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
+    </Card>
+    {display&&<Card title={"Карточка документа "+(display.number??display.documentId)}>
+      <p>{statusNames[display.status]} · версия {display.version.toString()} · {historical?"Историческая версия":"Текущая версия"}</p>
+      <p>Шаблон: {display.template?.title} / редакция {display.template?.revision.toString()} · Клиент: <a href={accountHref(display.source?.accountId??"")}>{display.buyer?.name}</a></p>
+      {display.voidReason&&<p>Аннулирован: {display.voidReason}</p>}
+      {display.replacesDocumentId&&<p>Заменяет {display.replacesDocumentId}</p>}
+      <p>{display.sourceTerms}</p>
+      <p>{display.note}</p>
+      {display.lines.map((l,i)=><div key={i}><p>{l.name} · {l.quantity} × {money(display,l.unitMinor)} · скидка {money(display,l.discountMinor)} · начисления {money(display,l.chargesMinor)} · итог {money(display,l.totalMinor)}</p>{l.details&&<p style={{whiteSpace:"pre-wrap"}}>{l.details}</p>}</div>)}
+      <p>Итого: {money(display,display.totalMinor)}</p>
+      <Button variant="secondary" disabled={busy||(!!exportTarget&&file.busy)} onClick={()=>{clearFile();setExportTarget({id:display.documentId,version:display.version});}}>Подготовить документ к скачиванию</Button>
+      {exportTarget&&<QueryNotice query={file}/>}
+      {fileLink&&file.data&&exportTarget&&<>
+        {file.data.currentStatus===Status.VOID&&<p role="status">Документ аннулирован. Файл содержит исторический оригинал.</p>}
+        <p>SHA-256: {file.data.sha256}</p>
+        <p><a href={fileLink.url} download={fileLink.name}>Скачать HTML</a>{" · "}<a href={fileLink.url} target="_blank" rel="noopener noreferrer">Открыть для печати / PDF</a></p>
+      </>}
+      {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
+      {admin&&!historical&&selected&&<>
+        {selected.status===Status.DRAFT&&<>
+          <TextField label="Изменить примечание" value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/>
+          <Button disabled={busy} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.editDocumentDraft,{
+            documentId:selected.documentId,note:editNote,precondition:pre()
+          },selected.documentId),()=>refreshDocument(selected.documentId))}>Сохранить черновик</Button>{" "}
+          <Button disabled={busy} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.issueDocument,{
+            documentId:selected.documentId,precondition:pre()
+          },selected.documentId),()=>refreshDocument(selected.documentId))}>Выпустить документ</Button>
+        </>}
+        {selected.status===Status.ISSUED&&<>
+          <TextField label="Причина аннулирования" value={voidReason} onChange={e=>{setVoidReason(e.target.value);documentMutation.changed();}}/>
+          <Button disabled={busy||!voidReason.trim()} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.voidDocument,{
+            documentId:selected.documentId,reason:voidReason,precondition:pre()
+          },selected.documentId),()=>refreshDocument(selected.documentId))}>Аннулировать документ</Button>
+        </>}
+        {selected.status===Status.VOID&&<Button disabled={busy} onClick={()=>makeReplacement(selected)}>Создать исправление</Button>}
+      </>}
+      <h3>История документа</h3>
+      <QueryNotice query={history}/>
+      {history.data?.events.map(e=>e.document&&<p key={e.requestId}>
+        v{e.document.version.toString()} · {e.action} · {e.actor} · {e.requestId}{" "}
+        <Button variant="secondary" disabled={busy} onClick={()=>{setHistorical(e.document);clearFile();}}>Версия {e.document.version.toString()}</Button>
+      </p>)}
+      <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
+    </Card>}
+  </>;
+}

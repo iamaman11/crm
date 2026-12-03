@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import {createHash,randomUUID} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {chromium} from "playwright";
+import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
+import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import type {Order} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture={
+  dispatch:RpcDispatch;
+  sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string;
+};
+const key=()=>({idempotencyKey:"documents-"+randomUUID()});
+const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
+const rpc=DocumentService.method;
+const hash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
+
+export async function verifyDocuments(f:Fixture,contractId:string,order:Order,proposalQuoteId:string){
+  const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
+  const quote=(await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:proposalQuoteId})).body.quote;
+  assert.ok(quote&&(quote.status===QuoteStatus.APPROVED||quote.status===QuoteStatus.ACCEPTED));
+  const contract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
+  assert.ok(contract&&!contract.termination);
+  const marker="QA-DOCUMENT-"+randomUUID();
+  const issuer={name:"Synthetic supplier "+marker,address:"Test address",registration:"TEST ONLY",paymentDetails:"TEST BANK — not payable"};
+  const template={templateId:"tpl-"+randomUUID(),revision:1n,kind:DocumentKind.PAYMENT_REQUEST,
+    title:marker,issuer,introduction:"<script>untrusted text</script>",footer:"Synthetic payment request"};
+  const publish={template,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,viewer,publish)).status,403);
+  const published=await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish);
+  assert.equal(published.body.template?.revision,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getDocumentTemplate,tenantB,{templateId:template.templateId})).status,404);
+  assert.equal((await fixtureRpc(dispatch,rpc.getDocumentTemplate,viewer,{templateId:template.templateId,receiptIdempotencyKey:publish.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+  const orderSource={kind:DocumentSourceKind.ORDER,sourceId:order.orderId,sourceVersion:order.version,accountId};
+  const input={documentId:"doc-"+randomUUID(),templateId:template.templateId,templateRevision:1n,source:orderSource,
+    buyerDetails:{address:"Synthetic customer address",registration:"TEST"},note:"Initial note",precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,viewer,input)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,tenantB,input)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{...input,source:{...orderSource,sourceVersion:order.version+1n},precondition:key()})).status,409);
+  const draft=await fixtureRpc(dispatch,rpc.createDocument,admin,input);
+  assert.equal(draft.body.document?.status,DocumentStatus.DRAFT);
+  assert.equal(draft.body.document?.totalMinor,order.quoteCalculation?.netAmount?.minorUnits);
+  assert.equal(draft.body.document?.source?.sourceVersion,order.version);
+  assert.equal(draft.body.document?.source?.accountId,accountId);
+  assert.ok(draft.body.document?.lines[0]?.details.includes("Налог"));
+  assert.ok(draft.body.document?.lines[0]?.details.includes("Сбор"));
+  assert.ok(draft.body.document?.buyer?.name);
+  assert.equal((await fixtureRpc(dispatch,rpc.createDocument,admin,input)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{...input,note:"different"})).status,409);
+  const docId=input.documentId;
+  assert.equal((await fixtureRpcError(dispatch,rpc.getDocument,tenantB,{documentId:docId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.editDocumentDraft,viewer,{documentId:docId,note:"denied",precondition:pre(1n)})).status,403);
+
+  // The actual D1 transaction must roll back state AND receipt when the
+  // final audit write fails. The original intent may then be retried.
+  const fault="crm_document_test_audit_"+randomUUID().replaceAll("-","");
+  await sql("CREATE TRIGGER "+fault+" BEFORE INSERT ON crm_audit WHEN NEW.action='documents.document.edit' BEGIN SELECT RAISE(ABORT,'DOCUMENT_FIXTURE_AUDIT_FAILURE'); END");
+  const edit={documentId:docId,note:"Updated note",precondition:pre(1n)};
+  try{
+    await fixtureRpcError(dispatch,rpc.editDocumentDraft,admin,edit);
+    assert.equal((await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:docId})).body.document?.version,1n);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=? AND key=?","tenant-a",edit.precondition.idempotencyKey))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_events WHERE tenant=? AND document_id=?","tenant-a",docId))[0]?.n,1);
+  }finally{await sql("DROP TRIGGER "+fault);}
+  assert.equal((await fixtureRpc(dispatch,rpc.editDocumentDraft,admin,edit)).body.document?.version,2n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,viewer,{documentId:docId,precondition:pre(2n)})).status,403);
+  // Race two distinct drafts for the same full-amount payment request.
+  const duplicate={...input,documentId:"doc-"+randomUUID(),precondition:key()};
+  await fixtureRpc(dispatch,rpc.createDocument,admin,duplicate);
+  const candidates=[{documentId:docId,precondition:pre(2n)},{documentId:duplicate.documentId,precondition:pre(1n)}];
+  const race=await Promise.all(candidates.map(c=>fixtureRpcRace(dispatch,rpc.issueDocument,admin,c)));
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409],JSON.stringify(race.map(r=>r.errorBody)));
+  const winner=candidates[race.findIndex(r=>r.status===200)];assert.ok(winner);
+  const issued=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:winner.documentId})).body.document;
+  assert.ok(issued?.number&&issued.status===DocumentStatus.ISSUED);
+  assert.equal((await fixtureRpc(dispatch,rpc.issueDocument,admin,winner)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.editDocumentDraft,admin,{documentId:winner.documentId,note:"tamper",precondition:pre(issued.version)})).status,400);
+  const initialFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body;
+  assert.equal(initialFile.sha256,hash(initialFile.content));
+  assert.equal(initialFile.currentStatus,DocumentStatus.ISSUED);
+  const html=new TextDecoder().decode(initialFile.content);
+  assert.ok(html.includes("Счёт на оплату")&&html.includes(issued.number)&&html.includes("TEST BANK"));
+  assert.ok(html.includes("&lt;script&gt;untrusted text&lt;/script&gt;")&&!html.includes("<script>"));
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,{documentId:winner.documentId,version:issued.version})).status,404);
+  // A new template revision must not alter any issued byte.
+  const publish2={template:{...template,revision:2n,title:marker+" v2",footer:"New footer"},precondition:pre(1n)};
+  assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish2)).body.template?.revision,2n);
+  const pinned=(await fixtureRpc(dispatch,rpc.getDocumentTemplate,viewer,{templateId:template.templateId,revision:1n})).body.template;
+  assert.equal(pinned?.footer,template.footer);
+  const latest=(await fixtureRpc(dispatch,rpc.getDocumentTemplate,viewer,{templateId:template.templateId,receiptIdempotencyKey:publish.precondition.idempotencyKey})).body;
+  assert.equal(latest.template?.revision,2n);
+  assert.equal(latest.confirmedMutation?.resourceVersion,1n);
+  const templates=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,rpc.listDocumentTemplates,viewer,{kind:DocumentKind.PAYMENT_REQUEST,page:{pageSize:1,pageToken}});
+    return {items:body.templates,nextPageToken:body.pageInfo?.nextPageToken};
+  });
+  assert.equal(templates.filter(t=>t.templateId===template.templateId).length,2);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+  const voidInput={documentId:winner.documentId,reason:"Synthetic correction",precondition:pre(issued.version)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.voidDocument,viewer,voidInput)).status,403);
+  const voided=(await fixtureRpc(dispatch,rpc.voidDocument,admin,voidInput)).body.document;
+  assert.ok(voided&&voided.status===DocumentStatus.VOID);
+  const historical=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body;
+  assert.equal(historical.sha256,initialFile.sha256);
+  assert.equal(historical.currentStatus,DocumentStatus.VOID);
+  const loser=candidates.find(c=>c.documentId!==winner.documentId);assert.ok(loser);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,loser)).status,409,"voided invoice requires a linked correction");
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getDocument,admin,{documentId:winner.documentId})).body.document,voided);
+  const evidence=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:winner.documentId,receiptIdempotencyKey:winner.precondition.idempotencyKey})).body;
+  assert.equal(evidence.document?.version,voided.version);
+  assert.equal(evidence.confirmedMutation?.resourceVersion,issued.version);
+  const history=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,rpc.listDocumentHistory,viewer,{documentId:winner.documentId,page:{pageSize:1,pageToken}});
+    return {items:body.events,nextPageToken:body.pageInfo?.nextPageToken};
+  });
+  assert.equal(history.length,Number(voided.version));
+  assert.equal(history.at(-1)?.action,"void");
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=? AND resource_type='document' AND resource_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version));
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version));
+  await assert.rejects(sql("UPDATE crm_document_events SET state='{}' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
+  await assert.rejects(sql("DELETE FROM crm_document_receipts WHERE tenant=? AND resource_id=?","tenant-a",winner.documentId));
+  await assert.rejects(sql("INSERT INTO crm_document_receipts(tenant,key,digest,state,resource_type,resource_id,resource_version,original_request_id) VALUES(?,?,?,?,?,?,?,?)","tenant-a","fake-receipt-"+randomUUID(),"a".repeat(64),"{}","document","absent-document", "1","fake-request"));
+  // Nullable sequence must never pass CHECK via SQL three-valued logic.
+  await assert.rejects(sql("INSERT INTO crm_document_events(tenant,document_id,version,kind,status,account_id,source_id,source_version,template_id,template_revision,action,sequence,number,replaces_id,state,actor,request_id,idem_key,idem_digest,created_at_ms) SELECT tenant,document_id,version+1,kind,'issued',account_id,source_id,source_version,template_id,template_revision,'issue',NULL,'INV-00000000',replaces_id,json_set(state,'$.version',version+1,'$.status','issued','$.sequence',NULL,'$.number','INV-00000000','$.issued_at_ms',1,'$.issued_html','fake'),actor,'fake-sequence-request','fake-sequence-key',?,created_at_ms FROM crm_document_heads WHERE tenant=? AND document_id=?","a".repeat(64),"tenant-a",loser.documentId));
+
+  const cases=[
+    {kind:DocumentKind.PROPOSAL,source:{kind:DocumentSourceKind.QUOTE,sourceId:quote.quoteId,sourceVersion:quote.version,accountId}},
+    {kind:DocumentKind.ORDER,source:orderSource},
+    {kind:DocumentKind.CONTRACT,source:{kind:DocumentSourceKind.CONTRACT,sourceId:contract.contractId,sourceVersion:contract.version,accountId}},
+  ];
+  const issuedIds:string[]=[];
+  let staleContractDraft: string|undefined;
+  for(const item of cases){
+    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind)};
+    await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:t,precondition:key()});
+    const documentId="doc-"+randomUUID();
+    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,precondition:key()});
+    issuedIds.push(documentId);
+    if(item.kind===DocumentKind.CONTRACT){
+      staleContractDraft="doc-"+randomUUID();
+      await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId:staleContractDraft,templateId:t.templateId,templateRevision:1n,source:item.source,precondition:key()});
+    }
+  }
+  const simultaneous=await Promise.all(issuedIds.map(documentId=>fixtureRpcRace(dispatch,rpc.issueDocument,admin,{documentId,precondition:pre(1n)})));
+  assert.ok(simultaneous.some(r=>r.status===200));
+  for(let i=0;i<simultaneous.length;i++){
+    const result=simultaneous[i],documentId=issuedIds[i];assert.ok(result&&documentId);
+    if(result.status!==200){
+      assert.equal(result.status,409);
+      await fixtureRpc(dispatch,rpc.issueDocument,admin,{documentId,precondition:pre(1n)});
+    }
+    const current=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId})).body.document;
+    assert.ok(current?.number&&current.status===DocumentStatus.ISSUED);
+    assert.equal(current.totalMinor,current.template?.kind===DocumentKind.PROPOSAL?quote.calculation?.netAmount?.minorUnits:order.quoteCalculation?.netAmount?.minorUnits);
+    const downloaded=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId,version:current.version})).body;
+    assert.equal(downloaded.sha256,hash(downloaded.content));
+  }
+  // Reuse the subsequent Subscription fixture's real source termination,
+  // rather than altering the contract twice or breaking its time intervals.
+  const contractDocId=issuedIds[2];assert.ok(contractDocId&&staleContractDraft);
+  const contractDoc=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:contractDocId})).body.document;assert.ok(contractDoc);
+  const contractOriginal=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:contractDocId,version:contractDoc.version})).body;
+  const list=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,kind:DocumentKind.PAYMENT_REQUEST,page:{pageSize:1,pageToken}});
+    return {items:body.documents,nextPageToken:body.pageInfo?.nextPageToken};
+  });
+  assert.equal(list.filter(d=>d.source?.sourceId===order.orderId).length,2);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,tenantB,{page:{pageSize:10}})).body.documents.length,0);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocumentTemplates,tenantB,{page:{pageSize:10}})).body.templates.length,0);
+
+  await browserAcceptance(f,order,winner.documentId,template.title);
+  const numbers=await sql("SELECT sequence,number FROM crm_document_events WHERE tenant=? AND action='issue' ORDER BY sequence","tenant-a");
+  assert.equal(new Set(numbers.map(n=>n.number)).size,numbers.length);
+  assert.deepEqual(numbers.map(n=>n.sequence),numbers.map((_,i)=>i+1));
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,four_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true}));
+  return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
+}
+
+export async function verifyDocumentSourceChange(f:Fixture,proof:Awaited<ReturnType<typeof verifyDocuments>>){
+  const current=(await fixtureRpc(f.dispatch,ContractService.method.getContract,f.viewer,{contractId:proof.contractId})).body.contract;
+  assert.ok(current?.termination&&current.version>proof.sourceVersion);
+  assert.equal((await fixtureRpcError(f.dispatch,rpc.issueDocument,f.admin,{documentId:proof.staleContractDraft,precondition:pre(1n)})).status,409);
+  const stale=(await fixtureRpc(f.dispatch,rpc.getDocument,f.viewer,{documentId:proof.staleContractDraft})).body.document;
+  assert.equal(stale?.version,1n);
+  assert.equal(stale?.status,DocumentStatus.DRAFT);
+  const preserved=(await fixtureRpc(f.dispatch,rpc.downloadDocument,f.viewer,{documentId:proof.contractDocId,version:proof.documentVersion})).body;
+  assert.equal(preserved.sha256,proof.sha256);
+  console.log(JSON.stringify({event:"crm.documents.source-change",result:"PASS",source_sha:f.sourceSha,stale_draft_rejected:true,issued_bytes_preserved:true}));
+}
+
+async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateTitle:string){
+  const browser=await chromium.launch({headless:true});
+  const route=f.base+"/#documents?"+new URLSearchParams({accountId:f.accountId,sourceKind:"order",sourceId:order.orderId}).toString();
+  let replacementId="";
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC",acceptDownloads:true});
+    try{
+      const page=await context.newPage();
+      await page.goto(route);
+      await page.getByRole("heading",{name:"Документы",exact:true}).waitFor();
+      await page.getByRole("button",{name:"Открыть документ "+voidedId,exact:true}).click();
+      await page.getByRole("button",{name:"Создать исправление",exact:true}).click();
+      await page.getByText("Исправляет аннулированный документ "+voidedId,{exact:true}).waitFor();
+      const response=page.waitForResponse(r=>r.url().endsWith(fixtureRpcPath(rpc.createDocument))&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Создать черновик документа",exact:true}).click();
+      const created=await response;
+      assert.equal(created.status(),200);
+      assert.equal(created.headers()["x-crm-source-sha"],f.sourceSha);
+      const rows=await f.sql("SELECT document_id FROM crm_document_heads WHERE tenant=? AND replaces_id=?","tenant-a",voidedId);
+      assert.equal(rows.length,1);
+      replacementId=String(rows[0]?.document_id??"");assert.ok(replacementId);
+      await page.getByRole("heading",{name:"Карточка документа "+replacementId,exact:true}).waitFor();
+      const issuePath="**"+fixtureRpcPath(rpc.issueDocument);
+      const requests:string[]=[];
+      await page.route(issuePath,async intercepted=>{
+        const reply=await intercepted.fetch();
+        assert.equal(reply.status(),200);
+        requests.push(reply.headers()["x-request-id"]??"");
+        await intercepted.abort("failed");
+      });
+      await page.getByRole("button",{name:"Выпустить документ",exact:true}).click();
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено/}).waitFor();
+      assert.equal(requests.length,1);
+      assert.ok(requests[0]);
+      await page.unroute(issuePath);
+      await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).click();
+      const link=page.getByRole("link",{name:"Скачать HTML",exact:true});
+      await link.waitFor();
+      const pending=page.waitForEvent("download");
+      await link.click();
+      const download=await pending;
+      const path=await download.path();assert.ok(path);
+      const bytes=readFileSync(path);
+      assert.ok(bytes.toString("utf8").includes(templateTitle));
+      const original=(await f.sql("SELECT version FROM crm_document_heads WHERE tenant=? AND document_id=?","tenant-a",replacementId))[0];
+      assert.ok(typeof original?.version==="number");
+      const expected=(await fixtureRpc(f.dispatch,rpc.downloadDocument,f.viewer,{documentId:replacementId,version:BigInt(original.version)})).body;
+      assert.equal(hash(bytes),expected.sha256);
+      const printLink=page.getByRole("link",{name:"Открыть для печати / PDF",exact:true});
+      await printLink.waitFor();
+      const popupEvent=context.waitForEvent("page");
+      await printLink.click();
+      const printable=await popupEvent;
+      await printable.getByRole("heading",{name:"Счёт на оплату",exact:true}).waitFor();
+      await printable.close();
+    }finally{await context.close();}
+    const viewer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"});
+    try{
+      const page=await viewer.newPage();
+      await page.goto(route);
+      await page.getByRole("button",{name:"Открыть документ "+replacementId,exact:true}).click();
+      await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Новый шаблон",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Создать черновик документа",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Аннулировать документ",exact:true}).count(),0);
+      await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).click();
+      await page.getByRole("link",{name:"Скачать HTML",exact:true}).waitFor();
+    }finally{await viewer.close();}
+  }finally{await browser.close();}
+}

@@ -6,6 +6,7 @@ import {
 import type {Order} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {moneyText} from "./money";
+import {documentsHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
 function statusLabel(status:OrderStatus):string {
@@ -92,6 +93,7 @@ export function OrdersScreen() {
       <Button variant="secondary" disabled={busy} onClick={()=>void open(order.orderId)}>Открыть заказ {order.orderId}</Button>
     </Card>)}
     {selected&&<Card title={"Заказ "+selected.orderId}>
+      <p><a href={documentsHref(selected.accountId,{kind:"order",id:selected.orderId})}>Документы и счета заказа</a></p>
       <p>{statusLabel(selected.status)} · версия {selected.version.toString()}</p>
       <p>Клиент: {selected.accountId||"—"} · Сделка: {selected.dealId}</p>
       <p>Принятый Quote: {selected.quoteId}, редакция {selected.quoteRevision.toString()}, событие принятия v{selected.quoteAcceptedEventVersion.toString()}</p>

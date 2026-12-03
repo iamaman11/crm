@@ -1,0 +1,234 @@
+syntax = "proto3";
+
+package crm.documents.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum DocumentKind {
+  DOCUMENT_KIND_UNSPECIFIED = 0;
+  DOCUMENT_KIND_PROPOSAL = 1;
+  DOCUMENT_KIND_ORDER = 2;
+  DOCUMENT_KIND_CONTRACT = 3;
+  DOCUMENT_KIND_PAYMENT_REQUEST = 4;
+}
+
+enum DocumentStatus {
+  DOCUMENT_STATUS_UNSPECIFIED = 0;
+  DOCUMENT_STATUS_DRAFT = 1;
+  DOCUMENT_STATUS_ISSUED = 2;
+  DOCUMENT_STATUS_VOID = 3;
+}
+
+enum DocumentSourceKind {
+  DOCUMENT_SOURCE_KIND_UNSPECIFIED = 0;
+  DOCUMENT_SOURCE_KIND_QUOTE = 1;
+  DOCUMENT_SOURCE_KIND_ORDER = 2;
+  DOCUMENT_SOURCE_KIND_CONTRACT = 3;
+}
+
+message DocumentSource {
+  DocumentSourceKind kind = 1;
+  string source_id = 2;
+  int64 source_version = 3;
+  string account_id = 4;
+}
+
+message DocumentPartyDetails {
+  string name = 1;
+  string address = 2;
+  string registration = 3;
+  string payment_details = 4;
+}
+
+message DocumentTemplate {
+  string template_id = 1;
+  int64 revision = 2;
+  DocumentKind kind = 3;
+  string title = 4;
+  DocumentPartyDetails issuer = 5;
+  string introduction = 6;
+  string footer = 7;
+}
+
+message DocumentLine {
+  string name = 1;
+  string quantity = 2;
+  int64 unit_minor = 3;
+  int64 gross_minor = 4;
+  int64 discount_minor = 5;
+  int64 charges_minor = 6;
+  int64 total_minor = 7;
+  string details = 8;
+}
+
+message CommercialDocument {
+  string document_id = 1;
+  int64 version = 2;
+  DocumentStatus status = 3;
+  DocumentTemplate template = 4;
+  DocumentSource source = 5;
+  DocumentPartyDetails buyer = 6;
+  string currency = 7;
+  uint32 precision = 8;
+  repeated DocumentLine lines = 9;
+  int64 gross_minor = 10;
+  int64 discount_minor = 11;
+  int64 charges_minor = 12;
+  int64 total_minor = 13;
+  string source_terms = 14;
+  string note = 15;
+  optional string replaces_document_id = 16;
+  optional string number = 17;
+  optional int64 issued_at_unix_millis = 18;
+  optional string void_reason = 19;
+}
+
+message PublishDocumentTemplateRequest {
+  DocumentTemplate template = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PublishDocumentTemplateResponse {
+  DocumentTemplate template = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDocumentTemplateRequest {
+  string template_id = 1;
+  optional int64 revision = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetDocumentTemplateResponse {
+  DocumentTemplate template = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDocumentTemplatesRequest {
+  DocumentKind kind = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListDocumentTemplatesResponse {
+  repeated DocumentTemplate templates = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message CreateDocumentRequest {
+  string document_id = 1;
+  string template_id = 2;
+  int64 template_revision = 3;
+  DocumentSource source = 4;
+  // Additional verified commercial details entered by Admin. Customer name
+  // and identity are resolved by the source/account owner.
+  DocumentPartyDetails buyer_details = 5;
+  string note = 6;
+  optional string replaces_document_id = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message CreateDocumentResponse {
+  CommercialDocument document = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message EditDocumentDraftRequest {
+  string document_id = 1;
+  string note = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message EditDocumentDraftResponse {
+  CommercialDocument document = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message IssueDocumentRequest {
+  string document_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message IssueDocumentResponse {
+  CommercialDocument document = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message VoidDocumentRequest {
+  string document_id = 1;
+  string reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message VoidDocumentResponse {
+  CommercialDocument document = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDocumentRequest {
+  string document_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetDocumentResponse {
+  CommercialDocument document = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDocumentsRequest {
+  string account_id = 1;
+  DocumentKind kind = 2;
+  DocumentStatus status = 3;
+  string source_id = 4;
+  crm.core.v2.PageRequest page = 5;
+}
+message ListDocumentsResponse {
+  repeated CommercialDocument documents = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ListDocumentHistoryRequest {
+  string document_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message DocumentEvent {
+  CommercialDocument document = 1;
+  string action = 2;
+  string actor = 3;
+  string request_id = 4;
+  int64 occurred_at_unix_millis = 5;
+}
+message ListDocumentHistoryResponse {
+  repeated DocumentEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message DownloadDocumentRequest {
+  string document_id = 1;
+  int64 version = 2;
+}
+message DownloadDocumentResponse {
+  string filename = 1;
+  string media_type = 2;
+  bytes content = 3;
+  string sha256 = 4;
+  DocumentStatus current_status = 5;
+}
+
+service DocumentService {
+  rpc PublishDocumentTemplate(PublishDocumentTemplateRequest) returns (PublishDocumentTemplateResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDocumentTemplate(GetDocumentTemplateRequest) returns (GetDocumentTemplateResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDocumentTemplates(ListDocumentTemplatesRequest) returns (ListDocumentTemplatesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateDocument(CreateDocumentRequest) returns (CreateDocumentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc EditDocumentDraft(EditDocumentDraftRequest) returns (EditDocumentDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc IssueDocument(IssueDocumentRequest) returns (IssueDocumentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc VoidDocument(VoidDocumentRequest) returns (VoidDocumentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDocument(GetDocumentRequest) returns (GetDocumentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDocuments(ListDocumentsRequest) returns (ListDocumentsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDocumentHistory(ListDocumentHistoryRequest) returns (ListDocumentHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc DownloadDocument(DownloadDocumentRequest) returns (DownloadDocumentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
