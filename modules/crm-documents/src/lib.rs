@@ -140,7 +140,6 @@ impl Template {
             return Err("DOCUMENT_ACCENT_COLOR_INVALID");
         }
         validate_logo(&self.logo_png_base64)
-
     }
 }
 
