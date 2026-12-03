@@ -313,14 +313,17 @@ export class TelegramRuntime extends DurableObject {
 
   async configure(request) {
     if (request.method !== "POST") return empty(405);
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength === 0 || bytes.byteLength > 512) return empty(413);
+    if (request.headers.get("content-type") !== "application/json") return empty(415);
+    const bytes = await readControlBody(request, 512);
+    if (!bytes) return empty(413);
     let body;
     try {
-      body = JSON.parse(new TextDecoder().decode(bytes));
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     } catch {
+      bytes.fill(0);
       return empty(400);
     }
+    bytes.fill(0);
     const next = parseRuntimeScope(body);
     if (!next) return empty(400);
     const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);

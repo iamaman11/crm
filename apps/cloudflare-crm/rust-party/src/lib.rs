@@ -30,10 +30,6 @@ mod catalog;
 #[cfg(feature = "native")]
 mod connect_sales;
 #[cfg(feature = "native")]
-pub mod telegram_runtime;
-#[path = "../../telegram-runtime/contract.rs"]
-pub mod telegram_runtime_contract;
-#[cfg(feature = "native")]
 mod consents;
 #[cfg(feature = "native")]
 mod contact_points;
@@ -94,6 +90,10 @@ mod support_depth;
 mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
+#[cfg(feature = "native")]
+pub mod telegram_runtime;
+#[path = "../../telegram-runtime/contract.rs"]
+pub mod telegram_runtime_contract;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};

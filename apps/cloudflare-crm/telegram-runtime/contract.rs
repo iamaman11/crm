@@ -136,16 +136,9 @@ pub struct RuntimeStatus {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AuthProgress {
     New,
-    Waiting {
-        login_uri: String,
-        expires_at: i64,
-    },
-    PasswordRequired {
-        expires_at: i64,
-    },
-    Verified {
-        telegram_user_id: i64,
-    },
+    Waiting { login_uri: String, expires_at: i64 },
+    PasswordRequired { expires_at: i64 },
+    Verified { telegram_user_id: i64 },
     Failed,
     ReauthRequired,
     Revoked,
@@ -253,8 +246,7 @@ mod tests {
 
     #[test]
     fn requests_reject_unknown_commands_and_fields() {
-        let request: ControlRequest =
-            serde_json::from_str(r#"{"command":"start_qr"}"#).unwrap();
+        let request: ControlRequest = serde_json::from_str(r#"{"command":"start_qr"}"#).unwrap();
         assert_eq!(request.command, RuntimeCommand::StartQr);
         assert!(serde_json::from_str::<ControlRequest>(r#"{"command":"send_raw"}"#).is_err());
         assert!(

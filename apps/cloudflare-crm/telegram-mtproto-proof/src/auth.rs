@@ -154,6 +154,12 @@ where
                     .await?
                     .ok_or(ProviderError::InvalidTransition);
             }
+            Phase::PasswordRequired { expires_at } if now >= expires_at => {
+                self.phase = Phase::New;
+            }
+            Phase::Failed => {
+                self.phase = Phase::New;
+            }
             _ => return Err(ProviderError::InvalidTransition),
         }
         self.phase = Phase::Failed;
@@ -312,7 +318,8 @@ where
         now: i64,
         password: Zeroizing<Vec<u8>>,
     ) -> Result<AuthProgress, ProviderError> {
-        require_password_attempt(self.phase, now, &password)?;
+        let password_phase = self.phase;
+        require_password_attempt(password_phase, now, &password)?;
         // A dropped future, rejection or uncertain result is fail-closed.
         self.phase = Phase::Failed;
         let info: tl::types::account::Password = self
@@ -347,7 +354,10 @@ where
                 }
                 self.complete_identity().await
             }
-            Err(SignInError::InvalidPassword(_)) => Err(ProviderError::OwnerPasswordRejected),
+            Err(SignInError::InvalidPassword(_)) => {
+                self.phase = retry_phase_after_invalid_password(password_phase, now);
+                Err(ProviderError::OwnerPasswordRejected)
+            },
             Err(_) => Err(ProviderError::AuthorizationFailed),
         }
     }
@@ -423,6 +433,15 @@ where
     }
 }
 
+fn retry_phase_after_invalid_password(phase: Phase, now: i64) -> Phase {
+    match phase {
+        Phase::PasswordRequired { expires_at } if now > 0 && now < expires_at => {
+            Phase::PasswordRequired { expires_at }
+        }
+        _ => Phase::Failed,
+    }
+}
+
 fn require_password_attempt(phase: Phase, now: i64, password: &[u8]) -> Result<(), ProviderError> {
     match phase {
         Phase::PasswordRequired { expires_at } if now > 0 && now < expires_at => {}
@@ -485,6 +504,17 @@ mod tests {
         assert!(require_password_attempt(Phase::New, 119, b"fixture").is_err());
         assert!(require_password_attempt(Phase::Verified, 119, b"fixture").is_err());
         assert!(require_password_attempt(Phase::Failed, 119, b"fixture").is_err());
+    }
+
+    #[test]
+    fn rejected_password_keeps_the_live_two_factor_challenge_retryable() {
+        let phase = Phase::PasswordRequired { expires_at: 120 };
+        assert_eq!(
+            retry_phase_after_invalid_password(phase, 119),
+            Phase::PasswordRequired { expires_at: 120 }
+        );
+        assert_eq!(retry_phase_after_invalid_password(phase, 120), Phase::Failed);
+        assert_eq!(retry_phase_after_invalid_password(Phase::Failed, 119), Phase::Failed);
     }
 
     #[test]

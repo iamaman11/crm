@@ -98,8 +98,13 @@ impl RuntimeClient {
         self.configure().await?;
         let body = serde_json::to_string(&ControlRequest { command })
             .map_err(|_| RuntimeClientError::InvalidRequest)?;
-        self.control(CONTROL_PATH, "application/json", &metadata, JsValue::from_str(&body))
-            .await
+        self.control(
+            CONTROL_PATH,
+            "application/json",
+            &metadata,
+            JsValue::from_str(&body),
+        )
+        .await
     }
 
     /// The caller transfers an owner-authorized password. This method never

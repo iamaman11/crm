@@ -146,6 +146,8 @@ function main(): void {
   const diagnosticsStarted=performance.now();
   cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),
     "--target-dir", resolve(root, "target"), "--features", "native", "--lib", "diagnostics::tests"]);
+  cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),
+    "--target-dir", resolve(root, "target"), "--features", "native", "--lib", "telegram_runtime"]);
   console.log(JSON.stringify({event:"crm.worker-diagnostics-tests",
     elapsed_ms:Math.round(performance.now()-diagnosticsStarted)}));
   cargo(["test", "--locked", "-p", "crm-proto-contracts", "--no-default-features",

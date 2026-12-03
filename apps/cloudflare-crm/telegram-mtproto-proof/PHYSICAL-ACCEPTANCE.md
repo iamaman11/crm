@@ -3,12 +3,14 @@
 ## Status: NOT EXECUTABLE YET
 
 The procedure is prepared but must not be run yet. Account-mode Container
-startup now creates or restores the Grammers ProofRuntime from the encrypted
-R2 snapshot using an HKDF-derived per-account key. A metadata-only internal
-status endpoint reports runtime readiness and verified Telegram identity.
-The Container still does **not** expose CRM QR/2FA Connect operations, ingest
-messages, send replies, reconcile CRM outbox or revoke sessions. A passing
-runtime health or egress probe is not Telegram login or delivery acceptance.
+startup creates or restores the Grammers ProofRuntime from the encrypted
+R2 snapshot using an HKDF-derived per-account key. A private v1
+Worker → account DO → Container control interface now supports QR
+start/progress, binary 2FA, status and recovery. The typed Worker client is
+not yet called by CRM Connect handlers, and no owner-facing QR/2FA flow exists.
+Message ingestion, replies, outbox reconciliation and session revocation
+remain open. A passing runtime health or egress probe is not Telegram login
+or delivery acceptance.
 
 The local Unix proof operator is an optional developer harness only. It is not
 part of the CRM runtime and is not a prerequisite. There is no Windows porting
