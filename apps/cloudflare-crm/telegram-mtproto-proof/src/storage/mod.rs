@@ -442,7 +442,7 @@ impl ProofStore {
         lock.try_lock().map_err(|_| StoreError::LockUnavailable)?;
 
         let (snapshot, envelope, etag) = match remote.load().await? {
-            Some(existing) if create => return Err(StoreError::AlreadyExists),
+            Some(_) if create => return Err(StoreError::AlreadyExists),
             Some(existing) => {
                 let plaintext = unseal(scope, &key, existing.bytes())?;
                 let snapshot: Snapshot =
@@ -711,7 +711,7 @@ mod tests {
         let store = ProofStore::create_r2(scope(), key(), remote.clone())
             .await
             .unwrap();
-        let (session, journal) = store.into_parts();
+        let (session, mut journal) = store.into_parts();
         journal.initialize(scope().account(), cursor).unwrap();
         drop(session);
         drop(journal);
@@ -724,7 +724,7 @@ mod tests {
             journal.checkpoint(scope().account()).unwrap(),
             crate::RecoveryCheckpoint::Current(cursor)
         );
-        assert_eq!(session.scope(), scope());
+        assert!(session.scope() == scope());
         drop(session);
         drop(journal);
         server.abort();
