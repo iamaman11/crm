@@ -641,7 +641,7 @@ mod tests {
             journal.checkpoint(10).unwrap(),
             RecoveryCheckpoint::Current(after)
         );
-        assert!(journal.tracks_message(10, 20, 17).unwrap());
+        assert_eq!(journal.peer_for_message_id(10, 17).unwrap(), Some(20));
     }
 
     #[test]
