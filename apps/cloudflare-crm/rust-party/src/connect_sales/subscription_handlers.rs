@@ -2,8 +2,8 @@
 use super::*;
 use crate::{contract_subscriptions as owner, contracts::Context, diagnostics, now_nanos};
 use crm_contracts::subscriptions::{
-    EntitlementDecision, EntitlementRule, Subscription, SubscriptionPeriod, SubscriptionPlanRevision,
-    SubscriptionState,
+    EntitlementDecision, EntitlementRule, Subscription, SubscriptionPeriod,
+    SubscriptionPlanRevision, SubscriptionState,
 };
 use proto::crm::contracts::v2 as wire;
 
@@ -59,7 +59,8 @@ fn page_info(next: Option<String>) -> core_v2::PageInfo {
 }
 
 fn period_input(value: Option<&wire::SubscriptionPeriod>) -> RpcResult<SubscriptionPeriod> {
-    let value = value.ok_or_else(|| ConnectError::invalid_argument("SUBSCRIPTION_PERIOD_REQUIRED"))?;
+    let value =
+        value.ok_or_else(|| ConnectError::invalid_argument("SUBSCRIPTION_PERIOD_REQUIRED"))?;
     Ok(SubscriptionPeriod {
         start: time(value.start.as_option())?,
         end: time(value.end.as_option())?,
@@ -174,11 +175,7 @@ fn subscription_wire(value: &Subscription) -> RpcResult<wire::Subscription> {
     })
 }
 
-fn receipt<T>(
-    value: &owner::Saved<T>,
-    version: i64,
-    request_id: &str,
-) -> core_v2::MutationReceipt {
+fn receipt<T>(value: &owner::Saved<T>, version: i64, request_id: &str) -> core_v2::MutationReceipt {
     core_v2::MutationReceipt {
         request_id: request_id.into(),
         resource_version: version,
@@ -217,7 +214,11 @@ impl SubscriptionsV2Service {
         diagnostics::read_error(&self.request_id, &error)
     }
 
-    fn write_error(&self, operation: &'static str, error: crate::diagnostics::MutationFailure) -> ConnectError {
+    fn write_error(
+        &self,
+        operation: &'static str,
+        error: crate::diagnostics::MutationFailure,
+    ) -> ConnectError {
         diagnostics::mutation_error(operation, &self.request_id, error)
     }
 
@@ -241,9 +242,15 @@ impl SubscriptionsV2Service {
         let expected = expected
             .ok_or_else(|| ConnectError::invalid_argument("SUBSCRIPTION_VERSION_REQUIRED"))?;
         let db = self.db()?;
-        let value = owner::mutate(&self.context(&db, &key), resource, expected, &command, now_nanos())
-            .await
-            .map_err(|e| self.write_error(operation, e))?;
+        let value = owner::mutate(
+            &self.context(&db, &key),
+            resource,
+            expected,
+            &command,
+            now_nanos(),
+        )
+        .await
+        .map_err(|e| self.write_error(operation, e))?;
         self.saved(value)
     }
 }
@@ -256,15 +263,23 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
         req: ServiceRequest<'_, wire::PublishSubscriptionPlanRequest>,
     ) -> ServiceResult<wire::PublishSubscriptionPlanResponse> {
         let input = req.to_owned_message();
-        let plan = plan_input(input.plan.as_option().ok_or_else(|| {
-            ConnectError::invalid_argument("SUBSCRIPTION_PLAN_REQUIRED")
-        })?);
+        let plan = plan_input(
+            input
+                .plan
+                .as_option()
+                .ok_or_else(|| ConnectError::invalid_argument("SUBSCRIPTION_PLAN_REQUIRED"))?,
+        );
         id(&plan.plan_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), plan.version == 1)?;
         let db = self.db()?;
-        let value = owner::publish_plan(&self.context(&db, &key), plan, expected.unwrap_or(0), now_nanos())
-            .await
-            .map_err(|e| self.write_error("PublishSubscriptionPlan", e))?;
+        let value = owner::publish_plan(
+            &self.context(&db, &key),
+            plan,
+            expected.unwrap_or(0),
+            now_nanos(),
+        )
+        .await
+        .map_err(|e| self.write_error("PublishSubscriptionPlan", e))?;
         let receipt = receipt(&value, value.value.version, &self.request_id);
         RpcResponse::ok(wire::PublishSubscriptionPlanResponse {
             plan: Some(plan_wire(&value.value)).into(),
@@ -282,7 +297,9 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
         let input = req.to_owned_message();
         id(&input.plan_id)?;
         if input.version.is_some_and(|v| v <= 0) {
-            return Err(ConnectError::invalid_argument("SUBSCRIPTION_PLAN_VERSION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SUBSCRIPTION_PLAN_VERSION_INVALID",
+            ));
         }
         let db = self.db()?;
         let value = owner::get_plan(&db, &self.actor.tenant, &input.plan_id, input.version)
@@ -341,9 +358,14 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             period: period_input(input.period.as_option())?,
         };
         let db = self.db()?;
-        let value = owner::create(&self.context(&db, &key), &input.subscription_id, &command, now_nanos())
-            .await
-            .map_err(|e| self.write_error("CreateSubscription", e))?;
+        let value = owner::create(
+            &self.context(&db, &key),
+            &input.subscription_id,
+            &command,
+            now_nanos(),
+        )
+        .await
+        .map_err(|e| self.write_error("CreateSubscription", e))?;
         let (subscription, receipt) = self.saved(value)?;
         RpcResponse::ok(wire::CreateSubscriptionResponse {
             subscription: Some(subscription).into(),
@@ -360,13 +382,32 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
     ) -> ServiceResult<wire::TransitionSubscriptionResponse> {
         let input = req.to_owned_message();
         let command = match input.transition {
-            buffa::EnumValue::Known(wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_ACTIVATE) => owner::Command::Activate,
-            buffa::EnumValue::Known(wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_SUSPEND) => owner::Command::Suspend,
-            buffa::EnumValue::Known(wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_RESUME) => owner::Command::Resume,
-            buffa::EnumValue::Known(wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_TERMINATE) => owner::Command::Terminate,
-            _ => return Err(ConnectError::invalid_argument("SUBSCRIPTION_TRANSITION_REQUIRED")),
+            buffa::EnumValue::Known(
+                wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_ACTIVATE,
+            ) => owner::Command::Activate,
+            buffa::EnumValue::Known(
+                wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_SUSPEND,
+            ) => owner::Command::Suspend,
+            buffa::EnumValue::Known(
+                wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_RESUME,
+            ) => owner::Command::Resume,
+            buffa::EnumValue::Known(
+                wire::SubscriptionTransition::SUBSCRIPTION_TRANSITION_TERMINATE,
+            ) => owner::Command::Terminate,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SUBSCRIPTION_TRANSITION_REQUIRED",
+                ));
+            }
         };
-        let (subscription, receipt) = self.mutate(&input.subscription_id, input.precondition.as_option(), command, "TransitionSubscription").await?;
+        let (subscription, receipt) = self
+            .mutate(
+                &input.subscription_id,
+                input.precondition.as_option(),
+                command,
+                "TransitionSubscription",
+            )
+            .await?;
         RpcResponse::ok(wire::TransitionSubscriptionResponse {
             subscription: Some(subscription).into(),
             receipt: Some(receipt).into(),
@@ -387,7 +428,14 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             plan_id: input.plan_id,
             plan_version: input.plan_version,
         };
-        let (subscription, receipt) = self.mutate(&input.subscription_id, input.precondition.as_option(), command, "ChangeSubscriptionPlan").await?;
+        let (subscription, receipt) = self
+            .mutate(
+                &input.subscription_id,
+                input.precondition.as_option(),
+                command,
+                "ChangeSubscriptionPlan",
+            )
+            .await?;
         RpcResponse::ok(wire::ChangeSubscriptionPlanResponse {
             subscription: Some(subscription).into(),
             receipt: Some(receipt).into(),
@@ -409,7 +457,14 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             plan_version: input.plan_version,
             period: period_input(input.period.as_option())?,
         };
-        let (subscription, receipt) = self.mutate(&input.subscription_id, input.precondition.as_option(), command, "RenewSubscriptionPeriod").await?;
+        let (subscription, receipt) = self
+            .mutate(
+                &input.subscription_id,
+                input.precondition.as_option(),
+                command,
+                "RenewSubscriptionPeriod",
+            )
+            .await?;
         RpcResponse::ok(wire::RenewSubscriptionPeriodResponse {
             subscription: Some(subscription).into(),
             receipt: Some(receipt).into(),
@@ -431,7 +486,14 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             amount: input.amount,
             source_reference: input.source_reference,
         };
-        let (subscription, receipt) = self.mutate(&input.subscription_id, input.precondition.as_option(), command, "RecordSubscriptionUsage").await?;
+        let (subscription, receipt) = self
+            .mutate(
+                &input.subscription_id,
+                input.precondition.as_option(),
+                command,
+                "RecordSubscriptionUsage",
+            )
+            .await?;
         RpcResponse::ok(wire::RecordSubscriptionUsageResponse {
             subscription: Some(subscription).into(),
             receipt: Some(receipt).into(),
@@ -481,10 +543,20 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             id(value)?;
         }
         let (cursor, size) = page(input.page.as_option())?;
-        let (values, next) = owner::list(&self.db()?, &self.actor.tenant, input.account_id.as_deref(), input.contract_id.as_deref(), cursor, size)
-            .await
-            .map_err(|e| self.read_error(e))?;
-        let subscriptions = values.iter().map(subscription_wire).collect::<RpcResult<Vec<_>>>()?;
+        let (values, next) = owner::list(
+            &self.db()?,
+            &self.actor.tenant,
+            input.account_id.as_deref(),
+            input.contract_id.as_deref(),
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?;
+        let subscriptions = values
+            .iter()
+            .map(subscription_wire)
+            .collect::<RpcResult<Vec<_>>>()?;
         RpcResponse::ok(wire::ListSubscriptionsResponse {
             subscriptions,
             page_info: Some(page_info(next)).into(),
@@ -512,37 +584,59 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
         let cursor = if cursor.is_empty() {
             0
         } else {
-            cursor.parse::<i64>().map_err(|_| ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"))?
+            cursor
+                .parse::<i64>()
+                .map_err(|_| ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"))?
         };
         if cursor < 0 {
             return Err(ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"));
         }
-        let (rows, next) = owner::history(&db, &self.actor.tenant, &input.subscription_id, cursor, size)
-            .await
-            .map_err(|e| self.read_error(e))?;
-        let events = rows.into_iter().map(|row| {
-            let value: Subscription = serde_json::from_str(&row.snapshot)
-                .map_err(|_| ConnectError::internal("SUBSCRIPTION_SNAPSHOT_CORRUPT"))?;
-            if row.version != value.version {
-                return Err(ConnectError::internal("SUBSCRIPTION_SNAPSHOT_CORRUPT"));
-            }
-            let usage = match (row.usage_code, row.usage_unit, row.usage_amount, row.usage_reference) {
-                (Some(grant_code), Some(unit), Some(amount), Some(source_reference)) => Some(wire::SubscriptionUsage {
-                    grant_code, unit, amount: integer(&amount)?, source_reference, ..Default::default()
-                }),
-                (None, None, None, None) => None,
-                _ => return Err(ConnectError::internal("SUBSCRIPTION_USAGE_CORRUPT")),
-            };
-            Ok(wire::SubscriptionEvent {
-                subscription: Some(subscription_wire(&value)?).into(),
-                action: row.action,
-                actor: row.actor,
-                request_id: row.request_id,
-                occurred_at: Some(instant(integer(&row.occurred_at)?)).into(),
-                usage: usage.into(),
-                ..Default::default()
+        let (rows, next) = owner::history(
+            &db,
+            &self.actor.tenant,
+            &input.subscription_id,
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?;
+        let events = rows
+            .into_iter()
+            .map(|row| {
+                let value: Subscription = serde_json::from_str(&row.snapshot)
+                    .map_err(|_| ConnectError::internal("SUBSCRIPTION_SNAPSHOT_CORRUPT"))?;
+                if row.version != value.version {
+                    return Err(ConnectError::internal("SUBSCRIPTION_SNAPSHOT_CORRUPT"));
+                }
+                let usage = match (
+                    row.usage_code,
+                    row.usage_unit,
+                    row.usage_amount,
+                    row.usage_reference,
+                ) {
+                    (Some(grant_code), Some(unit), Some(amount), Some(source_reference)) => {
+                        Some(wire::SubscriptionUsage {
+                            grant_code,
+                            unit,
+                            amount: integer(&amount)?,
+                            source_reference,
+                            ..Default::default()
+                        })
+                    }
+                    (None, None, None, None) => None,
+                    _ => return Err(ConnectError::internal("SUBSCRIPTION_USAGE_CORRUPT")),
+                };
+                Ok(wire::SubscriptionEvent {
+                    subscription: Some(subscription_wire(&value)?).into(),
+                    action: row.action,
+                    actor: row.actor,
+                    request_id: row.request_id,
+                    occurred_at: Some(instant(integer(&row.occurred_at)?)).into(),
+                    usage: usage.into(),
+                    ..Default::default()
+                })
             })
-        }).collect::<RpcResult<Vec<_>>>()?;
+            .collect::<RpcResult<Vec<_>>>()?;
         RpcResponse::ok(wire::ListSubscriptionHistoryResponse {
             events,
             page_info: Some(page_info(next)).into(),
@@ -559,18 +653,47 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
         let input = req.to_owned_message();
         id(&input.subscription_id)?;
         id(&input.grant_code)?;
-        let at = input.as_of.as_option().map(|v| time(Some(v))).transpose()?.unwrap_or_else(now_nanos);
-        let (value, decision) = owner::check(&self.db()?, &self.actor.tenant, &input.subscription_id, &input.grant_code, at)
-            .await
-            .map_err(|e| self.read_error(e))?
-            .ok_or_else(|| ConnectError::not_found("SUBSCRIPTION_NOT_FOUND"))?;
+        let at = input
+            .as_of
+            .as_option()
+            .map(|v| time(Some(v)))
+            .transpose()?
+            .unwrap_or_else(now_nanos);
+        let (value, decision) = owner::check(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.subscription_id,
+            &input.grant_code,
+            at,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?
+        .ok_or_else(|| ConnectError::not_found("SUBSCRIPTION_NOT_FOUND"))?;
         let (status, remaining) = match decision {
-            EntitlementDecision::Available { remaining } => (wire::EntitlementStatus::ENTITLEMENT_STATUS_AVAILABLE, Some(remaining)),
-            EntitlementDecision::SubscriptionInactive => (wire::EntitlementStatus::ENTITLEMENT_STATUS_SUBSCRIPTION_INACTIVE, None),
-            EntitlementDecision::OutsidePeriod => (wire::EntitlementStatus::ENTITLEMENT_STATUS_OUTSIDE_PERIOD, None),
-            EntitlementDecision::ContractIneligible => (wire::EntitlementStatus::ENTITLEMENT_STATUS_CONTRACT_INELIGIBLE, None),
-            EntitlementDecision::GrantMissing => (wire::EntitlementStatus::ENTITLEMENT_STATUS_GRANT_MISSING, None),
-            EntitlementDecision::Exhausted => (wire::EntitlementStatus::ENTITLEMENT_STATUS_EXHAUSTED, Some(0)),
+            EntitlementDecision::Available { remaining } => (
+                wire::EntitlementStatus::ENTITLEMENT_STATUS_AVAILABLE,
+                Some(remaining),
+            ),
+            EntitlementDecision::SubscriptionInactive => (
+                wire::EntitlementStatus::ENTITLEMENT_STATUS_SUBSCRIPTION_INACTIVE,
+                None,
+            ),
+            EntitlementDecision::OutsidePeriod => (
+                wire::EntitlementStatus::ENTITLEMENT_STATUS_OUTSIDE_PERIOD,
+                None,
+            ),
+            EntitlementDecision::ContractIneligible => (
+                wire::EntitlementStatus::ENTITLEMENT_STATUS_CONTRACT_INELIGIBLE,
+                None,
+            ),
+            EntitlementDecision::GrantMissing => (
+                wire::EntitlementStatus::ENTITLEMENT_STATUS_GRANT_MISSING,
+                None,
+            ),
+            EntitlementDecision::Exhausted => (
+                wire::EntitlementStatus::ENTITLEMENT_STATUS_EXHAUSTED,
+                Some(0),
+            ),
         };
         RpcResponse::ok(wire::CheckEntitlementResponse {
             subscription: Some(subscription_wire(&value)?).into(),

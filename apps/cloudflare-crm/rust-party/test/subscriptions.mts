@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
 import {setTimeout as delay} from "node:timers/promises";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {SubscriptionService,SubscriptionState,SubscriptionTransition,EntitlementStatus} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcRace,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={
@@ -130,15 +131,61 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(historical.body.remaining,10n);
   // A scheduled termination of the source contract revokes current rights
   // at its exact boundary while the recorded subscription/history survives.
+  await verifySubscriptionBrowser(f,subscriptionId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,9n);
   const stop=Date.now()+60_000;
   await fixtureRpc(dispatch,ContractService.method.terminateContract,admin,{contractId,effectiveAt:ts(stop),reason:"Subscription fixture end",precondition:pre(contract.version)});
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,{...grant,asOf:ts(stop)})).body.status,EntitlementStatus.CONTRACT_INELIGIBLE);
-  await fixtureRpc(dispatch,rpc.transitionSubscription,admin,{subscriptionId,transition:SubscriptionTransition.TERMINATE,precondition:pre(8n)});
+  await fixtureRpc(dispatch,rpc.transitionSubscription,admin,{subscriptionId,transition:SubscriptionTransition.TERMINATE,precondition:pre(9n)});
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,grant)).body.status,EntitlementStatus.SUBSCRIPTION_INACTIVE);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_subscription_events WHERE tenant=? AND subscription_id=?","tenant-a",subscriptionId),[{n:9}]);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_subscription_receipts WHERE tenant=? AND subscription_id=?","tenant-a",subscriptionId),[{n:9}]);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",subscriptionId),[{n:9}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_subscription_events WHERE tenant=? AND subscription_id=?","tenant-a",subscriptionId),[{n:10}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_subscription_receipts WHERE tenant=? AND subscription_id=?","tenant-a",subscriptionId),[{n:10}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",subscriptionId),[{n:10}]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.subscriptions.native",result:"PASS",source_sha:f.sourceSha,
-    all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true}));
+    all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true,browser_reload_recovery:true}));
+}
+
+async function verifySubscriptionBrowser(f:Fixture,subscriptionId:string){
+  const browser=await chromium.launch({headless:true});
+  try{
+    const admin=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"});
+    try{
+      const page=await admin.newPage();
+      await page.goto(f.base+"/#contracts");
+      await page.getByRole("button",{name:"Открыть подписку "+subscriptionId,exact:true}).click();
+      await page.getByRole("heading",{name:"Подписка "+subscriptionId,exact:true}).waitFor();
+      await page.getByLabel("Количество использованных единиц",{exact:true}).fill("1");
+      await page.getByLabel("Уникальная ссылка использования",{exact:true}).fill("browser-"+randomUUID());
+      const path="**"+fixtureRpcPath(SubscriptionService.method.recordSubscriptionUsage);
+      const requests:string[]=[];
+      await page.route(path,async route=>{
+        const reply=await route.fetch();
+        assert.equal(reply.status(),200);
+        assert.equal(reply.headers()["x-crm-source-sha"],f.sourceSha);
+        requests.push(reply.headers()["x-request-id"]??"");
+        await route.abort("failed");
+      });
+      await page.getByRole("button",{name:"Записать использование",exact:true}).click();
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено/}).waitFor();
+      await page.getByText("support: использовано 7 из 12 ticket",{exact:true}).waitFor();
+      assert.equal(requests.length,1,"recovery must not resend usage");
+      assert.ok(requests[0]);
+      await page.unroute(path);
+    }finally{await admin.close();}
+    const viewer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"});
+    try{
+      const page=await viewer.newPage();
+      await page.goto(f.base+"/#contracts");
+      await page.getByRole("button",{name:"Открыть подписку "+subscriptionId,exact:true}).click();
+      await page.getByText("support: использовано 7 из 12 ticket",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Записать использование",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Опубликовать версию тарифа",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Прекратить подписку",exact:true}).count(),0);
+    }finally{await viewer.close();}
+  }finally{await browser.close();}
 }

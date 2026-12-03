@@ -121,8 +121,14 @@ fn digest<T: Serialize>(
     action: &str,
     input: &T,
 ) -> WriteResult<String> {
-    let bytes = serde_json::to_vec(&(ctx.actor.identity.as_str(), resource, expected, action, input))
-        .map_err(|_| decode_failed())?;
+    let bytes = serde_json::to_vec(&(
+        ctx.actor.identity.as_str(),
+        resource,
+        expected,
+        action,
+        input,
+    ))
+    .map_err(|_| decode_failed())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -451,7 +457,15 @@ async fn append(
           text(&source.contract_id),number(i64::from(source.line_index)),optional_text(u.map(|v|v.source_reference.as_str())),text(&ctx.actor.tenant),
           text(&value.subscription_id),optional_text(u.map(|v|v.grant_code.as_str())),optional_text(u.map(|v|v.source_reference.as_str()))])
         .map_err(preparation_failed)?.run().await;
-    confirm(ctx, Ledger::Subscription, write, input.hash, &snapshot, value).await
+    confirm(
+        ctx,
+        Ledger::Subscription,
+        write,
+        input.hash,
+        &snapshot,
+        value,
+    )
+    .await
 }
 
 pub(crate) async fn create(
@@ -462,7 +476,10 @@ pub(crate) async fn create(
 ) -> WriteResult<Saved<Subscription>> {
     validate(ctx, id)?;
     let hash = digest(ctx, id, 0, "create", command)?;
-    if let Some(receipt) = prior(ctx, Ledger::Subscription).await.map_err(read_failed)? {
+    if let Some(receipt) = prior(ctx, Ledger::Subscription)
+        .await
+        .map_err(read_failed)?
+    {
         return replay(receipt, &hash);
     }
     let contract = contracts::get(ctx.db, &ctx.actor.tenant, &command.contract_id)
@@ -507,7 +524,10 @@ pub(crate) async fn mutate(
     }
     let action = command.action();
     let hash = digest(ctx, id, expected, action, command)?;
-    if let Some(receipt) = prior(ctx, Ledger::Subscription).await.map_err(read_failed)? {
+    if let Some(receipt) = prior(ctx, Ledger::Subscription)
+        .await
+        .map_err(read_failed)?
+    {
         return replay(receipt, &hash);
     }
     let mut value = get(ctx.db, &ctx.actor.tenant, id, None)
@@ -559,7 +579,14 @@ pub(crate) async fn mutate(
             amount,
             source_reference,
         } => value
-            .record_usage(expected, &contract, grant_code, *amount, source_reference, now)
+            .record_usage(
+                expected,
+                &contract,
+                grant_code,
+                *amount,
+                source_reference,
+                now,
+            )
             .map(|event| usage = Some(event)),
     }
     .map_err(domain)?;
@@ -592,7 +619,9 @@ pub(crate) async fn check(
     let row = bind(db,
         "SELECT snapshot FROM crm_contract_events WHERE tenant=? AND contract_id=? AND occurred_at<=CAST(? AS INTEGER) ORDER BY version DESC LIMIT 1",
         &[text(tenant),text(&value.source.contract_id),number(at)])?.first::<SnapshotRow>(None).await?;
-    let contract = row.map(|r| decode::<crm_contracts::Contract>(&r.snapshot)).transpose()?;
+    let contract = row
+        .map(|r| decode::<crm_contracts::Contract>(&r.snapshot))
+        .transpose()?;
     let decision = match contract {
         Some(contract) => value.check(&contract, code, at),
         None => EntitlementDecision::ContractIneligible,
