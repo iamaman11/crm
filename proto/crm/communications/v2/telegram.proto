@@ -195,38 +195,66 @@ message TelegramConversationEntry {
   }
 }
 
-message StartAccountConnectionRequest {
+message CreateTelegramAccountRequest {
   string account_id = 1;
   TelegramAccountMode mode = 2;
   optional int64 expected_telegram_user_id = 3;
   crm.core.v2.ActorOrTeamOwner personal_assignment = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
   // CRM identity of the human owner who will confirm the Telegram login.
-  // The server validates this identity against the existing Workforce owner.
   string owner_identity = 6;
 }
 
-message StartAccountConnectionResponse {
+message CreateTelegramAccountResponse {
   TelegramAccount account = 1;
-  // Present only when the caller is also the authorized account owner.
-  // Otherwise the owner retrieves it through GetAccountConnectionStatus.
-  // Desktop renders a QR; mobile opens this exact URI in Telegram.
-  // Never persist the URI or emit it to logs/traces.
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message TelegramControlAttemptReceipt {
+  string request_id = 1;
+  int64 resource_version = 2;
+  bool replayed = 3;
+  string original_request_id = 4;
+  uint64 generation = 5;
+}
+
+message StartOwnerConnectionRequest {
+  string account_id = 1;
+  // Stable canonical UUID. Reuse only to reconcile an unknown result.
+  string operation_id = 2;
+}
+message StartOwnerConnectionResponse {
+  TelegramAccount account = 1;
   optional string login_uri = 2;
   google.protobuf.Timestamp login_uri_expires_at = 3;
-  crm.core.v2.MutationReceipt receipt = 4;
-  TelegramConnectionPhase connection_phase = 5;
+  TelegramConnectionPhase connection_phase = 4;
+  TelegramControlAttemptReceipt receipt = 5;
+}
+
+message PollOwnerConnectionRequest {
+  string account_id = 1;
+  // A fresh canonical UUID for each intentional poll operation.
+  string operation_id = 2;
+}
+message PollOwnerConnectionResponse {
+  TelegramAccount account = 1;
+  optional string login_uri = 2;
+  google.protobuf.Timestamp login_uri_expires_at = 3;
+  TelegramConnectionPhase connection_phase = 4;
+  TelegramControlAttemptReceipt receipt = 5;
 }
 
 message CompleteAccountPasswordRequest {
   string account_id = 1;
+  string operation_id = 2;
   // Binary avoids implicit UTF-8 copies in generated client bindings.
   // Never log, trace, or persist this field.
-  bytes password = 2;
+  bytes password = 3;
 }
 message CompleteAccountPasswordResponse {
   TelegramAccount account = 1;
   TelegramConnectionPhase connection_phase = 2;
+  TelegramControlAttemptReceipt receipt = 3;
 }
 
 message ConfirmAccountConnectionRequest {
@@ -245,11 +273,7 @@ message GetAccountConnectionStatusRequest {
 
 message GetAccountConnectionStatusResponse {
   TelegramAccount account = 1;
-  // Reissued only to the authenticated owner while the server-side QR
-  // challenge remains valid. Never expose a session blob or auth key.
-  optional string login_uri = 2;
-  google.protobuf.Timestamp login_uri_expires_at = 3;
-  TelegramConnectionPhase connection_phase = 4;
+  TelegramConnectionPhase connection_phase = 2;
 }
 
 message SetAccountGrantRequest {
@@ -376,7 +400,13 @@ message GetMessageResponse {
 }
 
 service TelegramAccountService {
-  rpc StartAccountConnection(StartAccountConnectionRequest) returns (StartAccountConnectionResponse) {
+  rpc CreateTelegramAccount(CreateTelegramAccountRequest) returns (CreateTelegramAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc StartOwnerConnection(StartOwnerConnectionRequest) returns (StartOwnerConnectionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc PollOwnerConnection(PollOwnerConnectionRequest) returns (PollOwnerConnectionResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc CompleteAccountPassword(CompleteAccountPasswordRequest) returns (CompleteAccountPasswordResponse) {

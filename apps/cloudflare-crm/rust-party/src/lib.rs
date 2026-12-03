@@ -2324,9 +2324,21 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
-        "/crm.communications.v2.TelegramAccountService/StartAccountConnection",
+        "/crm.communications.v2.TelegramAccountService/CreateTelegramAccount",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/StartOwnerConnection",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/PollOwnerConnection",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
         },
     ),
     (

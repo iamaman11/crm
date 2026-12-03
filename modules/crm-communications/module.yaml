@@ -19,11 +19,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
-    - id: communications.telegram.account.start-connection
+    - id: communications.telegram.account.create
       version: 1.0.0
       binding:
         kind: protobuf_rpc
-        rpc: crm.communications.v2.TelegramAccountService.StartAccountConnection
+        rpc: crm.communications.v2.TelegramAccountService.CreateTelegramAccount
+    - id: communications.telegram.account.start-owner-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.StartOwnerConnection
+    - id: communications.telegram.account.poll-owner-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.PollOwnerConnection
     - id: communications.telegram.account.complete-password
       version: 1.0.0
       binding:

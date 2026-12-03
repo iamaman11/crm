@@ -1122,6 +1122,7 @@ pub struct AccountSnapshot {
     pub version: String,
     pub created_at: String,
     pub updated_at: String,
+    pub generation: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1151,7 +1152,7 @@ pub async fn account_snapshot(
         "SELECT account_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\\
          CAST(telegram_user_id AS TEXT) AS telegram_user_id,mode,assignment_kind,assignment_id,\\
          status,CAST(version AS TEXT) AS version,CAST(created_at AS TEXT) AS created_at,\\
-         CAST(updated_at AS TEXT) AS updated_at FROM crm_telegram_accounts \\
+         CAST(updated_at AS TEXT) AS updated_at,CAST(session_generation AS TEXT) AS generation \\
          WHERE tenant=? AND account_id=?",
         &[
             JsValue::from_str(&actor.tenant),
@@ -1205,7 +1206,7 @@ pub async fn list_accessible_accounts(
         "SELECT a.account_id,a.owner_identity,CAST(a.expected_telegram_user_id AS TEXT) AS expected_user,\\
          CAST(a.telegram_user_id AS TEXT) AS telegram_user_id,a.mode,a.assignment_kind,a.assignment_id,\\
          a.status,CAST(a.version AS TEXT) AS version,CAST(a.created_at AS TEXT) AS created_at,\\
-         CAST(a.updated_at AS TEXT) AS updated_at FROM crm_telegram_accounts a \\
+         CAST(a.updated_at AS TEXT) AS updated_at,CAST(a.session_generation AS TEXT) AS generation \\
          WHERE a.tenant=? AND a.account_id>? AND ( ?='admin' OR a.owner_identity=? OR EXISTS (\\
            SELECT 1 FROM crm_telegram_account_grants g \\
            JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \\
