@@ -4,8 +4,9 @@ This isolated native crate belongs to #550. The existing Worker and
 crm-communications remain the only CRM business authorities. It is not a
 deployable service, has no D1 access and is not part of the WASM dependency graph.
 
-The caller supplies a single Session, the SenderPoolRunner, a durable encrypted
-session repository and a durable ReplyJournal. Drive the update receiver in
+The caller drives the SenderPoolRunner. The Unix-only proof store provides a
+Session and a single journal sharing one encrypted atomic snapshot and one
+native file lock. It is local test infrastructure, not an R2 production store. Drive the update receiver in
 order; observing a QR notification must not discard other updates. Never store
 or log LoginChallenge URIs, API credentials, authorization keys, raw updates,
 or message bodies. Only show the short-lived challenge to the consenting owner.
@@ -24,18 +25,32 @@ cursor atomically through RecoveryJournal before asking for the next slice.
 TooLong is an explicit persistent gap, not permission to reset the cursor.
 Recovery uses only the configured private test peer; unrelated message bodies,
 secret chats and unrelated users are not projected. The proof does not expose
-raw TL objects to CRM. The proof caller owns durable deduplication, CAS,
-restart fencing and tombstones. An edit or deletion is an observation, not an
+raw TL objects to CRM. The proof store implements local durable deduplication, cursor CAS, restart
+fencing and tombstones. Cloudflare account coordination is not implemented. An edit or deletion is an observation, not an
 instruction to edit/delete anything on Telegram. Sending remains blocked until
-an actual catch-up page commits. No persistent journal implementation is
-provided by this crate yet.
+an actual catch-up page commits. The file lock is local to the proof volume; it is not a distributed lease.
+The store has explicit create/open modes, and an existing missing, corrupt or
+wrong-key snapshot is a hard error. Only a trusted owner-provisioned 0700
+directory and separately supplied 256-bit key may be used. AES-256-GCM binds
+the snapshot to the account, peer, session generation and key version. Atomic
+replacement and file/directory sync precede acknowledgement. Storage errors
+poison the current handle; no fallback to older data. The proof permits one
+reply intention per recovered inbound message and does not retry unknown sends.
+This bounded proof is not the final multi-employee CRM outbox.
+Use ProofStore::into_transport to bind exactly one native transport and its
+journal. A new snapshot permits begin_qr; an existing snapshot permits only
+resume_existing, which never exports a QR. Revocation durably marks the generation pending before the provider RPC,
+then stops the sender and removes keys even when the provider result is unknown.
+If the process crashes during revocation, restoring that generation is forbidden;
+confirm the revoked session in the official Telegram client.
+A lost or revoked generation is not recreated automatically.
 
 A 2FA-required result deliberately remains blocked until the secure owner-only
-SRP challenge is implemented. No password collection endpoint is provided.
+SRP challenge is implemented. No password collection endpoint is provided. Do not enable provider trace
+logging; the proof runtime must emit only typed redacted results.
 
-Do not deploy or use with employee/customer accounts. Physical proof requires
-the agreed disposable account setup, encrypted durable state, update recovery,
-and explicit owner confirmation. Compilation and native tests do not establish
+Do not deploy or use with employee/customer accounts. Physical proof requires the agreed disposable account setup, a verified
+runner and restart cycle, and explicit owner confirmation. Compilation and native tests do not establish
 a successful Telegram session or prove delivery.
 
 Sources: https://core.telegram.org/api/qr-login and the versioned 0.12.0

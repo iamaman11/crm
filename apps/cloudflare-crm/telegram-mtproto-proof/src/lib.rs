@@ -8,6 +8,8 @@
 mod auth;
 mod recovery;
 mod reply;
+#[cfg(unix)]
+mod storage;
 
 pub use auth::{AuthProgress, LoginChallenge, NativeTransport, login_token_present};
 pub use recovery::{
@@ -15,6 +17,8 @@ pub use recovery::{
     RecoveryPage,
 };
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
+#[cfg(unix)]
+pub use storage::{ProofJournal, ProofScope, ProofSession, ProofStore, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderError {

@@ -51,6 +51,7 @@ pub struct NativeTransport<S: Session> {
     pub(crate) session: Arc<S>,
     api_id: i32,
     api_hash: Zeroizing<String>,
+    allow_qr: bool,
     pub(crate) account_id: PeerId,
     pub(crate) test_peer_id: PeerId,
     pub(crate) phase: Phase,
@@ -62,12 +63,13 @@ impl<S: Session> NativeTransport<S>
 where
     S::Error: Error + Send + Sync + 'static,
 {
-    pub fn new(
+    pub(crate) fn new(
         session: Arc<S>,
         api_id: i32,
         api_hash: Zeroizing<String>,
         expected_account_id: i64,
         expected_test_peer_id: i64,
+        allow_qr: bool,
     ) -> Result<(Self, SenderPoolRunner, Receiver<UpdatesLike>), ProviderError> {
         if api_id <= 0
             || api_hash.len() != 32
@@ -101,6 +103,7 @@ where
                 session,
                 api_id,
                 api_hash,
+                allow_qr,
                 account_id,
                 test_peer_id,
                 phase: Phase::New,
@@ -115,7 +118,7 @@ where
     /// The caller must drive the runner and retain the same update receiver.
     /// No polling. A second export is allowed only on token acceptance or expiry.
     pub async fn begin_qr(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
-        if self.phase != Phase::New || now <= 0 {
+        if self.phase != Phase::New || !self.allow_qr || now <= 0 {
             return Err(ProviderError::InvalidTransition);
         }
         self.phase = Phase::Failed;
@@ -128,6 +131,24 @@ where
             return self.complete_identity().await;
         }
         self.export_step(now).await
+    }
+
+    /// Restore a previously authorized session without issuing a new QR.
+    /// Unauthorized or revoked sessions require a new explicit owner attempt.
+    pub async fn resume_existing(&mut self) -> Result<AuthProgress, ProviderError> {
+        if self.phase != Phase::New || self.allow_qr {
+            return Err(ProviderError::InvalidTransition);
+        }
+        self.phase = Phase::Failed;
+        if !self
+            .client
+            .is_authorized()
+            .await
+            .map_err(|_| ProviderError::AuthorizationFailed)?
+        {
+            return Err(ProviderError::AuthorizationFailed);
+        }
+        self.complete_identity().await
     }
 
     /// Observe the batch without consuming or discarding it. The caller must
@@ -254,7 +275,7 @@ where
         Ok(())
     }
 
-    pub async fn revoke(&mut self) -> Result<(), ProviderError> {
+    pub(crate) async fn revoke_provider(&mut self) -> Result<(), ProviderError> {
         self.verify_current_account().await?;
         self.phase = Phase::Failed;
         self.client

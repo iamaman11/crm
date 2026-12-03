@@ -50,7 +50,11 @@ impl RecoveryCursor {
         Self::new(state.pts, state.qts, state.date, state.seq)
     }
 
-    fn ensure_forward(self, next: Self, must_advance: bool) -> Result<(), ProviderError> {
+    pub(crate) fn ensure_forward(
+        self,
+        next: Self,
+        must_advance: bool,
+    ) -> Result<(), ProviderError> {
         if next.pts < self.pts
             || next.qts < self.qts
             || next.date < self.date
@@ -91,6 +95,7 @@ pub enum RecoveryEvent {
         message_id: i32,
         outgoing: bool,
         sent_at: i32,
+        edited_at: Option<i32>,
     },
     Deleted {
         message_id: i32,
@@ -430,6 +435,7 @@ fn append_message(
             message_id: message.id,
             outgoing: message.out,
             sent_at: message.date,
+            edited_at: message.edit_date,
         });
     } else {
         page.events.push(RecoveryEvent::Text {
@@ -486,7 +492,12 @@ mod tests {
             Ok(())
         }
 
-        fn mark_gap(&mut self, _: i64, before: RecoveryCursor, _: i32) -> Result<(), ProviderError> {
+        fn mark_gap(
+            &mut self,
+            _: i64,
+            before: RecoveryCursor,
+            _: i32,
+        ) -> Result<(), ProviderError> {
             if self.cursor != before {
                 return Err(ProviderError::InvalidTransition);
             }
@@ -580,6 +591,49 @@ mod tests {
             }
         ));
         assert_eq!(page.skipped(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encrypted_journal_commits_events_and_cursor_together_and_fences_stale_pages() {
+        use crate::{ProofScope, ProofStore};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
+        let key = || Zeroizing::new([2; 32]);
+        let store = ProofStore::create(directory.path(), scope, key()).unwrap();
+        // Exercise the real persistent journal without constructing a sender.
+        let (session, mut journal) = store.into_parts();
+        let before = RecoveryCursor::new(10, 0, 100, 1).unwrap();
+        let after = RecoveryCursor::new(11, 0, 101, 2).unwrap();
+        journal.initialize(10, before).unwrap();
+        let page = RecoveryPage {
+            before,
+            after,
+            events: vec![RecoveryEvent::Text {
+                message_id: 17,
+                outgoing: false,
+                sent_at: 101,
+                edited_at: None,
+                text: Zeroizing::new("durable proof event".into()),
+            }],
+            skipped: 0,
+            more: false,
+        };
+        journal.commit_page(10, 20, &page).unwrap();
+        assert!(journal.commit_page(10, 20, &page).is_err());
+        assert!(journal.commit_page(10, 21, &page).is_err());
+        drop(session);
+        drop(journal);
+        let store = ProofStore::restore(directory.path(), scope, key()).unwrap();
+        let (_, journal) = store.into_parts();
+        assert_eq!(
+            journal.checkpoint(10).unwrap(),
+            RecoveryCheckpoint::Current(after)
+        );
+        assert!(journal.tracks_message(10, 20, 17).unwrap());
     }
 
     #[test]

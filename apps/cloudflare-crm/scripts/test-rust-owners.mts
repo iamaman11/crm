@@ -127,9 +127,24 @@ function main(): void {
   cargo(["test", "--locked", "--workspace", "--all-targets"]);
   // Isolated native provider graph: never a WASM dependency or a second pipeline.
   const proofManifest = resolve(root, "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml");
+  // Dependency authoring on the Telegram draft only: obtain Cargo's genuine
+  // new lock without allowing an uncommitted resolution to pass Gate A.
+  const proofLock = resolve(dirname(proofManifest), "Cargo.lock");
+  const previousProofLock = readFileSync(proofLock, "utf8");
+  if (process.env.GITHUB_REF === "refs/heads/feat/parallel/telegram-communications") {
+    cargo(["metadata", "--format-version", "1", "--manifest-path", proofManifest], true);
+    const resolved = readFileSync(proofLock, "utf8");
+    if (resolved !== previousProofLock) {
+      console.log("CRM_MT_PROTO_LOCK_BEGIN");
+      console.log(resolved);
+      console.log("CRM_MT_PROTO_LOCK_END");
+    }
+  }
   cargo(["test", "--locked", "--manifest-path", proofManifest,
     "--target-dir", resolve(root, "target"), "--all-targets"]);
   cargo(["fmt", "--manifest-path", proofManifest, "--all", "--", "--check"]);
+  assert.equal(readFileSync(proofLock, "utf8"), previousProofLock,
+    "Native provider dependency lock must be committed before Gate A");
 
   const diagnosticsStarted=performance.now();
   cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),
