@@ -13,8 +13,8 @@ use crm_telegram_mtproto_proof::{
     RecoveryOutcome as NativeRecoveryOutcome, SendReadiness,
     runtime_contract::{
         AuthPhase, AuthProgress, ControlMetadata, ControlRequest, ControlResponse, ControlResult,
-        FailureCode, GENERATION_HEADER, MAX_PASSWORD_BYTES, MessageCursor, REQUEST_ID_HEADER,
-        RecoveryOutcome, RuntimeCommand, RuntimeMessage, RuntimeSendOutcome, RuntimeStatus,
+        FailureCode, GENERATION_HEADER, MAX_PASSWORD_BYTES, REQUEST_ID_HEADER, RecoveryOutcome,
+        RuntimeCommand, RuntimeSendOutcome, RuntimeStatus,
         VERSION_HEADER,
     },
 };
