@@ -5,7 +5,7 @@ use crate::{NativeTransport, ProviderError};
 use grammers_client::peer::{Peer, User};
 use grammers_session::{Session, types::PeerInfo};
 use grammers_tl_types as tl;
-use std::{collections::BTreeSet, error::Error};
+use std::{collections::{BTreeMap, BTreeSet}, error::Error};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
