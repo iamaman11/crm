@@ -1,7 +1,7 @@
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
 use std::fmt;
+use zeroize::Zeroize;
 
 const MAX_ACTOR_IDENTITY_BYTES: usize = 256;
 const MAX_SESSION_LEASE_OWNER_BYTES: usize = 128;
@@ -350,9 +350,7 @@ impl TelegramAccount {
         }
         let has_session = state.session_ref.is_some();
         match state.status {
-            AccountStatus::PendingQr
-                if state.telegram_user_id.is_some() || has_session =>
-            {
+            AccountStatus::PendingQr if state.telegram_user_id.is_some() || has_session => {
                 return Err(invalid(
                     "COMMUNICATIONS_ACCOUNT_RESTORE_INVALID",
                     "status",

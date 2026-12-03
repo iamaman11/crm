@@ -2,7 +2,9 @@
 use super::{
     access::Actor,
     bind, native_request_id, now_nanos,
-    telegram_accounts::{account_access, account_snapshot, AccountSnapshot, OwnerConnectionError},
+    telegram_accounts::{
+        account_access, account_snapshot, AccountAccess, AccountSnapshot, OwnerConnectionError,
+    },
     telegram_runtime::RuntimeClient,
 };
 use crate::telegram_runtime_contract::{
@@ -107,17 +109,21 @@ fn parse_status(status: &str) -> Result<(), OwnerConnectionError> {
     }
 }
 
+fn require_message_read(access: AccountAccess) -> Result<(), OwnerConnectionError> {
+    if access.read {
+        Ok(())
+    } else {
+        Err(OwnerConnectionError::NotAuthorized)
+    }
+}
+
 async fn accessible_account(
     env: &Env,
     actor: &Actor,
     account_id: &str,
 ) -> Result<(AccountSnapshot, RuntimeClient, D1Database), OwnerConnectionError> {
     let account = account_snapshot(env, actor, account_id).await?;
-    if actor.identity != account.owner_identity && actor.role != "admin" {
-        if !account_access(env, actor, account_id).await?.read {
-            return Err(OwnerConnectionError::NotAuthorized);
-        }
-    }
+    require_message_read(account_access(env, actor, account_id).await?)?;
     parse_status(&account.status)?;
     if account.session_ref.is_none() {
         return Err(OwnerConnectionError::InvalidState);
@@ -540,11 +546,12 @@ async fn upsert_runtime_message(
         db,
         "SELECT outbox_id,actor_identity,CAST(actor_membership_version AS TEXT) AS actor_membership_version,\
          reply_permit_id,body_ciphertext,body_nonce,encryption_key_version,request_id \
-         FROM crm_telegram_outbox WHERE tenant=? AND account_id=? AND provider_message_id=? \
-         AND state='accepted_by_telegram'",
+         FROM crm_telegram_outbox WHERE tenant=? AND account_id=? AND conversation_id=? \
+         AND provider_message_id=? AND state='accepted_by_telegram'",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(&account.account_id),
+            JsValue::from_str(&conversation_id),
             JsValue::from_str(&provider_message_id),
         ],
     )
@@ -660,8 +667,6 @@ async fn upsert_runtime_message(
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
-    created.run().await.map_err(|_| OwnerConnectionError::Storage)?;
-
     match existing {
         None => {
             let optional_text = |value: Option<String>| value.map_or(JsValue::NULL, JsValue::from_str);
@@ -670,7 +675,7 @@ async fn upsert_runtime_message(
             };
             let insert = bind(
                 db,
-                "INSERT INTO crm_telegram_messages \
+                "INSERT OR IGNORE INTO crm_telegram_messages \
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
                   body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id) \
@@ -687,7 +692,7 @@ async fn upsert_runtime_message(
                     optional_text(actor_identity),
                     optional_text(actor_membership_version),
                     optional_text(reply_permit_id),
-                    JsValue::from_str(if message.deleted { "tombstoned" } else if message.outgoing { "accepted_by_telegram" } else { "received" }),
+                    JsValue::from_str(if message.deleted { "tombstoned" } else if origin == "crm_reply" { "accepted_by_telegram" } else { "received" }),
                     JsValue::from_str(&occurred_at.to_string()),
                     edited_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
                     deleted_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
@@ -708,13 +713,13 @@ async fn upsert_runtime_message(
                  last_message_id=CASE WHEN last_message_at IS NULL OR last_message_at<=CAST(? AS INTEGER) THEN ? ELSE last_message_id END,\
                  unread_count=unread_count+?,last_action='inbound_update',version=version+1,\
                  updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by='service:telegram-runtime',updated_request_id=? \
-                 WHERE tenant=? AND conversation_id=?",
+                 WHERE tenant=? AND conversation_id=? AND changes()=1",
                 &[
                     JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&message_id),
-                    JsValue::from_f64(if message.outgoing { 0.0 } else { 1.0 }),
+                    JsValue::from_f64(if message.outgoing || message.deleted { 0.0 } else { 1.0 }),
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(&stored_request_id),
                     JsValue::from_str(&actor.tenant),
@@ -722,7 +727,9 @@ async fn upsert_runtime_message(
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            update_conversation.run().await.map_err(|_| OwnerConnectionError::Storage)?;
+            db.batch(vec![created, insert, update_conversation])
+                .await
+                .map_err(|_| OwnerConnectionError::Storage)?;
         }
         Some(existing) if message.deleted && existing.state != "tombstoned" => {
             let update = bind(
@@ -791,12 +798,55 @@ pub async fn sync_account(
     ensure_sync_state(&db, actor, &account, request_id).await?;
     let state = read_sync_state(&db, actor, &account).await?;
     let recovery_id = native_request_id()?;
-    let recovery = match runtime.execute(&recovery_id, RuntimeCommand::RecoverOnce).await? {
+    let mut recovery = match runtime.execute(&recovery_id, RuntimeCommand::RecoverOnce).await? {
         ControlResult::Recovery { outcome } => outcome,
-        ControlResult::Rejected { code, .. } => return Err(OwnerConnectionError::RuntimeRejected(code)),
+        ControlResult::Rejected {
+            code: FailureCode::RecoveryCheckpointAbsent,
+            ..
+        } => {
+            let initialize_id = native_request_id()?;
+            match runtime
+                .execute(&initialize_id, RuntimeCommand::InitializeRecovery)
+                .await?
+            {
+                ControlResult::Recovery {
+                    outcome: RecoveryOutcome::Initialized,
+                } => {}
+                ControlResult::Rejected { code, .. } => {
+                    return Err(OwnerConnectionError::RuntimeRejected(code));
+                }
+                _ => return Err(OwnerConnectionError::InvalidState),
+            }
+            let retry_id = native_request_id()?;
+            match runtime.execute(&retry_id, RuntimeCommand::RecoverOnce).await? {
+                ControlResult::Recovery { outcome } => outcome,
+                ControlResult::Rejected { code, .. } => {
+                    return Err(OwnerConnectionError::RuntimeRejected(code));
+                }
+                _ => return Err(OwnerConnectionError::InvalidState),
+            }
+        }
+        ControlResult::Rejected { code, .. } => {
+            return Err(OwnerConnectionError::RuntimeRejected(code));
+        }
         _ => return Err(OwnerConnectionError::InvalidState),
     };
+    for _ in 0..7 {
+        if recovery != RecoveryOutcome::More {
+            break;
+        }
+        let next_id = native_request_id()?;
+        recovery = match runtime.execute(&next_id, RuntimeCommand::RecoverOnce).await? {
+            ControlResult::Recovery { outcome } => outcome,
+            ControlResult::Rejected { code, .. } => {
+                return Err(OwnerConnectionError::RuntimeRejected(code));
+            }
+            _ => return Err(OwnerConnectionError::InvalidState),
+        };
+    }
+    let recovery_more = recovery == RecoveryOutcome::More;
     set_recovery_state(&db, actor, &account, &state, recovery, request_id).await?;
+    let state = read_sync_state(&db, actor, &account).await?;
     let cursor = cursor_from_state(&state)?;
     let list_id = native_request_id()?;
     let page = match runtime.list_messages(&list_id, cursor, MESSAGE_PAGE_SIZE).await? {
@@ -816,7 +866,7 @@ pub async fn sync_account(
     }
     Ok(SyncSummary {
         synced_messages: count,
-        has_more,
+        has_more: has_more || recovery_more,
         journal_revision: revision,
         recovery,
     })
@@ -928,4 +978,53 @@ pub async fn list_messages(
     }
     let _ = account;
     Ok(MessagePage { items, next_page_token })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_reads_require_an_explicit_read_capability() {
+        assert_eq!(
+            require_message_read(AccountAccess {
+                read: false,
+                reply: false,
+            }),
+            Err(OwnerConnectionError::NotAuthorized),
+        );
+        assert_eq!(
+            require_message_read(AccountAccess {
+                read: true,
+                reply: false,
+            }),
+            Ok(()),
+        );
+        assert_eq!(
+            require_message_read(AccountAccess {
+                read: true,
+                reply: true,
+            }),
+            Ok(()),
+        );
+    }
+
+    #[test]
+    fn conversation_identity_is_scoped_to_the_private_peer() {
+        let first = stable_id(
+            "telegram-conversation",
+            &["tenant-a", "account-a", "peer-1"],
+        );
+        let other_peer = stable_id(
+            "telegram-conversation",
+            &["tenant-a", "account-a", "peer-2"],
+        );
+        let other_account = stable_id(
+            "telegram-conversation",
+            &["tenant-a", "account-b", "peer-1"],
+        );
+        assert_ne!(first, other_peer);
+        assert_ne!(first, other_account);
+    }
 }
