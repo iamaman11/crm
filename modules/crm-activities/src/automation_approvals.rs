@@ -76,8 +76,7 @@ impl ApprovalPolicy {
         let second_valid = match self.mode {
             ApprovalMode::Single => self.second_approver.is_empty(),
             ApprovalMode::Serial | ApprovalMode::Parallel => {
-                human_identity(&self.second_approver)
-                    && self.second_approver != self.first_approver
+                human_identity(&self.second_approver) && self.second_approver != self.first_approver
             }
             ApprovalMode::None => false,
         };
@@ -115,7 +114,11 @@ mod tests {
     #[test]
     fn legacy_rules_and_bounded_modes() {
         assert!(ApprovalPolicy::default().validate(false).is_ok());
-        for mode in [ApprovalMode::Single, ApprovalMode::Serial, ApprovalMode::Parallel] {
+        for mode in [
+            ApprovalMode::Single,
+            ApprovalMode::Serial,
+            ApprovalMode::Parallel,
+        ] {
             let value = policy(mode);
             assert!(value.validate(true).is_ok());
             assert!(value.validate(false).is_err());
@@ -137,7 +140,10 @@ mod tests {
         value.delay_seconds = 0;
         value.expiry_seconds = MAX_APPROVAL_WINDOW_SECONDS + 1;
         assert!(value.validate(true).is_err());
-        value = ApprovalPolicy { delay_seconds: 1, ..ApprovalPolicy::default() };
+        value = ApprovalPolicy {
+            delay_seconds: 1,
+            ..ApprovalPolicy::default()
+        };
         assert!(value.validate(true).is_err());
     }
 }

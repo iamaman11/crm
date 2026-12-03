@@ -36,12 +36,19 @@ impl auto_wire::AutomationService for AutomationV2Service {
             }
         };
         let policy = input.approval_policy.as_option();
+        use auto_wire::AutomationApprovalMode as Mode;
         let approval_mode = match policy.map(|value| value.mode) {
-            None | Some(buffa::EnumValue::Known(auto_wire::AutomationApprovalMode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED)) => "none",
-            Some(buffa::EnumValue::Known(auto_wire::AutomationApprovalMode::AUTOMATION_APPROVAL_MODE_SINGLE)) => "single",
-            Some(buffa::EnumValue::Known(auto_wire::AutomationApprovalMode::AUTOMATION_APPROVAL_MODE_SERIAL)) => "serial",
-            Some(buffa::EnumValue::Known(auto_wire::AutomationApprovalMode::AUTOMATION_APPROVAL_MODE_PARALLEL)) => "parallel",
-            _ => return Err(ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID")),
+            None | Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED)) => {
+                "none"
+            }
+            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SINGLE)) => "single",
+            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SERIAL)) => "serial",
+            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL)) => "parallel",
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID",
+                ));
+            }
         };
         let row = automation::RuleInput {
             rule_id: input.rule_id,
@@ -51,10 +58,18 @@ impl auto_wire::AutomationService for AutomationV2Service {
             assignee_email: input.assignee_email,
             due_after_seconds: input.due_after_seconds,
             approval_mode: approval_mode.into(),
-            first_approver: policy.map(|value| value.first_approver.clone()).unwrap_or_default(),
-            second_approver: policy.map(|value| value.second_approver.clone()).unwrap_or_default(),
-            approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
-            approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
+            first_approver: policy
+                .map(|value| value.first_approver.clone())
+                .unwrap_or_default(),
+            second_approver: policy
+                .map(|value| value.second_approver.clone())
+                .unwrap_or_default(),
+            approval_delay_seconds: policy
+                .map(|value| value.delay_seconds)
+                .unwrap_or_default(),
+            approval_expiry_seconds: policy
+                .map(|value| value.expiry_seconds)
+                .unwrap_or_default(),
         };
         let saved = automation::put(
             &self.d1()?,
@@ -86,10 +101,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
     ) -> ServiceResult<auto_wire::DecideAutomationApprovalResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        use auto_wire::AutomationApprovalDecision as Decision;
         let decision = match input.decision {
-            buffa::EnumValue::Known(auto_wire::AutomationApprovalDecision::AUTOMATION_APPROVAL_DECISION_APPROVE) => "approve",
-            buffa::EnumValue::Known(auto_wire::AutomationApprovalDecision::AUTOMATION_APPROVAL_DECISION_REJECT) => "reject",
-            _ => return Err(ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID")),
+            buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_APPROVE) => "approve",
+            buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_REJECT) => "reject",
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID",
+                ));
+            }
         };
         let saved = automation::decide_approval(
             &self.d1()?,
@@ -103,7 +123,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             },
             &key,
             &self.request_id,
-        ).await?;
+        )
+        .await?;
         RpcResponse::ok(auto_wire::DecideAutomationApprovalResponse {
             run: Some(Self::run(&saved.run)?).into(),
             receipt: Some(core_v2::MutationReceipt {
@@ -112,7 +133,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 replayed: saved.replayed,
                 original_request_id: Some(saved.decision.request_id.clone()),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             evidence: Some(Self::approval_evidence(&saved.decision)?).into(),
             ..Default::default()
         })
@@ -294,7 +316,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
         let confirmed_approval = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => automation::confirmed_approval(&db, &self.actor.tenant, &run, key)
-                .await?.as_ref().map(Self::approval_evidence).transpose()?,
+                .await?
+                .as_ref()
+                .map(Self::approval_evidence)
+                .transpose()?,
         };
         RpcResponse::ok(auto_wire::GetAutomationRunResponse {
             run: Some(Self::run(&run)?).into(),
@@ -405,7 +430,9 @@ impl AutomationV2Service {
             .d1("DB")
             .map_err(|_| ConnectError::unavailable("D1 unavailable"))
     }
-    fn approval_mode(value: &str) -> std::result::Result<auto_wire::AutomationApprovalMode, ConnectError> {
+    fn approval_mode(
+        value: &str,
+    ) -> std::result::Result<auto_wire::AutomationApprovalMode, ConnectError> {
         use auto_wire::AutomationApprovalMode as Mode;
         match value {
             "none" => Ok(Mode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED),
@@ -415,7 +442,9 @@ impl AutomationV2Service {
             _ => Err(ConnectError::internal("AUTOMATION_APPROVAL_MODE_INVALID")),
         }
     }
-    fn approval_decision(value: Option<&str>) -> std::result::Result<auto_wire::AutomationApprovalDecision, ConnectError> {
+    fn approval_decision(
+        value: Option<&str>,
+    ) -> std::result::Result<auto_wire::AutomationApprovalDecision, ConnectError> {
         use auto_wire::AutomationApprovalDecision as Decision;
         match value {
             None => Ok(Decision::AUTOMATION_APPROVAL_DECISION_UNSPECIFIED),
@@ -424,9 +453,12 @@ impl AutomationV2Service {
             _ => Err(ConnectError::internal("AUTOMATION_APPROVAL_DECISION_INVALID")),
         }
     }
-    fn approval_evidence(row: &automation::ApprovalDecisionRow) -> std::result::Result<auto_wire::AutomationApprovalDecisionEvidence, ConnectError> {
+    fn approval_evidence(
+        row: &automation::ApprovalDecisionRow,
+    ) -> std::result::Result<auto_wire::AutomationApprovalDecisionEvidence, ConnectError> {
         Ok(auto_wire::AutomationApprovalDecisionEvidence {
-            slot: i32::try_from(row.slot).map_err(|_| ConnectError::internal("AUTOMATION_APPROVAL_SLOT_INVALID"))?,
+            slot: i32::try_from(row.slot)
+                .map_err(|_| ConnectError::internal("AUTOMATION_APPROVAL_SLOT_INVALID"))?,
             actor: row.actor.clone(),
             decision: Self::approval_decision(Some(&row.decision))?.into(),
             decided_at_unix_millis: row.decided_at_unix_millis,
@@ -434,7 +466,9 @@ impl AutomationV2Service {
             ..Default::default()
         })
     }
-    fn approval_gate(row: &automation::ApprovalGateRow) -> std::result::Result<auto_wire::AutomationApprovalGate, ConnectError> {
+    fn approval_gate(
+        row: &automation::ApprovalGateRow,
+    ) -> std::result::Result<auto_wire::AutomationApprovalGate, ConnectError> {
         use auto_wire::AutomationApprovalGateStatus as Status;
         let status = match row.gate_status.as_str() {
             "waiting_approval" => Status::AUTOMATION_APPROVAL_GATE_STATUS_WAITING_APPROVAL,
@@ -498,7 +532,8 @@ impl AutomationV2Service {
                     expiry_seconds: row.approval_expiry_seconds,
                     ..Default::default()
                 })
-            }.into(),
+            }
+            .into(),
             ..Default::default()
         })
     }
@@ -538,7 +573,9 @@ impl AutomationV2Service {
             }
             RunDisposition::Cancelled => WireDisposition::AUTOMATION_RUN_DISPOSITION_CANCELLED,
             RunDisposition::SourceStale => WireDisposition::AUTOMATION_RUN_DISPOSITION_SOURCE_STALE,
-            RunDisposition::ApprovalBlocked => WireDisposition::AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED,
+            RunDisposition::ApprovalBlocked => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED
+            }
         };
         let source_type = match row.source_type.as_str() {
             "interaction_created" => {
@@ -577,7 +614,12 @@ impl AutomationV2Service {
             cancelled_by: row.cancelled_by.clone().unwrap_or_default(),
             cancel_request_id: row.cancel_request_id.clone().unwrap_or_default(),
             cancelled_at_unix_millis: row.cancelled_at_unix_millis.unwrap_or_default(),
-            approval_gate: row.approval_gate()?.as_ref().map(Self::approval_gate).transpose()?.into(),
+            approval_gate: row
+                .approval_gate()?
+                .as_ref()
+                .map(Self::approval_gate)
+                .transpose()?
+                .into(),
             ..Default::default()
         })
     }

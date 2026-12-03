@@ -180,7 +180,12 @@ impl RunRow {
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
             "pending" if self.assignee_active != 1 => Ok(RunDisposition::WaitingAssignee),
-            "pending" if self.approval_status.as_deref().is_some_and(|status| status != "ready") => {
+            "pending"
+                if self
+                    .approval_status
+                    .as_deref()
+                    .is_some_and(|status| status != "ready") =>
+            {
                 Ok(RunDisposition::ApprovalBlocked)
             }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
@@ -1460,7 +1465,7 @@ async fn dispatch_tenant(
             .await
             {
                 Ok(saved) if saved.run.status == "committed" => summary.deals_created += 1,
-                Ok(_) => {},
+                Ok(_) => {}
                 Err(_) => summary.failed += 1,
             }
         }
@@ -1836,9 +1841,16 @@ pub(super) async fn decide_approval(
     if run_request(db, tenant, key).await?.is_some() {
         return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
     }
-    let run = get_run(db, tenant, input.rule_id, "deal_created", input.source_id, input.rule_version)
-        .await?
-        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
+    let run = get_run(
+        db,
+        tenant,
+        input.rule_id,
+        "deal_created",
+        input.source_id,
+        input.rule_version,
+    )
+    .await?
+    .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
     if run.task_id != input.task_id {
         return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_INTENT_MISMATCH"));
     }
@@ -1855,13 +1867,25 @@ pub(super) async fn decide_approval(
     // The pinned run identity and exact immutable Task payload bind the decision.
     let digest = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&json!([
-            "decide_automation_approval", actor, run.rule_id, run.rule_version,
-            run.source_event_id, run.task_id, run.task_intent, slot, input.decision
-        ])).map_err(|_| storage())?)
+        Sha256::digest(
+            serde_json::to_vec(&json!([
+                "decide_automation_approval",
+                actor,
+                run.rule_id,
+                run.rule_version,
+                run.source_event_id,
+                run.task_id,
+                run.task_intent,
+                slot,
+                input.decision
+            ]))
+            .map_err(|_| storage())?
+        )
     );
     let verify = |prior: &ApprovalDecisionRow| {
-        if prior.digest == digest && prior.run_seq == run.seq && prior.slot == slot
+        if prior.digest == digest
+            && prior.run_seq == run.seq
+            && prior.slot == slot
             && prior.actor == *actor
         {
             Ok(())
@@ -1871,12 +1895,17 @@ pub(super) async fn decide_approval(
     };
     if let Some(prior) = decision_receipt(db, tenant, key).await? {
         verify(&prior)?;
-        return Ok(ApprovalDecisionSaved { run, decision: prior, replayed: true });
+        return Ok(ApprovalDecisionSaved {
+            run,
+            decision: prior,
+            replayed: true,
+        });
     }
     if gate.gate_status != "waiting_approval"
         || (slot == 1 && gate.first_decision.is_some())
-        || (slot == 2 && (gate.second_decision.is_some()
-            || (gate.mode == "serial" && gate.first_decision.as_deref() != Some("approve"))))
+        || (slot == 2
+            && (gate.second_decision.is_some()
+                || (gate.mode == "serial" && gate.first_decision.as_deref() != Some("approve"))))
     {
         return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED"));
     }
@@ -1889,10 +1918,14 @@ pub(super) async fn decide_approval(
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) ON CONFLICT DO NOTHING"
         ),
         &[
-            JsValue::from_str(tenant), JsValue::from_f64(run.seq as f64),
-            JsValue::from_f64(slot as f64), JsValue::from_str(actor),
-            JsValue::from_str(input.decision), JsValue::from_str(key),
-            JsValue::from_str(&digest), JsValue::from_str(request_id),
+            JsValue::from_str(tenant),
+            JsValue::from_f64(run.seq as f64),
+            JsValue::from_f64(slot as f64),
+            JsValue::from_str(actor),
+            JsValue::from_str(input.decision),
+            JsValue::from_str(key),
+            JsValue::from_str(&digest),
+            JsValue::from_str(request_id),
         ],
     )
     .map_err(|_| storage())?
@@ -1902,14 +1935,20 @@ pub(super) async fn decide_approval(
         verify(&prior)?;
         let replayed = prior.request_id != request_id;
         let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
-            .await?.ok_or_else(storage)?;
-        return Ok(ApprovalDecisionSaved { run: fresh, decision: prior, replayed });
+            .await?
+            .ok_or_else(storage)?;
+        return Ok(ApprovalDecisionSaved {
+            run: fresh,
+            decision: prior,
+            replayed,
+        });
     }
     if run_request(db, tenant, key).await?.is_some() {
         return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
     }
     let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
-        .await?.ok_or_else(storage)?;
+        .await?
+        .ok_or_else(storage)?;
     let gate = fresh.approval_gate()?.ok_or_else(storage)?;
     if gate.gate_status != "waiting_approval"
         || (slot == 1 && gate.first_decision.is_some())
@@ -1917,7 +1956,9 @@ pub(super) async fn decide_approval(
     {
         return Err(ConnectError::failed_precondition("AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED"));
     }
-    Err(ConnectError::unavailable("AUTOMATION_APPROVAL_COMMIT_UNCONFIRMED"))
+    Err(ConnectError::unavailable(
+        "AUTOMATION_APPROVAL_COMMIT_UNCONFIRMED",
+    ))
 }
 
 // Read-only recovery: a matching caller key and the original, atomic Task
