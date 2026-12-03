@@ -1,5 +1,6 @@
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 use std::fmt;
 
 const MAX_ACTOR_IDENTITY_BYTES: usize = 256;
@@ -302,7 +303,107 @@ pub struct TelegramAccount {
     version: i64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct PersistedTelegramAccount {
+    pub tenant_id: TenantId,
+    pub account_id: TelegramAccountId,
+    pub owner_identity: ActorIdentity,
+    pub expected_telegram_user_id: Option<TelegramUserId>,
+    pub telegram_user_id: Option<TelegramUserId>,
+    pub mode: AccountMode,
+    pub assignment: Option<AccountAssignment>,
+    pub status: AccountStatus,
+    pub session_ref: Option<SessionReference>,
+    pub session_key_version: Option<u32>,
+    pub session_generation: i64,
+    pub created_at_unix_nanos: i64,
+    pub updated_at_unix_nanos: i64,
+    pub version: i64,
+}
+
 impl TelegramAccount {
+    /// Restore a validated persistence snapshot without replaying lifecycle
+    /// transitions or inventing a new session generation.
+    pub fn restore(state: PersistedTelegramAccount) -> Result<Self, SdkError> {
+        validate_assignment_shape(&state.mode, state.assignment.as_ref())?;
+        if state.version <= 0
+            || state.session_generation <= 0
+            || state.created_at_unix_nanos <= 0
+            || state.updated_at_unix_nanos < state.created_at_unix_nanos
+            || state.session_ref.is_some() != state.session_key_version.is_some()
+        {
+            return Err(invalid(
+                "COMMUNICATIONS_ACCOUNT_RESTORE_INVALID",
+                "account",
+                "persisted account lifecycle fields are inconsistent",
+            ));
+        }
+        if state.expected_telegram_user_id.is_some()
+            && state.telegram_user_id.is_some()
+            && state.expected_telegram_user_id != state.telegram_user_id
+        {
+            return Err(invalid(
+                "COMMUNICATIONS_TELEGRAM_IDENTITY_MISMATCH",
+                "telegram_user_id",
+                "persisted Telegram identity differs from expected owner",
+            ));
+        }
+        let has_session = state.session_ref.is_some();
+        match state.status {
+            AccountStatus::PendingQr
+                if state.telegram_user_id.is_some() || has_session =>
+            {
+                return Err(invalid(
+                    "COMMUNICATIONS_ACCOUNT_RESTORE_INVALID",
+                    "status",
+                    "pending QR account cannot contain an authorized session",
+                ));
+            }
+            AccountStatus::PendingIdentityReview
+                if state.telegram_user_id.is_none() || !has_session =>
+            {
+                return Err(invalid(
+                    "COMMUNICATIONS_ACCOUNT_RESTORE_INVALID",
+                    "status",
+                    "identity review requires a verified session identity",
+                ));
+            }
+            AccountStatus::Active | AccountStatus::SyncGap
+                if state.telegram_user_id.is_none() || !has_session =>
+            {
+                return Err(invalid(
+                    "COMMUNICATIONS_ACCOUNT_RESTORE_INVALID",
+                    "status",
+                    "active account requires a persistent authorized session",
+                ));
+            }
+            AccountStatus::Revoked | AccountStatus::Disabled if has_session => {
+                return Err(invalid(
+                    "COMMUNICATIONS_ACCOUNT_RESTORE_INVALID",
+                    "status",
+                    "revoked account cannot retain a session reference",
+                ));
+            }
+            _ => {}
+        }
+        Ok(Self {
+            tenant_id: state.tenant_id,
+            account_id: state.account_id,
+            owner_identity: state.owner_identity,
+            expected_telegram_user_id: state.expected_telegram_user_id,
+            telegram_user_id: state.telegram_user_id,
+            mode: state.mode,
+            assignment: state.assignment,
+            status: state.status,
+            session_ref: state.session_ref,
+            session_key_version: state.session_key_version,
+            session_generation: state.session_generation,
+            created_at_unix_nanos: state.created_at_unix_nanos,
+            updated_at_unix_nanos: state.updated_at_unix_nanos,
+            version: state.version,
+        })
+    }
+
     pub fn create(command: CreateTelegramAccount) -> Result<Self, SdkError> {
         validate_time("occurred_at_unix_nanos", command.occurred_at_unix_nanos)?;
         validate_assignment_shape(&command.mode, command.assignment.as_ref())?;
@@ -1110,6 +1211,12 @@ impl EncryptedBody {
 /// Telegram text is limited in UTF-16 code units, not UTF-8 bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TelegramText(String);
+
+impl Drop for TelegramText {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl fmt::Debug for TelegramText {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
