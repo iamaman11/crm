@@ -284,6 +284,7 @@ pub enum ControlResult {
     Messages {
         items: Vec<RuntimeMessage>,
         next_cursor: Option<MessageCursor>,
+        has_more: bool,
         revision: u64,
     },
     SendOutcome {
