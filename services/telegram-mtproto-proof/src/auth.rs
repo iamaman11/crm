@@ -191,10 +191,7 @@ where
                 let mut request = tl::functions::auth::ImportLoginToken {
                     token: migration.token,
                 };
-                let response = self
-                    .client
-                    .invoke_in_dc(migration.dc_id, &request)
-                    .await;
+                let response = self.client.invoke_in_dc(migration.dc_id, &request).await;
                 request.token.zeroize();
                 match response {
                     Ok(LoginToken::Success(_)) => {
@@ -235,7 +232,10 @@ where
         if user.id() != self.account_id || user.is_bot() || user.deleted() {
             return Err(ProviderError::IdentityMismatch);
         }
-        let telegram_user_id = user.id().bare_id().ok_or(ProviderError::IdentityMismatch)?;
+        let telegram_user_id = user
+            .id()
+            .bare_id()
+            .ok_or(ProviderError::IdentityMismatch)?;
         self.session
             .cache_peer(PeerInfo::from(&Peer::User(user)))
             .await
@@ -272,11 +272,7 @@ where
     }
 }
 
-fn make_challenge(
-    token: &[u8],
-    expires_at: i64,
-    now: i64,
-) -> Result<LoginChallenge, ProviderError> {
+fn make_challenge(token: &[u8], expires_at: i64, now: i64) -> Result<LoginChallenge, ProviderError> {
     if token.is_empty() || now <= 0 || expires_at <= now {
         return Err(ProviderError::UnexpectedLoginToken);
     }

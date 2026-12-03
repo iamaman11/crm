@@ -24,6 +24,9 @@ impl InboundIdentity {
             || user.is_bot()
             || user.deleted()
             || message.id() <= 0
+            || !matches!(&message.raw, tl::enums::Message::Message(_))
+            || message.text().trim().is_empty()
+            || message.media().is_some()
         {
             return None;
         }
@@ -144,7 +147,10 @@ where
             return Err(ProviderError::InvalidTransition);
         }
         let inbound = self.verify_inbound(intent.inbound_message_id()).await?;
-        let account_id = self.account_id.bare_id().ok_or(ProviderError::IdentityMismatch)?;
+        let account_id = self
+            .account_id
+            .bare_id()
+            .ok_or(ProviderError::IdentityMismatch)?;
         let peer = self
             .session
             .peer_ref(self.test_peer_id)
@@ -179,7 +185,10 @@ where
     }
 }
 
-fn reply_request(peer: tl::enums::InputPeer, intent: &ReplyIntent) -> tl::functions::messages::SendMessage {
+fn reply_request(
+    peer: tl::enums::InputPeer,
+    intent: &ReplyIntent,
+) -> tl::functions::messages::SendMessage {
     tl::functions::messages::SendMessage {
         no_webpage: true,
         silent: false,
@@ -209,7 +218,7 @@ fn reply_request(peer: tl::enums::InputPeer, intent: &ReplyIntent) -> tl::functi
 fn classify_response(updates: &tl::enums::Updates, random_id: i64) -> SendOutcome {
     use tl::enums::Updates;
     let message_id = match updates {
-        Updates::UpdateShortSentMessage(message) => Some(message.id),
+        Updates::UpdateShortSentMessage(message) if message.out => Some(message.id),
         Updates::Updates(container) => matching_id(&container.updates, random_id),
         Updates::Combined(container) => matching_id(&container.updates, random_id),
         _ => None,
@@ -223,13 +232,13 @@ fn classify_response(updates: &tl::enums::Updates, random_id: i64) -> SendOutcom
 fn matching_id(updates: &[tl::enums::Update], random_id: i64) -> Option<i32> {
     let mut matched = None;
     for update in updates {
-        if let tl::enums::Update::MessageId(value) = update {
-            if value.random_id == random_id {
-                if value.id <= 0 || matched.is_some_and(|id| id != value.id) {
-                    return None;
-                }
-                matched = Some(value.id);
+        if let tl::enums::Update::MessageId(value) = update
+            && value.random_id == random_id
+        {
+            if value.id <= 0 || matched.is_some_and(|id| id != value.id) {
+                return None;
             }
+            matched = Some(value.id);
         }
     }
     matched
