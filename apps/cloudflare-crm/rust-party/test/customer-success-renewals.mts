@@ -596,11 +596,11 @@ export async function verifyCustomerSuccessRenewals({
   assert.equal(replayWinner.body.item?.coordination?.version,2n);
   assert.deepEqual(await state(),committed,"recovery and replay must not append state or audit");
 
-  // Fail the *first* receipt read of a fresh committed write. SQLite renames
+  // Fail the first receipt read of a fresh committed write. SQLite renames
   // the real table in all original triggers/FKs, so the owner statement still
-  // commits its complete history, receipt and audit. Only the public lookup
-  // name is temporarily a fixture view; before the write the key is absent,
-  // afterwards projecting that key's digest raises a genuine D1 read error.
+  // commits its complete history, receipt and audit. Only the lookup name is
+  // temporarily a fixture view; before the write the key is absent,
+  // afterwards projecting its digest or version raises a real D1 read error.
   const postCommitInput={...winningInput,expectedVersion:2n,nextAction:"Fresh commit with unreadable receipt",
     precondition:pre("postcommit",2n)};
   const postKey=postCommitInput.precondition.idempotencyKey;
@@ -608,118 +608,11 @@ export async function verifyCustomerSuccessRenewals({
   await sql("ALTER TABLE crm_customer_success_renewal_receipts RENAME TO fixture_postcommit_renewal_receipts");
   try {
     await sql("CREATE VIEW crm_customer_success_renewal_receipts AS SELECT tenant,key,"+
-      "CASE WHEN key LIKE 'customer-success-renewal-postcommit-%' THEN json_extract('invalid json','  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-  console.log(JSON.stringify({event:"crm.customer-success.renewal-reliability",record_id:raceId,
-    duplicate_create:true,concurrent_cas:true,atomic_receipt_abort:true,unavailable_receipt_recovery:true,postcommit_first_read_fault:true,
-    status:"PASS"}));
-
-  const bumped=await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,{
-    planId,expectedVersion:2n,name:"Renewal plan revised",
-    desiredOutcome:"Retain the customer",ownerIdentity,status:SuccessPlanStatus.ACTIVE,
-    renewalDateEpochDays,renewalStage:RenewalStage.REVIEW,renewalRisk:RenewalRisk.NONE,
-    renewalBlockers:[],renewalNextAction:"Confirm the revised renewal",
-    precondition:pre("renewal-plan-version-bump",2n),
-  });
-  assert.equal(bumped.body.plan?.version,3n);
-  const staleItem=await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId});
-  assert.equal(staleItem.body.item?.planVersionStale,true);
-  assert.equal((await fixtureRpcError(dispatch,cs.updateRenewalCoordination,admin,{
-    recordId,expectedVersion:2n,dueDateEpochDay:renewalDateEpochDays,ownerIdentity,
-    decision:RenewalDecision.RENEWED,nextAction:"Must reject stale plan",
-    reason:"Signed",evidence:"Signed renewal",precondition:pre("renewal-stale-plan",2n),
-  })).status,409);
-
-  console.log(JSON.stringify({
-    event:"crm.customer-success.renewal-coordination",
-    plan_id:planId,record_id:recordId,source_kinds:["health_snapshot","risk_evaluation","customer_review","manual"],
-    current_deal_version:2,deal_snapshot_version:1,supersession_record_id:newSignal.body.item?.coordination?.recordId,
-    deal_link_transfer_record_id:transferNew.body.item?.coordination?.recordId,
-    followup_task_id:followupTaskId,status:"PASS",
-  }));
-}
-) ELSE digest END AS digest,"+
-      "resource_kind,resource_id,CASE WHEN key LIKE 'customer-success-renewal-postcommit-%' THEN json_extract('invalid json','
-    try {
-      assert.deepEqual(await sql("SELECT digest FROM crm_customer_success_renewal_receipts WHERE tenant='tenant-a' AND key=?",postKey),[]);
-      const uncertainWrite=await fixtureRpcError(dispatch,cs.updateRenewalCoordination,admin,postCommitInput);
-      assert.equal(uncertainWrite.status,503);
-      const detail=decodeFixtureDetail(DomainErrorDetailSchema,records(jsonRecord(uncertainWrite.body).details));
-      assert.equal(detail.domainCode,"CUSTOMER_SUCCESS_COMMIT_UNCONFIRMED");
-      assert.equal(detail.commitOutcome,2);
-      postRequestId=uncertainWrite.headers.get("x-request-id");
-      assert.ok(postRequestId);
-      assert.equal(detail.requestId,postRequestId);
-      const actual=await sql("SELECT version,state,request_id FROM crm_customer_success_renewal_records WHERE tenant='tenant-a' AND id=?",raceId);
-      assert.equal(actual[0]?.version,3);
-      assert.equal(actual[0]?.request_id,postRequestId);
-      const history=await sql("SELECT version,state,request_id FROM crm_customer_success_renewal_versions WHERE tenant='tenant-a' AND record_id=? ORDER BY version",raceId);
-      assert.equal(history.length,3);
-      assert.deepEqual(history.slice(0,2),committed.versions);
-      assert.deepEqual(history[2],actual[0]);
-      const physical=await sql("SELECT key,version,state,original_request_id FROM fixture_postcommit_renewal_receipts WHERE tenant='tenant-a' AND resource_id=? ORDER BY key",raceId);
-      assert.equal(physical.length,4);
-      assert.deepEqual(physical.filter(row=>row.key!==postKey),committed.receipts);
-      const exact=physical.find(row=>row.key===postKey);
-      assert.equal(exact?.version,3);
-      assert.equal(exact?.state,actual[0]?.state);
-      assert.equal(exact?.original_request_id,postRequestId);
-      const audits=await sql("SELECT action,request_id FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? ORDER BY request_id",raceId);
-      assert.equal(audits.length,3);
-      assert.deepEqual(audits.filter(row=>row.request_id!==postRequestId),committed.audits);
-      assert.equal(audits.find(row=>row.request_id===postRequestId)?.action,"customer_success.renewal.update");
-      assert.equal((await fixtureRpcError(dispatch,cs.getRenewalMutation,viewer,{
-        recordId:raceId,receiptIdempotencyKey:postKey,
-      })).status,503);
-      const current=await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId:raceId});
-      assert.equal(current.body.item?.coordination?.version,3n);
-      assert.equal(current.body.item?.coordination?.nextAction,postCommitInput.nextAction);
-    } finally {
-      await sql("DROP VIEW crm_customer_success_renewal_receipts");
-    }
-  } finally {
-    await sql("ALTER TABLE fixture_postcommit_renewal_receipts RENAME TO crm_customer_success_renewal_receipts");
-  }
-  assert.ok(postRequestId);
-  const postCommitState=await state();
-  const recoveredCommit=await fixtureRpc(dispatch,cs.getRenewalMutation,viewer,{
-    recordId:raceId,receiptIdempotencyKey:postKey,
-  });
-  assert.equal(recoveredCommit.body.confirmedMutation?.resourceVersion,3n);
-  assert.equal(recoveredCommit.body.confirmedMutation?.originalRequestId,postRequestId);
-  assert.deepEqual(await state(),postCommitState,"read-only recovery of the fresh uncertain commit must not retry the write");
-  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-  console.log(JSON.stringify({event:"crm.customer-success.renewal-reliability",record_id:raceId,
-    duplicate_create:true,concurrent_cas:true,atomic_receipt_abort:true,unavailable_receipt_recovery:true,
-    status:"PASS"}));
-
-  const bumped=await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,{
-    planId,expectedVersion:2n,name:"Renewal plan revised",
-    desiredOutcome:"Retain the customer",ownerIdentity,status:SuccessPlanStatus.ACTIVE,
-    renewalDateEpochDays,renewalStage:RenewalStage.REVIEW,renewalRisk:RenewalRisk.NONE,
-    renewalBlockers:[],renewalNextAction:"Confirm the revised renewal",
-    precondition:pre("renewal-plan-version-bump",2n),
-  });
-  assert.equal(bumped.body.plan?.version,3n);
-  const staleItem=await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId});
-  assert.equal(staleItem.body.item?.planVersionStale,true);
-  assert.equal((await fixtureRpcError(dispatch,cs.updateRenewalCoordination,admin,{
-    recordId,expectedVersion:2n,dueDateEpochDay:renewalDateEpochDays,ownerIdentity,
-    decision:RenewalDecision.RENEWED,nextAction:"Must reject stale plan",
-    reason:"Signed",evidence:"Signed renewal",precondition:pre("renewal-stale-plan",2n),
-  })).status,409);
-
-  console.log(JSON.stringify({
-    event:"crm.customer-success.renewal-coordination",
-    plan_id:planId,record_id:recordId,source_kinds:["health_snapshot","risk_evaluation","customer_review","manual"],
-    current_deal_version:2,deal_snapshot_version:1,supersession_record_id:newSignal.body.item?.coordination?.recordId,
-    deal_link_transfer_record_id:transferNew.body.item?.coordination?.recordId,
-    followup_task_id:followupTaskId,status:"PASS",
-  }));
-}
-) ELSE version END AS version,"+
+      "CASE WHEN key LIKE 'customer-success-renewal-postcommit-%' THEN json_extract('invalid json',char(36)) ELSE digest END AS digest,"+
+      "resource_kind,resource_id,CASE WHEN key LIKE 'customer-success-renewal-postcommit-%' THEN json_extract('invalid json',char(36)) ELSE version END AS version,"+
       "state,original_request_id,created_at,actor FROM fixture_postcommit_renewal_receipts");
     try {
-      assert.deepEqual(await sql("SELECT digest FROM crm_customer_success_renewal_receipts WHERE tenant='tenant-a' AND key=?",postKey),[]);
+      assert.deepEqual(await sql("SELECT digest,version FROM crm_customer_success_renewal_receipts WHERE tenant='tenant-a' AND key=?",postKey),[]);
       const uncertainWrite=await fixtureRpcError(dispatch,cs.updateRenewalCoordination,admin,postCommitInput);
       assert.equal(uncertainWrite.status,503);
       const detail=decodeFixtureDetail(DomainErrorDetailSchema,records(jsonRecord(uncertainWrite.body).details));
@@ -729,6 +622,7 @@ export async function verifyCustomerSuccessRenewals({
       assert.ok(postRequestId);
       assert.equal(detail.requestId,postRequestId);
       const actual=await sql("SELECT version,state,request_id FROM crm_customer_success_renewal_records WHERE tenant='tenant-a' AND id=?",raceId);
+      assert.equal(actual.length,1);
       assert.equal(actual[0]?.version,3);
       assert.equal(actual[0]?.request_id,postRequestId);
       const history=await sql("SELECT version,state,request_id FROM crm_customer_success_renewal_versions WHERE tenant='tenant-a' AND record_id=? ORDER BY version",raceId);
@@ -768,7 +662,7 @@ export async function verifyCustomerSuccessRenewals({
   assert.deepEqual(await state(),postCommitState,"read-only recovery of the fresh uncertain commit must not retry the write");
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.customer-success.renewal-reliability",record_id:raceId,
-    duplicate_create:true,concurrent_cas:true,atomic_receipt_abort:true,unavailable_receipt_recovery:true,
+    duplicate_create:true,concurrent_cas:true,atomic_receipt_abort:true,unavailable_receipt_recovery:true,postcommit_first_read_fault:true,
     status:"PASS"}));
 
   const bumped=await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,{
