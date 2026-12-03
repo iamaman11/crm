@@ -397,7 +397,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             .map(TelegramUserId::try_new)
             .transpose()
             .map_err(|_| ConnectError::invalid_argument("TELEGRAM_USER_ID_INVALID"))?;
-        let assignment = account_assignment(input.personal_assignment.as_ref())?;
+        let assignment = account_assignment(input.personal_assignment.as_option())?;
         let saved = telegram_accounts::start_account(
             &self.env,
             &self.actor,
@@ -416,13 +416,13 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::CreateTelegramAccountResponse {
                 account: Some(account(&snapshot)?).into(),
                 receipt: Some(receipt(&saved, &self.request_id)).into(),
                 ..Default::default()
             },
-        ))
+        )
     }
 
     #[worker::send]
@@ -447,7 +447,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::StartOwnerConnectionResponse {
                 account: Some(account(&snapshot)?).into(),
                 login_uri: projection.login_uri.into(),
@@ -464,7 +464,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
-        ))
+        )
     }
 
     #[worker::send]
@@ -489,7 +489,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::PollOwnerConnectionResponse {
                 account: Some(account(&snapshot)?).into(),
                 login_uri: projection.login_uri.into(),
@@ -506,7 +506,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
-        ))
+        )
     }
 
     #[worker::send]
@@ -537,7 +537,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             .await
             .map_err(owner_error)?;
         let projection = connection_projection(result)?;
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::CompleteAccountPasswordResponse {
                 account: Some(account(&snapshot)?).into(),
                 connection_phase: projection.phase.into(),
@@ -552,7 +552,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
-        ))
+        )
     }
 
     #[worker::send]
@@ -580,7 +580,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
                 .await
                 .map_err(owner_error)?;
-            return Ok(RpcResponse::ok(
+            return RpcResponse::ok(
                 telegram_wire::ConfirmAccountConnectionResponse {
                     account: Some(account(&snapshot)?).into(),
                     changed: false,
@@ -590,7 +590,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                         .unwrap_or_else(|| "telegram_identity_not_verified".to_owned()),
                     ..Default::default()
                 },
-            ));
+            );
         }
         let saved = telegram_accounts::confirm_connection(
             &self.env,
@@ -605,7 +605,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::ConfirmAccountConnectionResponse {
                 account: Some(account(&snapshot)?).into(),
                 receipt: Some(receipt(&saved, &self.request_id)).into(),
@@ -615,7 +615,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                         .into(),
                 ..Default::default()
             },
-        ))
+        )
     }
 
     #[worker::send]
@@ -664,14 +664,14 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 failure_code: None,
             }
         };
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::GetAccountConnectionStatusResponse {
                 account: Some(account(&snapshot)?).into(),
                 connection_phase: projection.phase.into(),
                 failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
-        ))
+        )
     }
 
     #[worker::send]
@@ -700,11 +700,11 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             telegram_accounts::grant_snapshot(&self.env, &self.actor, saved.grant_id.as_str())
                 .await
                 .map_err(owner_error)?;
-        Ok(RpcResponse::ok(telegram_wire::SetAccountGrantResponse {
+        RpcResponse::ok(telegram_wire::SetAccountGrantResponse {
             grant: Some(grant(&snapshot)?).into(),
             receipt: Some(receipt(&saved.receipt, &self.request_id)).into(),
             ..Default::default()
-        }))
+        })
     }
 
     #[worker::send]
@@ -731,11 +731,11 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             telegram_accounts::grant_snapshot(&self.env, &self.actor, saved.grant_id.as_str())
                 .await
                 .map_err(owner_error)?;
-        Ok(RpcResponse::ok(telegram_wire::RevokeAccountGrantResponse {
+        RpcResponse::ok(telegram_wire::RevokeAccountGrantResponse {
             grant: Some(grant(&snapshot)?).into(),
             receipt: Some(receipt(&saved.receipt, &self.request_id)).into(),
             ..Default::default()
-        }))
+        })
     }
 
     #[worker::send]
@@ -760,14 +760,14 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let snapshot = telegram_accounts::account_snapshot(&self.env, &self.actor, id.as_str())
             .await
             .map_err(owner_error)?;
-        Ok(RpcResponse::ok(telegram_wire::DisconnectAccountResponse {
+        RpcResponse::ok(telegram_wire::DisconnectAccountResponse {
             account: Some(account(&snapshot)?).into(),
             receipt: Some(receipt(&saved.receipt, &self.request_id)).into(),
             local_access_revoked: snapshot.status == "revocation_pending"
                 || snapshot.status == "revoked",
             provider_logout_confirmed: saved.state == telegram_accounts::DisconnectState::Revoked,
             ..Default::default()
-        }))
+        })
     }
 
     #[worker::send]
@@ -796,7 +796,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             .iter()
             .map(account)
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(RpcResponse::ok(
+        RpcResponse::ok(
             telegram_wire::ListAccessibleAccountsResponse {
                 accounts,
                 page_info: Some(core_v2::PageInfo {
@@ -806,6 +806,6 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 .into(),
                 ..Default::default()
             },
-        ))
+        )
     }
 }
