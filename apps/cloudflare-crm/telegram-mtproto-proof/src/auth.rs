@@ -47,8 +47,8 @@ pub enum AuthProgress {
     Verified { telegram_user_id: i64 },
 }
 
-/// One native sender pool, one session, one update receiver, one expected
-/// account and one independent allowlisted test recipient.
+/// One native sender pool, one session, one update receiver and one expected
+/// account. Conversation peers are resolved from each durable reply intention.
 pub struct NativeTransport<S: Session> {
     pub(crate) client: Client,
     pub(crate) session: Arc<S>,
@@ -56,7 +56,6 @@ pub struct NativeTransport<S: Session> {
     api_hash: Zeroizing<String>,
     pub(crate) allow_qr: bool,
     pub(crate) account_id: PeerId,
-    pub(crate) test_peer_id: PeerId,
     pub(crate) phase: Phase,
     pub(crate) send_gate: SendGate,
     pub(crate) recovery_ready: bool,
@@ -71,22 +70,17 @@ where
         api_id: i32,
         api_hash: Zeroizing<String>,
         expected_account_id: i64,
-        expected_test_peer_id: i64,
         allow_qr: bool,
     ) -> Result<(Self, SenderPoolRunner, Receiver<UpdatesLike>), ProviderError> {
         if api_id <= 0
             || api_hash.len() != 32
             || !api_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
             || expected_account_id <= 0
-            || expected_test_peer_id <= 0
-            || expected_account_id == expected_test_peer_id
         {
             return Err(ProviderError::InvalidConfiguration);
         }
         let account_id =
             PeerId::user(expected_account_id).ok_or(ProviderError::InvalidConfiguration)?;
-        let test_peer_id =
-            PeerId::user(expected_test_peer_id).ok_or(ProviderError::InvalidConfiguration)?;
         let proxy_url = match std::env::var("CRM_TELEGRAM_SOCKS5_PROXY") {
             Ok(proxy) if proxy == "socks5://127.0.0.1:1080" => Some(proxy),
             Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
@@ -116,7 +110,6 @@ where
                 api_hash,
                 allow_qr,
                 account_id,
-                test_peer_id,
                 phase: Phase::New,
                 send_gate: SendGate::Ready,
                 recovery_ready: false,
