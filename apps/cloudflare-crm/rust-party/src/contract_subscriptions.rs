@@ -1,9 +1,8 @@
 //! D1 adapter for the original Contracts subscription aggregate.
 //! The HTTP/Connect layer will call this typed adapter; it owns no new transport.
-use super::{Context, number, text};
 use crate::{
     bind,
-    contracts,
+    contracts::{self, Context},
     d1_write::{self, Confirmation, Receipt, WriteResult, rejected},
     diagnostics::{MutationFailure, ReceiptUncertainty},
 };
@@ -18,6 +17,14 @@ use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
 const UNCONFIRMED: &str = "SUBSCRIPTION_COMMIT_UNCONFIRMED";
+
+fn text(value: &str) -> JsValue {
+    JsValue::from_str(value)
+}
+
+fn number(value: i64) -> JsValue {
+    text(&value.to_string())
+}
 
 pub(crate) struct Saved<T> {
     pub value: T,
@@ -515,6 +522,11 @@ pub(crate) async fn mutate(
         .map_err(read_failed)?
         .ok_or_else(|| missing("SUBSCRIPTION_CONTRACT_NOT_FOUND"))?;
     let mut usage = None;
+    if matches!(command, Command::Activate) && value.state != SubscriptionState::Draft
+        || matches!(command, Command::Resume) && value.state != SubscriptionState::Suspended
+    {
+        return Err(conflict("SUBSCRIPTION_TRANSITION_INVALID"));
+    }
     match command {
         Command::Activate | Command::Resume => {
             value.transition(expected, SubscriptionState::Active, &contract, now)
@@ -575,7 +587,13 @@ pub(crate) async fn check(
     let Some(value) = get(db, tenant, id, Some(at)).await? else {
         return Ok(None);
     };
-    let decision = match contracts::get(db, tenant, &value.source.contract_id).await? {
+    // Historical eligibility uses the last Contract event recorded at or
+    // before the requested instant, not a head amended after that instant.
+    let row = bind(db,
+        "SELECT snapshot FROM crm_contract_events WHERE tenant=? AND contract_id=? AND occurred_at<=CAST(? AS INTEGER) ORDER BY version DESC LIMIT 1",
+        &[text(tenant),text(&value.source.contract_id),number(at)])?.first::<SnapshotRow>(None).await?;
+    let contract = row.map(|r| decode::<crm_contracts::Contract>(&r.snapshot)).transpose()?;
+    let decision = match contract {
         Some(contract) => value.check(&contract, code, at),
         None => EntitlementDecision::ContractIneligible,
     };
