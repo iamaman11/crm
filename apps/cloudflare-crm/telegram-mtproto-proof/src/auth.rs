@@ -383,6 +383,9 @@ where
             .cache_peer(PeerInfo::from(&Peer::User(user)))
             .await
             .map_err(|_| ProviderError::SessionStorage)?;
+        // Once the owner identity is bound, this session must resume from R2;
+        // it must never be treated as an unbound QR bootstrap again.
+        self.allow_qr = false;
         self.current_challenge = None;
         self.phase = Phase::Verified;
         Ok(AuthProgress::Verified { telegram_user_id })
