@@ -49,6 +49,8 @@ message DocumentTemplate {
   DocumentPartyDetails issuer = 5;
   string introduction = 6;
   string footer = 7;
+  bool archived = 8;
+  bool compact_layout = 9;
 }
 
 message DocumentLine {
@@ -105,6 +107,7 @@ message GetDocumentTemplateResponse {
 message ListDocumentTemplatesRequest {
   DocumentKind kind = 1;
   crm.core.v2.PageRequest page = 2;
+  bool latest_only = 3;
 }
 message ListDocumentTemplatesResponse {
   repeated DocumentTemplate templates = 1;
@@ -180,6 +183,10 @@ message ListDocumentsRequest {
   DocumentStatus status = 3;
   string source_id = 4;
   crm.core.v2.PageRequest page = 5;
+  string number_query = 6;
+  optional int64 issued_from_unix_millis = 7;
+  optional int64 issued_until_unix_millis = 8;
+  bool newest_first = 9;
 }
 message ListDocumentsResponse {
   repeated CommercialDocument documents = 1;

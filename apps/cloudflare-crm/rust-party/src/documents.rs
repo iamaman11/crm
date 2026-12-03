@@ -202,6 +202,9 @@ pub(super) async fn publish(
     ctx.admin().await?;
     template.validate().map_err(invalid)?;
     let previous = expected.unwrap_or(0);
+    if previous == 0 && template.archived {
+        return Err(invalid("DOCUMENT_TEMPLATE_ARCHIVE_NEW"));
+    }
     if previous.checked_add(1) != Some(template.revision) {
         return Err(invalid("DOCUMENT_TEMPLATE_VERSION_INVALID"));
     }
@@ -264,6 +267,7 @@ pub(super) async fn templates(
     kind: Option<Kind>,
     cursor: &str,
     size: u32,
+    latest_only: bool,
 ) -> Result<Vec<Template>> {
     page_size(size)?;
     if !cursor.is_empty() {
@@ -279,7 +283,8 @@ pub(super) async fn templates(
     let rows = bind(
         db,
         concat!(
-            "SELECT state FROM crm_document_templates WHERE tenant=? AND (?='' OR kind=?)",
+            "SELECT t.state FROM crm_document_templates t WHERE t.tenant=? AND (?='' OR t.kind=?)",
+            " AND (?='0' OR NOT EXISTS(SELECT 1 FROM crm_document_templates n WHERE n.tenant=t.tenant AND n.template_id=t.template_id AND n.revision>t.revision))",
             " AND template_id||'/'||printf('%020d',revision)>?",
             " ORDER BY template_id||'/'||printf('%020d',revision) LIMIT CAST(? AS INTEGER)"
         ),
@@ -287,6 +292,7 @@ pub(super) async fn templates(
             text(tenant),
             text(filter),
             text(filter),
+            text(if latest_only { "1" } else { "0" }),
             text(cursor),
             number(i64::from(size) + 1),
         ],
@@ -697,6 +703,12 @@ async fn append(
     action: &str,
     digest: &str,
 ) -> Result<Saved<Document>> {
+    if matches!(action, "create" | "edit" | "issue") {
+        let latest = get_template(ctx.db, &ctx.actor.tenant, &next.template.id, None).await?;
+        if next.template.archived || latest.archived {
+            return Err(conflict("DOCUMENT_TEMPLATE_ARCHIVED"));
+        }
+    }
     let state = encode(&next)?;
     // Bound serialized snapshots below D1's row limit even after HTML escaping.
     if state.len() > 750_000 {
@@ -711,6 +723,7 @@ async fn append(
         " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin')",
         " AND (? NOT IN ('create','edit','issue') OR (EXISTS(SELECT 1 FROM crm_document_current_sources WHERE tenant=? AND source_kind=? AND source_id=? AND source_version=CAST(? AS INTEGER) AND account_id=?)",
         " AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND json_extract(state,'$.status')='active' AND json_extract(state,'$.name')=?)))",
+        " AND (? NOT IN ('create','edit','issue') OR COALESCE((SELECT json_extract(t.state,'$.archived') FROM crm_document_templates t WHERE t.tenant=? AND t.template_id=? ORDER BY t.revision DESC LIMIT 1),0)=0)",
         " AND (?<>'issue' OR COALESCE((SELECT document_id FROM crm_document_heads WHERE tenant=? AND kind=? AND source_id=? AND status='void'",
         " AND (?='payment_request' OR source_version=CAST(? AS INTEGER)) ORDER BY sequence DESC LIMIT 1),?) IS ?)",
         " AND (?<>'issue' OR (CAST(? AS INTEGER)=COALESCE((SELECT MAX(sequence) FROM crm_document_events WHERE tenant=? AND action='issue'),0)+1",
@@ -723,6 +736,7 @@ async fn append(
         text(tenant),text(ctx.key),text(tenant),text(&ctx.actor.identity),
         text(action),text(tenant),text(next.facts.source.kind.as_str()),text(&next.facts.source.id),number(next.facts.source.version),text(&next.facts.source.account_id),
         text(tenant),text(&next.facts.source.account_id),text(&next.facts.buyer.name),
+        text(action),text(tenant),text(&next.template.id),
         text(action),text(tenant),text(next.template.kind.as_str()),text(&next.facts.source.id),text(next.template.kind.as_str()),number(next.facts.source.version),
         optional(next.replaces_id.as_deref()),optional(next.replaces_id.as_deref()),
         text(action),sequence,text(tenant),text(tenant),
@@ -736,21 +750,67 @@ pub(super) struct Filter<'a> {
     pub kind: Option<Kind>,
     pub status: Option<Status>,
     pub source: &'a str,
+    pub number_query: &'a str,
+    pub issued_from: Option<i64>,
+    pub issued_until: Option<i64>,
+    pub newest_first: bool,
     pub cursor: &'a str,
     pub size: u32,
+}
+pub(super) fn document_cursor(doc: &Document, newest_first: bool) -> String {
+    if newest_first {
+        format!("{:020}/{}", doc.issued_at_ms.unwrap_or(0), doc.id)
+    } else {
+        doc.id.clone()
+    }
 }
 pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result<Vec<Document>> {
     optional_id(f.account)?;
     optional_id(f.source)?;
-    optional_id(f.cursor)?;
     page_size(f.size)?;
+    if f.number_query.len() > 80 || f.number_query.chars().any(char::is_control) {
+        return Err(invalid("DOCUMENT_NUMBER_QUERY_INVALID"));
+    }
+    if f.issued_from.is_some_and(|v| v <= 0)
+        || f.issued_until.is_some_and(|v| v <= 0)
+        || matches!((f.issued_from, f.issued_until), (Some(a), Some(b)) if a >= b)
+    {
+        return Err(invalid("DOCUMENT_ISSUE_DATE_RANGE_INVALID"));
+    }
+    let (cursor_date, cursor_id) = if f.newest_first {
+        if f.cursor.is_empty() {
+            (i64::MAX, "")
+        } else {
+            let (date, key) = f
+                .cursor
+                .split_once('/')
+                .ok_or_else(|| invalid("DOCUMENT_CURSOR_INVALID"))?;
+            id(key)?;
+            let date_value = date
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v >= 0 && date.len() == 20)
+                .ok_or_else(|| invalid("DOCUMENT_CURSOR_INVALID"))?;
+            (date_value, key)
+        }
+    } else {
+        optional_id(f.cursor)?;
+        (0, f.cursor)
+    };
     let kind = f.kind.map(Kind::as_str).unwrap_or("");
     let status = f.status.map(Status::as_str).unwrap_or("");
+    let sort = if f.newest_first { "1" } else { "0" };
     let rows = bind(db,concat!(
-        "SELECT state FROM crm_document_heads WHERE tenant=? AND document_id>?",
+        "SELECT state FROM (SELECT h.*, COALESCE(CAST(json_extract(h.state,'$.issued_at_ms') AS INTEGER),0) issue_ms FROM crm_document_heads h WHERE tenant=?)",
+        " WHERE ((?='0' AND document_id>?) OR (?='1' AND (issue_ms<CAST(? AS INTEGER) OR (issue_ms=CAST(? AS INTEGER) AND document_id>?))))",
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
-        " ORDER BY document_id LIMIT CAST(? AS INTEGER)"),
-        &[text(tenant),text(f.cursor),text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),number(i64::from(f.size)+1)])
+        " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0)",
+        " AND (CAST(? AS INTEGER)=0 OR issue_ms>=CAST(? AS INTEGER)) AND (CAST(? AS INTEGER)=0 OR (issue_ms>0 AND issue_ms<CAST(? AS INTEGER)))",
+        " ORDER BY CASE WHEN ?='1' THEN issue_ms ELSE 0 END DESC, document_id LIMIT CAST(? AS INTEGER)"),
+        &[text(tenant),text(sort),text(cursor_id),text(sort),number(cursor_date),number(cursor_date),text(cursor_id),
+        text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
+        text(f.number_query),text(f.number_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
+        number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
         .map_err(|_| storage())?.all().await.map_err(|_| storage())?.results::<Row>().map_err(|_| storage())?;
     rows.into_iter().map(|r| decode(&r.state)).collect()
 }

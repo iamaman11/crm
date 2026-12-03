@@ -57,6 +57,11 @@ BEGIN
    THEN RAISE(ABORT,'DOCUMENT_VERSION_CONFLICT') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_document_templates t WHERE t.tenant=NEW.tenant AND t.template_id=NEW.template_id AND t.revision=NEW.template_revision AND t.kind=NEW.kind AND json(t.state)=json(json_extract(NEW.state,'$.template')))
    THEN RAISE(ABORT,'DOCUMENT_TEMPLATE_MISMATCH') END;
+ SELECT CASE WHEN NEW.action IN ('create','edit','issue') AND (
+   COALESCE(json_extract(NEW.state,'$.template.archived'),0)<>0 OR COALESCE((
+     SELECT json_extract(t.state,'$.archived') FROM crm_document_templates t WHERE t.tenant=NEW.tenant AND t.template_id=NEW.template_id ORDER BY t.revision DESC LIMIT 1
+   ),0)<>0)
+   THEN RAISE(ABORT,'DOCUMENT_TEMPLATE_ARCHIVED') END;
  SELECT CASE WHEN NEW.version=1 AND (NEW.action<>'create' OR NEW.status<>'draft')
    THEN RAISE(ABORT,'DOCUMENT_CREATE_INVALID') END;
  SELECT CASE WHEN NEW.version=1 AND NEW.replaces_id IS NOT NULL AND NOT EXISTS(

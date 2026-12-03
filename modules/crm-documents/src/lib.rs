@@ -100,6 +100,13 @@ pub struct Template {
     pub issuer: PartyDetails,
     pub introduction: String,
     pub footer: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub compact_layout: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 impl Template {
     pub fn validate(&self) -> DomainResult<()> {
@@ -248,6 +255,9 @@ impl Document {
             return Err("DOCUMENT_ID_INVALID");
         }
         template.validate()?;
+        if template.archived {
+            return Err("DOCUMENT_TEMPLATE_ARCHIVED");
+        }
         facts.validate(template.kind)?;
         bounded(&note, 8000)?;
         Ok(Self {
@@ -297,6 +307,9 @@ impl Document {
             return Err("DOCUMENT_DRAFT_IDENTITY_IMMUTABLE");
         }
         template.validate()?;
+        if template.archived {
+            return Err("DOCUMENT_TEMPLATE_ARCHIVED");
+        }
         facts.validate(template.kind)?;
         let mut next = self.edit(note)?;
         next.template = template;
@@ -313,6 +326,9 @@ impl Document {
             return Err("DOCUMENT_ISSUE_DENIED");
         }
         self.template.validate()?;
+        if self.template.archived {
+            return Err("DOCUMENT_TEMPLATE_ARCHIVED");
+        }
         self.facts.validate(self.template.kind)?;
         let mut next = self.clone();
         next.version = self.next_version()?;
@@ -354,8 +370,11 @@ impl Document {
         let t = &self.template;
         let f = &self.facts;
         let mut html = String::from(
-            "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>Документ CRM</title><style>body{font:14px system-ui,sans-serif;max-width:900px;margin:32px auto;padding:16px;color:#222}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:8px;text-align:left}p{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:24px}@media print{body{margin:0;padding:0}}</style><body>",
+            "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>Документ CRM</title><style>body{font:14px system-ui,sans-serif;max-width:900px;margin:32px auto;padding:16px;color:#222}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:8px;text-align:left}p{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:24px}@page{size:A4;margin:16mm}thead{display:table-header-group}td{overflow-wrap:anywhere}h1,h2{break-after:avoid-page}@media print{body{margin:0;padding:0;max-width:none}tr{break-inside:avoid-page}}</style><body>",
         );
+        if t.compact_layout {
+            html.push_str("<style>body{font-size:12px}th,td{padding:4px}h1{font-size:20px}</style>");
+        }
         html.push_str(&format!(
             "<h1>{}</h1><p>{} · {}</p>",
             escape(t.kind.title()),
@@ -464,6 +483,8 @@ mod tests {
                 issuer: party.clone(),
                 introduction: String::new(),
                 footer: String::new(),
+                archived: false,
+                compact_layout: false,
             },
             Facts {
                 source: SourceRef {

@@ -77,7 +77,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.deepEqual(race.map(r=>r.status).sort(),[200,409],JSON.stringify(race.map(r=>r.errorBody)));
   const winner=candidates[race.findIndex(r=>r.status===200)];assert.ok(winner);
   const issued=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:winner.documentId})).body.document;
-  assert.ok(issued?.number&&issued.status===DocumentStatus.ISSUED);
+  assert.ok(issued?.number&&issued.issuedAtUnixMillis!==undefined&&issued.status===DocumentStatus.ISSUED);
   assert.equal((await fixtureRpc(dispatch,rpc.issueDocument,admin,winner)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.editDocumentDraft,admin,{documentId:winner.documentId,note:"tamper",precondition:pre(issued.version)})).status,400);
   const initialFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body;
@@ -149,6 +149,19 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,{documentId:replacementAttempt.documentId,reason:"Leave source for browser proof",precondition:pre(1n)});
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
 
+  const archive={template:{...template,revision:3n,archived:true},precondition:pre(2n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,viewer,archive)).status,403);
+  assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,archive)).body.template?.archived,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{...input,documentId:"doc-"+randomUUID(),precondition:key()})).status,409);
+  const latestTemplates=await fixtureRpc(dispatch,rpc.listDocumentTemplates,viewer,{kind:DocumentKind.PAYMENT_REQUEST,latestOnly:true,page:{pageSize:10}});
+  assert.equal(latestTemplates.body.templates.find(t=>t.templateId===template.templateId)?.archived,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+  const restore={template:{...template,revision:4n,compactLayout:true},precondition:pre(3n)};
+  assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,restore)).body.template?.archived,false);
+  const filtered=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,numberQuery:issued.number.toLowerCase(),newestFirst:true,issuedFromUnixMillis:issued.issuedAtUnixMillis,issuedUntilUnixMillis:issued.issuedAtUnixMillis+1n,page:{pageSize:1}});
+  assert.equal(filtered.body.documents.length,1);
+  assert.equal(filtered.body.documents[0]?.documentId,winner.documentId);
+
   const cases=[
     {kind:DocumentKind.PROPOSAL,source:{kind:DocumentSourceKind.QUOTE,sourceId:quote.quoteId,sourceVersion:quote.version,accountId}},
     {kind:DocumentKind.ORDER,source:orderSource},
@@ -190,7 +203,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     const {body}=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,kind:DocumentKind.PAYMENT_REQUEST,page:{pageSize:1,pageToken}});
     return {items:body.documents,nextPageToken:body.pageInfo?.nextPageToken};
   });
-  assert.equal(list.filter(d=>d.source?.sourceId===order.orderId).length,2);
+  assert.equal(list.filter(d=>d.source?.sourceId===order.orderId).length,4);
+  assert.equal(list.filter(d=>d.status===DocumentStatus.CANCELLED).length,2);
   assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,tenantB,{page:{pageSize:10}})).body.documents.length,0);
   assert.equal((await fixtureRpc(dispatch,rpc.listDocumentTemplates,tenantB,{page:{pageSize:10}})).body.templates.length,0);
 
@@ -268,6 +282,13 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       assert.equal(rows.length,1);
       replacementId=String(rows[0]?.document_id??"");assert.ok(replacementId);
       await page.getByRole("heading",{name:"Карточка документа "+replacementId,exact:true}).waitFor();
+      await page.getByLabel("Изменить примечание",{exact:true}).fill("Unsaved browser revision");
+      assert.equal(await page.getByRole("button",{name:"Выпустить документ",exact:true}).isEnabled(),false);
+      assert.equal(await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).isEnabled(),false);
+      await page.getByLabel("Изменить примечание",{exact:true}).fill("Initial note");
+      // Restore the exact persisted note, which may have been edited in the race.
+      const savedNote=(await fixtureRpc(f.dispatch,rpc.getDocument,f.viewer,{documentId:replacementId})).body.document?.note??"";
+      await page.getByLabel("Изменить примечание",{exact:true}).fill(savedNote);
       const issuePath="**"+fixtureRpcPath(rpc.issueDocument);
       const requests:string[]=[];
       await page.route(issuePath,async intercepted=>{
@@ -304,6 +325,9 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       await printLink.click();
       const printable=await popupEvent;
       await printable.getByRole("heading",{name:"Счёт на оплату",exact:true}).waitFor();
+      const pdf=await printable.pdf({preferCSSPageSize:true,printBackground:true});
+      assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
+      assert.ok(pdf.length>1000);
       await printable.close();
     }finally{await context.close();}
     const viewer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"});

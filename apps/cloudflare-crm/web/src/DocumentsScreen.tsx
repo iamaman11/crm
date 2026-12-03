@@ -25,10 +25,10 @@ const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":k
 const sourceFrom=(kind:SourceKind):CommercialSourceKind=>kind===SourceKind.QUOTE?"quote":kind===SourceKind.CONTRACT?"contract":"order";
 const sourceKey=(t:DocumentTemplate)=>t.templateId+"/"+t.revision.toString();
 const money=(d:CommercialDocument,amount:bigint)=>moneyText({minorUnits:amount,currencyCode:d.currency},new Map([[d.currency,d.precision]]));
-const emptyTemplate=()=>({id:newId(),previous:0n,kind:Kind.PAYMENT_REQUEST as Kind,title:"",name:"",address:"",registration:"",payment:"",intro:"",footer:""});
+const emptyTemplate=()=>({id:newId(),previous:0n,kind:Kind.PAYMENT_REQUEST as Kind,title:"",name:"",address:"",registration:"",payment:"",intro:"",footer:"",archived:false,compactLayout:false});
 function templateDraft(t:DocumentTemplate){
   return {id:t.templateId,previous:t.revision,kind:t.kind,title:t.title,name:t.issuer?.name??"",
-    address:t.issuer?.address??"",registration:t.issuer?.registration??"",payment:t.issuer?.paymentDetails??"",intro:t.introduction,footer:t.footer};
+    address:t.issuer?.address??"",registration:t.issuer?.registration??"",payment:t.issuer?.paymentDetails??"",intro:t.introduction,footer:t.footer,archived:t.archived,compactLayout:t.compactLayout};
 }
 
 export function DocumentsScreen({initialAccountId="",initialSource}:{initialAccountId?:string;initialSource?:{kind:CommercialSourceKind;id:string}|undefined}){
@@ -39,13 +39,21 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const [filterStatus,setFilterStatus]=useState<Status>(Status.UNSPECIFIED);
   const [filterSource,setFilterSource]=useState(initialSource?.id??"");
   const [cursor,setCursor]=useState("");
+  const [numberQuery,setNumberQuery]=useState("");
+  const [issuedFrom,setIssuedFrom]=useState("");
+  const [issuedUntil,setIssuedUntil]=useState("");
+  const [newestFirst,setNewestFirst]=useState(true);
+  const [showTemplateHistory,setShowTemplateHistory]=useState(false);
   const [templateCursor,setTemplateCursor]=useState("");
   const [templateFilter,setTemplateFilter]=useState<Kind>(Kind.UNSPECIFIED);
   const templates=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocumentTemplates({
-    kind:templateFilter,page:{pageSize:10,pageToken:templateCursor}},{signal}),[templateFilter,templateCursor]));
+    kind:templateFilter,latestOnly:!showTemplateHistory,page:{pageSize:10,pageToken:templateCursor}},{signal}),[templateFilter,templateCursor,showTemplateHistory]));
   const list=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocuments({
-    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,page:{pageSize:10,pageToken:cursor}},{signal}),
-    [account,filterKind,filterStatus,filterSource,cursor]));
+    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,numberQuery:numberQuery.trim(),newestFirst,
+    ...(issuedFrom?{issuedFromUnixMillis:BigInt(Date.parse(issuedFrom+"T00:00:00Z"))}:{}),
+    ...(issuedUntil?{issuedUntilUnixMillis:BigInt(Date.parse(issuedUntil+"T00:00:00Z")+86400000)}:{}),
+    page:{pageSize:10,pageToken:cursor}},{signal}),
+    [account,filterKind,filterStatus,filterSource,numberQuery,issuedFrom,issuedUntil,newestFirst,cursor]));
   const [draftTemplate,setDraftTemplate]=useState<ReturnType<typeof templateDraft>>(emptyTemplate);
   const [showTemplate,setShowTemplate]=useState(false);
   const [chosen,setChosen]=useState<DocumentTemplate>();
@@ -110,7 +118,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   };
   const refreshTemplate=async(templateId:string)=>{
     const t=(await api.documents.getDocumentTemplate({templateId})).template;
-    setChosen(t);setShowTemplate(false);await templates.reload();
+    setChosen(t?.archived?undefined:t);setShowTemplate(false);await templates.reload();
   };
   const documentMutation=useMutation({storageKey:"crm.documents.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.documents.getDocument({documentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
@@ -129,7 +137,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   };
   const pre=()=>({idempotencyKey:documentMutation.key,expectedVersion:selected?.version??0n});
   const read=source.data;
-  const canCreate=!!chosen&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&read.sourceId===sourceLookup&&sourceFrom(read.kind)===sourceKind&&!source.error&&!source.busy;
+  const canCreate=!!chosen&&!chosen.archived&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&read.sourceId===sourceLookup&&sourceFrom(read.kind)===sourceKind&&!source.error&&!source.busy;
   const display=historical??selected;
   const draftDirty=selected?.status===Status.DRAFT&&(editNote!==selected.note||editAddress!==(selected.buyer?.address??"")||editRegistration!==(selected.buyer?.registration??"")||editTemplate?.templateId!==selected.template?.templateId||editTemplate?.revision!==selected.template?.revision||editSourceVersion!==selected.source?.sourceVersion);
   const makeReplacement=(d:CommercialDocument)=>{
@@ -148,12 +156,13 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
         <option value={Kind.UNSPECIFIED}>Все типы</option>
         {kinds.map(k=><option key={k} value={k}>{names[k]}</option>)}
       </SelectField>
+      <Button variant="secondary" disabled={busy} onClick={()=>{setShowTemplateHistory(v=>!v);setTemplateCursor("");}}>{showTemplateHistory?"Только последние редакции":"История шаблонов"}</Button>{" "}
       {admin&&<Button disabled={busy} onClick={()=>beginTemplate()}>Новый шаблон</Button>}
       <QueryNotice query={templates}/>
       {templates.data?.templates.map(t=><Card key={sourceKey(t)} title={t.title}>
-        <p>{names[t.kind]} · редакция {t.revision.toString()} · {t.issuer?.name}</p>
+        <p>{names[t.kind]} · редакция {t.revision.toString()} · {t.issuer?.name} · {t.archived?"Архив":"Опубликован"}</p>
         <p>{t.introduction}</p>
-        {admin&&<><Button variant="secondary" disabled={busy} onClick={()=>{setChosen(t);documentMutation.changed();}}>Использовать шаблон</Button>{" "}
+        {admin&&!showTemplateHistory&&<>{!t.archived&&<Button variant="secondary" disabled={busy} onClick={()=>{setChosen(t);documentMutation.changed();}}>Использовать шаблон</Button>}{" "}
           <Button variant="secondary" disabled={busy} onClick={()=>beginTemplate(t)}>Новая редакция шаблона</Button></>}
       </Card>)}
       <Paging next={templates.data?.pageInfo?.nextPageToken??""} busy={templates.busy} onFirst={()=>setTemplateCursor("")} onNext={()=>setTemplateCursor(templates.data?.pageInfo?.nextPageToken??"")}/>
@@ -162,7 +171,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       <form aria-label="Шаблон документа" onSubmit={e=>{e.preventDefault();void templateMutation.runIntent(()=>prepareMutation(api.documents.publishDocumentTemplate,{
         template:{templateId:draftTemplate.id,revision:draftTemplate.previous+1n,kind:draftTemplate.kind,title:draftTemplate.title,
           issuer:{name:draftTemplate.name,address:draftTemplate.address,registration:draftTemplate.registration,paymentDetails:draftTemplate.payment},
-          introduction:draftTemplate.intro,footer:draftTemplate.footer},
+          introduction:draftTemplate.intro,footer:draftTemplate.footer,archived:draftTemplate.archived,compactLayout:draftTemplate.compactLayout},
         precondition:{idempotencyKey:templateMutation.key,...(draftTemplate.previous>0n?{expectedVersion:draftTemplate.previous}:{})}
       },draftTemplate.id),()=>refreshTemplate(draftTemplate.id));}}>
         <FormGrid>
@@ -176,8 +185,10 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <TextField label="Платёжные реквизиты поставщика" required={draftTemplate.kind===Kind.PAYMENT_REQUEST} value={draftTemplate.payment} onChange={e=>patchTemplate({payment:e.target.value})}/>
           <TextField label="Вводный текст" value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/>
           <TextField label="Заключительный текст" value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/>
+          <SelectField label="Оформление" value={draftTemplate.compactLayout?"compact":"standard"} onChange={e=>patchTemplate({compactLayout:e.target.value==="compact"})}><option value="standard">Стандартное</option><option value="compact">Компактное</option></SelectField>
+          {draftTemplate.previous>0n&&<SelectField label="Доступность шаблона" value={draftTemplate.archived?"archived":"active"} onChange={e=>patchTemplate({archived:e.target.value==="archived"})}><option value="active">Доступен</option><option value="archived">Архивировать</option></SelectField>}
         </FormGrid>
-        <p>Публикация создаёт новую неизменяемую редакцию {String(draftTemplate.previous+1n)}. Проверьте реквизиты перед публикацией.</p>
+        <p>Публикация создаёт новую неизменяемую редакцию {String(draftTemplate.previous+1n)}. Архив запрещает новые документы и выпуск черновиков по этому шаблону; исторические оригиналы сохраняются.</p>
         <Button type="submit" disabled={busy}>Опубликовать шаблон</Button>{" "}
         <Button variant="secondary" disabled={busy} onClick={()=>setShowTemplate(false)}>Отмена</Button>
       </form>
@@ -223,12 +234,16 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <option value={Status.UNSPECIFIED}>Все статусы</option>
           {statuses.map(k=><option key={k} value={k}>{statusNames[k]}</option>)}
         </SelectField>
+        <TextField label="Номер документа" value={numberQuery} onChange={e=>{setNumberQuery(e.target.value);setCursor("");}}/>
+        <TextField label="Дата выпуска с (UTC)" type="date" value={issuedFrom} onChange={e=>{setIssuedFrom(e.target.value);setCursor("");}}/>
+        <TextField label="Дата выпуска по (UTC)" type="date" value={issuedUntil} onChange={e=>{setIssuedUntil(e.target.value);setCursor("");}}/>
+        <SelectField label="Сортировка" value={newestFirst?"newest":"id"} onChange={e=>{setNewestFirst(e.target.value==="newest");setCursor("");}}><option value="newest">Сначала новые выпущенные</option><option value="id">По идентификатору</option></SelectField>
         <TextField label="Фильтр по ID источника" value={filterSource} onChange={e=>{setFilterSource(e.target.value);setCursor("");}}/>
       </FormGrid>
       <QueryNotice query={list}/>
       {list.data?.documents.map(d=><Card key={d.documentId} title={d.number??(d.template?.title??d.documentId)}>
         <p>{statusNames[d.status]} · версия {d.version.toString()} · {d.buyer?.name} · {money(d,d.totalMinor)}</p>
-        <p>Источник: {d.source?.sourceId} / v{d.source?.sourceVersion.toString()}</p>
+        <p>Источник: {d.source?.sourceId} / v{d.source?.sourceVersion.toString()}{d.issuedAtUnixMillis!==undefined&&" · "+new Date(Number(d.issuedAtUnixMillis)).toISOString().slice(0,10)}</p>
         <Button variant="secondary" disabled={busy} onClick={()=>void open(d.documentId)}>Открыть документ {d.documentId}</Button>
       </Card>)}
       <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
@@ -236,6 +251,9 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
     {display&&<Card title={"Карточка документа "+(display.number??display.documentId)}>
       <p>{statusNames[display.status]} · версия {display.version.toString()} · {historical?"Историческая версия":"Текущая версия"}</p>
       <p>Шаблон: {display.template?.title} / редакция {display.template?.revision.toString()} · Клиент: <a href={accountHref(display.source?.accountId??"")}>{display.buyer?.name}</a></p>
+      <p>Поставщик: {display.template?.issuer?.name} · {display.template?.issuer?.address} · {display.template?.issuer?.registration}</p>
+      <p>Реквизиты поставщика: {display.template?.issuer?.paymentDetails}</p>
+      <p>Реквизиты покупателя: {display.buyer?.address} · {display.buyer?.registration}</p>
       {display.voidReason&&<p>Аннулирован: {display.voidReason}</p>}
       {display.cancelReason&&<p>Отменён: {display.cancelReason}</p>}
       {display.replacesDocumentId&&<p>Заменяет {display.replacesDocumentId}</p>}
@@ -245,11 +263,12 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       <p>Итого: {money(display,display.totalMinor)}</p>
       <Button variant="secondary" disabled={busy||display.status===Status.CANCELLED||(!historical&&draftDirty)||(!!exportTarget&&file.busy)} onClick={()=>{clearFile();setExportTarget({id:display.documentId,version:display.version});}}>Подготовить документ к скачиванию</Button>
       {exportTarget&&<QueryNotice query={file}/>}
-      {fileLink&&file.data&&exportTarget&&<>
+      {fileLink&&file.data&&exportTarget&&(historical||!draftDirty)&&<>
         {file.data.currentStatus===Status.VOID&&<p role="status">Документ аннулирован. Файл содержит исторический оригинал.</p>}
         {file.data.currentStatus===Status.CANCELLED&&<p role="status">Черновик отменён. Файл содержит исторический черновик, не выпущенный документ.</p>}
         <p>SHA-256: {file.data.sha256}</p>
         <p><a href={fileLink.url} download={fileLink.name}>Скачать HTML</a>{" · "}<a href={fileLink.url} target="_blank" rel="noopener noreferrer">Открыть для печати / PDF</a></p>
+        <p>Для PDF выберите «Сохранить как PDF» в штатном диалоге печати браузера. Выгружается зафиксированная версия документа.</p>
       </>}
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
@@ -262,7 +281,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
             setEditTemplate(next);documentMutation.changed();
           }}>
             {editTemplate&&!templates.data?.templates.some(t=>sourceKey(t)===sourceKey(editTemplate))&&<option value={sourceKey(editTemplate)}>{editTemplate.title} / {String(editTemplate.revision)}</option>}
-            {templates.data?.templates.filter(t=>t.kind===selected.template?.kind).map(t=><option key={sourceKey(t)} value={sourceKey(t)}>{t.title} / {String(t.revision)}</option>)}
+            {templates.data?.templates.filter(t=>t.kind===selected.template?.kind&&!t.archived&&!showTemplateHistory).map(t=><option key={sourceKey(t)} value={sourceKey(t)}>{t.title} / {String(t.revision)}</option>)}
           </SelectField>
           <p>Версия источника черновика: {String(editSourceVersion??0n)}</p>
           <Button variant="secondary" disabled={busy||!selected.source} onClick={async()=>{

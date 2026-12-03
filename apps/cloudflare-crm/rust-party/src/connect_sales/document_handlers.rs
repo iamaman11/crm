@@ -109,6 +109,8 @@ fn template_input(value: Option<&wire::DocumentTemplate>) -> RpcResult<Template>
         issuer: party_input(v.issuer.as_option()),
         introduction: v.introduction.clone(),
         footer: v.footer.clone(),
+        archived: v.archived,
+        compact_layout: v.compact_layout,
     })
 }
 fn template_wire(value: Template) -> wire::DocumentTemplate {
@@ -120,6 +122,8 @@ fn template_wire(value: Template) -> wire::DocumentTemplate {
         issuer: Some(party_wire(value.issuer)).into(),
         introduction: value.introduction,
         footer: value.footer,
+        archived: value.archived,
+        compact_layout: value.compact_layout,
         ..Default::default()
     }
 }
@@ -291,6 +295,7 @@ impl wire::DocumentService for DocumentsV2Service {
             kind(input.kind)?,
             cursor,
             size,
+            input.latest_only,
         )
         .await?;
         let info = page_info(&mut rows, size, |v| format!("{}/{:020}", v.id, v.revision));
@@ -459,12 +464,18 @@ impl wire::DocumentService for DocumentsV2Service {
                 kind: kind(input.kind)?,
                 status: status(input.status)?,
                 source: &input.source_id,
+                number_query: &input.number_query,
+                issued_from: input.issued_from_unix_millis,
+                issued_until: input.issued_until_unix_millis,
+                newest_first: input.newest_first,
                 cursor,
                 size,
             },
         )
         .await?;
-        let info = page_info(&mut rows, size, |v| v.id.clone());
+        let info = page_info(&mut rows, size, |v| {
+            owner::document_cursor(v, input.newest_first)
+        });
         RpcResponse::ok(wire::ListDocumentsResponse {
             documents: rows.into_iter().map(document_wire).collect(),
             page_info: Some(info).into(),
