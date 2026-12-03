@@ -30,6 +30,8 @@ pub use storage::{
     JournalStatus, PendingReply, PendingState, ProofJournal, ProofScope, ProofSession, ProofStore,
     StoreError,
 };
+#[cfg(all(unix, feature = "container"))]
+pub use storage::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderError {

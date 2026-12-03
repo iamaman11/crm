@@ -127,9 +127,21 @@ function main(): void {
   cargo(["test", "--locked", "--workspace", "--all-targets"]);
   // Isolated native provider graph: never a WASM dependency or a second pipeline.
   const proofManifest = resolve(root, "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml");
+  const proofLock = resolve(dirname(proofManifest), "Cargo.lock");
+  const priorProofLock = readFileSync(proofLock, "utf8");
+  cargo(["metadata", "--format-version", "1", "--manifest-path", proofManifest], true);
+  const resolvedProofLock = readFileSync(proofLock, "utf8");
+  if (resolvedProofLock !== priorProofLock) {
+    console.log("CRM_MT_PROTO_LOCK_BEGIN");
+    console.log(resolvedProofLock);
+    console.log("CRM_MT_PROTO_LOCK_END");
+  }
   cargo(["fmt", "--manifest-path", proofManifest, "--all", "--", "--check"]);
   cargo(["test", "--locked", "--manifest-path", proofManifest,
     "--target-dir", resolve(root, "target"), "--all-targets"]);
+  cargo(["build", "--locked", "--manifest-path", proofManifest, "--no-default-features",
+    "--features", "container", "--bin", "crm-telegram-container",
+    "--target-dir", resolve(root, "target")]);
 
   const diagnosticsStarted=performance.now();
   cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),

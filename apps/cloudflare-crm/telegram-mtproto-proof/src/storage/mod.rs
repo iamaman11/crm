@@ -3,6 +3,8 @@
 
 mod journal;
 mod session;
+#[cfg(feature = "container")]
+mod r2;
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -32,6 +34,8 @@ use tokio::sync::mpsc::Receiver;
 
 pub use journal::{JournalStatus, PendingReply, PendingState, ProofJournal};
 pub use session::ProofSession;
+#[cfg(feature = "container")]
+pub use r2::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
 
 const MAGIC: &[u8; 8] = b"CRMTGP01";
 const MAX_PLAINTEXT: usize = 16 * 1024 * 1024;
@@ -52,6 +56,9 @@ pub enum StoreError {
     RevocationPending,
     Poisoned,
     Capacity,
+    Conflict,
+    Unavailable,
+    Protocol,
 }
 
 impl fmt::Display for StoreError {

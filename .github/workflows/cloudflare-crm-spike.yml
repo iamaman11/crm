@@ -49,6 +49,7 @@ jobs:
           node --check apps/cloudflare-crm/e2e/live.mts
           node --check apps/cloudflare-crm/e2e/published-smoke.mts
           node --check apps/cloudflare-crm/scripts/deploy.mts
+          node --check apps/cloudflare-crm/telegram-runtime/src/index.mjs
       - name: Verify Python governance and affected-scope tests using declared dependencies
         env:
           PUSH_BEFORE: ${{ github.event.before }}
