@@ -3,7 +3,10 @@
 use super::{access::Actor, bind, now_nanos, telegram_runtime::RuntimeClient};
 use crate::telegram_runtime::{RuntimeClientError, runtime_name};
 use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, RuntimeCommand};
-use crm_communications::{AccountStatus, TelegramAccountId, TelegramUserId};
+use crm_communications::{
+    AccountAssignment, AccountMode, AccountStatus, ActorIdentity, CreateTelegramAccount,
+    TelegramAccount, TelegramAccountId, TelegramUserId, TenantId,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -13,6 +16,7 @@ use worker::{D1Database, Env};
 pub enum OwnerConnectionError {
     NotAuthorized,
     InvalidAccount,
+    InvalidInput,
     InvalidState,
     Storage,
     IdentityMismatch,
@@ -208,21 +212,41 @@ fn confirm_digest(actor: &Actor, account_id: &str, version: i64) -> String {
     format!("{:X}", digest.finalize())
 }
 
-async fn confirmation_receipt(
+#[derive(Clone, Copy)]
+enum AccountMutation {
+    Start,
+    Confirm,
+}
+
+impl AccountMutation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Start => "account.start_connection",
+            Self::Confirm => "account.confirm_connection",
+        }
+    }
+}
+
+async fn account_receipt(
     db: &D1Database,
     actor: &Actor,
     account_id: &str,
     key: &str,
     digest: &str,
     request_id: &str,
+    operation: AccountMutation,
 ) -> Result<Option<Confirmation>> {
     let receipt = bind(
         db,
         "SELECT hex(payload_digest) AS digest,resource_id,\
          CAST(resource_version AS TEXT) AS resource_version,original_request_id \
          FROM crm_telegram_mutation_receipts \
-         WHERE tenant=? AND operation='account.confirm_connection' AND idempotency_key=?",
-        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
+         WHERE tenant=? AND operation=? AND idempotency_key=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(operation.name()),
+            JsValue::from_str(key),
+        ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
     .first::<ConfirmationReceipt>(None)
@@ -243,6 +267,133 @@ async fn confirmation_receipt(
             })
         })
         .transpose()
+}
+
+/// Admin provisions an account; only its human owner can obtain the QR.
+/// Use the original Communications domain constructor and D1 Workforce guards.
+pub struct StartAccount {
+    pub account_id: TelegramAccountId,
+    pub owner: ActorIdentity,
+    pub mode: AccountMode,
+    pub assignment: Option<AccountAssignment>,
+    pub expected_user: Option<TelegramUserId>,
+}
+
+fn require_admin(actor: &Actor) -> Result<()> {
+    if actor.role != "admin" || actor.identity.starts_with("service:") {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    Ok(())
+}
+
+pub async fn start_account(
+    env: &Env,
+    actor: &Actor,
+    input: StartAccount,
+    request_id: &str,
+    key: &str,
+) -> Result<Confirmation> {
+    require_admin(actor)?;
+    if !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let timestamp = now_nanos();
+    let account = TelegramAccount::create(CreateTelegramAccount {
+        tenant_id: TenantId::try_new(&actor.tenant)
+            .map_err(|_| OwnerConnectionError::InvalidInput)?,
+        account_id: input.account_id.clone(),
+        owner_identity: input.owner.clone(),
+        expected_telegram_user_id: input.expected_user,
+        mode: input.mode.clone(),
+        assignment: input.assignment.clone(),
+        occurred_at_unix_nanos: timestamp,
+    })
+    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+    let mode = match account.mode() {
+        AccountMode::Shared => "shared",
+        AccountMode::Personal => "personal",
+    };
+    let (kind, assignment_id) = match account.assignment() {
+        None => (None, None),
+        Some(AccountAssignment::Employee(identity)) => {
+            (Some("employee"), Some(identity.as_str()))
+        }
+        Some(AccountAssignment::Team(team)) => (Some("team"), Some(team.as_str())),
+    };
+    let expected = input.expected_user.map(|value| value.get().to_string());
+    let mut hasher = Sha256::new();
+    for field in [
+        actor.tenant.as_str(),
+        actor.identity.as_str(),
+        input.account_id.as_str(),
+        input.owner.as_str(),
+        mode,
+        kind.unwrap_or(""),
+        assignment_id.unwrap_or(""),
+        expected.as_deref().unwrap_or(""),
+    ] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let digest = format!("{:X}", hasher.finalize());
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    if let Some(receipt) = account_receipt(
+        &db, actor, input.account_id.as_str(), key, &digest, request_id, AccountMutation::Start,
+    )
+    .await?
+    {
+        return Ok(receipt);
+    }
+    let nullable = |value: Option<&str>| value.map_or(JsValue::NULL, JsValue::from_str);
+    let insert = bind(
+        &db,
+        "INSERT INTO crm_telegram_accounts \
+         (tenant,account_id,owner_identity,expected_telegram_user_id,mode,assignment_kind,assignment_id,\
+          status,created_at,updated_at,created_by,updated_by,request_id) \
+         VALUES (?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?)",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.account_id.as_str()),
+            JsValue::from_str(input.owner.as_str()),
+            nullable(expected.as_deref()),
+            JsValue::from_str(mode),
+            nullable(kind),
+            nullable(assignment_id),
+            JsValue::from_str(&timestamp.to_string()),
+            JsValue::from_str(&timestamp.to_string()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(request_id),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let digest_bytes = js_sys::Uint8Array::from(hex_digest_bytes(&digest)?.as_slice());
+    let receipt = bind(
+        &db,
+        "INSERT INTO crm_telegram_mutation_receipts \
+         (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,\
+          resource_version,original_request_id,created_at) \
+         VALUES (?,'account.start_connection',?,?,'account',?,1,?,CAST(? AS INTEGER))",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(key),
+            digest_bytes.buffer().into(),
+            JsValue::from_str(input.account_id.as_str()),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&timestamp.to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let _write = db.batch(vec![insert, receipt]).await;
+    match account_receipt(
+        &db, actor, input.account_id.as_str(), key, &digest, request_id, AccountMutation::Start,
+    )
+    .await
+    {
+        Ok(Some(confirmed)) => Ok(confirmed),
+        Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
+        _ => Err(OwnerConnectionError::CommitUnconfirmed),
+    }
 }
 
 fn confirmed_status(row: &AccountRow, user_id: i64) -> Result<&'static str> {
@@ -275,7 +426,7 @@ pub async fn confirm_connection(
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     let digest = confirm_digest(actor, id.as_str(), expected_version);
     if let Some(receipt) =
-        confirmation_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id).await?
+        account_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id, AccountMutation::Confirm).await?
     {
         return Ok(receipt);
     }
@@ -357,7 +508,7 @@ pub async fn confirm_connection(
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
     let write = db.batch(vec![update, receipt]).await;
-    match confirmation_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id).await {
+    match account_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id, AccountMutation::Confirm).await {
         Ok(Some(confirmed)) => Ok(confirmed),
         Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
         Ok(None) if write.is_ok() => Err(OwnerConnectionError::VersionConflict),
@@ -424,6 +575,18 @@ mod tests {
             bound_user: None,
             version: "1".into(),
         }
+    }
+
+    #[test]
+    fn only_a_human_admin_may_provision_an_account() {
+        assert_eq!(require_admin(&actor("admin@example.test")), Ok(()));
+        assert_eq!(
+            require_admin(&actor("service:admin")),
+            Err(OwnerConnectionError::NotAuthorized)
+        );
+        let mut viewer = actor("viewer@example.test");
+        viewer.role = "viewer".into();
+        assert_eq!(require_admin(&viewer), Err(OwnerConnectionError::NotAuthorized));
     }
 
     #[test]
