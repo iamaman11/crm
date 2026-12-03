@@ -34,6 +34,7 @@ mod consents;
 #[cfg(feature = "native")]
 mod contact_points;
 #[cfg(feature = "native")]
+mod contract_subscriptions;
 mod contracts;
 #[cfg(feature = "native")]
 mod customer_data_operations;
@@ -2138,6 +2139,78 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.catalog.v2.CatalogService/ResolvePrice",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/PublishSubscriptionPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/GetSubscriptionPlan",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/ListSubscriptionPlans",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/CreateSubscription",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/TransitionSubscription",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/ChangeSubscriptionPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/RenewSubscriptionPeriod",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/RecordSubscriptionUsage",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/GetSubscription",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/ListSubscriptions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/ListSubscriptionHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.SubscriptionService/CheckEntitlement",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

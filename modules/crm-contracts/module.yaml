@@ -44,8 +44,44 @@ provides:
     - id: contracts.contract.history
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.ListContractHistory }
+    - id: contracts.subscription_plan.publish
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.PublishSubscriptionPlan }
+    - id: contracts.subscription_plan.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.GetSubscriptionPlan }
+    - id: contracts.subscription_plan.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.ListSubscriptionPlans }
+    - id: contracts.subscription.create
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.CreateSubscription }
+    - id: contracts.subscription.transition
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.TransitionSubscription }
+    - id: contracts.subscription.change_plan
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.ChangeSubscriptionPlan }
+    - id: contracts.subscription.renew_period
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.RenewSubscriptionPeriod }
+    - id: contracts.subscription.record_usage
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.RecordSubscriptionUsage }
+    - id: contracts.subscription.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.GetSubscription }
+    - id: contracts.subscription.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.ListSubscriptions }
+    - id: contracts.subscription.history
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.ListSubscriptionHistory }
+    - id: contracts.subscription.check_entitlement
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.CheckEntitlement }
   events: []
-  objects: [contracts.contract]
+  objects: [contracts.contract, contracts.subscription, contracts.subscription_plan]
   ui_extensions:
     - id: contracts.navigation
       type: navigation.item
@@ -60,7 +96,7 @@ consumes:
       version: 2.0.0
   events: []
 storage:
-  record_types: [contracts.contract]
+  record_types: [contracts.contract, contracts.subscription, contracts.subscription_plan]
   private_state_namespaces: [crm.contracts]
 security:
   data_classes: [internal, confidential, financial]
@@ -74,4 +110,4 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   migrations_path: apps/cloudflare-crm/migrations
-  retained_record_types: [contracts.contract]
+  retained_record_types: [contracts.contract, contracts.subscription, contracts.subscription_plan]
