@@ -55,6 +55,7 @@ pub struct NativeTransport<S: Session> {
     pub(crate) test_peer_id: PeerId,
     pub(crate) phase: Phase,
     pub(crate) send_blocked: bool,
+    pub(crate) recovery_ready: bool,
 }
 
 impl<S: Session> NativeTransport<S>
@@ -104,6 +105,7 @@ where
                 test_peer_id,
                 phase: Phase::New,
                 send_blocked: false,
+                recovery_ready: false,
             },
             runner,
             updates,
@@ -232,10 +234,7 @@ where
         if user.id() != self.account_id || user.is_bot() || user.deleted() {
             return Err(ProviderError::IdentityMismatch);
         }
-        let telegram_user_id = user
-            .id()
-            .bare_id()
-            .ok_or(ProviderError::IdentityMismatch)?;
+        let telegram_user_id = user.id().bare_id().ok_or(ProviderError::IdentityMismatch)?;
         self.session
             .cache_peer(PeerInfo::from(&Peer::User(user)))
             .await
@@ -272,7 +271,11 @@ where
     }
 }
 
-fn make_challenge(token: &[u8], expires_at: i64, now: i64) -> Result<LoginChallenge, ProviderError> {
+fn make_challenge(
+    token: &[u8],
+    expires_at: i64,
+    now: i64,
+) -> Result<LoginChallenge, ProviderError> {
     if token.is_empty() || now <= 0 || expires_at <= now {
         return Err(ProviderError::UnexpectedLoginToken);
     }
@@ -322,12 +325,10 @@ mod tests {
 
     #[test]
     fn short_login_token_notification_is_recognized_without_consuming_batch() {
-        let batch = UpdatesLike::Updates(tl::enums::Updates::UpdateShort(
-            tl::types::UpdateShort {
-                update: tl::enums::Update::LoginToken,
-                date: 100,
-            },
-        ));
+        let batch = UpdatesLike::Updates(tl::enums::Updates::UpdateShort(tl::types::UpdateShort {
+            update: tl::enums::Update::LoginToken,
+            date: 100,
+        }));
         assert!(login_token_present(&batch));
         assert!(login_token_present(&batch));
         assert!(!login_token_present(&UpdatesLike::MalformedUpdates));

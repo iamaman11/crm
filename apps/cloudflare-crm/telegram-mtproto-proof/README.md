@@ -16,6 +16,20 @@ identity, reads back an existing inbound message, records the preallocated
 random_id before the write, and conservatively treats any uncertain result as
 UNKNOWN. The journal must enforce the same durable intent across restarts.
 
+For initial activation only, initialize the durable recovery checkpoint from
+updates.getState before the test recipient sends a message. On restart use the
+existing checkpoint, never overwrite it with getState. Recover using a single
+updates.getDifference page per call; commit the filtered observations and next
+cursor atomically through RecoveryJournal before asking for the next slice.
+TooLong is an explicit persistent gap, not permission to reset the cursor.
+Recovery uses only the configured private test peer; unrelated message bodies,
+secret chats and unrelated users are not projected. The proof does not expose
+raw TL objects to CRM. The proof caller owns durable deduplication, CAS,
+restart fencing and tombstones. An edit or deletion is an observation, not an
+instruction to edit/delete anything on Telegram. Sending remains blocked until
+an actual catch-up page commits. No persistent journal implementation is
+provided by this crate yet.
+
 A 2FA-required result deliberately remains blocked until the secure owner-only
 SRP challenge is implemented. No password collection endpoint is provided.
 

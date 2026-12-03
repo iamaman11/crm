@@ -6,9 +6,14 @@
 //! commit/recovery. No credentials or raw provider payloads enter diagnostics.
 
 mod auth;
+mod recovery;
 mod reply;
 
 pub use auth::{AuthProgress, LoginChallenge, NativeTransport, login_token_present};
+pub use recovery::{
+    RecoveryCheckpoint, RecoveryCursor, RecoveryEvent, RecoveryJournal, RecoveryOutcome,
+    RecoveryPage,
+};
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,4 +29,8 @@ pub enum ProviderError {
     InvalidReply,
     JournalUnconfirmed,
     RevocationUnconfirmed,
+    RecoveryCursorInvalid,
+    RecoveryCheckpointAbsent,
+    RecoveryGapActive,
+    RecoveryCommitUnconfirmed,
 }

@@ -143,7 +143,7 @@ where
         journal: &mut J,
         intent: ReplyIntent,
     ) -> Result<SendOutcome, ProviderError> {
-        if self.phase != Phase::Verified || self.send_blocked {
+        if self.phase != Phase::Verified || self.send_blocked || !self.recovery_ready {
             return Err(ProviderError::InvalidTransition);
         }
         let inbound = self.verify_inbound(intent.inbound_message_id()).await?;
@@ -160,13 +160,13 @@ where
         if peer.id != self.test_peer_id {
             return Err(ProviderError::InvalidPrivatePeer);
         }
-        let mut request = reply_request(peer.into(), &intent);
         // Keep this instance blocked even when a journal write fails: it could
         // have committed without acknowledgement.
         self.send_blocked = true;
         journal
             .mark_sending(account_id, inbound, &intent)
             .map_err(|_| ProviderError::JournalUnconfirmed)?;
+        let mut request = reply_request(peer.into(), &intent);
         let response = self.client.invoke(&request).await;
         request.message.zeroize();
         let outcome = match response {
