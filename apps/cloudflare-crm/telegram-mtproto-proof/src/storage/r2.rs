@@ -262,7 +262,9 @@ impl R2Committer {
         if initial_etag.is_empty() || initial_etag.len() > 256 {
             return Err(StoreError::Protocol);
         }
+        let endpoint = store.endpoint.clone();
         let (sender, receiver) = mpsc::sync_channel::<CommitCommand>(0);
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let thread = thread::Builder::new()
             .name("crm-telegram-r2-commit".to_owned())
             .spawn(move || {
@@ -271,8 +273,19 @@ impl R2Committer {
                     .build()
                 {
                     Ok(runtime) => runtime,
-                    Err(_) => return,
+                    Err(_) => {
+                        let _ = ready_sender.send(false);
+                        return;
+                    }
                 };
+                let store = match R2SnapshotStore::build(endpoint) {
+                    Ok(store) => store,
+                    Err(_) => {
+                        let _ = ready_sender.send(false);
+                        return;
+                    }
+                };
+                let _ = ready_sender.send(true);
                 let mut etag = initial_etag;
                 while let Ok(command) = receiver.recv() {
                     match command {
@@ -291,6 +304,10 @@ impl R2Committer {
                 }
             })
             .map_err(|_| StoreError::Unavailable)?;
+        if !ready_receiver.recv().unwrap_or(false) {
+            let _ = thread.join();
+            return Err(StoreError::Unavailable);
+        }
         Ok(Self {
             sender,
             thread: Mutex::new(Some(thread)),
