@@ -50,7 +50,47 @@ export function validateNativeFixtureSource(source: string,file: string){
 export function validateWorkerConfig(productionValue: unknown,localValue: unknown){
  const production=record(productionValue),local=record(localValue);
  check(production.name==="crm-dev","unexpected Worker");
- check(production.main==="./rust-party/build/index.js","Worker must be native workers-rs");
+ const nativeMain=production.main==="./rust-party/build/index.js";
+ const containerAdapterMain=production.main==="./worker-entrypoint.mjs";
+ check(nativeMain||containerAdapterMain,
+   "Worker must remain native workers-rs; only the checked Container host adapter is allowed");
+ if(containerAdapterMain){
+  const adapter=read("apps/cloudflare-crm/worker-entrypoint.mjs");
+  check(adapter.includes('import crmWorker from "./rust-party/build/index.js";')&&
+    adapter.includes("...crmWorker")&&
+    adapter.includes("await crmWorker.scheduled(controller, env, ctx)")&&
+    adapter.includes("await runStagingProbeIfRequested(controller, env, ctx)"),
+    "Container host adapter must forward the native Worker and add only the bounded scheduled probe");
+  check(!/\bfetch\s*\(/.test(adapter),
+    "Container host adapter must not implement CRM request routing");
+  const runtime=read("apps/cloudflare-crm/telegram-runtime/src/classes.mjs");
+  check(runtime.includes("export class TelegramRuntime extends DurableObject")&&
+    runtime.includes("export class R2Gateway extends WorkerEntrypoint"),
+    "Container runtime must be a Durable Object plus internal R2 gateway");
+  const containers=records(production.containers);
+  check(containers.length===1&&containers[0].class_name==="TelegramRuntime"&&
+    containers[0].scheduling_policy==="durable_object",
+    "exactly one DO-managed Container attached to the existing Worker");
+  const image=record(record(containers[0].images).base);
+  check(image.dockerfile==="./telegram-runtime/Dockerfile",
+    "Container must build from the pinned native Rust Dockerfile");
+  const doBindings=records(record(production.durable_objects).bindings);
+  check(doBindings.length===1&&doBindings[0].name==="TELEGRAM_RUNTIME"&&
+    doBindings[0].class_name==="TelegramRuntime",
+    "one internal TelegramRuntime Durable Object binding required");
+  const bucketBindings=records(production.r2_buckets);
+  check(bucketBindings.length===1&&bucketBindings[0].binding==="TELEGRAM_SESSIONS"&&
+    bucketBindings[0].bucket_name==="crm-telegram-staging-sessions",
+    "only the dedicated Telegram STAGING R2 bucket may be bound");
+  const runtimeExport=record(record(production.exports).TelegramRuntime);
+  check(runtimeExport.type==="durable-object"&&runtimeExport.storage==="sqlite",
+    "TelegramRuntime must use SQLite-backed Durable Object storage");
+  const containerPolicy=record(policy.container_runtime);
+  check(containerPolicy.owner==="existing crm-dev Worker"&&containerPolicy.worker_count===1&&
+    containerPolicy.business_logic_owner==="workers-rs"&&containerPolicy.public_endpoint===false&&
+    containerPolicy.idle_timeout_seconds===60,
+    "native Worker ownership and bounded Container policy changed");
+ }
  check(production.workers_dev===false&&production.preview_urls===false&&
    (production.routes===undefined||(Array.isArray(production.routes)&&production.routes.length===0)),
    "release must explicitly enable only the verified workers.dev entry");

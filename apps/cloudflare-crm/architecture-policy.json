@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "desired_runtime": "one workers-rs Rust/WASM Worker, embedded Axum 0.8 Connect-Rust/Buffa, one D1",
+  "desired_runtime": "one native workers-rs Rust/WASM CRM Worker, one thin JavaScript Container host adapter, one D1",
   "browser_wire_format": "Connect binary Protobuf",
   "integration_runtime": {
     "owner": "Wrangler/createTestHarness(workerd)",
@@ -8,5 +8,16 @@
     "direct_sqlite": false,
     "production_worker_count": 1,
     "local_d1_count": 1
+  },
+  "container_runtime": {
+    "owner": "existing crm-dev Worker",
+    "worker_count": 1,
+    "business_logic_owner": "workers-rs",
+    "public_endpoint": false,
+    "scheduling_policy": "durable_object",
+    "instance_type": "lite",
+    "idle_timeout_seconds": 60,
+    "r2_bucket": "crm-telegram-staging-sessions",
+    "r2_snapshot_contract": "encrypted envelope with conditional ETag writes"
   }
 }
