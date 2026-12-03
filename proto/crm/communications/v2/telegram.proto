@@ -28,6 +28,17 @@ enum TelegramAccountStatus {
   TELEGRAM_ACCOUNT_STATUS_DISABLED = 8;
 }
 
+enum TelegramConnectionPhase {
+  TELEGRAM_CONNECTION_PHASE_UNSPECIFIED = 0;
+  TELEGRAM_CONNECTION_PHASE_NEW = 1;
+  TELEGRAM_CONNECTION_PHASE_WAITING_FOR_QR = 2;
+  TELEGRAM_CONNECTION_PHASE_PASSWORD_REQUIRED = 3;
+  TELEGRAM_CONNECTION_PHASE_VERIFIED = 4;
+  TELEGRAM_CONNECTION_PHASE_FAILED = 5;
+  TELEGRAM_CONNECTION_PHASE_REAUTH_REQUIRED = 6;
+  TELEGRAM_CONNECTION_PHASE_REVOKED = 7;
+}
+
 enum TelegramAccountPermission {
   TELEGRAM_ACCOUNT_PERMISSION_UNSPECIFIED = 0;
   TELEGRAM_ACCOUNT_PERMISSION_READ = 1;
@@ -204,6 +215,18 @@ message StartAccountConnectionResponse {
   optional string login_uri = 2;
   google.protobuf.Timestamp login_uri_expires_at = 3;
   crm.core.v2.MutationReceipt receipt = 4;
+  TelegramConnectionPhase connection_phase = 5;
+}
+
+message CompleteAccountPasswordRequest {
+  string account_id = 1;
+  // Binary avoids implicit UTF-8 copies in generated client bindings.
+  // Never log, trace, or persist this field.
+  bytes password = 2;
+}
+message CompleteAccountPasswordResponse {
+  TelegramAccount account = 1;
+  TelegramConnectionPhase connection_phase = 2;
 }
 
 message ConfirmAccountConnectionRequest {
@@ -226,6 +249,7 @@ message GetAccountConnectionStatusResponse {
   // challenge remains valid. Never expose a session blob or auth key.
   optional string login_uri = 2;
   google.protobuf.Timestamp login_uri_expires_at = 3;
+  TelegramConnectionPhase connection_phase = 4;
 }
 
 message SetAccountGrantRequest {
@@ -349,4 +373,31 @@ message GetMessageResponse {
   TelegramConversationEntry entry = 1;
   // Present only when the original outbox mutation is proven committed.
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+service TelegramAccountService {
+  rpc StartAccountConnection(StartAccountConnectionRequest) returns (StartAccountConnectionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CompleteAccountPassword(CompleteAccountPasswordRequest) returns (CompleteAccountPasswordResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ConfirmAccountConnection(ConfirmAccountConnectionRequest) returns (ConfirmAccountConnectionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetAccountConnectionStatus(GetAccountConnectionStatusRequest) returns (GetAccountConnectionStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetAccountGrant(SetAccountGrantRequest) returns (SetAccountGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeAccountGrant(RevokeAccountGrantRequest) returns (RevokeAccountGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DisconnectAccount(DisconnectAccountRequest) returns (DisconnectAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListAccessibleAccounts(ListAccessibleAccountsRequest) returns (ListAccessibleAccountsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }

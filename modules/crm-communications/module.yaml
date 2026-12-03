@@ -18,7 +18,47 @@ dependencies:
   optional: []
   conflicts: []
 provides:
-  capabilities: []
+  capabilities:
+    - id: communications.telegram.account.start-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.StartAccountConnection
+    - id: communications.telegram.account.complete-password
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.CompleteAccountPassword
+    - id: communications.telegram.account.confirm-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.ConfirmAccountConnection
+    - id: communications.telegram.account.connection-status
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.GetAccountConnectionStatus
+    - id: communications.telegram.account.set-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.SetAccountGrant
+    - id: communications.telegram.account.revoke-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.RevokeAccountGrant
+    - id: communications.telegram.account.disconnect
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.DisconnectAccount
+    - id: communications.telegram.account.list-accessible
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.ListAccessibleAccounts
   events: []
   objects:
     - communications.telegram_account
