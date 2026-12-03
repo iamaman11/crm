@@ -90,6 +90,9 @@ pub(super) struct ApprovalGateRow {
     pub not_before_unix_millis: i64,
     pub expires_at_unix_millis: i64,
     pub gate_status: String,
+    pub pinned_subject: String,
+    pub pinned_assignee_email: String,
+    pub pinned_due_at_unix_nanos: Option<i64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -540,7 +543,9 @@ const RUN_SELECT: &str = concat!(
     "'mode',g.mode,'first_approver',g.first_approver,'second_approver',g.second_approver,",
     "'first_decision',g.first_decision,'second_decision',g.second_decision,",
     "'not_before_unix_millis',g.not_before_unix_millis,'expires_at_unix_millis',g.expires_at_unix_millis,",
-    "'gate_status',g.gate_status) END AS approval_gate_json",
+    "'gate_status',g.gate_status,'pinned_subject',json_extract(a.task_intent,'$.subject'),",
+    "'pinned_assignee_email',json_extract(a.task_intent,'$.assignee_email'),",
+    "'pinned_due_at_unix_nanos',json_extract(a.task_intent,'$.due_at_unix_nanos')) END AS approval_gate_json",
     " FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_approval_state g",
     " ON g.tenant=a.tenant AND g.run_seq=a.seq"
 );
@@ -1825,6 +1830,9 @@ pub(super) async fn decide_approval(
     if actor.starts_with("service:") {
         return Err(ConnectError::permission_denied("AUTOMATION_HUMAN_APPROVER_REQUIRED"));
     }
+    if run_request(db, tenant, key).await?.is_some() {
+        return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
+    }
     let run = get_run(db, tenant, input.rule_id, "deal_created", input.source_id, input.rule_version)
         .await?
         .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
@@ -1893,6 +1901,9 @@ pub(super) async fn decide_approval(
         let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
             .await?.ok_or_else(storage)?;
         return Ok(ApprovalDecisionSaved { run: fresh, decision: prior, replayed });
+    }
+    if run_request(db, tenant, key).await?.is_some() {
+        return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
     }
     let fresh = read_run(db, tenant, &run.rule_id, &run.source_event_id)
         .await?.ok_or_else(storage)?;

@@ -38,8 +38,9 @@ export type { PartyRelationship } from "../gen/crm/party_relationships/v2/relati
 export type { Task } from "../gen/crm/activities/v2/task_pb";
 export type { Member, Team } from "../gen/crm/access/v2/member_pb";
 export type { Interaction } from "../gen/crm/activities/v2/interaction_pb";
-export type { AutomationRule, AutomationRun } from "../gen/crm/activities/v2/automation_pb";
-export { AutomationTrigger, AutomationRunStatus, AutomationRunDisposition } from "../gen/crm/activities/v2/automation_pb";
+export type { AutomationRule, AutomationRun, AutomationApprovalGate } from "../gen/crm/activities/v2/automation_pb";
+export { AutomationTrigger, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
+  AutomationApprovalDecision, AutomationApprovalGateStatus } from "../gen/crm/activities/v2/automation_pb";
 export type { Lead } from "../gen/crm/sales/v2/lead_pb";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb";

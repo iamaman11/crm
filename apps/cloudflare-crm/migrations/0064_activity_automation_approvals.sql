@@ -192,6 +192,8 @@ CREATE VIEW crm_activity_automation_approval_state AS
  SELECT g.*,d1.decision AS first_decision,d2.decision AS second_decision,
  CASE
   WHEN a.status='committed' THEN 'committed'
+  WHEN EXISTS(SELECT 1 FROM crm_activity_task_receipts t
+   WHERE t.tenant=a.tenant AND t.key=a.task_id) THEN 'reconciling'
   WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
   WHEN d1.decision='reject' OR d2.decision='reject' THEN 'rejected'
   WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))>=g.expires_at_unix_millis THEN 'expired'
@@ -231,8 +233,15 @@ WHEN NOT EXISTS(
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
   AND u.email=NEW.actor AND u.active=1 AND u.role='admin')
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant AND t.key=a.task_id)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED'); END;
+
+CREATE TRIGGER crm_activity_automation_run_request_approval_key_guard
+BEFORE INSERT ON crm_activity_automation_run_requests
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_approval_decisions d
+ WHERE d.tenant=NEW.tenant AND d.idem_key=NEW.key)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_REQUEST_KEY_CONFLICT'); END;
 
 CREATE TRIGGER crm_activity_automation_approval_decision_audit
 AFTER INSERT ON crm_activity_automation_approval_decisions

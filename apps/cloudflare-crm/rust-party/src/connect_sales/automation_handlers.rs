@@ -446,6 +446,7 @@ impl AutomationV2Service {
             "superseded" => Status::AUTOMATION_APPROVAL_GATE_STATUS_SUPERSEDED,
             "cancelled" => Status::AUTOMATION_APPROVAL_GATE_STATUS_CANCELLED,
             "committed" => Status::AUTOMATION_APPROVAL_GATE_STATUS_COMMITTED,
+            "reconciling" => Status::AUTOMATION_APPROVAL_GATE_STATUS_RECONCILING,
             _ => return Err(ConnectError::internal("AUTOMATION_APPROVAL_GATE_STATUS_INVALID")),
         };
         Ok(auto_wire::AutomationApprovalGate {
@@ -457,6 +458,9 @@ impl AutomationV2Service {
             not_before_unix_millis: row.not_before_unix_millis,
             expires_at_unix_millis: row.expires_at_unix_millis,
             status: status.into(),
+            pinned_subject: row.pinned_subject.clone(),
+            pinned_assignee_email: row.pinned_assignee_email.clone(),
+            pinned_due_at_unix_nanos: row.pinned_due_at_unix_nanos,
             ..Default::default()
         })
     }
