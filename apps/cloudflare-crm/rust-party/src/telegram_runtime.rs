@@ -195,7 +195,7 @@ fn post(path: &str, content_type: &str, headers: Headers, body: JsValue) -> Resu
         .map_err(|_| RuntimeClientError::Transport)
 }
 
-fn runtime_name(tenant_id: &str, account_id: &str) -> Result<String> {
+pub(crate) fn runtime_name(tenant_id: &str, account_id: &str) -> Result<String> {
     for value in [tenant_id, account_id] {
         if value.is_empty() || value.len() > 256 || value.contains('\0') {
             return Err(RuntimeClientError::InvalidIdentity);

@@ -1,12 +1,13 @@
 //! Account-owner boundary for the existing CRM Communications records.
 //! No public route, new policy store or caller-supplied tenant.
-use super::{access::Actor, bind, telegram_runtime::RuntimeClient};
-use crate::telegram_runtime::RuntimeClientError;
-use crate::telegram_runtime_contract::{AuthProgress, ControlResult, RuntimeCommand};
+use super::{access::Actor, bind, now_nanos, telegram_runtime::RuntimeClient};
+use crate::telegram_runtime::{RuntimeClientError, runtime_name};
+use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, RuntimeCommand};
 use crm_communications::{AccountStatus, TelegramAccountId, TelegramUserId};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
-use worker::Env;
+use worker::{D1Database, Env};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerConnectionError {
@@ -15,6 +16,8 @@ pub enum OwnerConnectionError {
     InvalidState,
     Storage,
     IdentityMismatch,
+    VersionConflict,
+    CommitUnconfirmed,
     Runtime(RuntimeClientError),
 }
 
@@ -32,6 +35,7 @@ pub enum OwnerOperation {
     Poll,
     Password,
     Status,
+    Confirm,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +46,7 @@ struct AccountRow {
     key_version: Option<u32>,
     expected_user: Option<String>,
     bound_user: Option<String>,
+    version: String,
 }
 
 impl AccountRow {
@@ -56,6 +61,10 @@ impl AccountRow {
             OwnerOperation::Poll | OwnerOperation::Password => {
                 self.status == AccountStatus::PendingQr
             }
+            OwnerOperation::Confirm => matches!(
+                self.status,
+                AccountStatus::PendingQr | AccountStatus::PendingIdentityReview | AccountStatus::Active
+            ),
             OwnerOperation::Status => !matches!(
                 self.status,
                 AccountStatus::Revoked | AccountStatus::Disabled | AccountStatus::RevocationPending
@@ -111,7 +120,8 @@ async fn load_owner(
         "SELECT owner_identity,status,CAST(session_generation AS TEXT) AS generation,\
          session_key_version AS key_version,\
          CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
-         CAST(telegram_user_id AS TEXT) AS bound_user FROM crm_telegram_accounts \
+         CAST(telegram_user_id AS TEXT) AS bound_user,CAST(version AS TEXT) AS version \
+         FROM crm_telegram_accounts \
          WHERE tenant=? AND account_id=?",
         &[
             JsValue::from_str(&actor.tenant),
@@ -169,6 +179,202 @@ pub async fn connection(
     Ok(result)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirmation {
+    pub version: i64,
+    pub original_request_id: String,
+    pub replayed: bool,
+}
+
+#[derive(Deserialize)]
+struct ConfirmationReceipt {
+    digest: String,
+    resource_id: String,
+    resource_version: String,
+    original_request_id: String,
+}
+
+fn confirm_digest(actor: &Actor, account_id: &str, version: i64) -> String {
+    let mut digest = Sha256::new();
+    for field in [
+        actor.tenant.as_bytes(),
+        actor.identity.as_bytes(),
+        account_id.as_bytes(),
+        &version.to_be_bytes(),
+    ] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field);
+    }
+    format!("{:X}", digest.finalize())
+}
+
+async fn confirmation_receipt(
+    db: &D1Database,
+    actor: &Actor,
+    account_id: &str,
+    key: &str,
+    digest: &str,
+    request_id: &str,
+) -> Result<Option<Confirmation>> {
+    let receipt = bind(
+        db,
+        "SELECT hex(payload_digest) AS digest,resource_id,\
+         CAST(resource_version AS TEXT) AS resource_version,original_request_id \
+         FROM crm_telegram_mutation_receipts \
+         WHERE tenant=? AND operation='account.confirm_connection' AND idempotency_key=?",
+        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<ConfirmationReceipt>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    receipt
+        .map(|receipt| {
+            if receipt.digest != digest || receipt.resource_id != account_id {
+                return Err(OwnerConnectionError::VersionConflict);
+            }
+            Ok(Confirmation {
+                version: receipt
+                    .resource_version
+                    .parse()
+                    .map_err(|_| OwnerConnectionError::Storage)?,
+                replayed: receipt.original_request_id != request_id,
+                original_request_id: receipt.original_request_id,
+            })
+        })
+        .transpose()
+}
+
+fn confirmed_status(row: &AccountRow, user_id: i64) -> Result<&'static str> {
+    row.verify_identity(user_id)?;
+    match row.status {
+        AccountStatus::PendingQr if row.expected_user.is_some() => Ok("active"),
+        AccountStatus::PendingQr => Ok("pending_identity_review"),
+        AccountStatus::PendingIdentityReview if row.bound_user.is_some() => Ok("active"),
+        _ => Err(OwnerConnectionError::InvalidState),
+    }
+}
+
+/// Confirm only the identity observed by the current, authorized Runtime.
+/// No caller-supplied Telegram ID, session reference, generation or key.
+/// D1 applies the account CAS and immutable receipt in one atomic batch.
+pub async fn confirm_connection(
+    env: &Env,
+    actor: &Actor,
+    account_id: &str,
+    request_id: &str,
+    expected_version: i64,
+    idempotency_key: &str,
+) -> Result<Confirmation> {
+    if expected_version <= 0 || !(8..=120).contains(&idempotency_key.len()) {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
+    let id = TelegramAccountId::try_new(account_id)
+        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let (row, runtime) = load_owner(env, actor, &id, OwnerOperation::Confirm).await?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let digest = confirm_digest(actor, id.as_str(), expected_version);
+    if let Some(receipt) =
+        confirmation_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id).await?
+    {
+        return Ok(receipt);
+    }
+    if row.version.parse::<i64>().ok() != Some(expected_version) {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
+    let result = runtime.execute(request_id, RuntimeCommand::Status).await?;
+    let user_id = match result {
+        ControlResult::Status { status }
+            if status.auth_phase == AuthPhase::Verified && status.runner_alive =>
+        {
+            status.telegram_user_id.ok_or(OwnerConnectionError::IdentityMismatch)?
+        }
+        _ => return Err(OwnerConnectionError::InvalidState),
+    };
+    let next_status = confirmed_status(&row, user_id)?;
+    let scope = runtime_name(&actor.tenant, id.as_str())?;
+    let reference = format!("{scope}:{}", row.generation);
+    let status = match row.status {
+        AccountStatus::PendingQr => "pending_qr",
+        AccountStatus::PendingIdentityReview => "pending_identity_review",
+        _ => return Err(OwnerConnectionError::InvalidState),
+    };
+    let timestamp = now_nanos().to_string();
+    let version = expected_version.to_string();
+    let next_version = expected_version
+        .checked_add(1)
+        .ok_or(OwnerConnectionError::VersionConflict)?
+        .to_string();
+    let key_version = row.key_version.unwrap_or(1).to_string();
+    let update = bind(
+        &db,
+        "UPDATE crm_telegram_accounts SET status=?,telegram_user_id=CAST(? AS INTEGER),\
+         session_ref=COALESCE(session_ref,?),session_key_version=COALESCE(session_key_version,CAST(? AS INTEGER)),\
+         version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+         updated_by='service:telegram-runtime',request_id=? \
+         WHERE tenant=? AND account_id=? AND owner_identity=? AND status=? \
+         AND version=CAST(? AS INTEGER) AND session_generation=CAST(? AS INTEGER) \
+         AND EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=crm_telegram_accounts.tenant \
+         AND u.email=crm_telegram_accounts.owner_identity AND u.active=1) \
+         AND NOT EXISTS (SELECT 1 FROM crm_telegram_mutation_receipts m \
+         WHERE m.tenant=crm_telegram_accounts.tenant AND m.operation='account.confirm_connection' \
+         AND m.idempotency_key=?)",
+        &[
+            JsValue::from_str(next_status),
+            JsValue::from_str(&user_id.to_string()),
+            JsValue::from_str(&reference),
+            JsValue::from_str(&key_version),
+            JsValue::from_str(&timestamp),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(status),
+            JsValue::from_str(&version),
+            JsValue::from_str(&row.generation),
+            JsValue::from_str(idempotency_key),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    // Bind bytes explicitly; D1 receipts require a 32-byte BLOB.
+    let digest_bytes = js_sys::Uint8Array::from(hex_digest_bytes(&digest)?.as_slice());
+    let receipt = bind(
+        &db,
+        "INSERT INTO crm_telegram_mutation_receipts \
+         (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,\
+          resource_version,original_request_id,created_at) \
+         SELECT tenant,'account.confirm_connection',? ,? ,'account',account_id,version,request_id,updated_at \
+         FROM crm_telegram_accounts WHERE tenant=? AND account_id=? \
+         AND request_id=? AND version=CAST(? AS INTEGER) AND changes()=1",
+        &[
+            JsValue::from_str(idempotency_key),
+            digest_bytes.buffer().into(),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&next_version),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let write = db.batch(vec![update, receipt]).await;
+    match confirmation_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id).await {
+        Ok(Some(confirmed)) => Ok(confirmed),
+        Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
+        Ok(None) if write.is_ok() => Err(OwnerConnectionError::VersionConflict),
+        _ => Err(OwnerConnectionError::CommitUnconfirmed),
+    }
+}
+
+fn hex_digest_bytes(digest: &str) -> Result<Vec<u8>> {
+    (0..digest.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&digest[index..index + 2], 16)
+                .map_err(|_| OwnerConnectionError::Storage)
+        })
+        .collect()
+}
+
 struct Password(Vec<u8>);
 
 impl Drop for Password {
@@ -216,6 +422,7 @@ mod tests {
             key_version: None,
             expected_user: Some("9007199254740993".into()),
             bound_user: None,
+            version: "1".into(),
         }
     }
 
@@ -247,6 +454,22 @@ mod tests {
         assert_eq!(
             row(AccountStatus::Revoked).authorize(&owner, OwnerOperation::Start),
             Err(OwnerConnectionError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn only_a_verified_expected_identity_activates_without_review() {
+        let mut account = row(AccountStatus::PendingQr);
+        let id = 9_007_199_254_740_993;
+        assert_eq!(confirmed_status(&account, id), Ok("active"));
+        account.expected_user = None;
+        assert_eq!(confirmed_status(&account, id), Ok("pending_identity_review"));
+        account.status = AccountStatus::PendingIdentityReview;
+        account.bound_user = Some(id.to_string());
+        assert_eq!(confirmed_status(&account, id), Ok("active"));
+        assert_eq!(
+            confirmed_status(&account, 42),
+            Err(OwnerConnectionError::IdentityMismatch)
         );
     }
 
