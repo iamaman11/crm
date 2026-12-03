@@ -13,3 +13,5 @@ Seller and buyer names, addresses, registration and payment details, source refe
 Migrations 0065 and 0066 are forward-only; 0066 replaces the draft transition guard without changing historical rows. Production A and independent Production B are required for acceptance.
 
 Source selection reuses paged owner lists, including server-side deal search before quote selection. Text search in order/contract/quote options is explicitly limited to the current page because the corresponding owner list contracts have no global text search. A direct ID remains available for deep links. No additional read owner or query model is introduced.
+
+F3.1 draft cancellation: an Admin can cancel any still-draft document with a reason, including one with a stale source. Cancellation is a terminal, unnumbered event, with a receipt and audit. Historical draft previews remain explicitly marked as such. Cancelled correction drafts do not occupy the single live replacement slot; original issued HTML is retained unchanged. Migration 0067 copies existing events verbatim and recreates their constraints and audit triggers.

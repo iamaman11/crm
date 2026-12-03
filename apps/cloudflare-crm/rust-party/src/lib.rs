@@ -460,6 +460,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.documents.v2.DocumentService/CancelDocumentDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.documents.v2.DocumentService/GetDocument",
         RpcPolicy {
             permission: RpcPermission::Read,

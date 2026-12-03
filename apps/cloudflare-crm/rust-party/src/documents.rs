@@ -598,6 +598,7 @@ pub(super) enum Change {
     },
     Issue,
     Void(String),
+    Cancel(String),
 }
 pub(super) async fn change(
     ctx: &Context<'_>,
@@ -661,6 +662,7 @@ pub(super) async fn change(
             )
         }
         Change::Void(reason) => (current.void(reason).map_err(invalid)?, "void"),
+        Change::Cancel(reason) => (current.cancel(reason).map_err(invalid)?, "cancel"),
         Change::Issue => {
             // Validate current owner version and state. Do not replace the
             // original draft's captured buyer/template/price information.
@@ -713,7 +715,7 @@ async fn append(
         " AND (?='payment_request' OR source_version=CAST(? AS INTEGER)) ORDER BY sequence DESC LIMIT 1),?) IS ?)",
         " AND (?<>'issue' OR (CAST(? AS INTEGER)=COALESCE((SELECT MAX(sequence) FROM crm_document_events WHERE tenant=? AND action='issue'),0)+1",
         " AND NOT EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND kind=? AND source_id=? AND status='issued' AND (?='payment_request' OR source_version=CAST(? AS INTEGER)))))",
-        " AND (?<>'create' OR ? IS NULL OR NOT EXISTS(SELECT 1 FROM crm_document_events WHERE tenant=? AND replaces_id=? AND action='create'))"),
+        " AND (?<>'create' OR ? IS NULL OR NOT EXISTS(SELECT 1 FROM crm_document_heads WHERE tenant=? AND replaces_id=? AND status<>'cancelled'))"),
         &[text(tenant),text(&next.id),number(next.version),text(next.template.kind.as_str()),text(next.status.as_str()),
         text(&next.facts.source.account_id),text(&next.facts.source.id),number(next.facts.source.version),text(&next.template.id),number(next.template.revision),
         text(action),sequence.clone(),optional(next.number.as_deref()),optional(next.replaces_id.as_deref()),text(&state),
@@ -791,6 +793,9 @@ pub(super) async fn download(
 ) -> Result<Download> {
     let doc = get(db, tenant, document_id, Some(version)).await?;
     let current = get(db, tenant, document_id, None).await?;
+    if doc.status == Status::Cancelled {
+        return Err(invalid("DOCUMENT_CANCELLED_NO_EXPORT"));
+    }
     let html = if doc.status == Status::Draft {
         doc.render()
     } else {

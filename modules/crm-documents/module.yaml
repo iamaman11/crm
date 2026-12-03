@@ -48,6 +48,9 @@ provides:
     - id: documents.document.void
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.VoidDocument }
+    - id: documents.document.cancel-draft
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.CancelDocumentDraft }
     - id: documents.document.get
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.GetDocument }

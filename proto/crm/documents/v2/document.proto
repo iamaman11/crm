@@ -17,6 +17,7 @@ enum DocumentStatus {
   DOCUMENT_STATUS_DRAFT = 1;
   DOCUMENT_STATUS_ISSUED = 2;
   DOCUMENT_STATUS_VOID = 3;
+  DOCUMENT_STATUS_CANCELLED = 4;
 }
 
 enum DocumentSourceKind {
@@ -81,6 +82,7 @@ message CommercialDocument {
   optional string number = 17;
   optional int64 issued_at_unix_millis = 18;
   optional string void_reason = 19;
+  optional string cancel_reason = 20;
 }
 
 message PublishDocumentTemplateRequest {
@@ -154,6 +156,15 @@ message VoidDocumentResponse {
   CommercialDocument document = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+message CancelDocumentDraftRequest {
+  string document_id = 1;
+  string reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message CancelDocumentDraftResponse {
+  CommercialDocument document = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 message GetDocumentRequest {
   string document_id = 1;
   optional int64 version = 2;
@@ -221,6 +232,9 @@ service DocumentService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc VoidDocument(VoidDocumentRequest) returns (VoidDocumentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelDocumentDraft(CancelDocumentDraftRequest) returns (CancelDocumentDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetDocument(GetDocumentRequest) returns (GetDocumentResponse) {

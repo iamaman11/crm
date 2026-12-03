@@ -33,6 +33,7 @@ fn status(value: buffa::EnumValue<wire::DocumentStatus>) -> RpcResult<Option<Sta
         buffa::EnumValue::Known(W::DOCUMENT_STATUS_DRAFT) => Ok(Some(Status::Draft)),
         buffa::EnumValue::Known(W::DOCUMENT_STATUS_ISSUED) => Ok(Some(Status::Issued)),
         buffa::EnumValue::Known(W::DOCUMENT_STATUS_VOID) => Ok(Some(Status::Void)),
+        buffa::EnumValue::Known(W::DOCUMENT_STATUS_CANCELLED) => Ok(Some(Status::Cancelled)),
         _ => Err(ConnectError::invalid_argument("DOCUMENT_STATUS_INVALID")),
     }
 }
@@ -42,6 +43,7 @@ fn status_wire(value: Status) -> wire::DocumentStatus {
         Status::Draft => W::DOCUMENT_STATUS_DRAFT,
         Status::Issued => W::DOCUMENT_STATUS_ISSUED,
         Status::Void => W::DOCUMENT_STATUS_VOID,
+        Status::Cancelled => W::DOCUMENT_STATUS_CANCELLED,
     }
 }
 fn source_input(value: Option<&wire::DocumentSource>) -> RpcResult<SourceRef> {
@@ -157,6 +159,7 @@ fn document_wire(value: Document) -> wire::CommercialDocument {
         number: value.number,
         issued_at_unix_millis: value.issued_at_ms,
         void_reason: value.void_reason,
+        cancel_reason: value.cancel_reason,
         ..Default::default()
     }
 }
@@ -389,6 +392,26 @@ impl wire::DocumentService for DocumentsV2Service {
             )
             .await?;
         RpcResponse::ok(wire::VoidDocumentResponse {
+            document: Some(document).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+    #[worker::send]
+    async fn cancel_document_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::CancelDocumentDraftRequest>,
+    ) -> ServiceResult<wire::CancelDocumentDraftResponse> {
+        let input = req.to_owned_message();
+        let (document, receipt) = self
+            .apply(
+                &input.document_id,
+                input.precondition.as_option(),
+                owner::Change::Cancel(input.reason),
+            )
+            .await?;
+        RpcResponse::ok(wire::CancelDocumentDraftResponse {
             document: Some(document).into(),
             receipt: Some(receipt).into(),
             ..Default::default()

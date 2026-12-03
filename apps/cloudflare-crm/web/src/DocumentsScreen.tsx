@@ -12,13 +12,13 @@ import type {CommercialSourceKind} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 const kinds=[Kind.PROPOSAL,Kind.ORDER,Kind.CONTRACT,Kind.PAYMENT_REQUEST] as const;
-const statuses=[Status.DRAFT,Status.ISSUED,Status.VOID] as const;
+const statuses=[Status.DRAFT,Status.ISSUED,Status.VOID,Status.CANCELLED] as const;
 const names:Partial<Record<Kind,string>>={
   [Kind.PROPOSAL]:"Коммерческое предложение",[Kind.ORDER]:"Заказ",
   [Kind.CONTRACT]:"Договор",[Kind.PAYMENT_REQUEST]:"Счёт на оплату"
 };
 const statusNames:Partial<Record<Status,string>>={
-  [Status.DRAFT]:"Черновик",[Status.ISSUED]:"Выпущен",[Status.VOID]:"Аннулирован"
+  [Status.DRAFT]:"Черновик",[Status.ISSUED]:"Выпущен",[Status.VOID]:"Аннулирован",[Status.CANCELLED]:"Отменён"
 };
 const sourceLabel=(kind:CommercialSourceKind)=>kind==="quote"?"Коммерческое предложение":kind==="order"?"Заказ":"Договор";
 const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":kind===Kind.CONTRACT?"contract":"order";
@@ -67,6 +67,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const [editTemplate,setEditTemplate]=useState<DocumentTemplate>();
   const [editSourceVersion,setEditSourceVersion]=useState<bigint>();
   const [voidReason,setVoidReason]=useState("");
+  const [cancelReason,setCancelReason]=useState("");
   const [exportTarget,setExportTarget]=useState<{id:string;version:bigint}>();
   const [fileLink,setFileLink]=useState<{url:string;name:string}>();
   const source=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -104,7 +105,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const clearFile=()=>{setExportTarget(undefined);setFileLink(undefined);};
   const refreshDocument=async(documentId:string)=>{
     const d=(await api.documents.getDocument({documentId})).document;
-    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setEditNote(d?.note??"");setEditAddress(d?.buyer?.address??"");setEditRegistration(d?.buyer?.registration??"");setEditTemplate(d?.template);setEditSourceVersion(d?.source?.sourceVersion);setVoidReason("");clearFile();
+    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setEditNote(d?.note??"");setEditAddress(d?.buyer?.address??"");setEditRegistration(d?.buyer?.registration??"");setEditTemplate(d?.template);setEditSourceVersion(d?.source?.sourceVersion);setVoidReason("");setCancelReason("");clearFile();
     await list.reload();
   };
   const refreshTemplate=async(templateId:string)=>{
@@ -130,6 +131,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const read=source.data;
   const canCreate=!!chosen&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&read.sourceId===sourceLookup&&sourceFrom(read.kind)===sourceKind&&!source.error&&!source.busy;
   const display=historical??selected;
+  const draftDirty=selected?.status===Status.DRAFT&&(editNote!==selected.note||editAddress!==(selected.buyer?.address??"")||editRegistration!==(selected.buyer?.registration??"")||editTemplate?.templateId!==selected.template?.templateId||editTemplate?.revision!==selected.template?.revision||editSourceVersion!==selected.source?.sourceVersion);
   const makeReplacement=(d:CommercialDocument)=>{
     if(!d.source||!d.template)return;
     const k=sourceFrom(d.source.kind);
@@ -235,15 +237,17 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       <p>{statusNames[display.status]} · версия {display.version.toString()} · {historical?"Историческая версия":"Текущая версия"}</p>
       <p>Шаблон: {display.template?.title} / редакция {display.template?.revision.toString()} · Клиент: <a href={accountHref(display.source?.accountId??"")}>{display.buyer?.name}</a></p>
       {display.voidReason&&<p>Аннулирован: {display.voidReason}</p>}
+      {display.cancelReason&&<p>Отменён: {display.cancelReason}</p>}
       {display.replacesDocumentId&&<p>Заменяет {display.replacesDocumentId}</p>}
       <p>{display.sourceTerms}</p>
       <p>{display.note}</p>
       {display.lines.map((l,i)=><div key={i}><p>{l.name} · {l.quantity} × {money(display,l.unitMinor)} · скидка {money(display,l.discountMinor)} · начисления {money(display,l.chargesMinor)} · итог {money(display,l.totalMinor)}</p>{l.details&&<p style={{whiteSpace:"pre-wrap"}}>{l.details}</p>}</div>)}
       <p>Итого: {money(display,display.totalMinor)}</p>
-      <Button variant="secondary" disabled={busy||(!!exportTarget&&file.busy)} onClick={()=>{clearFile();setExportTarget({id:display.documentId,version:display.version});}}>Подготовить документ к скачиванию</Button>
+      <Button variant="secondary" disabled={busy||display.status===Status.CANCELLED||(!historical&&draftDirty)||(!!exportTarget&&file.busy)} onClick={()=>{clearFile();setExportTarget({id:display.documentId,version:display.version});}}>Подготовить документ к скачиванию</Button>
       {exportTarget&&<QueryNotice query={file}/>}
       {fileLink&&file.data&&exportTarget&&<>
         {file.data.currentStatus===Status.VOID&&<p role="status">Документ аннулирован. Файл содержит исторический оригинал.</p>}
+        {file.data.currentStatus===Status.CANCELLED&&<p role="status">Черновик отменён. Файл содержит исторический черновик, не выпущенный документ.</p>}
         <p>SHA-256: {file.data.sha256}</p>
         <p><a href={fileLink.url} download={fileLink.name}>Скачать HTML</a>{" · "}<a href={fileLink.url} target="_blank" rel="noopener noreferrer">Открыть для печати / PDF</a></p>
       </>}
@@ -279,9 +283,14 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
             ...(editSourceVersion===undefined?{}:{sourceVersion:editSourceVersion}),
             ...(editTemplate?{templateId:editTemplate.templateId,templateRevision:editTemplate.revision}:{})
           },selected.documentId),()=>refreshDocument(selected.documentId))}>Сохранить черновик</Button>{" "}
-          <Button disabled={busy} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.issueDocument,{
+          {draftDirty&&<p role="status">Сохраните изменения перед предпросмотром и выпуском.</p>}
+          <Button disabled={busy||draftDirty} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.issueDocument,{
             documentId:selected.documentId,precondition:pre()
           },selected.documentId),()=>refreshDocument(selected.documentId))}>Выпустить документ</Button>
+          <TextField label="Причина отмены черновика" value={cancelReason} onChange={e=>{setCancelReason(e.target.value);documentMutation.changed();}}/>
+          <Button variant="secondary" disabled={busy||!cancelReason.trim()} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.cancelDocumentDraft,{
+            documentId:selected.documentId,reason:cancelReason,precondition:pre()
+          },selected.documentId),()=>refreshDocument(selected.documentId))}>Отменить черновик</Button>
         </>}
         {selected.status===Status.ISSUED&&<>
           <TextField label="Причина аннулирования" value={voidReason} onChange={e=>{setVoidReason(e.target.value);documentMutation.changed();}}/>

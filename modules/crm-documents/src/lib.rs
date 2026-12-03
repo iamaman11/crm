@@ -201,6 +201,7 @@ pub enum Status {
     Draft,
     Issued,
     Void,
+    Cancelled,
 }
 impl Status {
     pub fn as_str(self) -> &'static str {
@@ -208,6 +209,7 @@ impl Status {
             Self::Draft => "draft",
             Self::Issued => "issued",
             Self::Void => "void",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -225,6 +227,8 @@ pub struct Document {
     pub number: Option<String>,
     pub issued_at_ms: Option<i64>,
     pub void_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
     pub issued_html: Option<String>,
 }
 
@@ -258,6 +262,7 @@ impl Document {
             number: None,
             issued_at_ms: None,
             void_reason: None,
+            cancel_reason: None,
             issued_html: None,
         })
     }
@@ -316,6 +321,18 @@ impl Document {
         next.number = Some(format!("{}-{sequence:08}", self.template.kind.prefix()));
         next.issued_at_ms = Some(now_ms);
         next.issued_html = Some(next.render());
+        Ok(next)
+    }
+
+    pub fn cancel(&self, reason: String) -> DomainResult<Self> {
+        if self.status != Status::Draft {
+            return Err("DOCUMENT_CANCEL_DENIED");
+        }
+        required(&reason, 2000)?;
+        let mut next = self.clone();
+        next.version = self.next_version()?;
+        next.status = Status::Cancelled;
+        next.cancel_reason = Some(reason);
         Ok(next)
     }
 
@@ -520,6 +537,21 @@ mod tests {
                 .revise(next.template, next.facts, String::new())
                 .is_err()
         );
+    }
+    #[test]
+    fn cancelled_draft_is_terminal_and_unnumbered() {
+        let d = draft();
+        assert!(d.cancel(" ".into()).is_err());
+        let cancelled = d.cancel("not required".into()).unwrap();
+        assert_eq!(cancelled.status, Status::Cancelled);
+        assert_eq!(cancelled.version, 2);
+        assert!(cancelled.number.is_none());
+        assert!(cancelled.issued_html.is_none());
+        assert!(cancelled.issue(1, 1000).is_err());
+        assert!(cancelled.edit("changed".into()).is_err());
+        assert!(cancelled.void("wrong".into()).is_err());
+        assert!(cancelled.cancel("again".into()).is_err());
+        assert!(d.issue(1, 1000).unwrap().cancel("wrong".into()).is_err());
     }
     #[test]
     fn rejects_wrong_source_and_totals() {

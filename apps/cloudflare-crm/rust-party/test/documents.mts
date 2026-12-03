@@ -128,6 +128,27 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   // Nullable sequence must never pass CHECK via SQL three-valued logic.
   await assert.rejects(sql("INSERT INTO crm_document_events(tenant,document_id,version,kind,status,account_id,source_id,source_version,template_id,template_revision,action,sequence,number,replaces_id,state,actor,request_id,idem_key,idem_digest,created_at_ms) SELECT tenant,document_id,version+1,kind,'issued',account_id,source_id,source_version,template_id,template_revision,'issue',NULL,'INV-00000000',replaces_id,json_set(state,'$.version',version+1,'$.status','issued','$.sequence',NULL,'$.number','INV-00000000','$.issued_at_ms',1,'$.issued_html','fake'),actor,'fake-sequence-request','fake-sequence-key',?,created_at_ms FROM crm_document_heads WHERE tenant=? AND document_id=?","a".repeat(64),"tenant-a",loser.documentId));
 
+  // Cancellation releases an abandoned correction without issuing a number
+  // or altering the voided original. All historical receipts remain.
+  const abandonedId="doc-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.createDocument,admin,{...input,documentId:abandonedId,replacesDocumentId:winner.documentId,precondition:key()});
+  const replacementAttempt={...input,documentId:"doc-"+randomUUID(),replacesDocumentId:winner.documentId,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,replacementAttempt)).status,409);
+  const cancel={documentId:abandonedId,reason:"Abandoned correction",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelDocumentDraft,viewer,cancel)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelDocumentDraft,tenantB,cancel)).status,404);
+  const cancelled=(await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,cancel)).body.document;
+  assert.equal(cancelled?.status,DocumentStatus.CANCELLED);
+  assert.equal(cancelled?.number,undefined);
+  assert.equal(cancelled?.cancelReason,cancel.reason);
+  assert.equal((await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,cancel)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,{documentId:abandonedId,precondition:pre(2n)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:abandonedId,version:2n})).status,400);
+  const second=(await fixtureRpc(dispatch,rpc.createDocument,admin,replacementAttempt)).body.document;
+  assert.equal(second?.replacesDocumentId,winner.documentId);
+  await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,{documentId:replacementAttempt.documentId,reason:"Leave source for browser proof",precondition:pre(1n)});
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+
   const cases=[
     {kind:DocumentKind.PROPOSAL,source:{kind:DocumentSourceKind.QUOTE,sourceId:quote.quoteId,sourceVersion:quote.version,accountId}},
     {kind:DocumentKind.ORDER,source:orderSource},
@@ -215,6 +236,8 @@ export async function verifyDocumentSourceChange(f:Fixture,proof:Awaited<ReturnT
   const stale=(await fixtureRpc(f.dispatch,rpc.getDocument,f.viewer,{documentId:proof.staleContractDraft})).body.document;
   assert.equal(stale?.version,1n);
   assert.equal(stale?.status,DocumentStatus.DRAFT);
+  const cancelled=(await fixtureRpc(f.dispatch,rpc.cancelDocumentDraft,f.admin,{documentId:proof.staleContractDraft,reason:"Terminated source",precondition:pre(1n)})).body.document;
+  assert.equal(cancelled?.status,DocumentStatus.CANCELLED);
   const preserved=(await fixtureRpc(f.dispatch,rpc.downloadDocument,f.viewer,{documentId:proof.contractDocId,version:proof.documentVersion})).body;
   assert.equal(preserved.sha256,proof.sha256);
   console.log(JSON.stringify({event:"crm.documents.source-change",result:"PASS",source_sha:f.sourceSha,stale_draft_rejected:true,issued_bytes_preserved:true}));
@@ -241,7 +264,7 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       const created=await response;
       assert.equal(created.status(),200);
       assert.equal(created.headers()["x-crm-source-sha"],f.sourceSha);
-      const rows=await f.sql("SELECT document_id FROM crm_document_heads WHERE tenant=? AND replaces_id=?","tenant-a",voidedId);
+      const rows=await f.sql("SELECT document_id FROM crm_document_heads WHERE tenant=? AND replaces_id=? AND status<>'cancelled'","tenant-a",voidedId);
       assert.equal(rows.length,1);
       replacementId=String(rows[0]?.document_id??"");assert.ok(replacementId);
       await page.getByRole("heading",{name:"Карточка документа "+replacementId,exact:true}).waitFor();
