@@ -1,8 +1,4 @@
-use std::{
-    collections::HashSet,
-    net::IpAddr,
-    sync::OnceLock,
-};
+use std::{collections::HashSet, net::IpAddr, sync::OnceLock};
 
 /// Exact, version-controlled Telegram DC endpoints. Port 443 is mandatory.
 /// The same JSON allowlist is consumed by the Cloudflare DO egress gateway.
@@ -28,12 +24,18 @@ mod tests {
 
     #[test]
     fn only_exact_pinned_dc_ips_on_443_are_allowed() {
-        assert!(is_allowed_telegram_dc("149.154.167.41".parse().unwrap(), 443));
+        assert!(is_allowed_telegram_dc(
+            "149.154.167.41".parse().unwrap(),
+            443
+        ));
         assert!(is_allowed_telegram_dc(
             "2001:b28:f23d:f001::a".parse().unwrap(),
             443
         ));
         assert!(!is_allowed_telegram_dc("1.1.1.1".parse().unwrap(), 443));
-        assert!(!is_allowed_telegram_dc("149.154.167.41".parse().unwrap(), 80));
+        assert!(!is_allowed_telegram_dc(
+            "149.154.167.41".parse().unwrap(),
+            80
+        ));
     }
 }
