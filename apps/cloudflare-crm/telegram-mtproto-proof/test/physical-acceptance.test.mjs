@@ -51,7 +51,7 @@ function completeEvidence() {
     runtime: allTrue([
       "generation_fencing_verified",
       "cursor_recovery_after_restart",
-      "interrupted_observation_not_skipped",
+      "restart_catchup_after_unobserved_message",
       "unknown_send_not_retried",
       "runner_stopped_on_shutdown",
     ]),
