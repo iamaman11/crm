@@ -14,8 +14,8 @@ use axum::{
     routing::{get, post},
 };
 use crm_telegram_mtproto_proof::{
-    AuthState, ProofRuntime, ProofScope, ProofStore, ProviderError, R2ProbeStatus,
-    R2SnapshotStore, SendReadiness,
+    AuthState, ProofRuntime, ProofScope, ProofStore, ProviderError, R2ProbeStatus, R2SnapshotStore,
+    SendReadiness,
 };
 use serde::Serialize;
 use std::{net::SocketAddr, sync::Arc};
@@ -85,9 +85,7 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
     })
 }
 
-async fn runtime_status(
-    State(state): State<AppState>,
-) -> Result<Json<RuntimeStatus>, StatusCode> {
+async fn runtime_status(State(state): State<AppState>) -> Result<Json<RuntimeStatus>, StatusCode> {
     let runtime = state.runtime.ok_or(StatusCode::NOT_FOUND)?;
     let diagnostics = runtime.lock().await.diagnostics();
     if !diagnostics.runner_alive {
@@ -174,15 +172,18 @@ async fn start_account_runtime() -> Result<ProofRuntime, ()> {
         return Err(());
     }
 
-    let scope = ProofScope::for_crm_scope(scope_id, generation, key_version)
-        .map_err(|_| ())?;
+    let scope = ProofScope::for_crm_scope(scope_id, generation, key_version).map_err(|_| ())?;
     let key = decode_hex::<32>("CRM_TELEGRAM_SESSION_KEY")?;
     let remote = R2SnapshotStore::session().map_err(|_| ())?;
     let exists = remote.load().await.map_err(|_| ())?.is_some();
     let store = if exists {
-        ProofStore::restore_r2(scope, key, remote).await.map_err(|_| ())?
+        ProofStore::restore_r2(scope, key, remote)
+            .await
+            .map_err(|_| ())?
     } else {
-        ProofStore::create_r2(scope, key, remote).await.map_err(|_| ())?
+        ProofStore::create_r2(scope, key, remote)
+            .await
+            .map_err(|_| ())?
     };
     let mut runtime = ProofRuntime::start(store, api_id, api_hash).map_err(|_| ())?;
     if exists {

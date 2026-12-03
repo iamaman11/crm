@@ -292,7 +292,12 @@ where
         drop(password);
         match result {
             Ok(user) => {
-                if self.account_id.is_some_and(|expected| user.id() != expected) || user.is_bot() || user.deleted() {
+                if self
+                    .account_id
+                    .is_some_and(|expected| user.id() != expected)
+                    || user.is_bot()
+                    || user.deleted()
+                {
                     return Err(ProviderError::IdentityMismatch);
                 }
                 self.complete_identity().await
@@ -308,7 +313,12 @@ where
             .get_me()
             .await
             .map_err(|error| self.provider_error(&error, ProviderError::AuthorizationFailed))?;
-        if self.account_id.is_some_and(|expected| user.id() != expected) || user.is_bot() || user.deleted() {
+        if self
+            .account_id
+            .is_some_and(|expected| user.id() != expected)
+            || user.is_bot()
+            || user.deleted()
+        {
             return Err(ProviderError::IdentityMismatch);
         }
         let telegram_user_id = user.id().bare_id().ok_or(ProviderError::IdentityMismatch)?;

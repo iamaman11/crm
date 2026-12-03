@@ -1,10 +1,7 @@
 //! Provider catch-up with one authoritative, caller-owned durable cursor.
 //! The proof never asks Grammers to advance session update state automatically.
 
-use crate::{
-    auth::IdentitySession,
-    NativeTransport, ProviderError,
-};
+use crate::{NativeTransport, ProviderError, auth::IdentitySession};
 use grammers_client::peer::{Peer, User};
 use grammers_session::{Session, types::PeerInfo};
 use grammers_tl_types as tl;

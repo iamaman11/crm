@@ -100,7 +100,11 @@ impl ProofScope {
 
     /// Opaque tenant/account scope supplied by the account-scoped Durable Object.
     /// Telegram identity is unknown until owner-authorized QR/2FA and get_me.
-    pub fn for_crm_scope(scope_id: [u8; 32], generation: u64, key_version: u32) -> Result<Self, StoreError> {
+    pub fn for_crm_scope(
+        scope_id: [u8; 32],
+        generation: u64,
+        key_version: u32,
+    ) -> Result<Self, StoreError> {
         if scope_id == [0; 32] || generation == 0 || key_version == 0 {
             return Err(StoreError::InvalidScope);
         }
@@ -112,13 +116,21 @@ impl ProofScope {
         })
     }
 
-    pub fn scope_id(self) -> [u8; 32] { self.scope_id }
+    pub fn scope_id(self) -> [u8; 32] {
+        self.scope_id
+    }
 
-    fn expected_telegram_user_id(self) -> Option<i64> { self.expected_telegram_user_id }
+    fn expected_telegram_user_id(self) -> Option<i64> {
+        self.expected_telegram_user_id
+    }
 
-    pub fn generation(self) -> u64 { self.generation }
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
 
-    pub fn key_version(self) -> u32 { self.key_version }
+    pub fn key_version(self) -> u32 {
+        self.key_version
+    }
 
     fn aad(self) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
@@ -215,7 +227,9 @@ impl Snapshot {
 
     fn validate(&self, scope: ProofScope) -> Result<(), StoreError> {
         if self.revision == 0
-            || self.telegram_user_id.is_some_and(|id| id <= 0 || PeerId::user(id).is_none())
+            || self
+                .telegram_user_id
+                .is_some_and(|id| id <= 0 || PeerId::user(id).is_none())
             || scope
                 .expected_telegram_user_id()
                 .is_some_and(|expected| self.telegram_user_id != Some(expected))

@@ -1,6 +1,6 @@
 use crate::{
-    auth::{IdentitySession, Phase},
     NativeTransport, ProviderError, ProviderHold,
+    auth::{IdentitySession, Phase},
 };
 use grammers_client::{message::Message, peer::Peer};
 use grammers_session::{Session, types::PeerId};
