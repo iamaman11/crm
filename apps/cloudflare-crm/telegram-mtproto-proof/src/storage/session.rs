@@ -66,11 +66,9 @@ impl ProofSession {
 
 impl crate::auth::IdentitySession for ProofSession {
     fn bind_telegram_identity(&self, telegram_user_id: i64) -> Result<(), ProviderError> {
-        ProofSession::bind_telegram_identity(self, telegram_user_id).map_err(|error| {
-            match error {
-                StoreError::InvalidScope => ProviderError::IdentityMismatch,
-                _ => ProviderError::SessionStorage,
-            }
+        ProofSession::bind_telegram_identity(self, telegram_user_id).map_err(|error| match error {
+            StoreError::InvalidScope => ProviderError::IdentityMismatch,
+            _ => ProviderError::SessionStorage,
         })
     }
 }
