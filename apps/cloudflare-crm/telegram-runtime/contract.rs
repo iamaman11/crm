@@ -13,6 +13,8 @@ pub const VERSION_HEADER: &str = "x-crm-telegram-protocol-version";
 pub const GENERATION_HEADER: &str = "x-crm-telegram-generation";
 pub const REQUEST_ID_HEADER: &str = "x-crm-telegram-request-id";
 pub const MAX_PASSWORD_BYTES: usize = 4096;
+pub const MAX_REPLY_TEXT_CHARS: usize = 4096;
+pub const MAX_CONTROL_BODY_BYTES: usize = 20_000;
 const MAX_SAFE_GENERATION: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
