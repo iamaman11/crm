@@ -254,9 +254,7 @@ export class TelegramRuntime extends DurableObject {
       if (command === null) return empty(400);
       const retired = await this.ctx.storage.get(revocationKey(scope.generation));
       if (retired) {
-        if (command === "status") {
-          return this.retiredResponse(metadata, retired, true);
-        }
+        if (command === "status") return this.retiredResponse(metadata, retired, true);
         if (command === "revoke") {
           // A retry only observes the existing fence, never repeats logout.
           await this.stopRetiredContainer();
@@ -264,17 +262,9 @@ export class TelegramRuntime extends DurableObject {
         }
         return empty(409);
       }
-      // A transient startup failure is not an executed command. Explicit
-      // disconnect remains available even when Telegram or R2 is unavailable.
-      let port = null;
-      try {
-        port = await this.ensureContainer(scope);
-      } catch {
-        if (command !== "revoke") return empty(503);
-      }
-      if (port === null && command !== "revoke") return empty(503);
-      // Status is read-only. PollQr can consume provider updates and export
-      // a replacement QR, so it must also have a fresh operation identity.
+      // Claim mutating commands before container startup. If the process is
+      // unavailable, the durable outcome is a typed rejection, not an
+      // unrecorded attempt that a client might accidentally execute twice.
       if (command !== "status") {
         const attempt = await claimControlAttempt(
           this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command,
@@ -284,13 +274,33 @@ export class TelegramRuntime extends DurableObject {
         }
       }
       if (command === "revoke") {
-        // Persist the barrier before the external RPC. On a crash, never
-        // restart this generation or silently repeat a possibly accepted logout.
+        // Persist the local fence before attempting provider logout.
         await this.ctx.storage.put(revocationKey(scope.generation), {
           requestId: metadata.requestId, confirmed: false,
         });
         this.revokingGeneration = scope.generation;
-        if (port === null) return this.retiredResponse(metadata, { confirmed: false }, false);
+      }
+      let port = null;
+      try {
+        port = await this.ensureContainer(scope);
+      } catch {
+        port = null;
+      }
+      if (port === null) {
+        if (command === "revoke") {
+          return this.retiredResponse(metadata, { confirmed: false }, false);
+        }
+        const unavailable = {
+          kind: "rejected",
+          code: "runner_unavailable",
+          retry_after_seconds: null,
+        };
+        if (command !== "status") {
+          await this.ctx.storage.put(controlAttemptKey(metadata), {
+            state: "completed", command, code: unavailable.code,
+          });
+        }
+        return this.controlResponse(metadata, unavailable);
       }
       const response = await port.fetch(new Request(`http://container${path}`, {
         method: "POST",
@@ -340,8 +350,7 @@ export class TelegramRuntime extends DurableObject {
   async stopRetiredContainer() {
     await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
     const container = this.ctx.container;
-    if (!container) throw new Error("telegram_container_missing");
-    if (container.running) await container.destroy();
+    if (container?.running) await container.destroy();
   }
 
   retiredResponse(metadata, retired, statusOnly) {

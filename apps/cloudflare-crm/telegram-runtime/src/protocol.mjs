@@ -75,13 +75,19 @@ export function controlCompletion(command, metadata, response) {
       ["initialized", "caught_up", "more", "sync_gap"].includes(result.outcome)) {
     return { state: "completed", command, outcome: result.outcome };
   }
-  if (["auth", "rejected"].includes(result.kind)) return { state: "completed", command };
+  if (result.kind === "rejected" && typeof result.code === "string") {
+    return { state: "completed", command, code: result.code };
+  }
+  if (result.kind === "auth") return { state: "completed", command };
   return null;
 }
 
 export function replayControlResult(attempt) {
   if (attempt.state === "completed" && attempt.outcome !== undefined) {
     return { kind: "recovery", outcome: attempt.outcome };
+  }
+  if (attempt.state === "completed" && typeof attempt.code === "string") {
+    return { kind: "rejected", code: attempt.code, retry_after_seconds: null };
   }
   const code = attempt.state === "conflict" ? "control_request_conflict"
     : attempt.state === "completed" ? "control_replay_requires_status"

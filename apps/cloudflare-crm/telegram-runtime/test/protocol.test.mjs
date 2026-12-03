@@ -172,6 +172,11 @@ test("durable command claims survive a new caller and never contain credentials"
   const completed = controlCompletion("start_qr", metadata, response);
   assert.deepEqual(completed, { state: "completed", command: "start_qr" });
   assert.equal(replayControlResult(completed).code, "control_replay_requires_status");
+  const unavailable = controlCompletion("start_qr", metadata, {
+    ...response, result: { kind: "rejected", code: "runner_unavailable", retry_after_seconds: null },
+  });
+  assert.deepEqual(unavailable, { state: "completed", command: "start_qr", code: "runner_unavailable" });
+  assert.equal(replayControlResult(unavailable).code, "runner_unavailable");
   const recovery = controlCompletion("recover_once", metadata, {
     ...response, result: { kind: "recovery", outcome: "caught_up" },
   });
