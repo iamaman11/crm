@@ -56,7 +56,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   });
   assert.equal(start.status, 200);
   assert.equal(start.body.connectionPhase, 5, "unavailable Runtime must be explicit FAILED, not a fake QR");
-  assert.equal(start.body.receipt?.failureCode, "runner_unavailable");
+  assert.equal(start.body.failureCode, "runner_unavailable");
   receipt(start.body.receipt, start, 1n);
   assert.equal(start.body.receipt?.originalRequestId, startOperation);
   assert.equal(start.body.loginUri, undefined, "no QR credential may be fabricated");
@@ -66,7 +66,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     precondition: { idempotencyKey: randomUUID() },
   });
   assert.equal(poll.status, 200);
-  assert.equal(poll.body.receipt?.failureCode, "runner_unavailable");
+  assert.equal(poll.body.failureCode, "runner_unavailable");
   receipt(poll.body.receipt, poll, 1n);
 
   const password = await fixtureRpc(dispatch, rpc.completeAccountPassword, owner, {
@@ -76,7 +76,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   });
   assert.equal(password.status, 200);
   assert.equal(password.body.connectionPhase, 5);
-  assert.equal(password.body.receipt?.failureCode, "runner_unavailable");
+  assert.equal(password.body.failureCode, "runner_unavailable");
   receipt(password.body.receipt, password, 1n);
   assert.equal(JSON.stringify(password.body).includes("native-fixture-not-a-real-password"), false);
 

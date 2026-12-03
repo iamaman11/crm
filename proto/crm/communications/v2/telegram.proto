@@ -209,15 +209,6 @@ message CreateTelegramAccountResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
-message TelegramControlAttemptReceipt {
-  string request_id = 1;
-  int64 resource_version = 2;
-  bool replayed = 3;
-  string original_request_id = 4;
-  uint64 generation = 5;
-  string failure_code = 6;
-}
-
 message StartOwnerConnectionRequest {
   string account_id = 1;
   // Stable canonical UUID. Reuse only to reconcile an unknown result.
@@ -228,7 +219,9 @@ message StartOwnerConnectionResponse {
   optional string login_uri = 2;
   google.protobuf.Timestamp login_uri_expires_at = 3;
   TelegramConnectionPhase connection_phase = 4;
-  TelegramControlAttemptReceipt receipt = 5;
+  crm.core.v2.MutationReceipt receipt = 5;
+  uint64 generation = 6;
+  string failure_code = 7;
 }
 
 message PollOwnerConnectionRequest {
@@ -241,7 +234,9 @@ message PollOwnerConnectionResponse {
   optional string login_uri = 2;
   google.protobuf.Timestamp login_uri_expires_at = 3;
   TelegramConnectionPhase connection_phase = 4;
-  TelegramControlAttemptReceipt receipt = 5;
+  crm.core.v2.MutationReceipt receipt = 5;
+  uint64 generation = 6;
+  string failure_code = 7;
 }
 
 message CompleteAccountPasswordRequest {
@@ -254,7 +249,9 @@ message CompleteAccountPasswordRequest {
 message CompleteAccountPasswordResponse {
   TelegramAccount account = 1;
   TelegramConnectionPhase connection_phase = 2;
-  TelegramControlAttemptReceipt receipt = 3;
+  crm.core.v2.MutationReceipt receipt = 3;
+  uint64 generation = 4;
+  string failure_code = 5;
 }
 
 message ConfirmAccountConnectionRequest {

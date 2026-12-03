@@ -277,22 +277,30 @@ fn control_receipt(
     request_id: &str,
     operation_id: &str,
     failure_code: Option<&str>,
-) -> std::result::Result<telegram_wire::TelegramControlAttemptReceipt, ConnectError> {
-    Ok(telegram_wire::TelegramControlAttemptReceipt {
+) -> std::result::Result<core_v2::MutationReceipt, ConnectError> {
+    let replayed = matches!(
+        failure_code,
+        Some("control_replay_requires_status" | "control_request_conflict" | "control_outcome_unknown")
+    );
+    Ok(core_v2::MutationReceipt {
         request_id: request_id.to_owned(),
         resource_version: snapshot
             .version
             .parse()
             .map_err(|_| ConnectError::internal("TELEGRAM_ACCOUNT_VERSION_INVALID"))?,
-        replayed: false,
-        original_request_id: operation_id.to_owned(),
-        generation: snapshot
-            .generation
-            .parse()
-            .map_err(|_| ConnectError::internal("TELEGRAM_SESSION_GENERATION_INVALID"))?,
-        failure_code: failure_code.unwrap_or_default().to_owned(),
+        replayed,
+        original_request_id: Some(operation_id.to_owned()).into(),
         ..Default::default()
     })
+}
+
+fn control_generation(
+    snapshot: &telegram_accounts::AccountSnapshot,
+) -> std::result::Result<u64, ConnectError> {
+    snapshot
+        .generation
+        .parse()
+        .map_err(|_| ConnectError::internal("TELEGRAM_SESSION_GENERATION_INVALID"))
 }
 
 struct SensitiveBytes(Vec<u8>);
@@ -448,6 +456,8 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                     projection.failure_code.as_deref(),
                 )?)
                 .into(),
+                generation: control_generation(&snapshot)?,
+                failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
         ))
@@ -488,6 +498,8 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                     projection.failure_code.as_deref(),
                 )?)
                 .into(),
+                generation: control_generation(&snapshot)?,
+                failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
         ))
@@ -532,6 +544,8 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                     projection.failure_code.as_deref(),
                 )?)
                 .into(),
+                generation: control_generation(&snapshot)?,
+                failure_code: projection.failure_code.unwrap_or_default(),
                 ..Default::default()
             },
         ))
