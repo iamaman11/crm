@@ -117,3 +117,17 @@ isolated graph using the existing pinned cargo-deny scanner and repository
 policy, separately from root and Worker results. No advisory or license
 exception is introduced by this proof. A successful dependency audit is not
 proof of live Telegram behavior.
+
+
+## Physical acceptance preparation
+
+The complete disposable-account procedure and its current host limitation are
+documented in [PHYSICAL-ACCEPTANCE.md](./PHYSICAL-ACCEPTANCE.md). Physical
+acceptance is still open; software tests do not establish a live Telegram
+session or delivery.
+
+Completed evidence must be sanitized and checked with
+`scripts/validate-physical-acceptance.mjs`. Its strict allowlist excludes
+account identifiers, phone numbers, peer IDs, credentials, QR/session data,
+message contents and free-form notes. The validator's tests run in Gate A
+without Telegram credentials or network access.
