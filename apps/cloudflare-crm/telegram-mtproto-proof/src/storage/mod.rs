@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[cfg(feature = "container")]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn r2_backed_store_restores_session_and_recovery_journal() {
         use crate::RecoveryJournal;
 
