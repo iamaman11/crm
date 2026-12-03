@@ -39,13 +39,13 @@ export function SubscriptionsPanel({canWrite,contract}:{canWrite:boolean;contrac
   const history=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.subscriptions.listSubscriptionHistory({subscriptionId:selected.subscriptionId,page:{pageSize:25,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),
   [selected,historyCursor]));
-  const [planId,setPlanId]=useState(newId);
+  const [planId,setPlanId]=useState<string>(newId);
   const [label,setLabel]=useState("");
   const [item,setItem]=useState("");
   const [itemVersion,setItemVersion]=useState("");
   const [bookVersion,setBookVersion]=useState("");
   const [grants,setGrants]=useState<Array<{code:string;unit:string;limit:string}>>([{code:"support",unit:"ticket",limit:"10"}]);
-  const [subscriptionId,setSubscriptionId]=useState(newId);
+  const [subscriptionId,setSubscriptionId]=useState<string>(newId);
   const [contractId,setContractId]=useState("");
   const [contractVersion,setContractVersion]=useState("");
   const [lineIndex,setLineIndex]=useState("0");

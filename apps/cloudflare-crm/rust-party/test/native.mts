@@ -35,6 +35,7 @@ import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
 import {verifyContracts} from "./contracts.mts";
 import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
+import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
@@ -318,6 +319,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
  const orderSeed=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",contractSeed.order_id);
  await verifyContractsUpgrade(cwd,orderSeed,contractSeed);
+ const contractEvents=await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? ORDER BY version","tenant-a",contractFixtureId);
+ await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents);
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
