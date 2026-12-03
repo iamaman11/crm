@@ -177,7 +177,7 @@ where
     ) -> Result<AuthProgress, ProviderError> {
         use tl::enums::auth::LoginToken;
         match response {
-            LoginToken::LoginToken(token) => {
+            LoginToken::Token(token) => {
                 let token_bytes = Zeroizing::new(token.token);
                 let challenge = make_challenge(&token_bytes, i64::from(token.expires), now)?;
                 self.phase = Phase::Waiting {
