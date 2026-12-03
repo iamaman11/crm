@@ -722,6 +722,9 @@ pub(super) async fn change(
         Change::Void(reason) => (current.void(reason).map_err(invalid)?, "void"),
         Change::Cancel(reason) => (current.cancel(reason).map_err(invalid)?, "cancel"),
         Change::Issue => {
+            if current.status != Status::Draft {
+                return Err(invalid("DOCUMENT_ISSUE_DENIED"));
+            }
             // Validate current owner version and state. Do not replace the
             // original draft's captured buyer/template/price information.
             source(

@@ -12,7 +12,11 @@ type Result={success:boolean;results:Record<string,unknown>[]};
 type Statement={bind(...values:Binding[]):Statement;all():Promise<Result>};
 type Database={prepare(query:string):Statement};
 
-export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:ReadonlyArray<Record<string,unknown>>,contractEvents:ReadonlyArray<Record<string,unknown>>){
+type DocumentSeed={
+  events:ReadonlyArray<Record<string,unknown>>;templates:ReadonlyArray<Record<string,unknown>>;
+  orderEvents:ReadonlyArray<Record<string,unknown>>;account:Record<string,unknown>;party:Record<string,unknown>;
+};
+export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:ReadonlyArray<Record<string,unknown>>,contractEvents:ReadonlyArray<Record<string,unknown>>,documentSeed:DocumentSeed){
   const root=mkdtempSync(join(tmpdir(),"crm-553-d1-"));
   const migrations=join(root,"migrations"),source=join(cwd,"../migrations");
   const names=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)).sort();
@@ -130,14 +134,57 @@ export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:Readonly
     assert.deepEqual(await ledger(),[...prior,target,f2Target,f3Target,draftTarget]);
     assert.deepEqual(await snapshot(f3Tables),afterF3);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    // Populate the old 0066 schema with a real typed-owner synthetic invoice
+    // and its original source. Only its isolated numbering starts at one,
+    // because this fixture deliberately does not import unrelated documents.
+    assert.ok(documentSeed.events.length>=3&&documentSeed.templates.length>0&&documentSeed.orderEvents.length>0);
+    const copyRows=async(table:string,rows:ReadonlyArray<Record<string,unknown>>)=>{
+      const fields=Object.keys(rows[0]??{});
+      assert.ok(fields.length>0&&fields.every(name=>/^[a-z][a-z0-9_]*$/.test(name)));
+      await append(table,fields,rows);
+    };
+    await copyRows("crm_party_records",[documentSeed.party]);
+    await copyRows("crm_account_records",[documentSeed.account]);
+    if(documentSeed.orderEvents[0]?.order_id!==orderEvents[0]?.order_id)
+      await copyRows("crm_order_events",documentSeed.orderEvents);
+    await copyRows("crm_document_templates",documentSeed.templates);
+    const legacyNumber="INV-00000001";
+    for(const row of documentSeed.events){
+      assert.ok(row.status==="draft"||row.status==="issued"||row.status==="void");
+      if(row.sequence===null){
+        await copyRows("crm_document_events",[row]);
+        continue;
+      }
+      assert.ok(typeof row.state==="string"&&typeof row.number==="string"&&typeof row.sequence==="number");
+      const state=JSON.parse(row.state) as {number:string;sequence:number;issued_html:string};
+      assert.equal(state.number,row.number);
+      assert.ok(typeof state.issued_html==="string"&&state.issued_html.includes(row.number));
+      state.issued_html=state.issued_html.replaceAll(row.number,legacyNumber);
+      state.number=legacyNumber;state.sequence=1;
+      await copyRows("crm_document_events",[{...row,number:legacyNumber,sequence:1,state:JSON.stringify(state)}]);
+    }
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_events"))[0]?.n,documentSeed.events.length);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_events WHERE action='issue'"))[0]?.n,1);
+    const beforeF31=await snapshot(f3Tables);
+    const f31Target="0067_document_draft_cancellation.sql";
+    assert.ok(names.includes(f31Target));
+    copyFileSync(join(source,f31Target),join(migrations,f31Target));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await ledger(),[...prior,target,f2Target,f3Target,draftTarget,f31Target]);
+    assert.deepEqual(await tableNames(),f3Tables);
+    assert.deepEqual(await snapshot(f3Tables),beforeF31);
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await snapshot(f3Tables),beforeF31);
+    console.log(JSON.stringify({event:"crm.documents.f31.populated-d1-upgrade",result:"PASS",preserved_tables:f3Tables.length,document_events:documentSeed.events.length,issued_html_receipts_audit_preserved:true,foreign_key_check:true,reapply:true}));
     if(reserved)copyFileSync(join(source,reserved),join(migrations,lower));
     else writeFileSync(join(migrations,lower),"CREATE TABLE local_lower_number_probe(id INTEGER PRIMARY KEY);\n");
     await worker.applyD1Migrations("DB");
-    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target,draftTarget].sort());
-    assert.deepEqual(await snapshot(f3Tables),afterF3);
+    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target,draftTarget,f31Target].sort());
+    assert.deepEqual(await snapshot(f3Tables),beforeF31);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     await worker.applyD1Migrations("DB");
-    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target,draftTarget].sort());
+    assert.deepEqual(await ledger(),[...prior,lower,target,f2Target,f3Target,draftTarget,f31Target].sort());
     console.log(JSON.stringify({event:"crm.subscriptions.populated-d1-upgrade",result:"PASS",prior_migrations:prior.length,
       preserved_tables:existing.length,order_events:orderEvents.length,contract_events:contractEvents.length,
       four_new_tables:true,receipt_audit_preserved:true,foreign_key_check:true,reapply:true,

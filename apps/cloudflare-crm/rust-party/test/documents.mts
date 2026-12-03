@@ -5,6 +5,7 @@ import {chromium} from "playwright";
 import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import type {Order} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -142,6 +143,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(cancelled?.number,undefined);
   assert.equal(cancelled?.cancelReason,cancel.reason);
   assert.equal((await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,cancel)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelDocumentDraft,admin,{...cancel,reason:"Changed retry"})).status,409);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_events WHERE tenant=? AND document_id=?","tenant-a",abandonedId))[0]?.n,2);
   assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,{documentId:abandonedId,precondition:pre(2n)})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:abandonedId,version:2n})).status,400);
   const second=(await fixtureRpc(dispatch,rpc.createDocument,admin,replacementAttempt)).body.document;
@@ -153,6 +156,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,viewer,archive)).status,403);
   assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,archive)).body.template?.archived,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{...input,documentId:"doc-"+randomUUID(),precondition:key()})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.editDocumentDraft,admin,{documentId:loser.documentId,note:"Archived template",precondition:pre(loser.precondition.expectedVersion)})).status,409);
   const latestTemplates=await fixtureRpc(dispatch,rpc.listDocumentTemplates,viewer,{kind:DocumentKind.PAYMENT_REQUEST,latestOnly:true,page:{pageSize:10}});
   assert.equal(latestTemplates.body.templates.find(t=>t.templateId===template.templateId)?.archived,true);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
@@ -161,6 +165,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const filtered=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,numberQuery:issued.number.toLowerCase(),newestFirst:true,issuedFromUnixMillis:issued.issuedAtUnixMillis,issuedUntilUnixMillis:issued.issuedAtUnixMillis+1n,page:{pageSize:1}});
   assert.equal(filtered.body.documents.length,1);
   assert.equal(filtered.body.documents[0]?.documentId,winner.documentId);
+
+  const addendumTemplates=await fixtureRpc(dispatch,rpc.listDocumentTemplates,viewer,{kind:DocumentKind.CONTRACT_ADDENDUM,latestOnly:true,page:{pageSize:10}});
+  const addendumTemplate=addendumTemplates.body.templates[0];assert.ok(addendumTemplate);
+  assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{documentId:"doc-"+randomUUID(),templateId:addendumTemplate.templateId,templateRevision:addendumTemplate.revision,source:{kind:DocumentSourceKind.CONTRACT,sourceId:contract.contractId,sourceVersion:contract.version,accountId},precondition:key()})).status,409);
 
   const cases=[
     {kind:DocumentKind.PROPOSAL,source:{kind:DocumentSourceKind.QUOTE,sourceId:quote.quoteId,sourceVersion:quote.version,accountId}},
@@ -173,6 +181,12 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   for(const item of cases){
     const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind)};
     await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:t,precondition:key()});
+    if(item.kind===DocumentKind.FULFILLMENT_ACT){
+      const orders=await fixtureRpc(dispatch,OrderService.method.listOrders,viewer,{status:OrderStatus.CANCELLED,page:{pageSize:20}});
+      const rejected=orders.body.orders.find(o=>o.accountId===accountId);
+      assert.ok(rejected);
+      assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{documentId:"doc-"+randomUUID(),templateId:t.templateId,templateRevision:1n,source:{...orderSource,sourceId:rejected.orderId,sourceVersion:rejected.version},precondition:key()})).status,409);
+    }
     const documentId="doc-"+randomUUID();
     await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,...(item.kind===DocumentKind.FULFILLMENT_ACT?{note:Array.from({length:85},(_,i)=>"Строка для проверки печати "+String(i+1)).join("\n")} :{}),precondition:key()});
     issuedIds.push(documentId);
@@ -219,6 +233,12 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   });
   assert.equal(list.filter(d=>d.source?.sourceId===order.orderId).length,4);
   assert.equal(list.filter(d=>d.status===DocumentStatus.CANCELLED).length,2);
+  const sorted=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,newestFirst:true,page:{pageSize:1,pageToken}});
+    return {items:body.documents,nextPageToken:body.pageInfo?.nextPageToken};
+  });
+  assert.equal(new Set(sorted.map(d=>d.documentId)).size,sorted.length);
+  assert.ok(sorted.every((d,i)=>i===0||(sorted[i-1]?.issuedAtUnixMillis??0n)>=(d.issuedAtUnixMillis??0n)));
   assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,tenantB,{page:{pageSize:10}})).body.documents.length,0);
   assert.equal((await fixtureRpc(dispatch,rpc.listDocumentTemplates,tenantB,{page:{pageSize:10}})).body.templates.length,0);
 
@@ -253,7 +273,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(new Set(numbers.map(n=>n.number)).size,numbers.length);
   assert.deepEqual(numbers.map(n=>n.sequence),numbers.map((_,i)=>i+1));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-  console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,four_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true}));
+  console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true}));
   return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
 }
 

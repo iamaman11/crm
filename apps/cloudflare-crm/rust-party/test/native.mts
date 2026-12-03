@@ -322,7 +322,17 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const orderSeed=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",contractSeed.order_id);
  await verifyContractsUpgrade(cwd,orderSeed,contractSeed);
  const contractEvents=await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? ORDER BY version","tenant-a",contractFixtureId);
- await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents);
+ // Reuse real typed-owner synthetic rows for the populated F3.1 upgrade.
+ const issuedDocument=(await sql("SELECT document_id,source_id,source_version,account_id FROM crm_document_events WHERE tenant=? AND kind='payment_request' AND action='issue' ORDER BY sequence LIMIT 1","tenant-a"))[0];
+ assert.ok(typeof issuedDocument?.document_id==="string"&&typeof issuedDocument.source_id==="string"&&typeof issuedDocument.account_id==="string"&&typeof issuedDocument.source_version==="number");
+ const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",issuedDocument.document_id);
+ const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",issuedDocument.document_id);
+ const documentOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? AND version<=CAST(? AS INTEGER) ORDER BY version","tenant-a",issuedDocument.source_id,String(issuedDocument.source_version));
+ const documentAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",issuedDocument.account_id))[0];
+ assert.ok(documentAccount&&typeof documentAccount.primary_party==="string");
+ const documentParty=(await sql("SELECT * FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",documentAccount.primary_party))[0];
+ assert.ok(documentParty);
+ await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents,{events:documentEvents,templates:documentTemplates,orderEvents:documentOrderEvents,account:documentAccount,party:documentParty});
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.

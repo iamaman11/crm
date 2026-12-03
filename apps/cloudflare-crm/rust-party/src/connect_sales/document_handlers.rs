@@ -477,9 +477,7 @@ impl wire::DocumentService for DocumentsV2Service {
             },
         )
         .await?;
-        let info = page_info(&mut rows, size, |v| {
-            owner::document_cursor(v, input.newest_first)
-        });
+        let info = page_info(&mut rows, size, |v| owner::document_cursor(v, input.newest_first));
         RpcResponse::ok(wire::ListDocumentsResponse {
             documents: rows.into_iter().map(document_wire).collect(),
             page_info: Some(info).into(),
