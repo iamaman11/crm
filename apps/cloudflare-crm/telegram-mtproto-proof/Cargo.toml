@@ -36,7 +36,7 @@ grammers-tl-types = "=0.12.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 tempfile = "=3.27.0"
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls"], optional = true }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"], optional = true }
 tokio = { version = "=1.54.1", features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "signal", "macros"] }
 zeroize = "=1.8.2"
 
