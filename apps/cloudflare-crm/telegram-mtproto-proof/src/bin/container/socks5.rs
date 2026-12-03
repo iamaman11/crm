@@ -59,7 +59,10 @@ pub async fn serve(mut shutdown: watch::Receiver<bool>) -> Result<(), std::io::E
     // close its remote socket. Active bridges observe shutdown and close first.
     if tokio::time::timeout(Duration::from_secs(20), async {
         while clients.join_next().await.is_some() {}
-    }).await.is_err() {
+    })
+    .await
+    .is_err()
+    {
         clients.abort_all();
         while clients.join_next().await.is_some() {}
     }
@@ -73,11 +76,7 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     let _ = shutdown.changed().await;
 }
 
-async fn handle_client(
-    mut stream: TcpStream,
-    client: Client,
-    mut shutdown: watch::Receiver<bool>,
-) {
+async fn handle_client(mut stream: TcpStream, client: Client, mut shutdown: watch::Receiver<bool>) {
     let target = tokio::select! {
         _ = wait_for_shutdown(&mut shutdown) => return,
         result = read_socks5_target(&mut stream) => match result {
