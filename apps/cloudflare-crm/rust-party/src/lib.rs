@@ -2323,6 +2323,54 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
             permission: RpcPermission::Read,
         },
     ),
+    (
+        "/crm.communications.v2.TelegramAccountService/StartAccountConnection",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/CompleteAccountPassword",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/ConfirmAccountConnection",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/GetAccountConnectionStatus",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/SetAccountGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/RevokeAccountGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/DisconnectAccount",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/ListAccessibleAccounts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
 ];
 
 #[cfg(feature = "native")]
