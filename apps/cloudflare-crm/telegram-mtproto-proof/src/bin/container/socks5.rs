@@ -144,9 +144,7 @@ async fn read_socks5_target(stream: &mut TcpStream) -> Result<SocketAddr, ()> {
 }
 
 async fn write_reply(stream: &mut TcpStream, result: u8) -> Result<(), std::io::Error> {
-    stream
-        .write_all(&[5, result, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await
+    stream.write_all(&[5, result, 0, 1, 0, 0, 0, 0, 0, 0]).await
 }
 
 async fn bridge(stream: TcpStream, client: Client, tunnel_id: String) {
