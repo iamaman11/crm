@@ -252,7 +252,7 @@ async fn main() {
             crm_telegram_mtproto_proof::runtime_contract::TWO_FACTOR_PATH,
             post(control::complete_password),
         )
-        .layer(axum::extract::DefaultBodyLimit::max(4096))
+        .layer(axum::extract::DefaultBodyLimit::max(20_000))
         .route("/r2-probe", post(r2_probe))
         .route("/telegram-egress-probe", get(telegram_egress_probe))
         .with_state(state);
