@@ -127,7 +127,7 @@ export function validatePhysicalAcceptance(evidence) {
   if (evidence.grammers_version !== "0.12.0") {
     errors.push("grammers_version: does not match the locked provider version");
   }
-  if (!["linux", "macos", "windows"].includes(evidence.operator_platform)) {
+  if (!["linux", "macos"].includes(evidence.operator_platform)) {
     errors.push("operator_platform: unsupported platform");
   }
   if (!validUtcTimestamp(evidence.run_started_at) || !validUtcTimestamp(evidence.run_completed_at)) {
