@@ -380,8 +380,8 @@ pub async fn start_account(
           status,created_at,updated_at,created_by,updated_by,request_id) \
          SELECT ?,?,?,CAST(? AS INTEGER),?,?,?,'pending_qr',CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,? \
          WHERE EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=? AND u.email=? \
-         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%') \\
-         AND EXISTS (SELECT 1 FROM crm_users owner WHERE owner.tenant_id=? \\
+         AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%') \
+         AND EXISTS (SELECT 1 FROM crm_users owner WHERE owner.tenant_id=? \
          AND owner.email=? AND owner.active=1 AND owner.email NOT LIKE 'service:%')",
         &[
             JsValue::from_str(&actor.tenant),
@@ -1149,10 +1149,10 @@ pub async fn account_snapshot(
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     bind(
         &db,
-        "SELECT account_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\\
-         CAST(telegram_user_id AS TEXT) AS telegram_user_id,mode,assignment_kind,assignment_id,\\
-         status,CAST(version AS TEXT) AS version,CAST(created_at AS TEXT) AS created_at,\\
-         CAST(updated_at AS TEXT) AS updated_at,CAST(session_generation AS TEXT) AS generation \\
+        "SELECT account_id,owner_identity,CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
+         CAST(telegram_user_id AS TEXT) AS telegram_user_id,mode,assignment_kind,assignment_id,\
+         status,CAST(version AS TEXT) AS version,CAST(created_at AS TEXT) AS created_at,\
+         CAST(updated_at AS TEXT) AS updated_at,CAST(session_generation AS TEXT) AS generation \
          WHERE tenant=? AND account_id=?",
         &[
             JsValue::from_str(&actor.tenant),
@@ -1175,9 +1175,9 @@ pub async fn grant_snapshot(
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     bind(
         &db,
-        "SELECT grant_id,account_id,subject_kind,subject_id,permission,status,\\
-         CAST(version AS TEXT) AS version,created_by,CAST(created_at AS TEXT) AS created_at,\\
-         CAST(updated_at AS TEXT) AS updated_at FROM crm_telegram_account_grants \\
+        "SELECT grant_id,account_id,subject_kind,subject_id,permission,status,\
+         CAST(version AS TEXT) AS version,created_by,CAST(created_at AS TEXT) AS created_at,\
+         CAST(updated_at AS TEXT) AS updated_at FROM crm_telegram_account_grants \
          WHERE tenant=? AND grant_id=?",
         &[
             JsValue::from_str(&actor.tenant),
@@ -1203,20 +1203,20 @@ pub async fn list_accessible_accounts(
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     let rows = bind(
         &db,
-        "SELECT a.account_id,a.owner_identity,CAST(a.expected_telegram_user_id AS TEXT) AS expected_user,\\
-         CAST(a.telegram_user_id AS TEXT) AS telegram_user_id,a.mode,a.assignment_kind,a.assignment_id,\\
-         a.status,CAST(a.version AS TEXT) AS version,CAST(a.created_at AS TEXT) AS created_at,\\
-         CAST(a.updated_at AS TEXT) AS updated_at,CAST(a.session_generation AS TEXT) AS generation \\
-         WHERE a.tenant=? AND a.account_id>? AND ( ?='admin' OR a.owner_identity=? OR EXISTS (\\
-           SELECT 1 FROM crm_telegram_account_grants g \\
-           JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \\
-           WHERE g.tenant=a.tenant AND g.account_id=a.account_id AND g.status='active' \\
-           AND a.status IN ('active','sync_gap') \\
-           AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \\
-           AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \\
-             (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \\
-               JOIN json_each(tm.state,'$.member_emails') m WHERE tm.tenant=a.tenant \\
-               AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email)))\\
+        "SELECT a.account_id,a.owner_identity,CAST(a.expected_telegram_user_id AS TEXT) AS expected_user,\
+         CAST(a.telegram_user_id AS TEXT) AS telegram_user_id,a.mode,a.assignment_kind,a.assignment_id,\
+         a.status,CAST(a.version AS TEXT) AS version,CAST(a.created_at AS TEXT) AS created_at,\
+         CAST(a.updated_at AS TEXT) AS updated_at,CAST(a.session_generation AS TEXT) AS generation \
+         WHERE a.tenant=? AND a.account_id>? AND ( ?='admin' OR a.owner_identity=? OR EXISTS (\
+           SELECT 1 FROM crm_telegram_account_grants g \
+           JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \
+           WHERE g.tenant=a.tenant AND g.account_id=a.account_id AND g.status='active' \
+           AND a.status IN ('active','sync_gap') \
+           AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \
+           AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \
+             (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \
+               JOIN json_each(tm.state,'$.member_emails') m WHERE tm.tenant=a.tenant \
+               AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email)))\
          )) ORDER BY a.account_id LIMIT ?",
         &[
             JsValue::from_str(&actor.tenant),
