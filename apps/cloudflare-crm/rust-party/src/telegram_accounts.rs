@@ -60,14 +60,19 @@ impl AccountRow {
         }
         let allowed = match operation {
             OwnerOperation::Start => {
-                matches!(self.status, AccountStatus::PendingQr | AccountStatus::Active)
+                matches!(
+                    self.status,
+                    AccountStatus::PendingQr | AccountStatus::Active
+                )
             }
             OwnerOperation::Poll | OwnerOperation::Password => {
                 self.status == AccountStatus::PendingQr
             }
             OwnerOperation::Confirm => matches!(
                 self.status,
-                AccountStatus::PendingQr | AccountStatus::PendingIdentityReview | AccountStatus::Active
+                AccountStatus::PendingQr
+                    | AccountStatus::PendingIdentityReview
+                    | AccountStatus::Active
             ),
             OwnerOperation::Status => !matches!(
                 self.status,
@@ -83,7 +88,10 @@ impl AccountRow {
     fn verify_identity(&self, observed: i64) -> Result<()> {
         let observed = TelegramUserId::try_new(observed)
             .map_err(|_| OwnerConnectionError::IdentityMismatch)?;
-        for expected in [&self.expected_user, &self.bound_user].into_iter().flatten() {
+        for expected in [&self.expected_user, &self.bound_user]
+            .into_iter()
+            .flatten()
+        {
             if expected.parse::<i64>().ok() != Some(observed.get()) {
                 return Err(OwnerConnectionError::IdentityMismatch);
             }
@@ -170,8 +178,8 @@ pub async fn connection(
     request_id: &str,
     operation: OwnerRead,
 ) -> Result<ControlResult> {
-    let account_id = TelegramAccountId::try_new(account_id)
-        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let account_id =
+        TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
     let (operation, command) = match operation {
         OwnerRead::Start => (OwnerOperation::Start, RuntimeCommand::StartQr),
         OwnerRead::Poll => (OwnerOperation::Poll, RuntimeCommand::PollQr),
@@ -315,9 +323,7 @@ pub async fn start_account(
     };
     let (kind, assignment_id) = match account.assignment() {
         None => (None, None),
-        Some(AccountAssignment::Employee(identity)) => {
-            (Some("employee"), Some(identity.as_str()))
-        }
+        Some(AccountAssignment::Employee(identity)) => (Some("employee"), Some(identity.as_str())),
         Some(AccountAssignment::Team(team)) => (Some("team"), Some(team.as_str())),
     };
     let expected = input.expected_user.map(|value| value.get().to_string());
@@ -338,7 +344,13 @@ pub async fn start_account(
     let digest = format!("{:X}", hasher.finalize());
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     if let Some(receipt) = account_receipt(
-        &db, actor, input.account_id.as_str(), key, &digest, request_id, AccountMutation::Start,
+        &db,
+        actor,
+        input.account_id.as_str(),
+        key,
+        &digest,
+        request_id,
+        AccountMutation::Start,
     )
     .await?
     {
@@ -391,7 +403,13 @@ pub async fn start_account(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let _write = db.batch(vec![insert, receipt]).await;
     match account_receipt(
-        &db, actor, input.account_id.as_str(), key, &digest, request_id, AccountMutation::Start,
+        &db,
+        actor,
+        input.account_id.as_str(),
+        key,
+        &digest,
+        request_id,
+        AccountMutation::Start,
     )
     .await
     {
@@ -426,13 +444,9 @@ struct EffectiveGrant {
 
 /// This check is for reads and UI projection. A queued send must still
 /// recheck current membership and grants atomically in its D1 write.
-pub async fn account_access(
-    env: &Env,
-    actor: &Actor,
-    account_id: &str,
-) -> Result<AccountAccess> {
-    let account_id = TelegramAccountId::try_new(account_id)
-        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+pub async fn account_access(env: &Env, actor: &Actor, account_id: &str) -> Result<AccountAccess> {
+    let account_id =
+        TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
     if actor.identity.starts_with("service:") {
         return Err(OwnerConnectionError::NotAuthorized);
     }
@@ -492,13 +506,21 @@ pub async fn confirm_connection(
     if expected_version <= 0 || !(8..=120).contains(&idempotency_key.len()) {
         return Err(OwnerConnectionError::VersionConflict);
     }
-    let id = TelegramAccountId::try_new(account_id)
-        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let id =
+        TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
     let (row, runtime) = load_owner(env, actor, &id, OwnerOperation::Confirm).await?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     let digest = confirm_digest(actor, id.as_str(), expected_version);
-    if let Some(receipt) =
-        account_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id, AccountMutation::Confirm).await?
+    if let Some(receipt) = account_receipt(
+        &db,
+        actor,
+        id.as_str(),
+        idempotency_key,
+        &digest,
+        request_id,
+        AccountMutation::Confirm,
+    )
+    .await?
     {
         return Ok(receipt);
     }
@@ -510,7 +532,9 @@ pub async fn confirm_connection(
         ControlResult::Status { status }
             if status.auth_phase == AuthPhase::Verified && status.runner_alive =>
         {
-            status.telegram_user_id.ok_or(OwnerConnectionError::IdentityMismatch)?
+            status
+                .telegram_user_id
+                .ok_or(OwnerConnectionError::IdentityMismatch)?
         }
         _ => return Err(OwnerConnectionError::InvalidState),
     };
@@ -580,7 +604,17 @@ pub async fn confirm_connection(
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
     let write = db.batch(vec![update, receipt]).await;
-    match account_receipt(&db, actor, id.as_str(), idempotency_key, &digest, request_id, AccountMutation::Confirm).await {
+    match account_receipt(
+        &db,
+        actor,
+        id.as_str(),
+        idempotency_key,
+        &digest,
+        request_id,
+        AccountMutation::Confirm,
+    )
+    .await
+    {
         Ok(Some(confirmed)) => Ok(confirmed),
         Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
         Ok(None) if write.is_ok() => Err(OwnerConnectionError::VersionConflict),
@@ -615,8 +649,8 @@ pub async fn complete_password(
     password: Vec<u8>,
 ) -> Result<ControlResult> {
     let mut password = Password(password);
-    let account_id = TelegramAccountId::try_new(account_id)
-        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let account_id =
+        TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
     let (row, runtime) = load_owner(env, actor, &account_id, OwnerOperation::Password).await?;
     let result = runtime
         .complete_owner_password(request_id, std::mem::take(&mut password.0))
@@ -690,7 +724,10 @@ mod tests {
         );
         let mut viewer = actor("viewer@example.test");
         viewer.role = "viewer".into();
-        assert_eq!(require_admin(&viewer), Err(OwnerConnectionError::NotAuthorized));
+        assert_eq!(
+            require_admin(&viewer),
+            Err(OwnerConnectionError::NotAuthorized)
+        );
     }
 
     #[test]
@@ -730,7 +767,10 @@ mod tests {
         let id = 9_007_199_254_740_993;
         assert_eq!(confirmed_status(&account, id), Ok("active"));
         account.expected_user = None;
-        assert_eq!(confirmed_status(&account, id), Ok("pending_identity_review"));
+        assert_eq!(
+            confirmed_status(&account, id),
+            Ok("pending_identity_review")
+        );
         account.status = AccountStatus::PendingIdentityReview;
         account.bound_user = Some(id.to_string());
         assert_eq!(confirmed_status(&account, id), Ok("active"));
