@@ -30,7 +30,7 @@ function setup() {
   const before=db.prepare("SELECT * FROM crm_contract_events ORDER BY version").all();
   db.exec(migration("0063_subscriptions_entitlements.sql"));
   assert.deepEqual(db.prepare("SELECT * FROM crm_contract_events ORDER BY version").all(),before);
-  db.prepare("INSERT INTO crm_subscription_plan_revisions VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+  db.prepare("INSERT INTO crm_subscription_plan_revisions (tenant,plan_id,version,catalog_item_id,catalog_item_version_id,price_book_version_id,snapshot,actor,request_id,occurred_at,idempotency_key,idempotency_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
     .run("a","plan",1,"item","item-v1","price-v1",JSON.stringify(plan),"admin","plan-trace",3,"plan-key-1",digest);
   return {db,appendContract,contract};
 }
