@@ -121,6 +121,10 @@ jobs:
           echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
           echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
           "$SCCACHE_PATH" --version
+          # P18 diagnostic only: classify native cache-write failures without
+          # emitting raw compiler/HTTP logs or changing cache keys/backends.
+          echo "SCCACHE_ERROR_LOG=$RUNNER_TEMP/crm-sccache-diagnostics.log" >> "$GITHUB_ENV"
+          echo 'SCCACHE_LOG=sccache::server=debug,opendal=warn' >> "$GITHUB_ENV"
       # Cargo unpacks registry/cache and git/db on demand. Keep compiled dependencies
       # and fingerprints, but avoid transferring a second copy of dependency sources.
       - name: Restore Cargo compilation cache
@@ -305,6 +309,48 @@ jobs:
           node --test rust-party/test/native.mts || status=$?
           wait "$release_pid" || status=$?
           exit "$status"
+      - name: Classify native sccache write failures (P18 diagnostics only)
+        if: ${{ always() && env.SCCACHE_PATH != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$SCCACHE_PATH" --show-stats --stats-format=json
+          python - <<'PY'
+          import collections
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path(os.environ["SCCACHE_ERROR_LOG"])
+          counts = collections.Counter()
+          observed = 0
+          if path.is_file():
+              with path.open(encoding="utf-8", errors="replace") as log:
+                  for line in log:
+                      if "Error executing cache write:" not in line:
+                          continue
+                      observed += 1
+                      lower = line.lower()
+                      status = re.search(r"(?<![0-9])(429|401|403|409|413|500|502|503|504|507)(?![0-9])", line)
+                      if status:
+                          category = "http_" + status.group(1)
+                      elif "rate limit" in lower or "too many requests" in lower or "throttl" in lower:
+                          category = "rate_limit_text"
+                      elif "quota" in lower or "capacity" in lower:
+                          category = "quota_or_capacity_text"
+                      elif "already exist" in lower or "conflict" in lower:
+                          category = "conflict_text"
+                      elif "timeout" in lower or "timed out" in lower:
+                          category = "timeout_text"
+                      else:
+                          category = "unclassified"
+                      counts[category] += 1
+          print(json.dumps({"event": "crm.sccache-write-diagnostics",
+                            "log_present": path.is_file(),
+                            "observed_write_errors": observed,
+                            "categories": dict(sorted(counts.items()))}))
+          PY
       - name: Preserve Cargo build timing reports
         if: ${{ always() && steps.crm_native_workerd.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
