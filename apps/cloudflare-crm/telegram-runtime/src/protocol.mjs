@@ -53,7 +53,9 @@ export async function claimControlAttempt(storage, scopeKey, scope, metadata, co
     }
     // Preserve the password fence committed by the preceding implementation.
     if (await txn.get(`telegram-2fa-attempt:${metadata.generation}:${metadata.requestId}`) !== undefined) {
-      return { state: "started", command: "complete_owner_password" };
+      return command === "complete_owner_password"
+        ? { state: "started", command }
+        : { state: "conflict" };
     }
     await txn.put(key, { state: "started", command });
     return { state: "claimed" };

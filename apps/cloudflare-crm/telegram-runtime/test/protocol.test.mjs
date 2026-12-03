@@ -178,3 +178,21 @@ test("durable command claims survive a new caller and never contain credentials"
   assert.deepEqual(replayControlResult(recovery), { kind: "recovery", outcome: "caught_up" });
   assert.equal(controlCompletion("recover_once", metadata, { ...response, generation: 8 }), null);
 });
+
+test("legacy password claims still fence another command with the same identity", async () => {
+  const scope = parseRuntimeScope({ generation: 7, key_version: 1, mode: "account" });
+  const metadata = { generation: 7, requestId: "123e4567-e89b-12d3-a456-426614174000" };
+  const data = new Map([
+    ["scope", scope],
+    [`telegram-2fa-attempt:${metadata.generation}:${metadata.requestId}`, true],
+  ]);
+  const storage = {
+    transaction: (fn) => fn({
+      get: async (key) => data.get(key),
+      put: async (key, value) => data.set(key, value),
+    }),
+  };
+  assert.equal((await claimControlAttempt(storage, "scope", scope, metadata, "complete_owner_password")).state, "started");
+  assert.equal((await claimControlAttempt(storage, "scope", scope, metadata, "revoke")).state, "conflict");
+  assert.equal(data.has(controlAttemptKey(metadata)), false);
+});

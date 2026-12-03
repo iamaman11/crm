@@ -196,7 +196,10 @@ export class TelegramRuntime extends DurableObject {
     if (container?.running) {
       void ctx.blockConcurrencyWhile(async () => {
         const scope = await ctx.storage.get(RUNTIME_SCOPE_KEY);
-        if (!scope) return;
+        if (!scope || await ctx.storage.get(revocationKey(scope.generation))) {
+          await container.destroy();
+          return;
+        }
         await container.setInactivityTimeout(
           scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
         );
@@ -319,9 +322,16 @@ export class TelegramRuntime extends DurableObject {
       if (secret) bytes?.fill(0);
       if (this.revokingGeneration === scope.generation) {
         this.revokingGeneration = null;
-        await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
+        await this.stopRetiredContainer();
       }
     }
+  }
+
+  async stopRetiredContainer() {
+    await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
+    const container = this.ctx.container;
+    if (!container) throw new Error("telegram_container_missing");
+    if (container.running) await container.destroy();
   }
 
   retiredResponse(metadata, retired, statusOnly) {
@@ -449,10 +459,7 @@ export class TelegramRuntime extends DurableObject {
       if (!canAdvanceRuntimeScope(current, next, retired?.confirmed)) return empty(409);
       // The old generation is already durably fenced. Do not publish the
       // successor until its predecessor has been stopped.
-      await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
-      const container = this.ctx.container;
-      if (!container) return empty(503);
-      if (container.running) await container.destroy();
+      await this.stopRetiredContainer();
       await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
     } else if (!current) {
       await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
@@ -537,6 +544,8 @@ export class TelegramRuntime extends DurableObject {
       if (request.method !== "POST") return empty(405);
       const bytes = new Uint8Array(await request.arrayBuffer());
       if (bytes.byteLength > MAX_TUNNEL_WRITE_BYTES) return empty(413);
+      // The body read may have yielded while the generation was retired.
+      if (state.closed || this.sockets.get(tunnelId) !== state) return empty(410);
       try {
         if (bytes.byteLength > 0) await state.writer.write(bytes);
         return empty(204);
@@ -553,6 +562,7 @@ export class TelegramRuntime extends DurableObject {
         const result = await this.waitForTunnelData(state);
         if (result === "timeout") return empty(204);
       }
+      if (this.sockets.get(tunnelId) !== state) return empty(410);
       if (state.queue.length > 0) {
         const chunk = state.queue.shift();
         state.queuedBytes -= chunk.byteLength;
