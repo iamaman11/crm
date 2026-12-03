@@ -367,8 +367,13 @@ CREATE TABLE crm_telegram_sync_state (
   status TEXT NOT NULL CHECK(status IN ('current','gap')),
   gap_detected_at INTEGER,
   updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+  message_cursor_sent_at INTEGER,
+  message_cursor_peer_user_id INTEGER,
+  message_cursor_message_id INTEGER,
   version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
   PRIMARY KEY(tenant,account_id,session_generation),
+  CHECK((message_cursor_sent_at IS NULL AND message_cursor_peer_user_id IS NULL AND message_cursor_message_id IS NULL) OR
+        (message_cursor_sent_at IS NOT NULL AND message_cursor_peer_user_id IS NOT NULL AND message_cursor_message_id IS NOT NULL)),
   FOREIGN KEY(tenant,account_id) REFERENCES crm_telegram_accounts(tenant,account_id),
   CHECK((status='gap' AND gap_detected_at IS NOT NULL) OR (status='current' AND gap_detected_at IS NULL))
 );
@@ -1052,6 +1057,12 @@ BEFORE UPDATE ON crm_telegram_sync_state BEGIN
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
     OR NEW.session_generation IS NOT OLD.session_generation
     OR NEW.pts<OLD.pts OR NEW.qts<OLD.qts OR NEW.date<OLD.date OR NEW.seq<OLD.seq
+    OR (OLD.message_cursor_sent_at IS NOT NULL AND NEW.message_cursor_sent_at IS NULL)
+    OR (OLD.message_cursor_sent_at IS NOT NULL AND NEW.message_cursor_sent_at IS NOT NULL AND (
+      NEW.message_cursor_sent_at<OLD.message_cursor_sent_at OR
+      (NEW.message_cursor_sent_at=OLD.message_cursor_sent_at AND NEW.message_cursor_peer_user_id<OLD.message_cursor_peer_user_id) OR
+      (NEW.message_cursor_sent_at=OLD.message_cursor_sent_at AND NEW.message_cursor_peer_user_id=OLD.message_cursor_peer_user_id
+       AND NEW.message_cursor_message_id<OLD.message_cursor_message_id)))
     OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_REGRESSION') END;
   SELECT CASE WHEN (NEW.pts<>OLD.pts OR NEW.qts<>OLD.qts
