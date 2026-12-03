@@ -3,6 +3,7 @@
 //! No CRM authorization, business records or reusable secrets belong here.
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 pub const VERSION: u32 = 1;
 pub const CONFIGURE_PATH: &str = "/v1/runtime/configure";
@@ -62,12 +63,88 @@ pub enum RuntimeCommand {
     RecoverOnce,
     Revoke,
     Status,
+    ListMessages,
+    SendReply,
+    GetReplyOutcome,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRequest {
+    pub command: RuntimeCommand,
+    #[serde(default)]
+    pub after: Option<MessageCursor>,
+    #[serde(default)]
+    pub limit: Option<u16>,
+    #[serde(default)]
+    pub peer_user_id: Option<i64>,
+    #[serde(default)]
+    pub inbound_message_id: Option<i32>,
+    #[serde(default)]
+    pub random_id: Option<i64>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+impl Default for ControlRequest {
+    fn default() -> Self {
+        Self {
+            command: RuntimeCommand::Status,
+            after: None,
+            limit: None,
+            peer_user_id: None,
+            inbound_message_id: None,
+            random_id: None,
+            text: None,
+        }
+    }
+}
+
+impl Drop for ControlRequest {
+    fn drop(&mut self) {
+        if let Some(text) = &mut self.text {
+            text.zeroize();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ControlRequest {
-    pub command: RuntimeCommand,
+pub struct MessageCursor {
+    pub sent_at: i32,
+    pub peer_user_id: i64,
+    pub message_id: i32,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeMessage {
+    pub peer_user_id: i64,
+    pub message_id: i32,
+    pub outgoing: bool,
+    pub sent_at: i32,
+    pub edited_at: Option<i32>,
+    pub text: Option<String>,
+    pub deleted: bool,
+}
+
+impl Drop for RuntimeMessage {
+    fn drop(&mut self) {
+        if let Some(text) = &mut self.text {
+            text.zeroize();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RuntimeSendOutcome {
+    Accepted { message_id: i32 },
+    Unknown,
+    Held {
+        code: FailureCode,
+        retry_after_seconds: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +276,19 @@ pub enum ControlResult {
     },
     Recovery {
         outcome: RecoveryOutcome,
+    },
+    Messages {
+        items: Vec<RuntimeMessage>,
+        next_cursor: Option<MessageCursor>,
+        revision: u64,
+    },
+    SendOutcome {
+        random_id: i64,
+        outcome: RuntimeSendOutcome,
+    },
+    ReplyOutcome {
+        random_id: i64,
+        outcome: Option<RuntimeSendOutcome>,
     },
     Rejected {
         code: FailureCode,
