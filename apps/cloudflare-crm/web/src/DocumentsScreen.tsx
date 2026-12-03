@@ -45,7 +45,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const list=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocuments({
     accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,page:{pageSize:10,pageToken:cursor}},{signal}),
     [account,filterKind,filterStatus,filterSource,cursor]));
-  const [draftTemplate,setDraftTemplate]=useState(emptyTemplate);
+  const [draftTemplate,setDraftTemplate]=useState<ReturnType<typeof templateDraft>>(emptyTemplate);
   const [showTemplate,setShowTemplate]=useState(false);
   const [chosen,setChosen]=useState<DocumentTemplate>();
   const [id,setId]=useState(newId);
@@ -113,7 +113,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
     lookup:async({resourceId,key},signal)=>(await api.documents.getDocumentTemplate({templateId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh:({resourceId})=>refreshTemplate(resourceId)});
   const busy=documentMutation.busy||documentMutation.pending||templateMutation.busy||templateMutation.pending;
-  const patchTemplate=(patch:Partial<ReturnType<typeof emptyTemplate>>)=>{
+  const patchTemplate=(patch:Partial<ReturnType<typeof templateDraft>>)=>{
     setDraftTemplate(v=>({...v,...patch}));templateMutation.changed();
   };
   const beginTemplate=(t?:DocumentTemplate)=>{setDraftTemplate(t?templateDraft(t):emptyTemplate());setShowTemplate(true);templateMutation.changed();};
