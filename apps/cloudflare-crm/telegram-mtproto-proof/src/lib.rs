@@ -21,8 +21,8 @@ pub use auth::{
 };
 pub use provider::ProviderHold;
 pub use recovery::{
-    MessagePeerResolution, RecoveryCheckpoint, RecoveryCursor, RecoveryEvent,
-    RecoveryJournal, RecoveryOutcome, RecoveryPage,
+    MessagePeerResolution, RecoveryCheckpoint, RecoveryCursor, RecoveryEvent, RecoveryJournal,
+    RecoveryOutcome, RecoveryPage,
 };
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
 #[cfg(unix)]

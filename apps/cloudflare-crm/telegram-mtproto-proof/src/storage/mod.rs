@@ -82,11 +82,17 @@ pub struct ProofScope {
 impl ProofScope {
     pub fn new(account: i64, generation: u64, key_version: u32) -> Result<Self, StoreError> {
         if grammers_session::types::PeerId::user(account).is_none()
-            || account <= 0 || generation == 0 || key_version == 0
+            || account <= 0
+            || generation == 0
+            || key_version == 0
         {
             return Err(StoreError::InvalidScope);
         }
-        Ok(Self { account, generation, key_version })
+        Ok(Self {
+            account,
+            generation,
+            key_version,
+        })
     }
 
     pub fn account(self) -> i64 {
@@ -355,7 +361,8 @@ impl Store {
 
     fn require_peer(&self, account: i64, peer: i64) -> Result<(), ProviderError> {
         self.require_account(account)?;
-        if peer <= 0 || peer == self.scope.account
+        if peer <= 0
+            || peer == self.scope.account
             || grammers_session::types::PeerId::user(peer).is_none()
         {
             return Err(ProviderError::InvalidPrivatePeer);
@@ -572,13 +579,8 @@ impl ProofStore {
         let fresh = self.fresh;
         let scope = self.store.scope;
         let (session, journal) = self.into_parts();
-        let (transport, runner, updates) = NativeTransport::new(
-            session,
-            api_id,
-            api_hash,
-            scope.account(),
-            fresh,
-        )?;
+        let (transport, runner, updates) =
+            NativeTransport::new(session, api_id, api_hash, scope.account(), fresh)?;
         Ok((transport, journal, runner, updates))
     }
 }

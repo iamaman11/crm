@@ -16,7 +16,9 @@ pub(super) fn is_allowed_dc_option(dc: &DcOption) -> bool {
 
 pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
     match peer {
-        PeerInfo::User { id, bot, is_self, .. } => {
+        PeerInfo::User {
+            id, bot, is_self, ..
+        } => {
             *bot != Some(true)
                 && ((*id == scope.account && *is_self != Some(false))
                     || (*id != scope.account && *is_self != Some(true)))
@@ -147,7 +149,8 @@ impl Session for ProofSession {
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {
         Box::pin(async move {
             let scope = self.0.scope;
-            if matches!(&peer, PeerInfo::User { id, is_self: Some(true), .. } if *id != scope.account) {
+            if matches!(&peer, PeerInfo::User { id, is_self: Some(true), .. } if *id != scope.account)
+            {
                 return Err(StoreError::InvalidScope);
             }
             if !is_scoped_peer(scope, &peer) {

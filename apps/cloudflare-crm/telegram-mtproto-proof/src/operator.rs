@@ -68,8 +68,7 @@ struct Config {
 
 impl Config {
     fn parse(args: &[String]) -> Result<Self, Error> {
-        let [mode, directory, account, generation, key_version, api_id] = args
-        else {
+        let [mode, directory, account, generation, key_version, api_id] = args else {
             return Err(Error::Arguments);
         };
         let mode = match mode.as_str() {
@@ -331,7 +330,7 @@ async fn commands(runtime: &mut ProofRuntime) -> Result<ExitAction, Error> {
                 .map_err(Error::from),
             Command::Reply(peer_user_id, message_id) => {
                 reply(runtime, peer_user_id, message_id).await
-            },
+            }
         };
         if let Err(error) = result {
             eprintln!("{error}");
@@ -413,7 +412,10 @@ mod tests {
 
     #[test]
     fn operator_commands_do_not_accept_raw_text_or_arbitrary_peers() {
-        assert_eq!(parse_command("reply 20 17").unwrap(), Command::Reply(20, 17));
+        assert_eq!(
+            parse_command("reply 20 17").unwrap(),
+            Command::Reply(20, 17)
+        );
         assert_eq!(parse_command("wait 300").unwrap(), Command::Wait(300));
         assert!(parse_command("reply 17").is_err());
         assert!(parse_command("reply 20 17 body").is_err());

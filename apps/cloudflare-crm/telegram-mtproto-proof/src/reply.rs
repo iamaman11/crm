@@ -53,8 +53,10 @@ impl ReplyIntent {
         random_id: i64,
         text: Zeroizing<String>,
     ) -> Result<Self, ProviderError> {
-        if peer_user_id <= 0 || inbound_message_id <= 0
-            || text.trim().is_empty() || text.chars().count() > 4096
+        if peer_user_id <= 0
+            || inbound_message_id <= 0
+            || text.trim().is_empty()
+            || text.chars().count() > 4096
         {
             return Err(ProviderError::InvalidReply);
         }
@@ -140,23 +142,34 @@ where
         message_id: i32,
     ) -> Result<InboundIdentity, ProviderError> {
         self.verify_current_account().await?;
-        let account_user_id = self.account_id.bare_id().ok_or(ProviderError::IdentityMismatch)?;
+        let account_user_id = self
+            .account_id
+            .bare_id()
+            .ok_or(ProviderError::IdentityMismatch)?;
         if peer_user_id <= 0 || peer_user_id == account_user_id || message_id <= 0 {
             return Err(ProviderError::InvalidReply);
         }
         let peer_id = PeerId::user(peer_user_id).ok_or(ProviderError::InvalidPrivatePeer)?;
-        let peer = self.session.peer_ref(peer_id).await
+        let peer = self
+            .session
+            .peer_ref(peer_id)
+            .await
             .map_err(|_| ProviderError::SessionStorage)?
             .ok_or(ProviderError::InvalidPrivatePeer)?;
-        let messages = self.client.get_messages_by_id(peer, &[message_id]).await
+        let messages = self
+            .client
+            .get_messages_by_id(peer, &[message_id])
+            .await
             .map_err(|error| self.provider_error(&error, ProviderError::ProviderRead))?;
         let mut messages = messages.into_iter();
-        let message = messages.next().flatten().ok_or(ProviderError::InvalidPrivatePeer)?;
+        let message = messages
+            .next()
+            .flatten()
+            .ok_or(ProviderError::InvalidPrivatePeer)?;
         if messages.next().is_some() || message.id() != message_id {
             return Err(ProviderError::InvalidPrivatePeer);
         }
-        InboundIdentity::from_message(&message, peer_id)
-            .ok_or(ProviderError::InvalidPrivatePeer)
+        InboundIdentity::from_message(&message, peer_id).ok_or(ProviderError::InvalidPrivatePeer)
     }
 
     /// Exactly one application-level MTProto write. The durable SENDING record
@@ -179,12 +192,15 @@ where
             .account_id
             .bare_id()
             .ok_or(ProviderError::IdentityMismatch)?;
-        let peer_id = PeerId::user(intent.peer_user_id())
-            .ok_or(ProviderError::InvalidPrivatePeer)?;
+        let peer_id =
+            PeerId::user(intent.peer_user_id()).ok_or(ProviderError::InvalidPrivatePeer)?;
         if inbound.peer_user_id != intent.peer_user_id() {
             return Err(ProviderError::InvalidPrivatePeer);
         }
-        let peer = self.session.peer_ref(peer_id).await
+        let peer = self
+            .session
+            .peer_ref(peer_id)
+            .await
             .map_err(|_| ProviderError::SessionStorage)?
             .ok_or(ProviderError::InvalidPrivatePeer)?;
         if peer.id != peer_id {
