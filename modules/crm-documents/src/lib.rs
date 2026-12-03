@@ -167,7 +167,8 @@ impl Facts {
                 || line.discount_minor > line.gross_minor
                 || line.charges_minor < 0
                 || i128::from(line.gross_minor) - i128::from(line.discount_minor)
-                    + i128::from(line.charges_minor) != i128::from(line.total_minor)
+                    + i128::from(line.charges_minor)
+                    != i128::from(line.total_minor)
             {
                 return Err("DOCUMENT_SOURCE_MONEY_INVALID");
             }
@@ -180,12 +181,14 @@ impl Facts {
                 *sum += i128::from(value);
             }
         }
-        if totals != [
-            i128::from(self.gross_minor),
-            i128::from(self.discount_minor),
-            i128::from(self.charges_minor),
-            i128::from(self.total_minor),
-        ] {
+        if totals
+            != [
+                i128::from(self.gross_minor),
+                i128::from(self.discount_minor),
+                i128::from(self.charges_minor),
+                i128::from(self.total_minor),
+            ]
+        {
             return Err("DOCUMENT_SOURCE_TOTAL_MISMATCH");
         }
         Ok(())
@@ -234,7 +237,9 @@ impl Document {
         replaces_id: Option<String>,
     ) -> DomainResult<Self> {
         if !valid_id(&id)
-            || replaces_id.as_ref().is_some_and(|v| !valid_id(v) || v == &id)
+            || replaces_id
+                .as_ref()
+                .is_some_and(|v| !valid_id(v) || v == &id)
         {
             return Err("DOCUMENT_ID_INVALID");
         }
@@ -258,7 +263,9 @@ impl Document {
     }
 
     fn next_version(&self) -> DomainResult<i64> {
-        self.version.checked_add(1).ok_or("DOCUMENT_VERSION_OVERFLOW")
+        self.version
+            .checked_add(1)
+            .ok_or("DOCUMENT_VERSION_OVERFLOW")
     }
 
     pub fn edit(&self, note: String) -> DomainResult<Self> {
@@ -309,16 +316,33 @@ impl Document {
     pub fn render(&self) -> String {
         let t = &self.template;
         let f = &self.facts;
-        let mut html = String::from("<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>Документ CRM</title><style>body{font:14px system-ui,sans-serif;max-width:900px;margin:32px auto;padding:16px;color:#222}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:8px;text-align:left}p{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:24px}@media print{body{margin:0;padding:0}}</style><body>");
-        html.push_str(&format!("<h1>{}</h1><p>{} · {}</p>", escape(t.kind.title()), escape(&t.title), escape(self.number.as_deref().unwrap_or("Черновик"))));
+        let mut html = String::from(
+            "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>Документ CRM</title><style>body{font:14px system-ui,sans-serif;max-width:900px;margin:32px auto;padding:16px;color:#222}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:8px;text-align:left}p{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:24px}@media print{body{margin:0;padding:0}}</style><body>",
+        );
+        html.push_str(&format!(
+            "<h1>{}</h1><p>{} · {}</p>",
+            escape(t.kind.title()),
+            escape(&t.title),
+            escape(self.number.as_deref().unwrap_or("Черновик"))
+        ));
         if let Some(at) = self.issued_at_ms {
-            html.push_str(&format!("<p>Дата выпуска (UTC): {}</p>", utc_date(at.saturating_mul(1_000_000))));
+            html.push_str(&format!(
+                "<p>Дата выпуска (UTC): {}</p>",
+                utc_date(at.saturating_mul(1_000_000))
+            ));
         }
         if t.kind == Kind::PaymentRequest {
             html.push_str("<p>Счёт на оплату. Не подтверждает оплату и не является налоговой счёт-фактурой.</p>");
         }
-        for (label, party) in [("Поставщик", &t.issuer), ("Покупатель", &f.buyer)] {
-            html.push_str(&format!("<h2>{label}</h2><p>{}\n{}\n{}\n{}</p>", escape(&party.name), escape(&party.address), escape(&party.registration), escape(&party.payment_details)));
+        for (label, party) in [("Поставщик", &t.issuer), ("Покупатель", &f.buyer)]
+        {
+            html.push_str(&format!(
+                "<h2>{label}</h2><p>{}\n{}\n{}\n{}</p>",
+                escape(&party.name),
+                escape(&party.address),
+                escape(&party.registration),
+                escape(&party.payment_details)
+            ));
         }
         html.push_str(&format!("<p>{}</p><table><thead><tr><th>Наименование</th><th>Количество</th><th>Цена</th><th>Скидка</th><th>Начисления</th><th>Итого</th></tr></thead><tbody>", escape(&t.introduction)));
         for l in &f.lines {
@@ -334,14 +358,20 @@ pub fn valid_id(value: &str) -> bool {
         && value != "."
         && value != ".."
         && value.len() <= 180
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 pub fn utc_date(unix_nanos: i64) -> String {
     let date = crm_core_contracts::UtcInstant::from_unix_nanos(unix_nanos).utc_date();
     format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
 }
 fn bounded(value: &str, max: usize) -> DomainResult<()> {
-    if value.len() > max || value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+    if value.len() > max
+        || value
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
         return Err("DOCUMENT_TEXT_INVALID");
     }
     Ok(())
@@ -368,7 +398,12 @@ pub fn format_minor(value: i64, precision: u32) -> String {
     if precision == 0 {
         format!("{sign}{magnitude}")
     } else {
-        format!("{sign}{}.{:0width$}", magnitude / factor, magnitude % factor, width=precision.min(4) as usize)
+        format!(
+            "{sign}{}.{:0width$}",
+            magnitude / factor,
+            magnitude % factor,
+            width = precision.min(4) as usize
+        )
     }
 }
 
@@ -376,8 +411,53 @@ pub fn format_minor(value: i64, precision: u32) -> String {
 mod tests {
     use super::*;
     fn draft() -> Document {
-        let party = PartyDetails { name: "<script>test</script>".into(), address: String::new(), registration: String::new(), payment_details: "Test bank details".into() };
-        Document::draft("doc".into(), Template { id: "tpl".into(), revision: 1, kind: Kind::PaymentRequest, title: "Invoice".into(), issuer: party.clone(), introduction: String::new(), footer: String::new() }, Facts { source: SourceRef { kind: SourceKind::Order, id: "order".into(), version: 2, account_id: "account".into() }, buyer: party, currency: "PLN".into(), precision: 2, lines: vec![Line { name: "Service".into(), details: "Option A".into(), quantity: "1".into(), unit_minor: 12345, gross_minor: 12345, discount_minor: 345, charges_minor: 100, total_minor: 12100 }], gross_minor: 12345, discount_minor: 345, charges_minor: 100, total_minor: 12100, source_terms: String::new() }, "note".into(), None).unwrap()
+        let party = PartyDetails {
+            name: "<script>test</script>".into(),
+            address: String::new(),
+            registration: String::new(),
+            payment_details: "Test bank details".into(),
+        };
+        Document::draft(
+            "doc".into(),
+            Template {
+                id: "tpl".into(),
+                revision: 1,
+                kind: Kind::PaymentRequest,
+                title: "Invoice".into(),
+                issuer: party.clone(),
+                introduction: String::new(),
+                footer: String::new(),
+            },
+            Facts {
+                source: SourceRef {
+                    kind: SourceKind::Order,
+                    id: "order".into(),
+                    version: 2,
+                    account_id: "account".into(),
+                },
+                buyer: party,
+                currency: "PLN".into(),
+                precision: 2,
+                lines: vec![Line {
+                    name: "Service".into(),
+                    details: "Option A".into(),
+                    quantity: "1".into(),
+                    unit_minor: 12345,
+                    gross_minor: 12345,
+                    discount_minor: 345,
+                    charges_minor: 100,
+                    total_minor: 12100,
+                }],
+                gross_minor: 12345,
+                discount_minor: 345,
+                charges_minor: 100,
+                total_minor: 12100,
+                source_terms: String::new(),
+            },
+            "note".into(),
+            None,
+        )
+        .unwrap()
     }
     #[test]
     fn issued_content_is_immutable_and_escaped() {
