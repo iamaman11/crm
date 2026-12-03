@@ -107,13 +107,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
     api.documents.listDocuments({replacesDocumentId:selected.documentId,page:{pageSize:10,pageToken:replacementCursor}},{signal}):
     Promise.resolve(undefined),[selected,replacementCursor]));
   const activeReplacement=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
-    api.documents.listDocuments({replacesDocumentId:selected.documentId,status:Status.DRAFT,page:{pageSize:1}},{signal}):
-    Promise.resolve(undefined),[selected]));
-  const issuedReplacement=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
-    api.documents.listDocuments({replacesDocumentId:selected.documentId,status:Status.ISSUED,page:{pageSize:1}},{signal}):
-    Promise.resolve(undefined),[selected]));
-  const voidReplacement=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
-    api.documents.listDocuments({replacesDocumentId:selected.documentId,status:Status.VOID,page:{pageSize:1}},{signal}):
+    api.documents.listDocuments({replacesDocumentId:selected.documentId,excludeCancelled:true,page:{pageSize:1}},{signal}):
     Promise.resolve(undefined),[selected]));
   const file=useQuery(useCallback((signal:AbortSignal)=>exportTarget?
     api.documents.downloadDocument({documentId:exportTarget.id,version:exportTarget.version},{signal}):
@@ -151,15 +145,16 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   };
   const pre=()=>({idempotencyKey:documentMutation.key,expectedVersion:selected?.version??0n});
   const read=source.data;
-  const occupiedReplacement=activeReplacement.data?.documents[0]??issuedReplacement.data?.documents[0]??voidReplacement.data?.documents[0];
-  const checkingReplacement=activeReplacement.busy||issuedReplacement.busy||voidReplacement.busy||!!activeReplacement.error||!!issuedReplacement.error||!!voidReplacement.error;
+  const occupiedReplacement=activeReplacement.data?.documents[0];
+  const checkingReplacement=activeReplacement.busy||!!activeReplacement.error;
   const canCreate=!!chosen&&!chosen.archived&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&read.sourceId===sourceLookup&&sourceFrom(read.kind)===sourceKind&&!source.error&&!source.busy;
   const display=historical??selected;
   const draftDirty=selected?.status===Status.DRAFT&&(editNote!==selected.note||editAddress!==(selected.buyer?.address??"")||editRegistration!==(selected.buyer?.registration??"")||editTemplate?.templateId!==selected.template?.templateId||editTemplate?.revision!==selected.template?.revision||editSourceVersion!==selected.source?.sourceVersion);
-  const resetBuyer=()=>{setBuyerAddress("");setBuyerRegistration("");setReplacement(undefined);};
+  const resetBuyer=()=>{setBuyerAddress("");setBuyerRegistration("");setNote("");setReplacement(undefined);};
   const chooseTemplate=(t:DocumentTemplate)=>{
     const k=sourceFor(t.kind);
     if(k!==sourceKind){setSourceKind(k);setSourceId("");setSourceLookup("");resetBuyer();}
+    else if(replacement&&t.kind!==chosen?.kind)setReplacement(undefined);
     setChosen(t);documentMutation.changed();
   };
   const makeReplacement=(d:CommercialDocument)=>{
@@ -205,8 +200,8 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <TextField label="Адрес поставщика" value={draftTemplate.address} onChange={e=>patchTemplate({address:e.target.value})}/>
           <TextField label="Регистрационные реквизиты поставщика" value={draftTemplate.registration} onChange={e=>patchTemplate({registration:e.target.value})}/>
           <TextField label="Платёжные реквизиты поставщика" required={draftTemplate.kind===Kind.PAYMENT_REQUEST} value={draftTemplate.payment} onChange={e=>patchTemplate({payment:e.target.value})}/>
-          <TextField label="Вводный текст" value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/>
-          <TextField label="Заключительный текст" value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/>
+          <label>Вводный текст<textarea rows={4} maxLength={8000} value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/></label>
+          <label>Заключительный текст<textarea rows={4} maxLength={8000} value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/></label>
           <SelectField label="Оформление" value={draftTemplate.compactLayout?"compact":"standard"} onChange={e=>patchTemplate({compactLayout:e.target.value==="compact"})}><option value="standard">Стандартное</option><option value="compact">Компактное</option></SelectField>
           {draftTemplate.previous>0n&&<SelectField label="Доступность шаблона" value={draftTemplate.archived?"archived":"active"} onChange={e=>patchTemplate({archived:e.target.value==="archived"})}><option value="active">Доступен</option><option value="archived">Архивировать</option></SelectField>}
         </FormGrid>
@@ -238,7 +233,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
           <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
-          <TextField label="Примечание к документу" value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/>
+          <label>Примечание к документу<textarea rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></label>
         </FormGrid>
         <QueryNotice query={source}/>
         {read&&<p>Клиент: {read.accountId?<a href={accountHref(read.accountId)}>{read.accountId}</a>:"не указан"} · Версия источника: {read.sourceVersion.toString()} · {read.eligible?"допустим":"недоступен для выпуска"}</p>}
@@ -295,14 +290,14 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
         {selected.status===Status.DRAFT&&<>
-          <TextField label="Изменить примечание" value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/>
+          <label>Изменить примечание<textarea rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></label>
           <TextField label="Изменить адрес покупателя" value={editAddress} onChange={e=>{setEditAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Изменить регистрационные реквизиты покупателя" value={editRegistration} onChange={e=>{setEditRegistration(e.target.value);documentMutation.changed();}}/>
           <SelectField label="Редакция шаблона черновика" value={editTemplate?sourceKey(editTemplate):""} disabled={busy} onChange={e=>{
             const next=templates.data?.templates.find(t=>sourceKey(t)===e.target.value)??selected.template;
             setEditTemplate(next);documentMutation.changed();
           }}>
-            {editTemplate&&!templates.data?.templates.some(t=>sourceKey(t)===sourceKey(editTemplate))&&<option value={sourceKey(editTemplate)}>{editTemplate.title} / {String(editTemplate.revision)}</option>}
+            {editTemplate&&!templates.data?.templates.some(t=>sourceKey(t)===sourceKey(editTemplate)&&!t.archived&&!showTemplateHistory)&&<option value={sourceKey(editTemplate)}>{editTemplate.title} / {String(editTemplate.revision)}</option>}
             {templates.data?.templates.filter(t=>t.kind===selected.template?.kind&&!t.archived&&!showTemplateHistory).map(t=><option key={sourceKey(t)} value={sourceKey(t)}>{t.title} / {String(t.revision)}</option>)}
           </SelectField>
           <p>Версия источника черновика: {String(editSourceVersion??0n)}</p>
@@ -345,8 +340,6 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
         <h3>Исправления документа</h3>
         <QueryNotice query={replacements}/>
         <QueryNotice query={activeReplacement}/>
-        <QueryNotice query={issuedReplacement}/>
-        <QueryNotice query={voidReplacement}/>
         {occupiedReplacement&&<p>У оригинала уже есть исправление. Продолжите работу с ним.</p>}
         {replacements.data?.documents.map(d=><p key={d.documentId}>{statusNames[d.status]} · {d.number??d.documentId}{" "}<Button variant="secondary" disabled={busy} onClick={()=>void open(d.documentId)}>Открыть исправление {d.documentId}</Button></p>)}
         <Paging next={replacements.data?.pageInfo?.nextPageToken??""} busy={replacements.busy} onFirst={()=>setReplacementCursor("")} onNext={()=>setReplacementCursor(replacements.data?.pageInfo?.nextPageToken??"")}/>

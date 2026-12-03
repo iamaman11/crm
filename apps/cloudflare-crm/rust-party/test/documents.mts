@@ -144,6 +144,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(cancelled?.cancelReason,cancel.reason);
   const linked=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{replacesDocumentId:winner.documentId,status:DocumentStatus.CANCELLED,page:{pageSize:10}});
   assert.deepEqual(linked.body.documents.map(d=>d.documentId),[abandonedId]);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{replacesDocumentId:winner.documentId,excludeCancelled:true,page:{pageSize:1}})).body.documents.length,0);
   assert.equal((await fixtureRpc(dispatch,rpc.cancelDocumentDraft,admin,cancel)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.cancelDocumentDraft,admin,{...cancel,reason:"Changed retry"})).status,409);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_events WHERE tenant=? AND document_id=?","tenant-a",abandonedId))[0]?.n,2);
