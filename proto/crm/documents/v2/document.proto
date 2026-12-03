@@ -189,6 +189,7 @@ message ListDocumentsRequest {
   optional int64 issued_from_unix_millis = 7;
   optional int64 issued_until_unix_millis = 8;
   bool newest_first = 9;
+  string replaces_document_id = 10;
 }
 message ListDocumentsResponse {
   repeated CommercialDocument documents = 1;

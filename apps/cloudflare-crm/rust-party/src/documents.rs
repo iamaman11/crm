@@ -809,6 +809,7 @@ pub(super) struct Filter<'a> {
     pub issued_from: Option<i64>,
     pub issued_until: Option<i64>,
     pub newest_first: bool,
+    pub replaces_document_id: &'a str,
     pub cursor: &'a str,
     pub size: u32,
 }
@@ -822,6 +823,7 @@ pub(super) fn document_cursor(doc: &Document, newest_first: bool) -> String {
 pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result<Vec<Document>> {
     optional_id(f.account)?;
     optional_id(f.source)?;
+    optional_id(f.replaces_document_id)?;
     page_size(f.size)?;
     if f.number_query.len() > 80 || f.number_query.chars().any(char::is_control) {
         return Err(invalid("DOCUMENT_NUMBER_QUERY_INVALID"));
@@ -859,12 +861,13 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
         "SELECT state FROM (SELECT h.*, COALESCE(CAST(json_extract(h.state,'$.issued_at_ms') AS INTEGER),0) issue_ms FROM crm_document_heads h WHERE tenant=?)",
         " WHERE ((?='0' AND document_id>?) OR (?='1' AND (issue_ms<CAST(? AS INTEGER) OR (issue_ms=CAST(? AS INTEGER) AND document_id>?))))",
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
+        " AND (?='' OR replaces_id=?)",
         " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0)",
         " AND (CAST(? AS INTEGER)=0 OR issue_ms>=CAST(? AS INTEGER)) AND (CAST(? AS INTEGER)=0 OR (issue_ms>0 AND issue_ms<CAST(? AS INTEGER)))",
         " ORDER BY CASE WHEN ?='1' THEN issue_ms ELSE 0 END DESC, document_id LIMIT CAST(? AS INTEGER)"),
         &[text(tenant),text(sort),text(cursor_id),text(sort),number(cursor_date),number(cursor_date),text(cursor_id),
         text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
-        text(f.number_query),text(f.number_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
+        text(f.replaces_document_id),text(f.replaces_document_id),text(f.number_query),text(f.number_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
         number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
         .map_err(|_| storage())?.all().await.map_err(|_| storage())?.results::<Row>().map_err(|_| storage())?;
     rows.into_iter().map(|r| decode(&r.state)).collect()

@@ -472,6 +472,7 @@ impl wire::DocumentService for DocumentsV2Service {
                 issued_from: input.issued_from_unix_millis,
                 issued_until: input.issued_until_unix_millis,
                 newest_first: input.newest_first,
+                replaces_document_id: &input.replaces_document_id,
                 cursor,
                 size,
             },

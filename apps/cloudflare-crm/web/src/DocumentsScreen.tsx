@@ -70,6 +70,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const [selected,setSelected]=useState<CommercialDocument>();
   const [historical,setHistorical]=useState<CommercialDocument>();
   const [historyCursor,setHistoryCursor]=useState("");
+  const [replacementCursor,setReplacementCursor]=useState("");
   const [editNote,setEditNote]=useState("");
   const [editAddress,setEditAddress]=useState("");
   const [editRegistration,setEditRegistration]=useState("");
@@ -102,6 +103,18 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const history=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.documents.listDocumentHistory({documentId:selected.documentId,page:{pageSize:10,pageToken:historyCursor}},{signal}):
     Promise.resolve(undefined),[selected,historyCursor]));
+  const replacements=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
+    api.documents.listDocuments({replacesDocumentId:selected.documentId,page:{pageSize:10,pageToken:replacementCursor}},{signal}):
+    Promise.resolve(undefined),[selected,replacementCursor]));
+  const activeReplacement=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
+    api.documents.listDocuments({replacesDocumentId:selected.documentId,status:Status.DRAFT,page:{pageSize:1}},{signal}):
+    Promise.resolve(undefined),[selected]));
+  const issuedReplacement=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
+    api.documents.listDocuments({replacesDocumentId:selected.documentId,status:Status.ISSUED,page:{pageSize:1}},{signal}):
+    Promise.resolve(undefined),[selected]));
+  const voidReplacement=useQuery(useCallback((signal:AbortSignal)=>selected?.status===Status.VOID?
+    api.documents.listDocuments({replacesDocumentId:selected.documentId,status:Status.VOID,page:{pageSize:1}},{signal}):
+    Promise.resolve(undefined),[selected]));
   const file=useQuery(useCallback((signal:AbortSignal)=>exportTarget?
     api.documents.downloadDocument({documentId:exportTarget.id,version:exportTarget.version},{signal}):
     Promise.resolve(undefined),[exportTarget]));
@@ -114,7 +127,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const clearFile=()=>{setExportTarget(undefined);setFileLink(undefined);};
   const refreshDocument=async(documentId:string)=>{
     const d=(await api.documents.getDocument({documentId})).document;
-    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setEditNote(d?.note??"");setEditAddress(d?.buyer?.address??"");setEditRegistration(d?.buyer?.registration??"");setEditTemplate(d?.template);setEditSourceVersion(d?.source?.sourceVersion);setVoidReason("");setCancelReason("");clearFile();
+    setSelected(d);setId(newId());setReplacement(undefined);setHistorical(undefined);setHistoryCursor("");setReplacementCursor("");setEditNote(d?.note??"");setEditAddress(d?.buyer?.address??"");setEditRegistration(d?.buyer?.registration??"");setEditTemplate(d?.template);setEditSourceVersion(d?.source?.sourceVersion);setVoidReason("");setCancelReason("");clearFile();
     await list.reload();
   };
   const refreshTemplate=async(templateId:string)=>{
@@ -138,9 +151,17 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   };
   const pre=()=>({idempotencyKey:documentMutation.key,expectedVersion:selected?.version??0n});
   const read=source.data;
+  const occupiedReplacement=activeReplacement.data?.documents[0]??issuedReplacement.data?.documents[0]??voidReplacement.data?.documents[0];
+  const checkingReplacement=activeReplacement.busy||issuedReplacement.busy||voidReplacement.busy||!!activeReplacement.error||!!issuedReplacement.error||!!voidReplacement.error;
   const canCreate=!!chosen&&!chosen.archived&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&read.sourceId===sourceLookup&&sourceFrom(read.kind)===sourceKind&&!source.error&&!source.busy;
   const display=historical??selected;
   const draftDirty=selected?.status===Status.DRAFT&&(editNote!==selected.note||editAddress!==(selected.buyer?.address??"")||editRegistration!==(selected.buyer?.registration??"")||editTemplate?.templateId!==selected.template?.templateId||editTemplate?.revision!==selected.template?.revision||editSourceVersion!==selected.source?.sourceVersion);
+  const resetBuyer=()=>{setBuyerAddress("");setBuyerRegistration("");setReplacement(undefined);};
+  const chooseTemplate=(t:DocumentTemplate)=>{
+    const k=sourceFor(t.kind);
+    if(k!==sourceKind){setSourceKind(k);setSourceId("");setSourceLookup("");resetBuyer();}
+    setChosen(t);documentMutation.changed();
+  };
   const makeReplacement=(d:CommercialDocument)=>{
     if(!d.source||!d.template)return;
     const k=sourceFrom(d.source.kind);
@@ -163,7 +184,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       {templates.data?.templates.map(t=><Card key={sourceKey(t)} title={t.title}>
         <p>{names[t.kind]} · редакция {t.revision.toString()} · {t.issuer?.name} · {t.archived?"Архив":"Опубликован"}</p>
         <p>{t.introduction}</p>
-        {admin&&!showTemplateHistory&&<>{!t.archived&&<Button variant="secondary" disabled={busy} onClick={()=>{setChosen(t);documentMutation.changed();}}>Использовать шаблон</Button>}{" "}
+        {admin&&!showTemplateHistory&&<>{!t.archived&&<Button variant="secondary" disabled={busy} onClick={()=>chooseTemplate(t)}>Использовать шаблон</Button>}{" "}
           <Button variant="secondary" disabled={busy} onClick={()=>beginTemplate(t)}>Новая редакция шаблона</Button></>}
       </Card>)}
       <Paging next={templates.data?.pageInfo?.nextPageToken??""} busy={templates.busy} onFirst={()=>setTemplateCursor("")} onNext={()=>setTemplateCursor(templates.data?.pageInfo?.nextPageToken??"")}/>
@@ -201,19 +222,19 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           source:{kind:read.kind,sourceId:read.sourceId,sourceVersion:read.sourceVersion,accountId:read.accountId},
           buyerDetails:{address:buyerAddress,registration:buyerRegistration},note,
           ...(replacement?{replacesDocumentId:replacement}:{}),precondition:{idempotencyKey:documentMutation.key}
-        },id),async()=>{await refreshDocument(id);setNote("");});}}>
+        },id),async()=>{await refreshDocument(id);setNote("");resetBuyer();});}}>
         <p>Шаблон: {chosen?chosen.title+" / редакция "+chosen.revision.toString():"Выберите опубликованный шаблон выше"}</p>
         {replacement&&<p>Исправляет аннулированный документ {replacement}</p>}
         <FormGrid>
           <SelectField label="Тип источника" value={sourceKind} disabled={busy} onChange={e=>{
-            const v=e.target.value;if(v==="quote"||v==="order"||v==="contract"){setSourceKind(v);setSourceLookup("");documentMutation.changed();}
+            const v=e.target.value;if(v==="quote"||v==="order"||v==="contract"){setSourceKind(v);setSourceId("");setSourceLookup("");resetBuyer();documentMutation.changed();}
           }}>
             {(["quote","order","contract"] as const).map(k=><option key={k} value={k}>{sourceLabel(k)}</option>)}
           </SelectField>
           <DocumentSourcePicker key={sourceKind} kind={sourceKind} value={sourceId} disabled={busy} onSelect={value=>{
-            setSourceId(value);setSourceLookup(value);setLookupVersion(v=>v+1);documentMutation.changed();
+            if(value!==sourceId)resetBuyer();setSourceId(value);setSourceLookup(value);setLookupVersion(v=>v+1);documentMutation.changed();
           }}/>
-          <TextField label="ID источника документа (прямой выбор)" required value={sourceId} onChange={e=>{setSourceId(e.target.value);documentMutation.changed();}}/>
+          <TextField label="ID источника документа (прямой выбор)" required value={sourceId} onChange={e=>{if(e.target.value!==sourceId)resetBuyer();setSourceId(e.target.value);documentMutation.changed();}}/>
           <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
           <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
@@ -257,7 +278,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       <p>Реквизиты покупателя: {display.buyer?.address} · {display.buyer?.registration}</p>
       {display.voidReason&&<p>Аннулирован: {display.voidReason}</p>}
       {display.cancelReason&&<p>Отменён: {display.cancelReason}</p>}
-      {display.replacesDocumentId&&<p>Заменяет {display.replacesDocumentId}</p>}
+      {display.replacesDocumentId&&<p>Заменяет <Button variant="secondary" disabled={busy} onClick={()=>void open(display.replacesDocumentId??"")}>{display.replacesDocumentId}</Button></p>}
       <p>{display.sourceTerms}</p>
       <p>{display.note}</p>
       {display.lines.map((l,i)=><div key={i}><p>{l.name} · {l.quantity} × {money(display,l.unitMinor)} · скидка {money(display,l.discountMinor)} · начисления {money(display,l.chargesMinor)} · итог {money(display,l.totalMinor)}</p>{l.details&&<p style={{whiteSpace:"pre-wrap"}}>{l.details}</p>}</div>)}
@@ -318,7 +339,17 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
             documentId:selected.documentId,reason:voidReason,precondition:pre()
           },selected.documentId),()=>refreshDocument(selected.documentId))}>Аннулировать документ</Button>
         </>}
-        {selected.status===Status.VOID&&<Button disabled={busy} onClick={()=>makeReplacement(selected)}>Создать исправление</Button>}
+        {selected.status===Status.VOID&&<Button disabled={busy||checkingReplacement||!!occupiedReplacement} onClick={()=>makeReplacement(selected)}>Создать исправление</Button>}
+      </>}
+      {!historical&&selected?.status===Status.VOID&&<>
+        <h3>Исправления документа</h3>
+        <QueryNotice query={replacements}/>
+        <QueryNotice query={activeReplacement}/>
+        <QueryNotice query={issuedReplacement}/>
+        <QueryNotice query={voidReplacement}/>
+        {occupiedReplacement&&<p>У оригинала уже есть исправление. Продолжите работу с ним.</p>}
+        {replacements.data?.documents.map(d=><p key={d.documentId}>{statusNames[d.status]} · {d.number??d.documentId}{" "}<Button variant="secondary" disabled={busy} onClick={()=>void open(d.documentId)}>Открыть исправление {d.documentId}</Button></p>)}
+        <Paging next={replacements.data?.pageInfo?.nextPageToken??""} busy={replacements.busy} onFirst={()=>setReplacementCursor("")} onNext={()=>setReplacementCursor(replacements.data?.pageInfo?.nextPageToken??"")}/>
       </>}
       <h3>История документа</h3>
       <QueryNotice query={history}/>
