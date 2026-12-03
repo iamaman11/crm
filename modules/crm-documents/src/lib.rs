@@ -650,7 +650,11 @@ mod tests {
         let mut template = d.template.clone();
         template.logo_png_base64 = "data:image/svg+xml,<svg/>".into();
         assert!(template.validate().is_err());
-        template.logo_png_base64 = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAFklEQVR4nGMU9yphIAUwkaR6VAORAABR+ADl/Zjm2AAAAABJRU5ErkJggg==".into();
+        let logo = concat!(
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAB/FOjAAAAAFklEQVR4nGMU9yph",
+            "IAUwkaR6VAORAABR+ADl/Zjm2AAAAABJRU5ErkJggg=="
+        );
+        template.logo_png_base64 = logo.into();
         template.accent_color = "red;".into();
         assert!(template.validate().is_err());
         template.accent_color = "174a74".into();
