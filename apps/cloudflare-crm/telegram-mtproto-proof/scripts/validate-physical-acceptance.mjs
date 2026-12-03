@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url";
 const ROOT_KEYS = [
   "schema_version",
   "source_sha",
+  "worker_version_id",
+  "container_image_digest",
   "proof_crate_version",
   "grammers_version",
-  "operator_platform",
+  "runtime_platform",
   "run_started_at",
   "run_completed_at",
   "two_factor_account",
@@ -50,10 +52,14 @@ const RECIPIENT_FLAGS = [
 ];
 
 const RUNTIME_FLAGS = [
+  "account_scoped_do",
+  "r2_snapshot_committed_before_ack",
+  "egress_allowlist_enforced",
   "generation_fencing_verified",
+  "container_restart_restored",
   "cursor_recovery_after_restart",
-  "restart_catchup_after_unobserved_message",
   "unknown_send_not_retried",
+  "outbox_reconciliation_verified",
   "runner_stopped_on_shutdown",
 ];
 
@@ -61,6 +67,8 @@ const SAFETY_FLAGS = [
   "disposable_accounts_only",
   "no_employee_or_customer_accounts",
   "no_secrets_in_evidence",
+  "owner_only_qr_response",
+  "owner_only_2fa_input",
   "stop_on_identity_or_chat_mismatch",
   "stop_on_unknown_outcome",
 ];
@@ -75,7 +83,7 @@ function exactKeys(value, expected, path, errors) {
   }
   const actual = Object.keys(value);
   if (actual.length !== expected.length || expected.some((key) => !Object.hasOwn(value, key))) {
-    // Do not print unapproved key names: they may contain accidentally supplied secrets.
+    // Never echo unapproved keys: they may contain accidentally supplied secrets.
     errors.push(`${path}: contains missing or unapproved fields`);
     return false;
   }
@@ -107,12 +115,16 @@ function validUtcTimestamp(value) {
 }
 
 /**
- * Validates only sanitized, completed physical acceptance evidence.
- * The strict allowlist deliberately has no fields for account IDs, phone
- * numbers, usernames, peer IDs, QR URIs, API credentials, session material,
- * message contents, passwords, tokens, or free-form notes.
+ * Validates only sanitized Cloudflare physical-acceptance evidence.
+ * No Telegram account identifiers, credentials, session material, peer IDs,
+ * QR data, message content or free-form notes are permitted by the schema.
  */
-export function validatePhysicalAcceptance(evidence, expectedSourceSha) {
+export function validatePhysicalAcceptance(
+  evidence,
+  expectedSourceSha,
+  expectedWorkerVersionId,
+  expectedContainerImageDigest,
+) {
   const errors = [];
   if (!exactKeys(evidence, ROOT_KEYS, "root", errors)) {
     return { ok: false, errors };
@@ -124,14 +136,36 @@ export function validatePhysicalAcceptance(evidence, expectedSourceSha) {
   } else if (expectedSourceSha !== undefined && evidence.source_sha !== expectedSourceSha) {
     errors.push("source_sha: does not match the checked-out source");
   }
+  if (
+    typeof evidence.worker_version_id !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(evidence.worker_version_id)
+  ) {
+    errors.push("worker_version_id: invalid Cloudflare version identity");
+  } else if (
+    expectedWorkerVersionId !== undefined &&
+    evidence.worker_version_id !== expectedWorkerVersionId
+  ) {
+    errors.push("worker_version_id: does not match the expected deployment");
+  }
+  if (
+    typeof evidence.container_image_digest !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/.test(evidence.container_image_digest)
+  ) {
+    errors.push("container_image_digest: expected a sha256 image digest");
+  } else if (
+    expectedContainerImageDigest !== undefined &&
+    evidence.container_image_digest !== expectedContainerImageDigest
+  ) {
+    errors.push("container_image_digest: does not match the expected image");
+  }
   if (evidence.proof_crate_version !== "0.1.0") {
     errors.push("proof_crate_version: does not match the reviewed proof crate");
   }
   if (evidence.grammers_version !== "0.12.0") {
     errors.push("grammers_version: does not match the locked provider version");
   }
-  if (!["linux", "macos"].includes(evidence.operator_platform)) {
-    errors.push("operator_platform: unsupported platform");
+  if (evidence.runtime_platform !== "cloudflare_container") {
+    errors.push("runtime_platform: must be cloudflare_container");
   }
   if (!validUtcTimestamp(evidence.run_started_at) || !validUtcTimestamp(evidence.run_completed_at)) {
     errors.push("run timestamps: expected UTC ISO-8601 timestamps");
@@ -145,8 +179,10 @@ export function validatePhysicalAcceptance(evidence, expectedSourceSha) {
   if (exactKeys(evidence.accounts, ["A", "B"], "accounts", errors)) {
     requireAccount(evidence.accounts.A, "accounts.A", errors);
     requireAccount(evidence.accounts.B, "accounts.B", errors);
-    if (["A", "B"].includes(evidence.two_factor_account) &&
-        evidence.accounts[evidence.two_factor_account]?.two_factor_verified !== true) {
+    if (
+      ["A", "B"].includes(evidence.two_factor_account) &&
+      evidence.accounts[evidence.two_factor_account]?.two_factor_verified !== true
+    ) {
       errors.push("two_factor_account: selected account did not complete 2FA");
     }
   }
@@ -160,9 +196,11 @@ export function validatePhysicalAcceptance(evidence, expectedSourceSha) {
 }
 
 function main() {
-  const [file] = process.argv.slice(2);
-  if (!file || process.argv.length !== 3) {
-    process.stderr.write("Usage: node validate-physical-acceptance.mjs <sanitized-evidence.json>\n");
+  const [file, workerVersionId, containerImageDigest] = process.argv.slice(2);
+  if (!file || !workerVersionId || !containerImageDigest || process.argv.length !== 5) {
+    process.stderr.write(
+      "Usage: node validate-physical-acceptance.mjs <sanitized-evidence.json> <worker-version-id> <container-image-digest>\n",
+    );
     process.exitCode = 64;
     return;
   }
@@ -188,7 +226,12 @@ function main() {
     return;
   }
 
-  const result = validatePhysicalAcceptance(evidence, expectedSourceSha);
+  const result = validatePhysicalAcceptance(
+    evidence,
+    expectedSourceSha,
+    workerVersionId,
+    containerImageDigest,
+  );
   if (!result.ok) {
     process.stderr.write("TELEGRAM_PHYSICAL_ACCEPTANCE=INCOMPLETE\n");
     for (const error of result.errors) process.stderr.write(`- ${error}\n`);
@@ -197,7 +240,7 @@ function main() {
   }
 
   process.stdout.write(
-    `TELEGRAM_PHYSICAL_ACCEPTANCE=PASS source_sha=${evidence.source_sha} accounts=2 recipient=independent\n`,
+    `TELEGRAM_PHYSICAL_ACCEPTANCE=PASS source_sha=${evidence.source_sha} worker_version=${evidence.worker_version_id}\n`,
   );
 }
 

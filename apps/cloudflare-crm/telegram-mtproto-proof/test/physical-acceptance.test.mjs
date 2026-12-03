@@ -6,7 +6,6 @@ const account = (twoFactorVerified = false) => ({
   owner_consent: true,
   qr_authorized: true,
   identity_verified: true,
-  two_factor_verified: twoFactorVerified,
   owner_client_closed: true,
   baseline_initialized: true,
   initial_inbound_recovered: true,
@@ -19,6 +18,7 @@ const account = (twoFactorVerified = false) => ({
   post_restart_reply_verified: true,
   revocation_completed: true,
   restore_after_revocation_denied: true,
+  two_factor_verified: twoFactorVerified,
 });
 
 const allTrue = (keys) => Object.fromEntries(keys.map((key) => [key, true]));
@@ -27,9 +27,11 @@ function completeEvidence() {
   return {
     schema_version: 1,
     source_sha: "805514c1a85136003200da3846484be4bb93304b",
+    worker_version_id: "crm-worker-version-123",
+    container_image_digest: `sha256:${"a".repeat(64)}`,
     proof_crate_version: "0.1.0",
     grammers_version: "0.12.0",
-    operator_platform: "linux",
+    runtime_platform: "cloudflare_container",
     run_started_at: "2026-12-03T10:00:00Z",
     run_completed_at: "2026-12-03T11:00:00Z",
     two_factor_account: "A",
@@ -49,16 +51,22 @@ function completeEvidence() {
       "verified_account_b_desktop",
     ]),
     runtime: allTrue([
+      "account_scoped_do",
+      "r2_snapshot_committed_before_ack",
+      "egress_allowlist_enforced",
       "generation_fencing_verified",
+      "container_restart_restored",
       "cursor_recovery_after_restart",
-      "restart_catchup_after_unobserved_message",
       "unknown_send_not_retried",
+      "outbox_reconciliation_verified",
       "runner_stopped_on_shutdown",
     ]),
     safety: allTrue([
       "disposable_accounts_only",
       "no_employee_or_customer_accounts",
       "no_secrets_in_evidence",
+      "owner_only_qr_response",
+      "owner_only_2fa_input",
       "stop_on_identity_or_chat_mismatch",
       "stop_on_unknown_outcome",
     ]),
@@ -66,7 +74,7 @@ function completeEvidence() {
   };
 }
 
-test("accepts complete sanitized evidence for two accounts and an independent recipient", () => {
+test("accepts complete sanitized Cloudflare evidence for two accounts and an independent recipient", () => {
   const result = validatePhysicalAcceptance(completeEvidence());
   assert.deepEqual(result, { ok: true, errors: [] });
 });
@@ -111,7 +119,7 @@ test("rejects free-form notes and root-level credential fields", () => {
   assert.deepEqual(result.errors, ["root: contains missing or unapproved fields"]);
 });
 
-test("rejects incomplete runtime safety evidence", () => {
+test("rejects incomplete runtime and safety evidence", () => {
   const evidence = completeEvidence();
   evidence.runtime.unknown_send_not_retried = false;
   evidence.safety.no_secrets_in_evidence = false;
@@ -140,18 +148,34 @@ test("never accepts a result that is only a software proof", () => {
   assert.ok(result.errors.includes("result: physical acceptance is not PASS"));
 });
 
-test("rejects Windows until the native operator and storage backend support it", () => {
+test("requires Cloudflare runtime and immutable deployment identities", () => {
   const evidence = completeEvidence();
-  evidence.operator_platform = "windows";
+  evidence.runtime_platform = "windows";
   const result = validatePhysicalAcceptance(evidence);
   assert.equal(result.ok, false);
-  assert.ok(result.errors.includes("operator_platform: unsupported platform"));
+  assert.ok(result.errors.includes("runtime_platform: must be cloudflare_container"));
+  assert.equal(
+    validatePhysicalAcceptance(completeEvidence(), undefined, "wrong-worker").ok,
+    false,
+  );
+  assert.equal(
+    validatePhysicalAcceptance(
+      completeEvidence(),
+      undefined,
+      "crm-worker-version-123",
+      `sha256:${"b".repeat(64)}`,
+    ).ok,
+    false,
+  );
 });
 
 test("binds evidence to the exact checked-out source SHA", () => {
   const evidence = completeEvidence();
   assert.equal(validatePhysicalAcceptance(evidence, evidence.source_sha).ok, true);
-  const result = validatePhysicalAcceptance(evidence, "0000000000000000000000000000000000000000");
+  const result = validatePhysicalAcceptance(
+    evidence,
+    "0000000000000000000000000000000000000000",
+  );
   assert.equal(result.ok, false);
   assert.ok(result.errors.includes("source_sha: does not match the checked-out source"));
 });

@@ -121,10 +121,11 @@ proof of live Telegram behavior.
 
 ## Physical acceptance preparation
 
-The complete disposable-account procedure and its current host limitation are
-documented in [PHYSICAL-ACCEPTANCE.md](./PHYSICAL-ACCEPTANCE.md). Physical
-acceptance is still open; software tests do not establish a live Telegram
-session or delivery.
+The Cloudflare-only disposable-account procedure is documented in
+[PHYSICAL-ACCEPTANCE.md](./PHYSICAL-ACCEPTANCE.md). Physical acceptance is
+not executable yet: the Container still needs the real ProofRuntime, Connect
+RPC and owner-facing QR/2FA UI. The local Unix operator is an optional
+developer harness, not a CRM deployment dependency.
 
 Completed evidence must be sanitized and checked with
 `scripts/validate-physical-acceptance.mjs`. Its strict allowlist excludes

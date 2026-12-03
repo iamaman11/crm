@@ -1,140 +1,117 @@
-# Telegram MTProto physical acceptance
+# Telegram MTProto physical acceptance — Cloudflare STAGING
 
-## Status
+## Status: NOT EXECUTABLE YET
 
-**Prepared, not executed.** CI and native unit tests are software evidence only.
-A physical PASS requires two disposable owner accounts (A and B), one independent
-recipient account (C), explicit consent from all three owners, and verification
-in the official Telegram clients.
+The procedure is prepared but must not be run yet. The current Container
+proves health, synthetic encrypted R2 round-trip and one allowlisted Telegram
+DC TCP handshake. It does **not** start the full Grammers ProofRuntime from
+R2, expose CRM QR/2FA challenge RPCs, ingest messages, send replies or revoke
+sessions. A passing Container egress probe is not a Telegram login or delivery
+acceptance.
 
-This proof operator and its encrypted local store are currently Unix-only.
-The Windows build intentionally refuses to run; do not use WSL, a VM, a remote
-terminal, or an untrusted host as a workaround. A native Windows operator and
-Windows storage security implementation are a separate prerequisite before
-this procedure can be executed on Windows.
+The local Unix proof operator is an optional developer harness only. It is not
+part of the CRM runtime and is not a prerequisite. There is no Windows porting
+requirement, WSL requirement or VM requirement.
 
-Do not use employee, customer, personal production, or shared business accounts.
-Do not deploy the proof as a service. Do not send any test message until the
-account owner has scanned the QR and confirmed the displayed identity.
+## Target architecture
 
-## Required test topology
+- Browser: CRM UI on the existing Workers.dev application.
+- Control plane: existing CRM Workers-rs Worker, Connect RPC, central policy,
+  D1 business state and outbox.
+- Runtime: one Cloudflare Durable Object per tenant/CRM Telegram account,
+  owning generation, fencing and Container lifecycle.
+- Transport: native Grammers inside a Linux Cloudflare Container.
+- Session/update persistence: encrypted R2 snapshots and RecoveryJournal.
+- Network: Container `enableInternet: false`; only `crm-r2` and internal
+  `crm-tcp` HTTP intercepts. The local SOCKS5 adapter tunnels through the
+  internal `TcpGateway`; the account DO opens Workers TCP sockets only to
+  exact IPs in the shared `telegram-dc-allowlist.json`, port 443.
+- No separate VM, Bot API fallback, local desktop operator or direct
+  Container internet access.
 
-- **A and B:** two different disposable Telegram user accounts. Each has its
-  own private local proof directory, independent 256-bit storage key, session
-  generation, and private chat with C.
-- **C:** a third, independent disposable Telegram user account. It is the
-  recipient and verifies that replies arrive in the existing private chat from
-  the correct account.
-- At least one of A or B must complete a real Telegram 2FA challenge.
-- Use the official Telegram mobile and Desktop clients for owner and recipient
-  identity checks. No Bot API accounts or bot tokens.
+## Prerequisites before physical execution
 
-## Host and secret handling
+1. The Container starts the real `ProofRuntime` using
+   `ProofStore::restore_r2` or `ProofStore::create_r2`; no synthetic session
+   or fixed test identity may be used.
+2. Connect RPC handlers exist for creating a connection, retrieving a
+   short-lived QR challenge, submitting a 2FA challenge, reading connection
+   state, and revoking a connection.
+3. The CRM UI exposes these operations to the account owner. QR and 2FA
+   challenge material is delivered only to the owner, with no-store semantics,
+   short expiry and no logging. It is never stored in D1.
+4. The Worker verifies the authenticated Telegram identity with `get_me`
+   before marking a connection active.
+5. The Container's real Grammers updates, outbox sends, UNKNOWN reconciliation,
+   generation fencing and shutdown/restart recovery are connected to the CRM
+   domain and R2 journal.
+6. Three consenting disposable Telegram accounts are available: two owners
+   (A and B) and one independent recipient (C). Never use employee, customer,
+   personal production or shared business accounts.
 
-1. Use a trusted, interactive native Unix terminal that is not recorded.
-   Confirm stdin, stdout and stderr are terminals. Do not use CI, a remote
-   terminal, shell transcript, terminal recorder, screen capture, clipboard,
-   command logging, or redirected output.
-2. Build the isolated binary:
-   `cargo build --locked --manifest-path apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml`
-3. Create two separate private directories, one for A and one for B, with
-   owner-only access (0700). Never reuse a directory or key across accounts.
-4. Obtain the Telegram application API ID/hash from the authorized application
-   owner. The API ID is a non-secret command argument; enter the API hash only
-   at the hidden prompt. Never put API hash, 2FA password, QR URI, session key,
-   or message text in arguments, environment variables, files, shell history,
-   logs, CI, or screenshots.
-5. Generate and custody a separate random 256-bit storage key for each account
-   outside the proof directory. Enter it only at the hidden prompt. Do not
-   store the key beside the encrypted session.
-6. Keep account and peer numeric IDs only in the operator's private command
-   session. They are not acceptance evidence and must not be copied into the
-   evidence JSON.
+## Physical procedure once prerequisites are complete
 
-The binary's command shape is:
+Run everything through CRM UI and the Cloudflare runtime. The account owners
+use the official Telegram clients to scan QR and enter any 2FA challenge.
+No API hash, password, QR URI, session key or message content is copied into
+logs, evidence files or this chat.
 
-```text
-crm-telegram-mtproto-proof create <private-directory> <account-id> <peer-id> <generation> <key-version> <api-id>
-crm-telegram-mtproto-proof restore <private-directory> <account-id> <peer-id> <generation> <key-version> <api-id>
-```
+For each owner account A and B:
 
-Run it from the repository root using the built binary. The API hash and
-storage key are prompted interactively; the 2FA password and test reply are
-also hidden prompts. The QR is shown only in the alternate terminal screen.
+1. Create a separate CRM Telegram connection and obtain explicit owner consent.
+2. Display the short-lived QR challenge in the authenticated owner UI.
+   The owner scans it using the official Telegram client.
+3. If Telegram requests 2FA, the owner submits it through the protected
+   challenge UI. The secret is transient and never persisted to D1.
+4. Verify `get_me` identity against the owner-confirmed account. Stop on any
+   mismatch. Close the owner's official Telegram client.
+5. Have recipient C send a new harmless message in the existing private chat.
+   Verify it is received exactly once in the CRM Inbox and associated with
+   the correct Telegram account and CRM Party.
+6. Send one harmless reply from CRM. If the result is UNKNOWN or ambiguous,
+   do not retry. Reconcile by the exact MTProto random ID.
+7. C verifies the reply in the same private chat and confirms the sender in
+   both official Telegram mobile and Desktop clients.
+8. Stop and restart the Container without revoking the account. Verify R2
+   restore, update catch-up from the durable cursor and exactly-once CRM
+   ingestion. Repeat one inbound and one reply.
+9. Revoke the CRM connection. Verify the Telegram authorization is revoked
+   and that restore of the old generation fails closed.
 
-## Per-account test procedure
+After both accounts, verify tenant isolation, independent account fencing,
+shared/personal grants, ReplyPermit, outbox idempotency, unknown-send
+reconciliation, and audit attribution to the CRM employee who replied.
 
-Run the following independently for A and B, using that account's own
-directory, key, generation, account ID, peer ID and API ID:
-
-1. Obtain explicit owner and recipient consent. Start with `create`.
-2. The owner scans the short-lived QR with the official Telegram client.
-   If challenged, the owner enters 2FA through the hidden local prompt.
-3. Confirm the verified Telegram identity in the official client. Stop on any
-   identity mismatch. Close the owner's official Telegram client before
-   continuing.
-4. Run `status`; confirm the account is verified and the runner is healthy.
-5. Run `baseline` once, after fresh authorization and before C sends a test
-   message. Never reinitialize a baseline during restore.
-6. Have C send a new, harmless test message in the existing private chat with
-   this account. Run `recover` and `inbound`; verify the recovered inbound
-   belongs to the configured private peer.
-7. Run `reply <message-id>`. Enter a harmless test reply at the hidden prompt.
-   Send only after explicitly typing `SEND`. Never repeat a reply after an
-   UNKNOWN or ambiguous outcome. Check `outcome <random-id>` and `status`.
-8. C verifies the reply in the same existing chat in both official Telegram
-   mobile and Desktop clients, including the sending account identity.
-9. Shut down with `quit`. Start the same scope in `restore` mode with the
-   same private directory and key. QR authorization must not be offered for a
-   restored session.
-10. Have C send a second distinct test message. Run `recover`, verify the
-    inbound, and send one explicitly confirmed reply. C verifies the same
-    sender and chat again in mobile and Desktop.
-11. Test restart catch-up: stop the proof process cleanly. While it is stopped,
-    have C send a new message. Restore the same generation and recover from
-    the last durable cursor. The message must be recovered without resetting
-    the cursor or skipping the observation. This proves catch-up for messages
-    received while the process is offline; it does not simulate a crash between
-    receiving a provider difference page and committing the journal. That
-    mid-page failure boundary remains software fault-injection coverage, not
-    physical acceptance evidence.
-12. Run `revoke` and explicitly confirm. Verify in the official Telegram
-    client that the session is logged out. A subsequent `restore` of the same
-    generation must fail closed. Do not recreate that generation.
-
-If any identity, peer, cursor, message mapping, sender, or delivery result is
-ambiguous, stop immediately. Do not retry sends, reset a cursor, remove a lock,
-reuse a generation, or fall back to an older snapshot. Record the outcome as
-incomplete, not PASS.
+Any identity mismatch, unexpected peer, stale generation, cursor regression,
+unconfirmed send, secret exposure or cross-tenant result is an immediate STOP.
+Record INCOMPLETE, not PASS. Do not reset cursors, retry ambiguous sends,
+reuse generations or fall back to an older snapshot.
 
 ## Sanitized evidence
 
-The validator accepts only a strict allowlist. It deliberately rejects
+The validator accepts only an exact allowlist. It deliberately rejects
 account IDs, phone numbers, usernames, peer IDs, QR URIs, API credentials,
-session material, message contents, passwords, tokens, and free-form notes.
-Do not attach screenshots, terminal output, provider payloads, or database
-exports.
+session material, passwords, tokens, message contents, screenshots and
+free-form notes.
 
-The evidence must assert both A and B lifecycle/restart/revocation checks,
-independent recipient verification on mobile and Desktop for both senders,
-2FA on the selected account, durable cursor/fencing behavior, fail-closed
-handling of ambiguous sends, and the safety requirements.
-
-Validate the completed, sanitized evidence locally:
+Evidence includes the exact source SHA, Cloudflare Worker version ID,
+Container image digest, both account lifecycle results, independent recipient
+verification, runtime recovery/fencing, network allowlist and safety
+assertions. A local Node invocation validates only the evidence structure; it
+does not authenticate Telegram or make the physical result true.
 
 ```text
-node apps/cloudflare-crm/telegram-mtproto-proof/scripts/validate-physical-acceptance.mjs <sanitized-evidence.json>
+node apps/cloudflare-crm/telegram-mtproto-proof/scripts/validate-physical-acceptance.mjs <sanitized-evidence.json> <worker-version-id> <container-image-digest>
 ```
 
-A successful validator emits `TELEGRAM_PHYSICAL_ACCEPTANCE=PASS` and the
-source SHA only. An incomplete result is not acceptance. The validator and
-its negative tests run in Gate A CI without any Telegram credentials or
-network access.
+The command must run from the exact checked-out source revision. The Worker
+version ID and image digest must be copied from the Cloudflare release
+metadata, not guessed.
 
 ## Acceptance boundary
 
-Passing this procedure proves only the bounded MTProto proof against the
-disposable accounts and tested build. It does not approve employee/customer
-accounts, production deployment, Cloudflare R2 as the final session store,
-multi-employee CRM Outbox, Connect RPC, or the CRM UI. Those remain separate
-implementation and acceptance stages.
+A PASS proves only the bounded two-account STAGING scenario and exact tested
+artifacts. It does not approve employee/customer accounts or Production.
+Cloudflare Container scheduling policy remains public beta as of 2026-12-03;
+Production requires a separate deployment, cost, residency, security and
+availability review.
