@@ -440,7 +440,7 @@ impl ProofStore {
 
     /// The session and journal cannot be bound to different account scopes.
     /// The caller drives the single returned runner and update receiver.
-    pub fn into_transport(
+    pub(crate) fn into_transport(
         self,
         api_id: i32,
         api_hash: Zeroizing<String>,

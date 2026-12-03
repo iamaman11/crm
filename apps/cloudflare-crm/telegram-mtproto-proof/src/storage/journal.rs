@@ -90,6 +90,48 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
 pub struct ProofJournal(pub(super) Arc<Store>);
 
 impl ProofJournal {
+    /// Metadata-only observations; no body or credentials in diagnostics.
+    pub(crate) fn inbound_messages(&self) -> Result<Vec<InboundIdentity>, ProviderError> {
+        self.0
+            .journal_read(|snapshot| {
+                Ok(snapshot
+                    .messages
+                    .iter()
+                    .filter(|(_, message)| {
+                        !message.outgoing && !message.deleted && message.text.is_some()
+                    })
+                    .map(|(message_id, _)| InboundIdentity {
+                        peer_user_id: self.0.scope.peer(),
+                        message_id: *message_id,
+                    })
+                    .collect())
+            })
+            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+    }
+
+    /// An exact live UpdateMessageId may reconcile an already durable
+    /// intention independently of the difference cursor. No guessed mapping.
+    pub(crate) fn observe_mapping(
+        &mut self,
+        random_id: i64,
+        message_id: i32,
+    ) -> Result<(), ProviderError> {
+        self.0
+            .journal_change(|snapshot| {
+                if !snapshot.replies.contains_key(&random_id) {
+                    return Ok(());
+                }
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::AcceptedMapping {
+                        random_id,
+                        message_id,
+                    },
+                )
+            })
+            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+    }
+
     /// A persisted SENDING without a receipt is unknown after restart.
     pub fn outcome(&self, random_id: i64) -> Result<Option<SendOutcome>, ProviderError> {
         self.0

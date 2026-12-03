@@ -1,6 +1,6 @@
 use crate::ProviderError;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use grammers_client::{Client, peer::Peer};
+use grammers_client::{Client, SignInError, client::PasswordToken, peer::Peer};
 use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, SenderPoolRunner};
 use grammers_session::{
     Session,
@@ -16,7 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 pub(crate) enum Phase {
     New,
     Waiting { expires_at: i64 },
-    PasswordRequired,
+    PasswordRequired { expires_at: i64 },
     Verified,
     Failed,
     Revoked,
@@ -40,7 +40,7 @@ impl LoginChallenge {
 
 pub enum AuthProgress {
     OwnerConfirmation(LoginChallenge),
-    PasswordRequired,
+    PasswordRequired { expires_at: i64 },
     Verified { telegram_user_id: i64 },
 }
 
@@ -51,7 +51,7 @@ pub struct NativeTransport<S: Session> {
     pub(crate) session: Arc<S>,
     api_id: i32,
     api_hash: Zeroizing<String>,
-    allow_qr: bool,
+    pub(crate) allow_qr: bool,
     pub(crate) account_id: PeerId,
     pub(crate) test_peer_id: PeerId,
     pub(crate) phase: Phase,
@@ -186,7 +186,7 @@ where
         let response = match response {
             Ok(value) => value,
             Err(error) if error.is("SESSION_PASSWORD_NEEDED") => {
-                return Ok(self.password_required());
+                return self.password_required(now);
             }
             Err(_) => return Err(ProviderError::AuthorizationFailed),
         };
@@ -223,7 +223,7 @@ where
                     }
                     Err(error) if error.is("SESSION_PASSWORD_NEEDED") => {
                         self.persist_home_dc(migration.dc_id).await?;
-                        Ok(self.password_required())
+                        self.password_required(now)
                     }
                     Ok(_) => Err(ProviderError::UnexpectedLoginToken),
                     Err(_) => Err(ProviderError::AuthorizationFailed),
@@ -239,11 +239,57 @@ where
             .map_err(|_| ProviderError::SessionStorage)
     }
 
-    fn password_required(&mut self) -> AuthProgress {
-        // Fail closed until an owner-only SRP challenge is implemented.
-        // Never request a password through the ordinary CRM/UI form.
-        self.phase = Phase::PasswordRequired;
-        AuthProgress::PasswordRequired
+    fn password_required(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
+        if !self.allow_qr || now <= 0 {
+            return Err(ProviderError::InvalidTransition);
+        }
+        let expires_at = now
+            .checked_add(120)
+            .ok_or(ProviderError::InvalidTransition)?;
+        self.phase = Phase::PasswordRequired { expires_at };
+        Ok(AuthProgress::PasswordRequired { expires_at })
+    }
+
+    /// One owner-initiated password attempt after the QR authorization asks
+    /// for 2FA. No reusable token, hint, password logging or HTTP form.
+    pub(crate) async fn complete_owner_password(
+        &mut self,
+        now: i64,
+        password: Zeroizing<Vec<u8>>,
+    ) -> Result<AuthProgress, ProviderError> {
+        require_password_attempt(self.phase, now, &password)?;
+        // A dropped future, rejection or uncertain result is fail-closed.
+        self.phase = Phase::Failed;
+        let info: tl::types::account::Password = self
+            .client
+            .invoke(&tl::functions::account::GetPassword {})
+            .await
+            .map_err(|_| ProviderError::AuthorizationFailed)?
+            .into();
+        if !info.has_password
+            || info.current_algo.is_none()
+            || info.srp_id.is_none()
+            || info.srp_b.as_ref().is_none_or(|value| value.is_empty())
+            || info.secure_random.is_empty()
+        {
+            return Err(ProviderError::UnexpectedPasswordChallenge);
+        }
+        // SRP and parameter verification belong to the pinned Grammers client.
+        let result = self
+            .client
+            .check_password(PasswordToken::new(info), password.as_slice())
+            .await;
+        drop(password);
+        match result {
+            Ok(user) => {
+                if user.id() != self.account_id || user.is_bot() || user.deleted() {
+                    return Err(ProviderError::IdentityMismatch);
+                }
+                self.complete_identity().await
+            }
+            Err(SignInError::InvalidPassword(_)) => Err(ProviderError::OwnerPasswordRejected),
+            Err(_) => Err(ProviderError::AuthorizationFailed),
+        }
     }
 
     async fn complete_identity(&mut self) -> Result<AuthProgress, ProviderError> {
@@ -292,6 +338,21 @@ where
     }
 }
 
+fn require_password_attempt(
+    phase: Phase,
+    now: i64,
+    password: &[u8],
+) -> Result<(), ProviderError> {
+    match phase {
+        Phase::PasswordRequired { expires_at } if now > 0 && now < expires_at => {}
+        _ => return Err(ProviderError::InvalidTransition),
+    }
+    if password.is_empty() || password.len() > 4096 {
+        return Err(ProviderError::InvalidOwnerPassword);
+    }
+    Ok(())
+}
+
 fn make_challenge(
     token: &[u8],
     expires_at: i64,
@@ -329,6 +390,18 @@ pub fn login_token_present(batch: &UpdatesLike) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_password_is_only_allowed_in_live_one_shot_challenge() {
+        let phase = Phase::PasswordRequired { expires_at: 120 };
+        assert!(require_password_attempt(phase, 119, b"fixture").is_ok());
+        assert!(require_password_attempt(phase, 120, b"fixture").is_err());
+        assert!(require_password_attempt(phase, 0, b"fixture").is_err());
+        assert!(require_password_attempt(phase, 119, b"").is_err());
+        assert!(require_password_attempt(Phase::New, 119, b"fixture").is_err());
+        assert!(require_password_attempt(Phase::Verified, 119, b"fixture").is_err());
+        assert!(require_password_attempt(Phase::Failed, 119, b"fixture").is_err());
+    }
 
     #[test]
     fn token_uri_uses_base64url_without_padding_and_has_provider_expiry() {

@@ -49,7 +49,10 @@ impl ProofSession {
 impl NativeTransport<ProofSession> {
     /// A possibly accepted logout must not leave the local session usable.
     /// Preserve the provider error, and separately require durable invalidation.
-    pub async fn revoke(&mut self) -> Result<(), ProviderError> {
+    pub(crate) async fn revoke(&mut self) -> Result<(), ProviderError> {
+        if self.phase != crate::auth::Phase::Verified {
+            return Err(ProviderError::InvalidTransition);
+        }
         // Commit the barrier before the RPC. A crash or uncertain provider
         // response must never make this generation restorable.
         self.session

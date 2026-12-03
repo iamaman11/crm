@@ -191,7 +191,7 @@ where
             .account_id
             .bare_id()
             .ok_or(ProviderError::IdentityMismatch)?;
-        if journal.checkpoint(account_id)? != RecoveryCheckpoint::Absent {
+        if !self.allow_qr || journal.checkpoint(account_id)? != RecoveryCheckpoint::Absent {
             return Err(ProviderError::InvalidTransition);
         }
         let state = self

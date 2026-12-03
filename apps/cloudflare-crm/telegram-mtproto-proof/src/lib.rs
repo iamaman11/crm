@@ -9,6 +9,8 @@ mod auth;
 mod recovery;
 mod reply;
 #[cfg(unix)]
+mod runtime;
+#[cfg(unix)]
 mod storage;
 
 pub use auth::{AuthProgress, LoginChallenge, NativeTransport, login_token_present};
@@ -17,6 +19,8 @@ pub use recovery::{
     RecoveryPage,
 };
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
+#[cfg(unix)]
+pub use runtime::{ProofRuntime, UpdateWake};
 #[cfg(unix)]
 pub use storage::{ProofJournal, ProofScope, ProofSession, ProofStore, StoreError};
 
@@ -37,4 +41,10 @@ pub enum ProviderError {
     RecoveryCheckpointAbsent,
     RecoveryGapActive,
     RecoveryCommitUnconfirmed,
+    UnexpectedPasswordChallenge,
+    OwnerPasswordRejected,
+    InvalidOwnerPassword,
+    RunnerUnavailable,
+    UpdateStreamClosed,
+    ClockInvalid,
 }
