@@ -6,7 +6,7 @@ export const CONTROL_PATH = "/v1/runtime/control";
 export const TWO_FACTOR_PATH = "/v1/runtime/control/2fa";
 export const MAX_PASSWORD_BYTES = 4096;
 const controlCommands = new Set([
-  "start_qr", "poll_qr", "initialize_recovery", "recover_once", "status",
+  "start_qr", "poll_qr", "initialize_recovery", "recover_once", "revoke", "status",
 ]);
 
 export function parseControlMetadata(headers, scope) {
@@ -156,6 +156,15 @@ export function sameRuntimeScope(left, right) {
     left.keyVersion === right.keyVersion &&
     left.mode === right.mode
   );
+}
+
+// A configured generation cannot be silently replaced. A new one requires
+// confirmed retirement of its predecessor, with the same account mode.
+export function canAdvanceRuntimeScope(current, next, confirmedRevocation) {
+  return confirmedRevocation === true &&
+    current?.mode === "account" && next?.mode === "account" &&
+    next.generation === current.generation + 1 &&
+    next.keyVersion >= current.keyVersion;
 }
 
 export function matchesRuntimeGeneration(scope, generation) {

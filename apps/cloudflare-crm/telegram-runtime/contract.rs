@@ -60,6 +60,7 @@ pub enum RuntimeCommand {
     PollQr,
     InitializeRecovery,
     RecoverOnce,
+    Revoke,
     Status,
 }
 

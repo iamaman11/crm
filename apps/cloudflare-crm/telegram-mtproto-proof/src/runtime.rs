@@ -299,6 +299,11 @@ impl ProofRuntime {
     }
 
     pub async fn revoke(mut self) -> Result<(), ProviderError> {
+        self.revoke_in_place().await
+    }
+
+    /// Retire the runtime under its existing Container mutex.
+    pub async fn revoke_in_place(&mut self) -> Result<(), ProviderError> {
         self.ensure_runner()?;
         let provider = self.transport.revoke().await;
         let shutdown = self.shutdown_inner().await;

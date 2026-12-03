@@ -149,6 +149,12 @@ async fn run(runtime: &mut ProofRuntime, command: RuntimeCommand) -> ControlResu
             },
             Err(error) => rejected(error),
         },
+        RuntimeCommand::Revoke => match runtime.revoke_in_place().await {
+            Ok(()) => ControlResult::Auth {
+                progress: AuthProgress::Revoked,
+            },
+            Err(error) => rejected(error),
+        },
         RuntimeCommand::Status => {
             let diagnostics = runtime.diagnostics();
             ControlResult::Status {

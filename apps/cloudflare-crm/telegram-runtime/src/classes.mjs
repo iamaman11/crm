@@ -2,6 +2,7 @@ import { connect } from "cloudflare:sockets";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
+  canAdvanceRuntimeScope,
   CONTROL_PATH,
   MAX_PASSWORD_BYTES,
   TWO_FACTOR_PATH,
@@ -27,6 +28,7 @@ const MAX_TUNNEL_QUEUE_BYTES = 1024 * 1024;
 const TUNNEL_READ_WAIT_MS = 55_000;
 const RUNTIME_SCOPE_KEY = "telegram-runtime-scope-v1";
 const NETWORK_POLICY_KEY = "telegram-network-policy-version";
+const revocationKey = (generation) => `telegram-revocation:${generation}`;
 const NETWORK_POLICY_VERSION = 4;
 
 async function accountContainerEnv(env, scopeId, scope) {
@@ -84,6 +86,20 @@ export class R2Gateway extends WorkerEntrypoint {
       key = `staging/probes/${scopeId}/${match[1]}.enc`;
     }
 
+    // Reject a stale generation before accessing its encrypted object.
+    // Already-started writes target only the old generation's object key.
+    try {
+      const stub = this.env.TELEGRAM_RUNTIME.get(this.env.TELEGRAM_RUNTIME.idFromString(scopeId));
+      const authorized = await stub.fetch("https://telegram-runtime/internal/r2/authorize", {
+        headers: {
+          "x-crm-telegram-generation": String(generation),
+          "x-crm-telegram-key-version": String(keyVersion),
+        },
+      });
+      if (authorized.status !== 204) return empty(409);
+    } catch {
+      return empty(502);
+    }
     const bucket = this.env.TELEGRAM_SESSIONS;
     if (request.method === "GET") {
       const object = await bucket.get(key, { onlyIf: request.headers });
@@ -167,6 +183,8 @@ export class TelegramRuntime extends DurableObject {
     super(ctx, env);
     this.sockets = new Map();
     this.startingContainer = null;
+    this.lifecycleBusy = false;
+    this.revokingGeneration = null;
 
     // A Durable Object restart does not preserve the Container inactivity
     // timeout. Reapply the persisted scope's policy when the process survives.
@@ -184,8 +202,19 @@ export class TelegramRuntime extends DurableObject {
 
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === "/v1/runtime/configure") return this.configure(request);
     if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
+    if (url.pathname === "/internal/r2/authorize") return this.authorizeR2(request);
+    if (this.lifecycleBusy) return empty(429);
+    this.lifecycleBusy = true;
+    try {
+      return await this.fetchLifecycle(request, url);
+    } finally {
+      this.lifecycleBusy = false;
+    }
+  }
+
+  async fetchLifecycle(request, url) {
+    if (url.pathname === "/v1/runtime/configure") return this.configure(request);
     if (url.pathname === CONTROL_PATH || url.pathname === TWO_FACTOR_PATH) {
       return this.fetchControl(request, url.pathname);
     }
@@ -193,6 +222,7 @@ export class TelegramRuntime extends DurableObject {
 
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     if (!scope) return empty(409);
+    if (await this.ctx.storage.get(revocationKey(scope.generation))) return empty(409);
     // Infrastructure probes must never operate on a real account session.
     if (scope.mode !== "smoke" && ["/r2-probe", "/telegram-egress-probe"].includes(url.pathname)) return empty(403);
     const port = await this.ensureContainer(scope);
@@ -213,7 +243,18 @@ export class TelegramRuntime extends DurableObject {
     try {
       bytes = await readControlBody(request, secret ? MAX_PASSWORD_BYTES : 512);
       if (!bytes) return empty(413);
-      if (!secret && parseControlCommand(bytes) === null) return empty(400);
+      const command = secret ? "complete_owner_password" : parseControlCommand(bytes);
+      if (command === null) return empty(400);
+      const retired = await this.ctx.storage.get(revocationKey(scope.generation));
+      if (retired) {
+        if (command === "status") {
+          return this.retiredResponse(metadata, retired, true);
+        }
+        if (command === "revoke" && retired.requestId === metadata.requestId) {
+          return this.retiredResponse(metadata, retired, false);
+        }
+        return empty(409);
+      }
       const port = await this.ensureContainer(scope);
       if (port === null) return empty(503);
       // A password attempt has an irreversible external effect. Claim it
@@ -230,6 +271,14 @@ export class TelegramRuntime extends DurableObject {
         });
         if (!claimed) return empty(409);
       }
+      if (command === "revoke") {
+        // Persist the barrier before the external RPC. On a crash, never
+        // restart this generation or silently repeat a possibly accepted logout.
+        await this.ctx.storage.put(revocationKey(scope.generation), {
+          requestId: metadata.requestId, confirmed: false,
+        });
+        this.revokingGeneration = scope.generation;
+      }
       const response = await port.fetch(new Request(`http://container${path}`, {
         method: "POST",
         headers: {
@@ -240,6 +289,20 @@ export class TelegramRuntime extends DurableObject {
         },
         body: bytes,
       }));
+      if (command === "revoke") {
+        const outcome = response.ok ? await response.json() : null;
+        const confirmed = outcome?.protocol_version === 1 &&
+          outcome.request_id === metadata.requestId &&
+          outcome.generation === metadata.generation &&
+          outcome.result?.kind === "auth" &&
+          outcome.result.progress?.state === "revoked";
+        if (confirmed) {
+          await this.ctx.storage.put(revocationKey(scope.generation), {
+            requestId: metadata.requestId, confirmed: true,
+          });
+        }
+        return this.retiredResponse(metadata, { confirmed }, false);
+      }
       return new Response(response.body, {
         status: response.status,
         headers: { "content-type": response.headers.get("content-type") ?? "application/json", ...noStore },
@@ -248,7 +311,37 @@ export class TelegramRuntime extends DurableObject {
       return empty(502);
     } finally {
       if (secret) bytes?.fill(0);
+      if (this.revokingGeneration === scope.generation) {
+        this.revokingGeneration = null;
+        await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
+      }
     }
+  }
+
+  retiredResponse(metadata, retired, statusOnly) {
+    const result = statusOnly
+      ? { kind: "status", status: {
+        telegram_user_id: null, auth_phase: retired.confirmed ? "revoked" : "failed",
+        runner_alive: false, send_ready: false,
+      } }
+      : retired.confirmed
+        ? { kind: "auth", progress: { state: "revoked" } }
+        : { kind: "rejected", code: "revocation_unconfirmed", retry_after_seconds: null };
+    return json({
+      protocol_version: 1, request_id: metadata.requestId,
+      generation: metadata.generation, result,
+    });
+  }
+
+  async authorizeR2(request) {
+    if (request.method !== "GET") return empty(405);
+    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    if (!scope ||
+        request.headers.get("x-crm-telegram-generation") !== String(scope.generation) ||
+        request.headers.get("x-crm-telegram-key-version") !== String(scope.keyVersion)) return empty(409);
+    const retired = await this.ctx.storage.get(revocationKey(scope.generation));
+    if (retired && this.revokingGeneration !== scope.generation) return empty(409);
+    return empty(204);
   }
 
   async ensureContainer(scope) {
@@ -341,8 +434,19 @@ export class TelegramRuntime extends DurableObject {
     const next = parseRuntimeScope(body);
     if (!next) return empty(400);
     const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
-    if (current && !sameRuntimeScope(current, next)) return empty(409);
-    if (!current) await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
+    if (current && !sameRuntimeScope(current, next)) {
+      const retired = await this.ctx.storage.get(revocationKey(current.generation));
+      if (!canAdvanceRuntimeScope(current, next, retired?.confirmed)) return empty(409);
+      // The old generation is already durably fenced. Do not publish the
+      // successor until its predecessor has been stopped.
+      await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
+      const container = this.ctx.container;
+      if (!container) return empty(503);
+      if (container.running) await container.destroy();
+      await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
+    } else if (!current) {
+      await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
+    }
     return json({
       configured: true,
       generation: next.generation,
@@ -356,6 +460,8 @@ export class TelegramRuntime extends DurableObject {
     if (!scope) return empty(409);
     const generation = Number(request.headers.get("x-crm-telegram-generation"));
     if (!matchesRuntimeGeneration(scope, generation)) return empty(409);
+    const retired = await this.ctx.storage.get(revocationKey(generation));
+    if (retired && this.revokingGeneration !== generation) return empty(409);
     const action = url.pathname.slice("/internal/tcp/".length);
     if (
       action !== "open" &&
@@ -379,6 +485,13 @@ export class TelegramRuntime extends DurableObject {
       try {
         socket = connect({ hostname: target.host, port: target.port });
         await socket.opened;
+        const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+        const retired = await this.ctx.storage.get(revocationKey(generation));
+        if (!matchesRuntimeGeneration(current, generation) ||
+            (retired && this.revokingGeneration !== generation)) {
+          await socket.close();
+          return empty(409);
+        }
         const tunnelId = crypto.randomUUID();
         const state = {
           socket,

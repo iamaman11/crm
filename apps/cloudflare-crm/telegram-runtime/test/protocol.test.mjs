@@ -8,6 +8,7 @@ import {
   matchesRuntimeGeneration,
   parseRuntimeScope,
   parseControlCommand,
+  canAdvanceRuntimeScope,
   parseControlMetadata,
   readControlBody,
   parseTunnelTarget,
@@ -132,4 +133,17 @@ test("control accepts only the closed command set and bounded bodies", async () 
   assert.equal(await readControlBody(new Request("https://runtime", {
     method: "POST", body: new Uint8Array(4),
   }), 3), null);
+});
+
+test("a successor generation requires confirmed retirement and cannot roll back", () => {
+  const scope = (generation, key_version = 1, mode = "account") =>
+    parseRuntimeScope({ generation, key_version, mode });
+  assert.equal(canAdvanceRuntimeScope(scope(7), scope(8), true), true);
+  assert.equal(canAdvanceRuntimeScope(scope(7), scope(8), false), false);
+  assert.equal(canAdvanceRuntimeScope(scope(7), scope(6), true), false);
+  assert.equal(canAdvanceRuntimeScope(scope(7), scope(9), true), false);
+  assert.equal(canAdvanceRuntimeScope(scope(7, 2), scope(8, 1), true), false);
+  assert.equal(canAdvanceRuntimeScope(scope(7), scope(8, 1, "smoke"), true), false);
+  assert.equal(canAdvanceRuntimeScope(scope(7, 1, "smoke"), scope(8), true), false);
+  assert.equal(parseControlCommand(new TextEncoder().encode('{"command":"revoke"}')), "revoke");
 });
