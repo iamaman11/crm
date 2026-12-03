@@ -156,7 +156,7 @@ export class TelegramRuntime extends DurableObject {
     if (!container.running) {
       await container.start({
         image,
-        instance: scope.mode === "account" ? "basic" : "lite",
+        instance: scope.mode === "account" ? "standard-1" : "lite",
         enableInternet: false,
       });
     }
@@ -188,7 +188,12 @@ export class TelegramRuntime extends DurableObject {
     if (request.method !== "POST") return empty(405);
     const bytes = new Uint8Array(await request.arrayBuffer());
     if (bytes.byteLength === 0 || bytes.byteLength > 512) return empty(413);
-    const body = JSON.parse(new TextDecoder().decode(bytes));
+    let body;
+    try {
+      body = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return empty(400);
+    }
     const next = parseRuntimeScope(body);
     if (!next) return empty(400);
     const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
@@ -223,7 +228,13 @@ export class TelegramRuntime extends DurableObject {
       if (this.sockets.size >= 16) return empty(429);
       const bytes = new Uint8Array(await request.arrayBuffer());
       if (bytes.byteLength === 0 || bytes.byteLength > 512) return empty(413);
-      const target = parseTunnelTarget(JSON.parse(new TextDecoder().decode(bytes)));
+      let body;
+      try {
+        body = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        return empty(400);
+      }
+      const target = parseTunnelTarget(body);
       if (!target || !isAllowedTelegramDc(target.host, target.port)) return empty(403);
       try {
         const socket = connect({ hostname: target.host, port: target.port });
@@ -321,10 +332,12 @@ export class TelegramRuntime extends DurableObject {
       wake = resolve;
       state.waiter = resolve;
     });
-    const timeout = new Promise((resolve) =>
-      setTimeout(() => resolve("timeout"), TUNNEL_READ_WAIT_MS),
-    );
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), TUNNEL_READ_WAIT_MS);
+    });
     const result = await Promise.race([wait, timeout]);
+    clearTimeout(timer);
     if (state.waiter === wake) state.waiter = null;
     return result;
   }
