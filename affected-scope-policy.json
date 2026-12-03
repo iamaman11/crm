@@ -86,7 +86,6 @@
         "packages/client/**",
         "packages/ui/**",
         "apps/cloudflare-crm/**",
-        "services/telegram-mtproto-proof/**",
         "modules/crm-catalog/**",
         "scripts/crm-rpc-descriptors.mjs",
         "scripts/crm-module-coverage.py",

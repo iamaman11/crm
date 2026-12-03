@@ -255,10 +255,10 @@ class AffectedScopeTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         empty = {"packages": [], "workspace_members": []}
         for path in (
-            "services/telegram-mtproto-proof/Cargo.toml",
-            "services/telegram-mtproto-proof/Cargo.lock",
-            "services/telegram-mtproto-proof/src/auth.rs",
-            "services/telegram-mtproto-proof/src/reply.rs",
+            "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml",
+            "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.lock",
+            "apps/cloudflare-crm/telegram-mtproto-proof/src/auth.rs",
+            "apps/cloudflare-crm/telegram-mtproto-proof/src/reply.rs",
         ):
             with self.subTest(path=path):
                 report = build_report(

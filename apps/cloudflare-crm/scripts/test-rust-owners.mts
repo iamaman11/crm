@@ -126,7 +126,7 @@ function main(): void {
   const owners = ownerPlan(report, production, root, worker);
   cargo(["test", "--locked", "--workspace", "--all-targets"]);
   // Isolated native provider graph: never a WASM dependency or a second pipeline.
-  const proofManifest = resolve(root, "services/telegram-mtproto-proof/Cargo.toml");
+  const proofManifest = resolve(root, "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml");
   const proofLock = resolve(dirname(proofManifest), "Cargo.lock");
   const lockWasCommitted = existsSync(proofLock);
   if (!lockWasCommitted) {
