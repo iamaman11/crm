@@ -8,6 +8,7 @@ import {
   controlCompletion,
   replayControlResult,
   CONTROL_PATH,
+  MAX_CONTROL_BODY_BYTES,
   MAX_PASSWORD_BYTES,
   TWO_FACTOR_PATH,
   parseControlCommand,
@@ -248,7 +249,7 @@ export class TelegramRuntime extends DurableObject {
     if (request.headers.get("content-type") !== contentType) return empty(415);
     let bytes;
     try {
-      bytes = await readControlBody(request, secret ? MAX_PASSWORD_BYTES : 512);
+      bytes = await readControlBody(request, secret ? MAX_PASSWORD_BYTES : MAX_CONTROL_BODY_BYTES);
       if (!bytes) return empty(413);
       const command = secret ? "complete_owner_password" : parseControlCommand(bytes);
       if (command === null) return empty(400);
@@ -265,7 +266,8 @@ export class TelegramRuntime extends DurableObject {
       // Claim mutating commands before container startup. If the process is
       // unavailable, the durable outcome is a typed rejection, not an
       // unrecorded attempt that a client might accidentally execute twice.
-      if (command !== "status") {
+      const readOnly = ["status", "list_messages", "get_reply_outcome"].includes(command);
+      if (!readOnly) {
         const attempt = await claimControlAttempt(
           this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command,
         );
@@ -295,7 +297,7 @@ export class TelegramRuntime extends DurableObject {
           code: "runner_unavailable",
           retry_after_seconds: null,
         };
-        if (command !== "status") {
+        if (!readOnly) {
           await this.ctx.storage.put(controlAttemptKey(metadata), {
             state: "completed", command, code: unavailable.code,
           });
@@ -326,7 +328,7 @@ export class TelegramRuntime extends DurableObject {
         }
         return this.retiredResponse(metadata, { confirmed }, false);
       }
-      if (command !== "status" && response.ok) {
+      if (!readOnly && command !== "revoke" && response.ok) {
         const outcome = await response.clone().json();
         const completed = controlCompletion(command, metadata, outcome);
         if (!completed) return empty(502);
