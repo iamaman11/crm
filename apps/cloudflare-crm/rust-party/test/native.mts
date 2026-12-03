@@ -320,7 +320,19 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const orderSeed=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",contractSeed.order_id);
  await verifyContractsUpgrade(cwd,orderSeed,contractSeed);
  const contractEvents=await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? ORDER BY version","tenant-a",contractFixtureId);
- await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents);
+ // Copy real subscription events from the just-completed signed scenario.
+ // Only the first three events are needed to prove that a later lower-number
+ // migration preserves actual used units, historical receipts and audit.
+ const subscriptionEvents=await sql("SELECT tenant,subscription_id,version,contract_id,contract_version,observed_contract_version,account_id,line_index,plan_id,plan_version,CAST(period_start AS TEXT) period_start,CAST(period_end AS TEXT) period_end,action,usage_code,usage_unit,CAST(usage_amount AS TEXT) usage_amount,usage_reference,snapshot,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,idempotency_key,idempotency_digest FROM crm_subscription_events WHERE tenant=? AND version<=3 ORDER BY subscription_id,version","tenant-a");
+ assert.equal(subscriptionEvents.length,3);
+ const subscriptionSource=subscriptionEvents[0];
+ assert.ok(subscriptionSource&&typeof subscriptionSource.contract_id==="string"&&typeof subscriptionSource.plan_id==="string"&&typeof subscriptionSource.observed_contract_version==="number");
+ const subscriptionContracts=await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version<=? ORDER BY version","tenant-a",subscriptionSource.contract_id,String(subscriptionSource.observed_contract_version));
+ const subscriptionContract=subscriptionContracts[0];
+ assert.ok(subscriptionContract&&typeof subscriptionContract.order_id==="string");
+ const subscriptionOrders=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",subscriptionContract.order_id);
+ const subscriptionPlans=await sql("SELECT tenant,plan_id,version,catalog_item_id,catalog_item_version_id,price_book_version_id,snapshot,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,idempotency_key,idempotency_digest FROM crm_subscription_plan_revisions WHERE tenant=? AND plan_id=? AND version=1","tenant-a",subscriptionSource.plan_id);
+ await verifySubscriptionsUpgrade(cwd,[...orderSeed,...subscriptionOrders],[...contractEvents,...subscriptionContracts],subscriptionPlans,subscriptionEvents);
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
