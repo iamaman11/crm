@@ -183,6 +183,9 @@ pub enum FailureCode {
     PeerFlood,
     UnresolvedSend,
     ReauthRequired,
+    ControlOutcomeUnknown,
+    ControlReplayRequiresStatus,
+    ControlRequestConflict,
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]

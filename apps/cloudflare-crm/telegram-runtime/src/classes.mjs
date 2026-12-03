@@ -3,6 +3,10 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
   canAdvanceRuntimeScope,
+  claimControlAttempt,
+  controlAttemptKey,
+  controlCompletion,
+  replayControlResult,
   CONTROL_PATH,
   MAX_PASSWORD_BYTES,
   TWO_FACTOR_PATH,
@@ -255,22 +259,18 @@ export class TelegramRuntime extends DurableObject {
         }
         return empty(409);
       }
+      // Status is read-only. PollQr can consume provider updates and export
+      // a replacement QR, so it must also have a fresh operation identity.
+      if (command !== "status") {
+        const attempt = await claimControlAttempt(
+          this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command,
+        );
+        if (attempt.state !== "claimed") {
+          return this.controlResponse(metadata, replayControlResult(attempt));
+        }
+      }
       const port = await this.ensureContainer(scope);
       if (port === null) return empty(503);
-      // A password attempt has an irreversible external effect. Claim it
-      // durably before forwarding; never persist the password or its hash.
-      // An uncertain outcome is reconciled via Status, not by resending it.
-      if (secret) {
-        const claimed = await this.ctx.storage.transaction(async (txn) => {
-          const current = await txn.get(RUNTIME_SCOPE_KEY);
-          if (!sameRuntimeScope(current ?? null, scope)) return false;
-          const key = `telegram-2fa-attempt:${metadata.generation}:${metadata.requestId}`;
-          if (await txn.get(key) !== undefined) return false;
-          await txn.put(key, true);
-          return true;
-        });
-        if (!claimed) return empty(409);
-      }
       if (command === "revoke") {
         // Persist the barrier before the external RPC. On a crash, never
         // restart this generation or silently repeat a possibly accepted logout.
@@ -303,6 +303,12 @@ export class TelegramRuntime extends DurableObject {
         }
         return this.retiredResponse(metadata, { confirmed }, false);
       }
+      if (command !== "status" && response.ok) {
+        const outcome = await response.clone().json();
+        const completed = controlCompletion(command, metadata, outcome);
+        if (!completed) return empty(502);
+        await this.ctx.storage.put(controlAttemptKey(metadata), completed);
+      }
       return new Response(response.body, {
         status: response.status,
         headers: { "content-type": response.headers.get("content-type") ?? "application/json", ...noStore },
@@ -327,6 +333,10 @@ export class TelegramRuntime extends DurableObject {
       : retired.confirmed
         ? { kind: "auth", progress: { state: "revoked" } }
         : { kind: "rejected", code: "revocation_unconfirmed", retry_after_seconds: null };
+    return this.controlResponse(metadata, result);
+  }
+
+  controlResponse(metadata, result) {
     return json({
       protocol_version: 1, request_id: metadata.requestId,
       generation: metadata.generation, result,

@@ -36,6 +36,57 @@ export function parseControlCommand(bytes) {
   }
 }
 
+// Durable, generation-scoped at-most-once execution. Never retain request
+// bodies, password hashes, QR credentials or arbitrary provider responses.
+export function controlAttemptKey(metadata) {
+  return `telegram-control-attempt:${metadata.generation}:${metadata.requestId}`;
+}
+
+export async function claimControlAttempt(storage, scopeKey, scope, metadata, command) {
+  return storage.transaction(async (txn) => {
+    const current = await txn.get(scopeKey);
+    if (!sameRuntimeScope(current ?? null, scope)) return { state: "conflict" };
+    const key = controlAttemptKey(metadata);
+    const previous = await txn.get(key);
+    if (previous !== undefined) {
+      return previous.command === command ? previous : { state: "conflict" };
+    }
+    // Preserve the password fence committed by the preceding implementation.
+    if (await txn.get(`telegram-2fa-attempt:${metadata.generation}:${metadata.requestId}`) !== undefined) {
+      return { state: "started", command: "complete_owner_password" };
+    }
+    await txn.put(key, { state: "started", command });
+    return { state: "claimed" };
+  });
+}
+
+// Cache only a closed, non-secret recovery outcome. All other completed
+// results must be observed via a fresh status/QR read, never re-executed.
+export function controlCompletion(command, metadata, response) {
+  if (response?.protocol_version !== 1 ||
+      response.request_id !== metadata.requestId ||
+      response.generation !== metadata.generation) return null;
+  const result = response.result;
+  if (!result || typeof result !== "object") return null;
+  if ((command === "initialize_recovery" || command === "recover_once") &&
+      result.kind === "recovery" &&
+      ["initialized", "caught_up", "more", "sync_gap"].includes(result.outcome)) {
+    return { state: "completed", command, outcome: result.outcome };
+  }
+  if (["auth", "rejected"].includes(result.kind)) return { state: "completed", command };
+  return null;
+}
+
+export function replayControlResult(attempt) {
+  if (attempt.state === "completed" && attempt.outcome !== undefined) {
+    return { kind: "recovery", outcome: attempt.outcome };
+  }
+  const code = attempt.state === "conflict" ? "control_request_conflict"
+    : attempt.state === "completed" ? "control_replay_requires_status"
+    : "control_outcome_unknown";
+  return { kind: "rejected", code, retry_after_seconds: null };
+}
+
 // Bounded copy of the request body; no unbounded arrayBuffer allocation.
 export async function readControlBody(request, limit) {
   if (!request.body) return null;

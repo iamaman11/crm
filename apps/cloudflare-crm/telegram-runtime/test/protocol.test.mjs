@@ -9,6 +9,10 @@ import {
   parseRuntimeScope,
   parseControlCommand,
   canAdvanceRuntimeScope,
+  claimControlAttempt,
+  controlAttemptKey,
+  controlCompletion,
+  replayControlResult,
   parseControlMetadata,
   readControlBody,
   parseTunnelTarget,
@@ -146,4 +150,31 @@ test("a successor generation requires confirmed retirement and cannot roll back"
   assert.equal(canAdvanceRuntimeScope(scope(7), scope(8, 1, "smoke"), true), false);
   assert.equal(canAdvanceRuntimeScope(scope(7, 1, "smoke"), scope(8), true), false);
   assert.equal(parseControlCommand(new TextEncoder().encode('{"command":"revoke"}')), "revoke");
+});
+
+test("durable command claims survive a new caller and never contain credentials", async () => {
+  const scope = parseRuntimeScope({ generation: 7, key_version: 1, mode: "account" });
+  const metadata = { generation: 7, requestId: "123e4567-e89b-12d3-a456-426614174000" };
+  const data = new Map([["scope", scope]]);
+  const storage = {
+    transaction: (fn) => fn({
+      get: async (key) => data.get(key),
+      put: async (key, value) => data.set(key, value),
+    }),
+  };
+  assert.deepEqual(await claimControlAttempt(storage, "scope", scope, metadata, "complete_owner_password"), { state: "claimed" });
+  const replay = await claimControlAttempt(storage, "scope", scope, metadata, "complete_owner_password");
+  assert.equal(replayControlResult(replay).code, "control_outcome_unknown");
+  assert.equal(replayControlResult(await claimControlAttempt(storage, "scope", scope, metadata, "start_qr")).code, "control_request_conflict");
+  assert.deepEqual(data.get(controlAttemptKey(metadata)), { state: "started", command: "complete_owner_password" });
+  const response = { protocol_version: 1, request_id: metadata.requestId, generation: 7,
+    result: { kind: "auth", progress: { state: "waiting", login_uri: "secret-fixture" } } };
+  const completed = controlCompletion("start_qr", metadata, response);
+  assert.deepEqual(completed, { state: "completed", command: "start_qr" });
+  assert.equal(replayControlResult(completed).code, "control_replay_requires_status");
+  const recovery = controlCompletion("recover_once", metadata, {
+    ...response, result: { kind: "recovery", outcome: "caught_up" },
+  });
+  assert.deepEqual(replayControlResult(recovery), { kind: "recovery", outcome: "caught_up" });
+  assert.equal(controlCompletion("recover_once", metadata, { ...response, generation: 8 }), null);
 });
