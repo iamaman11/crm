@@ -27,7 +27,10 @@ struct OpenResponse {
     tunnel_id: String,
 }
 
-pub async fn serve(mut shutdown: watch::Receiver<bool>) -> Result<(), std::io::Error> {
+pub async fn serve(
+    mut shutdown: watch::Receiver<bool>,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), std::io::Error> {
     let listener = TcpListener::bind(LOCAL_PROXY).await?;
     let client = Client::builder()
         .no_proxy()
@@ -35,6 +38,7 @@ pub async fn serve(mut shutdown: watch::Receiver<bool>) -> Result<(), std::io::E
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(std::io::Error::other)?;
+    let _ = ready.send(());
     let mut clients = JoinSet::new();
 
     loop {

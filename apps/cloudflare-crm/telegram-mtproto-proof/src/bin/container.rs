@@ -212,6 +212,16 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() {
+    // The local SOCKS5 listener must be live before restoring an authorized
+    // session: resume_existing performs get_me through this exact egress path.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (proxy_ready_tx, proxy_ready_rx) = tokio::sync::oneshot::channel();
+    let mut proxy = tokio::spawn(socks5::serve(shutdown_rx, proxy_ready_tx));
+    if proxy_ready_rx.await.is_err() {
+        eprintln!("crm-telegram-container SOCKS5 listener failed to start");
+        std::process::exit(1);
+    }
+
     let mode = std::env::var("CRM_TELEGRAM_RUNTIME_MODE");
     let runtime = match mode {
         Ok(mode) if mode == "account" => match start_account_runtime().await {
@@ -237,10 +247,9 @@ async fn main() {
         .with_state(state);
     let address = SocketAddr::from(([0, 0, 0, 0], 8080));
     let Ok(listener) = tokio::net::TcpListener::bind(address).await else {
+        let _ = shutdown_tx.send(true);
         std::process::exit(1);
     };
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let mut proxy = tokio::spawn(socks5::serve(shutdown_rx));
     tokio::select! {
         result = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()) => {
             let result: Result<(), std::io::Error> = result;
