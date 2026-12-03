@@ -68,19 +68,23 @@ export function validateWorkerConfig(productionValue: unknown,localValue: unknow
     runtime.includes("export class R2Gateway extends WorkerEntrypoint"),
     "Container runtime must be a Durable Object plus internal R2 gateway");
   const containers=records(production.containers);
-  check(containers.length===1&&containers[0].class_name==="TelegramRuntime"&&
-    containers[0].scheduling_policy==="durable_object",
+  const container=containers[0];
+  check(containers.length===1&&container!==undefined&&
+    container.class_name==="TelegramRuntime"&&container.scheduling_policy==="durable_object",
     "exactly one DO-managed Container attached to the existing Worker");
-  const image=record(record(containers[0].images).base);
+  const image=record(record(container.images).base);
   check(image.dockerfile==="./telegram-runtime/Dockerfile",
     "Container must build from the pinned native Rust Dockerfile");
   const doBindings=records(record(production.durable_objects).bindings);
-  check(doBindings.length===1&&doBindings[0].name==="TELEGRAM_RUNTIME"&&
-    doBindings[0].class_name==="TelegramRuntime",
+  const doBinding=doBindings[0];
+  check(doBindings.length===1&&doBinding!==undefined&&
+    doBinding.name==="TELEGRAM_RUNTIME"&&doBinding.class_name==="TelegramRuntime",
     "one internal TelegramRuntime Durable Object binding required");
   const bucketBindings=records(production.r2_buckets);
-  check(bucketBindings.length===1&&bucketBindings[0].binding==="TELEGRAM_SESSIONS"&&
-    bucketBindings[0].bucket_name==="crm-telegram-staging-sessions",
+  const bucketBinding=bucketBindings[0];
+  check(bucketBindings.length===1&&bucketBinding!==undefined&&
+    bucketBinding.binding==="TELEGRAM_SESSIONS"&&
+    bucketBinding.bucket_name==="crm-telegram-staging-sessions",
     "only the dedicated Telegram STAGING R2 bucket may be bound");
   const runtimeExport=record(record(production.exports).TelegramRuntime);
   check(runtimeExport.type==="durable-object"&&runtimeExport.storage==="sqlite",
