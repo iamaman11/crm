@@ -113,6 +113,11 @@ export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:Readonly
     const f3Tables=await tableNames();
     assert.equal(f3Tables.length,afterF2Tables.length+3);
     for(const table of f3Tables.filter(t=>!afterF2Tables.includes(t)))assert.equal((await sql("SELECT COUNT(*) n FROM "+table))[0]?.n,0);
+    // Seed actual pre-0066 template + atomic receipt/audit; no fabricated document source.
+    const legacyTemplate={id:"legacy-document-template",revision:1,kind:"payment_request",title:"Legacy invoice",issuer:{name:"Synthetic supplier",address:"",registration:"",payment_details:"TEST ONLY"},introduction:"",footer:""};
+    await sql("INSERT INTO crm_document_templates(tenant,template_id,revision,kind,state,actor,request_id,idem_key,idem_digest,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      "tenant-a",legacyTemplate.id,1,legacyTemplate.kind,JSON.stringify(legacyTemplate),"native-a@example.test","legacy-document-template-request","legacy-document-template-key","c".repeat(64),Date.now());
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_receipts"))[0]?.n,1);
     const afterF3=await snapshot(f3Tables);
     await worker.applyD1Migrations("DB");
     assert.deepEqual(await snapshot(f3Tables),afterF3);

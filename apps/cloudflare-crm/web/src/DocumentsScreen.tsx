@@ -6,6 +6,7 @@ import {api,newId} from "./api";
 import {moneyText} from "./money";
 import {enumValue} from "./enumFields";
 import {AccountPicker} from "./Pickers";
+import {DocumentSourcePicker} from "./DocumentSourcePicker";
 import {accountHref} from "./routes";
 import type {CommercialSourceKind} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -127,7 +128,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   };
   const pre=()=>({idempotencyKey:documentMutation.key,expectedVersion:selected?.version??0n});
   const read=source.data;
-  const canCreate=!!chosen&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&!source.error&&!source.busy;
+  const canCreate=!!chosen&&!!read&&read.eligible&&!!read.accountId&&sourceFor(chosen.kind)===sourceKind&&sourceLookup===sourceId.trim()&&read.sourceId===sourceLookup&&sourceFrom(read.kind)===sourceKind&&!source.error&&!source.busy;
   const display=historical??selected;
   const makeReplacement=(d:CommercialDocument)=>{
     if(!d.source||!d.template)return;
@@ -195,7 +196,10 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           }}>
             {(["quote","order","contract"] as const).map(k=><option key={k} value={k}>{sourceLabel(k)}</option>)}
           </SelectField>
-          <TextField label="ID источника документа" required value={sourceId} onChange={e=>{setSourceId(e.target.value);documentMutation.changed();}}/>
+          <DocumentSourcePicker key={sourceKind} kind={sourceKind} value={sourceId} disabled={busy} onSelect={value=>{
+            setSourceId(value);setSourceLookup(value);setLookupVersion(v=>v+1);documentMutation.changed();
+          }}/>
+          <TextField label="ID источника документа (прямой выбор)" required value={sourceId} onChange={e=>{setSourceId(e.target.value);documentMutation.changed();}}/>
           <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
           <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
@@ -253,7 +257,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
             const next=templates.data?.templates.find(t=>sourceKey(t)===e.target.value)??selected.template;
             setEditTemplate(next);documentMutation.changed();
           }}>
-            {selected.template&&!templates.data?.templates.some(t=>sourceKey(t)===sourceKey(selected.template!))&&<option value={sourceKey(selected.template)}>{selected.template.title} / {String(selected.template.revision)}</option>}
+            {editTemplate&&!templates.data?.templates.some(t=>sourceKey(t)===sourceKey(editTemplate))&&<option value={sourceKey(editTemplate)}>{editTemplate.title} / {String(editTemplate.revision)}</option>}
             {templates.data?.templates.filter(t=>t.kind===selected.template?.kind).map(t=><option key={sourceKey(t)} value={sourceKey(t)}>{t.title} / {String(t.revision)}</option>)}
           </SelectField>
           <p>Версия источника черновика: {String(editSourceVersion??0n)}</p>
@@ -271,7 +275,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <p>Сохранение создаёт новую редакцию черновика. Перед выпуском проверьте обновлённые суммы и реквизиты.</p>
           <Button disabled={busy} onClick={()=>void documentMutation.runIntent(()=>prepareMutation(api.documents.editDocumentDraft,{
             documentId:selected.documentId,note:editNote,precondition:pre(),
-            buyerDetails:{address:editAddress,registration:editRegistration},
+            buyerDetails:{address:editAddress,registration:editRegistration,paymentDetails:selected.buyer?.paymentDetails??""},
             ...(editSourceVersion===undefined?{}:{sourceVersion:editSourceVersion}),
             ...(editTemplate?{templateId:editTemplate.templateId,templateRevision:editTemplate.revision}:{})
           },selected.documentId),()=>refreshDocument(selected.documentId))}>Сохранить черновик</Button>{" "}

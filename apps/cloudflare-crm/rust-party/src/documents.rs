@@ -608,7 +608,22 @@ pub(super) async fn change(
     ctx.admin().await?;
     id(document_id)?;
     version(expected)?;
-    let digest = hash(&(&ctx.actor.identity, document_id, expected, &action))?;
+    // Preserve the digest of already committed note-only edits from 0065.
+    let digest = match &action {
+        Change::Edit {
+            note,
+            source_version: None,
+            template_id: None,
+            template_revision: None,
+            buyer: None,
+        } => hash(&(
+            &ctx.actor.identity,
+            document_id,
+            expected,
+            serde_json::json!({"Edit": note}),
+        ))?,
+        _ => hash(&(&ctx.actor.identity, document_id, expected, &action))?,
+    };
     if let Some(saved) = prior(ctx, &digest, "document").await? {
         return Ok(saved);
     }

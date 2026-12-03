@@ -230,6 +230,9 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       const page=await context.newPage();
       await page.goto(route);
       await page.getByRole("heading",{name:"Документы",exact:true}).waitFor();
+      const picker=page.getByRole("combobox",{name:"Выбор источника документа",exact:true});
+      await picker.waitFor();
+      assert.equal(await picker.inputValue(),order.orderId);
       await page.getByRole("button",{name:"Открыть документ "+voidedId,exact:true}).click();
       await page.getByRole("button",{name:"Создать исправление",exact:true}).click();
       await page.getByText("Исправляет аннулированный документ "+voidedId,{exact:true}).waitFor();
