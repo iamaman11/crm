@@ -655,7 +655,10 @@ pub(super) async fn change(
             }
             let buyer = buyer.unwrap_or_else(|| current.facts.buyer.clone());
             let facts = source(ctx.db, &ctx.actor.tenant, template.kind, reference, buyer).await?;
-            (current.revise(template, facts, note).map_err(invalid)?, "edit")
+            (
+                current.revise(template, facts, note).map_err(invalid)?,
+                "edit",
+            )
         }
         Change::Void(reason) => (current.void(reason).map_err(invalid)?, "void"),
         Change::Issue => {
