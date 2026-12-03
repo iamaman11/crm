@@ -6,12 +6,12 @@ use reqwest::{
     header::{ETAG, IF_MATCH, IF_NONE_MATCH},
 };
 use serde::Serialize;
+use std::sync::Mutex;
 use std::{
     sync::mpsc::{self, SyncSender},
     thread::{self, JoinHandle},
     time::Duration,
 };
-use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 const SESSION_ENDPOINT: &str = "http://crm-r2/session/state.enc";
@@ -239,7 +239,6 @@ impl R2SnapshotStore {
     }
 }
 
-
 enum CommitCommand {
     Persist {
         envelope: Zeroizing<Vec<u8>>,
@@ -347,14 +346,16 @@ fn hex(bytes: &[u8]) -> String {
     output
 }
 
- 
 #[cfg(test)]
 pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
     use axum::{
         Router,
         body::{Body, Bytes},
         extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode, header::{ETAG, IF_MATCH, IF_NONE_MATCH}},
+        http::{
+            HeaderMap, HeaderValue, StatusCode,
+            header::{ETAG, IF_MATCH, IF_NONE_MATCH},
+        },
         response::Response,
         routing::{get, put},
     };
@@ -375,10 +376,15 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
             Some((bytes, etag)) => {
                 let mut response = Response::new(Body::from(bytes.clone()));
                 *response.status_mut() = StatusCode::OK;
-                response.headers_mut().insert(ETAG, HeaderValue::from_str(etag).unwrap());
+                response
+                    .headers_mut()
+                    .insert(ETAG, HeaderValue::from_str(etag).unwrap());
                 response
             }
-            None => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap(),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Body::empty())
+                .unwrap(),
         }
     }
 
@@ -392,16 +398,22 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
         let expected = headers.get(IF_MATCH).and_then(|v| v.to_str().ok());
         if (!create_only && expected.is_none())
             || (create_only && current.is_some())
-            || expected.is_some_and(|etag| current.as_ref().is_none_or(|(_, current)| current != etag))
+            || expected
+                .is_some_and(|etag| current.as_ref().is_none_or(|(_, current)| current != etag))
         {
-            return Response::builder().status(StatusCode::PRECONDITION_FAILED).body(Body::empty()).unwrap();
+            return Response::builder()
+                .status(StatusCode::PRECONDITION_FAILED)
+                .body(Body::empty())
+                .unwrap();
         }
         let next = state.next_etag.fetch_add(1, Ordering::SeqCst) + 1;
         let etag = format!("\"mock-{next}\"");
         *current = Some((body.to_vec(), etag.clone()));
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::NO_CONTENT;
-        response.headers_mut().insert(ETAG, HeaderValue::from_str(&etag).unwrap());
+        response
+            .headers_mut()
+            .insert(ETAG, HeaderValue::from_str(&etag).unwrap());
         response
     }
 

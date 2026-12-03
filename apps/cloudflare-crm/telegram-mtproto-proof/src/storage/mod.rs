@@ -447,7 +447,11 @@ impl ProofStore {
                 let plaintext = unseal(scope, &key, existing.bytes())?;
                 let snapshot: Snapshot =
                     serde_json::from_slice(&plaintext).map_err(|_| StoreError::Corrupt)?;
-                (snapshot, existing.bytes().to_vec(), existing.etag().to_owned())
+                (
+                    snapshot,
+                    existing.bytes().to_vec(),
+                    existing.etag().to_owned(),
+                )
             }
             None if create => {
                 let snapshot = Snapshot::fresh();
