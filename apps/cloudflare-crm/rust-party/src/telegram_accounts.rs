@@ -2,7 +2,7 @@
 //! No public route, new policy store or caller-supplied tenant.
 use super::{access::Actor, bind, now_nanos, telegram_runtime::RuntimeClient};
 use crate::telegram_runtime::{RuntimeClientError, runtime_name};
-use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, RuntimeCommand};
+use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, FailureCode, RuntimeCommand};
 use crm_communications::{
     AccountAssignment, AccountMode, AccountStatus, ActorIdentity, CreateTelegramAccount, GrantId,
     GrantPermission, GrantSubject, TelegramAccount, TelegramAccountId, TelegramUserId, TenantId,
@@ -23,6 +23,7 @@ pub enum OwnerConnectionError {
     VersionConflict,
     CommitUnconfirmed,
     Runtime(RuntimeClientError),
+    RuntimeRejected(FailureCode),
 }
 
 impl From<RuntimeClientError> for OwnerConnectionError {
