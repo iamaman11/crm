@@ -277,6 +277,10 @@ struct Store {
     // Retained for the lifetime of both session and journal. Never unlink it.
     _lock: File,
     state: Mutex<State>,
+    #[cfg(feature = "container")]
+    remote: Option<r2::R2Committer>,
+    #[cfg(feature = "container")]
+    _temp_dir: Option<tempfile::TempDir>,
 }
 
 impl Store {
@@ -314,11 +318,23 @@ impl Store {
         }
         next.revision = next.revision.checked_add(1).ok_or(StoreError::Capacity)?;
         next.validate(self.scope)?;
-        if let Err(error) = persist(&self.directory, self.scope, &self.key, &next) {
-            // The rename may have committed even if the directory sync failed.
-            // Neither the old nor new in-memory state may be used after that.
-            state.poisoned = true;
-            return Err(error);
+        let envelope = match persist(&self.directory, self.scope, &self.key, &next) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                // The rename may have committed even if the directory sync failed.
+                // Neither the old nor new in-memory state may be used after that.
+                state.poisoned = true;
+                return Err(error);
+            }
+        };
+        #[cfg(feature = "container")]
+        if let Some(remote) = &self.remote {
+            if let Err(error) = remote.commit(envelope) {
+                // The local file may be ahead, but this process must never
+                // continue from a snapshot that R2 did not durably accept.
+                state.poisoned = true;
+                return Err(error);
+            }
         }
         state.snapshot = next;
         Ok(result)
@@ -388,6 +404,90 @@ impl ProofStore {
         Self::open_inner(directory, scope, key, false)
     }
 
+    #[cfg(feature = "container")]
+    pub async fn create_r2(
+        scope: ProofScope,
+        key: Zeroizing<[u8; 32]>,
+        remote: R2SnapshotStore,
+    ) -> Result<Self, StoreError> {
+        Self::open_r2(scope, key, remote, true).await
+    }
+
+    #[cfg(feature = "container")]
+    pub async fn restore_r2(
+        scope: ProofScope,
+        key: Zeroizing<[u8; 32]>,
+        remote: R2SnapshotStore,
+    ) -> Result<Self, StoreError> {
+        Self::open_r2(scope, key, remote, false).await
+    }
+
+    #[cfg(feature = "container")]
+    async fn open_r2(
+        scope: ProofScope,
+        key: Zeroizing<[u8; 32]>,
+        remote: R2SnapshotStore,
+        create: bool,
+    ) -> Result<Self, StoreError> {
+        let temp_dir = tempfile::tempdir().map_err(|_| StoreError::Io)?;
+        let directory = temp_dir.path();
+        let lock_path = directory.join("owner.lock");
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(|_| StoreError::Io)?;
+        lock.try_lock().map_err(|_| StoreError::LockUnavailable)?;
+
+        let (snapshot, envelope, etag) = match remote.load().await? {
+            Some(existing) if create => return Err(StoreError::AlreadyExists),
+            Some(existing) => {
+                let plaintext = unseal(scope, &key, existing.bytes())?;
+                let snapshot: Snapshot =
+                    serde_json::from_slice(&plaintext).map_err(|_| StoreError::Corrupt)?;
+                (snapshot, existing.bytes().to_vec(), existing.etag().to_owned())
+            }
+            None if create => {
+                let snapshot = Snapshot::fresh();
+                snapshot.validate(scope)?;
+                let plaintext =
+                    Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| StoreError::Corrupt)?);
+                let envelope = seal(scope, &key, &plaintext)?;
+                let etag = remote.create(&envelope).await?;
+                (snapshot, envelope, etag)
+            }
+            None => return Err(StoreError::Missing),
+        };
+
+        snapshot.validate(scope)?;
+        if snapshot.revoked {
+            return Err(StoreError::Revoked);
+        }
+        if snapshot.revocation_pending {
+            return Err(StoreError::RevocationPending);
+        }
+        persist_envelope(directory, &envelope)?;
+        let remote_writer = r2::R2Committer::new(remote, etag)?;
+
+        Ok(Self {
+            store: Arc::new(Store {
+                scope,
+                key,
+                directory: directory.to_owned(),
+                _lock: lock,
+                state: Mutex::new(State {
+                    snapshot,
+                    poisoned: false,
+                }),
+                remote: Some(remote_writer),
+                _temp_dir: Some(temp_dir),
+            }),
+            fresh: create,
+        })
+    }
+
     fn open_inner(
         directory: &Path,
         scope: ProofScope,
@@ -425,7 +525,7 @@ impl ProofStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
                 let snapshot = Snapshot::fresh();
                 snapshot.validate(scope)?;
-                persist(directory, scope, &key, &snapshot)?;
+                let _ = persist(directory, scope, &key, &snapshot)?;
                 snapshot
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -450,6 +550,10 @@ impl ProofStore {
                     snapshot,
                     poisoned: false,
                 }),
+                #[cfg(feature = "container")]
+                remote: None,
+                #[cfg(feature = "container")]
+                _temp_dir: None,
             }),
             fresh: create,
         })
@@ -551,11 +655,19 @@ fn persist(
     scope: ProofScope,
     key: &[u8; 32],
     snapshot: &Snapshot,
-) -> Result<(), StoreError> {
+) -> Result<Vec<u8>, StoreError> {
     let plaintext = Zeroizing::new(serde_json::to_vec(snapshot).map_err(|_| StoreError::Corrupt)?);
     let envelope = seal(scope, key, &plaintext)?;
+    persist_envelope(directory, &envelope)?;
+    Ok(envelope)
+}
+
+fn persist_envelope(directory: &Path, envelope: &[u8]) -> Result<(), StoreError> {
+    if envelope.len() < 36 || envelope.len() > MAX_FILE || !envelope.starts_with(MAGIC) {
+        return Err(StoreError::Corrupt);
+    }
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| StoreError::Io)?;
-    temporary.write_all(&envelope).map_err(|_| StoreError::Io)?;
+    temporary.write_all(envelope).map_err(|_| StoreError::Io)?;
     temporary.as_file().sync_all().map_err(|_| StoreError::Io)?;
     temporary
         .persist(directory.join("state.enc"))
@@ -581,6 +693,37 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         directory
+    }
+
+    #[cfg(feature = "container")]
+    #[tokio::test]
+    async fn r2_backed_store_restores_session_and_recovery_journal() {
+        use crate::RecoveryJournal;
+
+        let (endpoint, server) = r2::mock_server().await;
+        let remote = R2SnapshotStore::with_test_endpoint(&endpoint).unwrap();
+        let cursor = RecoveryCursor::new(1, 1, 1, 1).unwrap();
+
+        let store = ProofStore::create_r2(scope(), key(), remote.clone())
+            .await
+            .unwrap();
+        let (session, journal) = store.into_parts();
+        journal.initialize(scope().account(), cursor).unwrap();
+        drop(session);
+        drop(journal);
+
+        let restored = ProofStore::restore_r2(scope(), key(), remote.clone())
+            .await
+            .unwrap();
+        let (session, journal) = restored.into_parts();
+        assert_eq!(
+            journal.checkpoint(scope().account()).unwrap(),
+            RecoveryCheckpoint::Current(cursor)
+        );
+        assert_eq!(session.scope(), scope());
+        drop(session);
+        drop(journal);
+        server.abort();
     }
 
     #[test]

@@ -6,7 +6,12 @@ use reqwest::{
     header::{ETAG, IF_MATCH, IF_NONE_MATCH},
 };
 use serde::Serialize;
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, SyncSender},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 const SESSION_ENDPOINT: &str = "http://crm-r2/session/state.enc";
@@ -54,6 +59,19 @@ impl R2SnapshotStore {
         if endpoint.scheme() != "http" || endpoint.host_str() != Some("crm-r2") {
             return Err(StoreError::InvalidState);
         }
+        Self::build(endpoint)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_endpoint(endpoint: &str) -> Result<Self, StoreError> {
+        let endpoint = Url::parse(endpoint).map_err(|_| StoreError::InvalidState)?;
+        if endpoint.scheme() != "http" || endpoint.host_str() != Some("127.0.0.1") {
+            return Err(StoreError::InvalidState);
+        }
+        Self::build(endpoint)
+    }
+
+    fn build(endpoint: Url) -> Result<Self, StoreError> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15))
@@ -221,6 +239,87 @@ impl R2SnapshotStore {
     }
 }
 
+
+enum CommitCommand {
+    Persist {
+        envelope: Zeroizing<Vec<u8>>,
+        reply: SyncSender<Result<(), StoreError>>,
+    },
+    Shutdown,
+}
+
+/// Serializes durable R2 writes for one account session. The caller waits for
+/// the exact encrypted snapshot to commit before a Grammers Session or journal
+/// mutation returns. Network I/O runs on its own Tokio thread, not by re-entering
+/// the caller's Tokio executor.
+pub(super) struct R2Committer {
+    sender: SyncSender<CommitCommand>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl R2Committer {
+    pub(super) fn new(store: R2SnapshotStore, initial_etag: String) -> Result<Self, StoreError> {
+        if initial_etag.is_empty() || initial_etag.len() > 256 {
+            return Err(StoreError::Protocol);
+        }
+        let (sender, receiver) = mpsc::sync_channel::<CommitCommand>(0);
+        let thread = thread::Builder::new()
+            .name("crm-telegram-r2-commit".to_owned())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => return,
+                };
+                let mut etag = initial_etag;
+                while let Ok(command) = receiver.recv() {
+                    match command {
+                        CommitCommand::Persist { envelope, reply } => {
+                            let result = runtime
+                                .block_on(store.compare_and_swap(&envelope, &etag))
+                                .map(|next_etag| etag = next_etag);
+                            let failed = result.is_err();
+                            let _ = reply.send(result.map(|_| ()));
+                            if failed {
+                                break;
+                            }
+                        }
+                        CommitCommand::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(|_| StoreError::Unavailable)?;
+        Ok(Self {
+            sender,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    pub(super) fn commit(&self, envelope: Vec<u8>) -> Result<(), StoreError> {
+        let (reply, result) = mpsc::sync_channel(0);
+        self.sender
+            .send(CommitCommand::Persist {
+                envelope: Zeroizing::new(envelope),
+                reply,
+            })
+            .map_err(|_| StoreError::Unavailable)?;
+        result.recv().map_err(|_| StoreError::Unavailable)?
+    }
+}
+
+impl Drop for R2Committer {
+    fn drop(&mut self) {
+        let _ = self.sender.send(CommitCommand::Shutdown);
+        if let Ok(thread) = self.thread.get_mut()
+            && let Some(thread) = thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn response_etag(response: &reqwest::Response) -> Result<String, StoreError> {
     response
         .headers()
@@ -246,6 +345,76 @@ fn hex(bytes: &[u8]) -> String {
         output.push(DIGITS[(byte & 0x0f) as usize] as char);
     }
     output
+}
+
+ 
+#[cfg(test)]
+pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        extract::State,
+        http::{HeaderMap, HeaderValue, StatusCode, header::{ETAG, IF_MATCH, IF_NONE_MATCH}},
+        response::Response,
+        routing::{get, put},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    #[derive(Clone, Default)]
+    struct StateData {
+        object: Arc<Mutex<Option<(Vec<u8>, String)>>>,
+        next_etag: Arc<AtomicU64>,
+    }
+
+    async fn get_object(State(state): State<StateData>) -> Response {
+        let current = state.object.lock().unwrap();
+        match current.as_ref() {
+            Some((bytes, etag)) => {
+                let mut response = Response::new(Body::from(bytes.clone()));
+                *response.status_mut() = StatusCode::OK;
+                response.headers_mut().insert(ETAG, HeaderValue::from_str(etag).unwrap());
+                response
+            }
+            None => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap(),
+        }
+    }
+
+    async fn put_object(
+        State(state): State<StateData>,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let mut current = state.object.lock().unwrap();
+        let create_only = headers.get(IF_NONE_MATCH).is_some_and(|v| v == "*");
+        let expected = headers.get(IF_MATCH).and_then(|v| v.to_str().ok());
+        if (!create_only && expected.is_none())
+            || (create_only && current.is_some())
+            || expected.is_some_and(|etag| current.as_ref().is_none_or(|(_, current)| current != etag))
+        {
+            return Response::builder().status(StatusCode::PRECONDITION_FAILED).body(Body::empty()).unwrap();
+        }
+        let next = state.next_etag.fetch_add(1, Ordering::SeqCst) + 1;
+        let etag = format!("\"mock-{next}\"");
+        *current = Some((body.to_vec(), etag.clone()));
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NO_CONTENT;
+        response.headers_mut().insert(ETAG, HeaderValue::from_str(&etag).unwrap());
+        response
+    }
+
+    let state = StateData::default();
+    let app = Router::new()
+        .route("/session/state.enc", get(get_object).put(put_object))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{address}/session/state.enc"), task)
 }
 
 #[cfg(test)]
