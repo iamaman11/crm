@@ -1,0 +1,170 @@
+syntax = "proto3";
+package crm.contracts.v2;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+enum ContractState {
+  CONTRACT_STATE_UNSPECIFIED = 0;
+  CONTRACT_STATE_DRAFT = 1;
+  CONTRACT_STATE_SCHEDULED = 2;
+  CONTRACT_STATE_ACTIVE = 3;
+  CONTRACT_STATE_EXPIRED = 4;
+  CONTRACT_STATE_TERMINATED = 5;
+}
+message ContractTerms {
+  google.protobuf.Timestamp effective_from = 1;
+  google.protobuf.Timestamp expires_at = 2;
+  string terms = 3;
+  repeated string obligations = 4;
+  optional string renewal_reference = 5;
+}
+message ContractRevision {
+  int64 version = 1;
+  ContractTerms terms = 2;
+  string reason = 3;
+}
+message ContractSourceLine {
+  string catalog_item_id = 1;
+  string catalog_item_version_id = 2;
+  string item_name = 3;
+  string price_book_version_id = 4;
+  string quantity = 5;
+  int64 unit_minor = 6;
+  int64 net_minor = 7;
+  int64 gross_minor = 8;
+}
+message ContractSource {
+  string order_id = 1;
+  int64 order_version = 2;
+  string account_id = 3;
+  string quote_id = 4;
+  int64 quote_revision = 5;
+  int64 quote_accepted_event_version = 6;
+  string deal_id = 7;
+  string currency_code = 8;
+  uint32 currency_precision = 9;
+  int64 gross_minor = 10;
+  int64 discount_minor = 11;
+  int64 net_minor = 12;
+  int64 charges_minor = 13;
+  repeated ContractSourceLine lines = 14;
+  string accepted_quote_request_id = 15;
+}
+message ContractExecution {
+  string manual_or_external_reference = 1;
+  string recorded_by = 2;
+  google.protobuf.Timestamp recorded_at = 3;
+}
+message ContractTermination {
+  google.protobuf.Timestamp effective_at = 1;
+  string reason = 2;
+}
+message Contract {
+  string contract_id = 1;
+  int64 version = 2;
+  ContractSource source = 3;
+  repeated ContractRevision revisions = 4;
+  ContractExecution execution = 5;
+  ContractTermination termination = 6;
+  ContractState effective_state = 7;
+  google.protobuf.Timestamp as_of = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+  optional int64 effective_revision = 11;
+}
+message CreateContractRequest {
+  string contract_id = 1;
+  string order_id = 2;
+  int64 order_version = 3;
+  string account_id = 4;
+  ContractTerms terms = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message CreateContractResponse {
+  Contract contract = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ExecuteContractRequest {
+  string contract_id = 1;
+  string manual_or_external_reference = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message ExecuteContractResponse {
+  Contract contract = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message AmendContractRequest {
+  string contract_id = 1;
+  ContractTerms terms = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message AmendContractResponse {
+  Contract contract = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message TerminateContractRequest {
+  string contract_id = 1;
+  google.protobuf.Timestamp effective_at = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message TerminateContractResponse {
+  Contract contract = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetContractRequest {
+  string contract_id = 1;
+  optional string receipt_idempotency_key = 2;
+  google.protobuf.Timestamp as_of = 3;
+}
+message GetContractResponse {
+  Contract contract = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListContractsRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListContractsResponse {
+  repeated Contract contracts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ContractEvent {
+  Contract contract = 1;
+  string action = 2;
+  string actor = 3;
+  string request_id = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+}
+message ListContractHistoryRequest {
+  string contract_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListContractHistoryResponse {
+  repeated ContractEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+service ContractService {
+  rpc CreateContract(CreateContractRequest) returns (CreateContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ExecuteContract(ExecuteContractRequest) returns (ExecuteContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AmendContract(AmendContractRequest) returns (AmendContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc TerminateContract(TerminateContractRequest) returns (TerminateContractResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetContract(GetContractRequest) returns (GetContractResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListContracts(ListContractsRequest) returns (ListContractsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListContractHistory(ListContractHistoryRequest) returns (ListContractHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

@@ -5,7 +5,9 @@ use crate::{
     d1_write::{self, Confirmation, WriteResult, rejected},
     diagnostics::{MutationFailure, ReceiptUncertainty},
 };
-use crm_customer_success::{HealthSnapshot, OnboardingMilestone, SuccessPlan};
+use crm_customer_success::{
+    HealthSnapshot, OnboardingMilestone, RenewalCoordination, SalesDealStatus, SuccessPlan,
+};
 use crm_module_sdk::{ErrorCategory, RecordId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -137,7 +139,7 @@ fn saved<T: DeserializeOwned>(
 pub(crate) async fn ensure_key_scope(ctx: &Context<'_>, scope: &str) -> WriteResult<()> {
     let query = bind(
         ctx.db,
-        "SELECT 'legacy' AS state FROM crm_customer_success_receipts WHERE tenant=?1 AND key=?2 AND ?3<>'legacy' UNION ALL SELECT 'review' AS state FROM crm_customer_success_review_versions WHERE tenant=?1 AND idem_key=?2 AND ?3<>'review' UNION ALL SELECT 'risk' AS state FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND idem_key=?2 AND ?3<>'risk' UNION ALL SELECT 'risk' AS state FROM crm_customer_success_risk_requests WHERE tenant=?1 AND idem_key=?2 AND ?3<>'risk' LIMIT 1",
+        "SELECT 'conflict' AS state WHERE (?3<>'legacy' AND EXISTS(SELECT 1 FROM crm_customer_success_receipts WHERE tenant=?1 AND key=?2)) OR (?3<>'review' AND EXISTS(SELECT 1 FROM crm_customer_success_review_versions WHERE tenant=?1 AND idem_key=?2)) OR (?3<>'risk' AND EXISTS(SELECT 1 FROM crm_customer_success_risk_evaluations WHERE tenant=?1 AND idem_key=?2)) OR (?3<>'risk' AND EXISTS(SELECT 1 FROM crm_customer_success_risk_requests WHERE tenant=?1 AND idem_key=?2)) OR (?3<>'renewal' AND EXISTS(SELECT 1 FROM crm_customer_success_renewal_receipts WHERE tenant=?1 AND key=?2)) OR (?3<>'renewal' AND EXISTS(SELECT 1 FROM crm_customer_success_renewal_versions WHERE tenant=?1 AND idem_key=?2))",
         &[text(ctx.tenant), text(ctx.key), text(scope)],
     )
     .map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?;
@@ -1081,4 +1083,451 @@ pub(crate) async fn bind_risk_request(
         Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
     };
     Ok(result)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RenewalHistoryRow {
+    pub state: String,
+    pub version: i64,
+    pub action: String,
+    pub actor: String,
+    pub request_id: String,
+    pub occurred_at: String,
+}
+
+async fn renewal_prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
+    bind(ctx.db,
+        "SELECT digest,resource_kind,resource_id,version,state,original_request_id FROM crm_customer_success_renewal_receipts WHERE tenant=? AND key=?",
+        &[text(ctx.tenant), text(ctx.key)])?.first(None).await
+}
+
+async fn renewal_existing(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    record_id: &str,
+) -> WriteResult<Option<Saved<RenewalCoordination>>> {
+    match renewal_prior(ctx).await {
+        Ok(Some(row)) => saved(row, fingerprint, "renewal_coordination", record_id, ctx).map(Some),
+        Ok(None) => ensure_key_scope(ctx, "renewal").await.map(|()| None),
+        Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+    }
+}
+
+async fn renewal_finish(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    record_id: &str,
+    write: Result<worker::D1Result>,
+) -> WriteResult<Saved<RenewalCoordination>> {
+    match d1_write::confirm(
+        write,
+        renewal_prior(ctx),
+        "CUSTOMER_SUCCESS_RENEWAL_WRITE_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await?
+    {
+        Confirmation::Applied => renewal_existing(ctx, fingerprint, record_id)
+            .await?
+            .ok_or_else(|| uncertain(ReceiptUncertainty::NotFound)),
+        Confirmation::Replayed(row) => {
+            saved(row, fingerprint, "renewal_coordination", record_id, ctx)
+        }
+    }
+}
+
+pub(crate) async fn get_renewal(
+    db: &D1Database,
+    tenant: &str,
+    record_id: &str,
+) -> Result<Option<RenewalCoordination>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_customer_success_renewal_records WHERE tenant=? AND id=?",
+        &[text(tenant), text(record_id)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
+}
+
+pub(crate) async fn get_renewal_version(
+    db: &D1Database,
+    tenant: &str,
+    record_id: &str,
+    version: i64,
+) -> Result<Option<RenewalCoordination>> {
+    let row = bind(db, "SELECT state FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=?",
+        &[text(tenant), text(record_id), number(version)])?.first::<StateRow>(None).await?;
+    row.map(|row| {
+        serde_json::from_str(&row.state)
+            .map_err(|error| worker::Error::RustError(error.to_string()))
+    })
+    .transpose()
+}
+
+#[derive(Deserialize)]
+struct PresentRow {
+    present: i64,
+}
+
+pub(crate) async fn has_renewal_successor(
+    db: &D1Database,
+    tenant: &str,
+    record_id: &str,
+) -> Result<bool> {
+    let row = bind(db,
+        "SELECT 1 AS present FROM crm_customer_success_renewal_records WHERE tenant=? AND supersedes_record_id=? LIMIT 1",
+        &[text(tenant), text(record_id)])?.first::<PresentRow>(None).await?;
+    Ok(row.is_some_and(|row| row.present == 1))
+}
+
+pub(crate) async fn is_active_identity(
+    db: &D1Database,
+    tenant: &str,
+    identity: &str,
+) -> Result<bool> {
+    let Ok(email) = crate::access_members::email(identity) else {
+        return Ok(false);
+    };
+    crate::access_members::valid_assignee(db, tenant, &email).await
+}
+
+pub(crate) async fn customer_review_source_account(
+    db: &D1Database,
+    tenant: &str,
+    review_id: &str,
+    version: i64,
+) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct AccountRow {
+        account_id: String,
+    }
+    let row = bind(db,
+        "SELECT account_id FROM crm_customer_success_review_versions WHERE tenant=? AND kind='customer_review' AND id=? AND version=?",
+        &[text(tenant), text(review_id), number(version)])?.first::<AccountRow>(None).await?;
+    Ok(row.map(|row| row.account_id))
+}
+
+#[derive(Deserialize)]
+struct RequestRow {
+    request_id: String,
+}
+
+async fn renewal_alias_receipt(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    record_id: &str,
+    snapshot: &RenewalCoordination,
+    original_request_id: &str,
+) -> WriteResult<Saved<RenewalCoordination>> {
+    let state = match encode(snapshot) {
+        Ok(state) => state,
+        Err(_) => return Err(uncertain(ReceiptUncertainty::DecodeFailed)),
+    };
+    let write = bind(ctx.db,
+        "INSERT INTO crm_customer_success_renewal_receipts(tenant,key,digest,resource_kind,resource_id,version,state,original_request_id,created_at,actor) VALUES(?,?,?,'renewal_coordination',?,?,?,?,?,?) ON CONFLICT(tenant,key) DO NOTHING",
+        &[text(ctx.tenant), text(ctx.key), text(fingerprint), text(record_id),
+          number(snapshot.version), text(&state), text(original_request_id),
+          number(crate::now_nanos()), text(ctx.actor)])
+        .map_err(|_| uncertain(ReceiptUncertainty::ReadFailed))?.run().await;
+    match renewal_prior(ctx).await {
+        Ok(Some(row)) => saved(row, fingerprint, "renewal_coordination", record_id, ctx),
+        Ok(None) => match write {
+            Ok(_) => Err(uncertain(ReceiptUncertainty::NotFound)),
+            Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+        },
+        Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+    }
+}
+
+pub(crate) async fn save_renewal(
+    ctx: &Context<'_>,
+    record: &RenewalCoordination,
+    create: bool,
+    fingerprint: &str,
+) -> Result<WriteResult<Saved<RenewalCoordination>>> {
+    if !valid_id(&record.record_id) || !valid_id(&record.plan_id) || !valid_id(&record.account_id) {
+        return Ok(Err(invalid("CUSTOMER_SUCCESS_RENEWAL_ID_INVALID")));
+    }
+    match renewal_existing(ctx, fingerprint, &record.record_id).await {
+        Ok(Some(saved)) => return Ok(Ok(saved)),
+        Ok(None) => (),
+        Err(error) => return Ok(Err(error)),
+    }
+
+    if create
+        && let Some(original) =
+            get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await?
+    {
+        if !original.same_create_intent(record) {
+            return Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT")));
+        }
+        let Some(original_request_id) = bind(ctx.db,
+            "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
+            &[text(ctx.tenant), text(&record.record_id)])?
+            .first::<RequestRow>(None).await?
+            .map(|row| row.request_id)
+        else {
+            return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
+        };
+        return Ok(renewal_alias_receipt(
+            ctx,
+            fingerprint,
+            &record.record_id,
+            &original,
+            &original_request_id,
+        )
+        .await);
+    }
+
+    let state = encode(record)?;
+    let link = record.linked_deal_snapshot.as_ref();
+    let linked_status = link.map(|value| match value.status {
+        SalesDealStatus::Open => "open",
+        SalesDealStatus::Won => "won",
+        SalesDealStatus::Lost => "lost",
+    });
+    let values = [
+        text(ctx.tenant),
+        text(&record.record_id),
+        text(&record.plan_id),
+        text(&record.account_id),
+        number(record.account_version),
+        number(record.plan_version),
+        text(record.opportunity_kind.as_str()),
+        text(record.source_kind.as_str()),
+        text(&record.source_id),
+        number(record.source_version),
+        number(i64::from(record.period_start_epoch_day)),
+        number(i64::from(record.period_end_epoch_day)),
+        number(i64::from(record.due_date_epoch_day)),
+        text(&record.owner_identity),
+        text(record.decision.as_str()),
+        text(&record.next_action),
+        optional(record.reason.as_deref()),
+        optional(record.evidence.as_deref()),
+        link.map(|value| text(&value.deal_id))
+            .unwrap_or(JsValue::NULL),
+        link.map(|value| number(value.version))
+            .unwrap_or(JsValue::NULL),
+        linked_status.map(text).unwrap_or(JsValue::NULL),
+        link.map(|value| number(value.updated_at_unix_nanos))
+            .unwrap_or(JsValue::NULL),
+        optional(record.supersedes_record_id.as_deref()),
+        number(record.version),
+        text(&state),
+        number(record.created_at_unix_nanos),
+        number(record.updated_at_unix_nanos),
+        text(ctx.key),
+        text(fingerprint),
+        text(ctx.request_id),
+        text(ctx.actor),
+    ];
+    let write = if create {
+        bind(ctx.db,
+            "INSERT INTO crm_customer_success_renewal_records(tenant,id,plan_id,account_id,account_version,plan_version,opportunity_kind,source_kind,source_id,source_version,period_start_epoch_day,period_end_epoch_day,due_date_epoch_day,owner_identity,decision,next_action,reason,evidence,linked_deal_id,linked_deal_version,linked_deal_status_snapshot,linked_deal_updated_at,supersedes_record_id,version,state,created_at,updated_at,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+            &values)?.run().await
+    } else {
+        let expected = record.version - 1;
+        bind(ctx.db,
+            "UPDATE crm_customer_success_renewal_records SET due_date_epoch_day=?3,owner_identity=?4,decision=?5,next_action=?6,reason=?7,evidence=?8,linked_deal_id=?9,linked_deal_version=?10,linked_deal_status_snapshot=?11,linked_deal_updated_at=?12,version=?13,state=?14,updated_at=?16,idem_key=?17,idem_digest=?18,request_id=?19,actor=?20 WHERE tenant=?1 AND id=?2 AND version=CAST(?21 AS INTEGER)",
+            &[text(ctx.tenant), text(&record.record_id),
+              number(i64::from(record.due_date_epoch_day)), text(&record.owner_identity),
+              text(record.decision.as_str()), text(&record.next_action),
+              optional(record.reason.as_deref()), optional(record.evidence.as_deref()),
+              link.map(|value| text(&value.deal_id)).unwrap_or(JsValue::NULL),
+              link.map(|value| number(value.version)).unwrap_or(JsValue::NULL),
+              linked_status.map(text).unwrap_or(JsValue::NULL),
+              link.map(|value| number(value.updated_at_unix_nanos)).unwrap_or(JsValue::NULL),
+              number(record.version), text(&state), number(record.created_at_unix_nanos),
+              number(record.updated_at_unix_nanos), text(ctx.key), text(fingerprint),
+              text(ctx.request_id), text(ctx.actor), number(expected)])?.run().await
+    };
+
+    match renewal_finish(ctx, fingerprint, &record.record_id, write).await {
+        Ok(saved) => Ok(Ok(saved)),
+        Err(error) if create => {
+            match get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await {
+                Ok(Some(original)) if original.same_create_intent(record) => {
+                    let Some(original_request_id) = bind(ctx.db,
+                    "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
+                    &[text(ctx.tenant), text(&record.record_id)])?
+                    .first::<RequestRow>(None).await?
+                    .map(|row| row.request_id)
+                    else {
+                        return Ok(Err(uncertain(ReceiptUncertainty::NotFound)));
+                    };
+                    Ok(renewal_alias_receipt(
+                        ctx,
+                        fingerprint,
+                        &record.record_id,
+                        &original,
+                        &original_request_id,
+                    )
+                    .await)
+                }
+                Ok(Some(_)) => Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT"))),
+                Ok(None) => Ok(Err(error)),
+                Err(_) => Ok(Err(uncertain(ReceiptUncertainty::ReadFailed))),
+            }
+        }
+        Err(error) => Ok(Err(error)),
+    }
+}
+
+pub(crate) struct RenewalListQuery<'a> {
+    pub account_id: Option<&'a str>,
+    pub plan_id: Option<&'a str>,
+    pub opportunity_kind: Option<&'a str>,
+    pub decision: Option<&'a str>,
+    pub owner_identity: Option<&'a str>,
+    pub due_from_epoch_day: Option<i32>,
+    pub due_to_epoch_day: Option<i32>,
+    pub link_filter: Option<bool>,
+    pub include_superseded: bool,
+    pub sort: &'a str,
+    pub offset: i64,
+    pub size: usize,
+}
+
+pub(crate) async fn list_renewals(
+    db: &D1Database,
+    tenant: &str,
+    query: RenewalListQuery<'_>,
+) -> Result<(Vec<RenewalCoordination>, Option<String>)> {
+    let RenewalListQuery {
+        account_id,
+        plan_id,
+        opportunity_kind,
+        decision,
+        owner_identity,
+        due_from_epoch_day,
+        due_to_epoch_day,
+        link_filter,
+        include_superseded,
+        sort,
+        offset,
+        size,
+    } = query;
+    let order = match sort {
+        "due_date_desc" => "due_date_epoch_day DESC,updated_at DESC",
+        "updated_desc" => "updated_at DESC,due_date_epoch_day ASC",
+        "owner_asc" => "owner_identity COLLATE NOCASE ASC,due_date_epoch_day ASC",
+        _ => "due_date_epoch_day ASC,updated_at DESC",
+    };
+    let sql = format!(
+        "SELECT state FROM crm_customer_success_renewal_records r WHERE tenant=?1 AND (?2 IS NULL OR account_id=?2) AND (?3 IS NULL OR plan_id=?3) AND (?4 IS NULL OR opportunity_kind=?4) AND (?5 IS NULL OR decision=?5) AND (?6 IS NULL OR owner_identity=?6) AND (?7 IS NULL OR due_date_epoch_day>=?7) AND (?8 IS NULL OR due_date_epoch_day<=?8) AND (?9 IS NULL OR (CAST(?9 AS INTEGER)=1 AND r.linked_deal_id IS NOT NULL) OR (CAST(?9 AS INTEGER)=0 AND r.linked_deal_id IS NULL)) AND (CAST(?10 AS INTEGER)=1 OR NOT EXISTS(SELECT 1 FROM crm_customer_success_renewal_records child WHERE child.tenant=r.tenant AND child.supersedes_record_id=r.id)) ORDER BY {order},id ASC LIMIT ?11 OFFSET ?12"
+    );
+    let mut rows = bind(
+        db,
+        &sql,
+        &[
+            text(tenant),
+            optional(account_id),
+            optional(plan_id),
+            optional(opportunity_kind),
+            optional(decision),
+            optional(owner_identity),
+            due_from_epoch_day
+                .map(|value| number(i64::from(value)))
+                .unwrap_or(JsValue::NULL),
+            due_to_epoch_day
+                .map(|value| number(i64::from(value)))
+                .unwrap_or(JsValue::NULL),
+            link_filter
+                .map(|value| number(if value { 1 } else { 0 }))
+                .unwrap_or(JsValue::NULL),
+            number(if include_superseded { 1 } else { 0 }),
+            number((size + 1) as i64),
+            number(offset),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    let records = rows
+        .into_iter()
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
+        .collect::<Result<Vec<RenewalCoordination>>>()?;
+    Ok((records, next))
+}
+
+pub(crate) async fn list_renewal_history(
+    db: &D1Database,
+    tenant: &str,
+    record_id: &str,
+    offset: i64,
+    size: usize,
+) -> Result<(Vec<RenewalHistoryRow>, Option<String>)> {
+    let mut rows = bind(db,
+        "SELECT state,version,action,actor,request_id,CAST(occurred_at AS TEXT) AS occurred_at FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? ORDER BY version DESC LIMIT ? OFFSET ?",
+        &[text(tenant), text(record_id), number((size + 1) as i64), number(offset)])?
+        .all().await?.results::<RenewalHistoryRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        Some((offset + size as i64).to_string())
+    } else {
+        None
+    };
+    Ok((rows, next))
+}
+
+pub(crate) async fn renewal_mutation_evidence(
+    db: &D1Database,
+    tenant: &str,
+    record_id: &str,
+    key: &str,
+) -> Result<Option<ReviewReceiptEvidence>> {
+    bind(db,
+        "SELECT version,original_request_id FROM crm_customer_success_renewal_receipts WHERE tenant=? AND key=? AND resource_kind='renewal_coordination' AND (?='' OR resource_id=?)",
+        &[text(tenant), text(key), text(record_id), text(record_id)])?.first(None).await
+}
+
+pub(crate) async fn replay_renewal(
+    ctx: &Context<'_>,
+    fingerprint: &str,
+    record_id: &str,
+) -> WriteResult<Option<Saved<RenewalCoordination>>> {
+    renewal_existing(ctx, fingerprint, record_id).await
+}
+
+#[derive(Deserialize)]
+struct IdRow {
+    id: String,
+}
+
+pub(crate) async fn renewal_successor_id(
+    db: &D1Database,
+    tenant: &str,
+    record_id: &str,
+) -> Result<Option<String>> {
+    let row = bind(db,
+        "SELECT id FROM crm_customer_success_renewal_records WHERE tenant=? AND supersedes_record_id=? LIMIT 1",
+        &[text(tenant), text(record_id)])?.first::<IdRow>(None).await?;
+    Ok(row.map(|row| row.id))
+}
+
+pub(crate) async fn renewal_by_deal(
+    db: &D1Database,
+    tenant: &str,
+    deal_id: &str,
+) -> Result<Option<String>> {
+    let row = bind(db,
+        "SELECT r.id FROM crm_customer_success_renewal_records r WHERE r.tenant=? AND r.linked_deal_id=? AND NOT EXISTS(SELECT 1 FROM crm_customer_success_renewal_records child WHERE child.tenant=r.tenant AND child.supersedes_record_id=r.id) LIMIT 1",
+        &[text(tenant), text(deal_id)])?.first::<IdRow>(None).await?;
+    Ok(row.map(|row| row.id))
 }

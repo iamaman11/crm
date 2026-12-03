@@ -4,6 +4,7 @@ pub const MODULE_ID: &str = "crm.sales";
 
 pub mod commercial;
 pub mod domain;
+pub mod forecast_governance;
 pub mod history;
 pub mod lead;
 pub mod performance;
@@ -18,6 +19,7 @@ pub mod views;
 
 pub use commercial::*;
 pub use domain::*;
+pub use forecast_governance::*;
 pub use history::*;
 pub use performance::*;
 pub use persistence::*;

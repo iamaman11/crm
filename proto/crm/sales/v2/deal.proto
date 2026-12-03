@@ -1322,7 +1322,92 @@ message GetSalesHistoryResponse {
   SalesHistoryDetailPage detail = 7;
 }
 
+// Human scenarios are explicit adjustments to a frozen factual report.
+enum SalesForecastDecision {
+  SALES_FORECAST_DECISION_UNSPECIFIED = 0;
+  SALES_FORECAST_DECISION_SUBMITTED = 1;
+  SALES_FORECAST_DECISION_IN_REVIEW = 2;
+  SALES_FORECAST_DECISION_APPROVED = 3;
+  SALES_FORECAST_DECISION_REJECTED = 4;
+  SALES_FORECAST_DECISION_SUPERSEDED = 5;
+}
+enum SalesForecastAction {
+  SALES_FORECAST_ACTION_UNSPECIFIED = 0;
+  SALES_FORECAST_ACTION_REVIEW = 1;
+  SALES_FORECAST_ACTION_APPROVE = 2;
+  SALES_FORECAST_ACTION_REJECT = 3;
+  SALES_FORECAST_ACTION_SUPERSEDE = 4;
+}
+message SalesForecastAdjustment {
+  string name = 1;
+  string adjustment_minor_units = 2;
+  string reason = 3;
+}
+message SalesForecastScenario {
+  SalesForecastAdjustment adjustment = 1;
+  string total_minor_units_times_basis_points = 2;
+}
+message SalesForecastRevision {
+  int64 version = 1;
+  int64 submission_version = 2;
+  SalesPerformanceReport source = 3;
+  repeated SalesForecastScenario scenarios = 4;
+  SalesForecastDecision status = 5;
+  string submitted_by = 6;
+  int64 submitted_at_unix_nanos = 7;
+  optional string reviewer = 8;
+  string actor = 9;
+  int64 changed_at_unix_nanos = 10;
+  string decision_reason = 11;
+}
+message SubmitSalesForecastRequest {
+  string quota_id = 1;
+  string report_id = 2;
+  int64 quota_version = 3;
+  string currency_code = 4;
+  repeated SalesForecastAdjustment adjustments = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message SubmitSalesForecastResponse {
+  SalesForecastRevision forecast = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message DecideSalesForecastRequest {
+  string quota_id = 1;
+  SalesForecastAction action = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message DecideSalesForecastResponse {
+  SalesForecastRevision forecast = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetSalesForecastRequest {
+  string quota_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+  int64 after_version = 4;
+  uint32 page_size = 5;
+}
+message GetSalesForecastResponse {
+  SalesForecastRevision forecast = 1;
+  repeated SalesForecastRevision history = 2;
+  int64 next_after_version = 3;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
+  bool can_submit = 5;
+  repeated SalesForecastAction allowed_actions = 6;
+}
+
 service DealService {
+  rpc SubmitSalesForecast(SubmitSalesForecastRequest) returns (SubmitSalesForecastResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DecideSalesForecast(DecideSalesForecastRequest) returns (DecideSalesForecastResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetSalesForecast(GetSalesForecastRequest) returns (GetSalesForecastResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetSalesHistory(GetSalesHistoryRequest) returns (GetSalesHistoryResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

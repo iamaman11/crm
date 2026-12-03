@@ -62,6 +62,7 @@ native-ci = ["native"]
 crm-connect-contracts = { path = "connect-contracts" }
 crm-customer-360-query-adapter = { path = "../../../crates/crm-customer-360-query-adapter" }
 crm-catalog = { path = "../../../modules/crm-catalog" }
+crm-communications = { path = "../../../modules/crm-communications" }
 worker = { version = "=0.9.0", features = ["d1", "http"] }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "axum"] }
 axum = { version = "0.8", default-features = false }
@@ -79,7 +80,6 @@ crm-customer-accounts = { path = "../../../modules/crm-customer-accounts" }
 crm-contact-points = { path = "../../../modules/crm-contact-points" }
 crm-party-relationships = { path = "../../../modules/crm-party-relationships" }
 crm-consents = { path = "../../../modules/crm-consents" }
-crm-communications = { path = "../../../modules/crm-communications" }
 crm-identity-resolution = { path = "../../../modules/crm-identity-resolution" }
 crm-customer-data-operations = { path = "../../../modules/crm-customer-data-operations" }
 crm-data-quality = { path = "../../../modules/crm-data-quality" }
@@ -88,6 +88,7 @@ crm-customer-enrichment = { path = "../../../modules/crm-customer-enrichment" }
 crm-customer-privacy = { path = "../../../modules/crm-customer-privacy" }
 crm-customer-success = { path = "../../../modules/crm-customer-success" }
 crm-orders = { path = "../../../modules/crm-orders" }
+crm-contracts = { path = "../../../modules/crm-contracts" }
 crm-support = { path = "../../../modules/crm-support" }
 crm-module-sdk = { path = "../../../crates/crm-module-sdk" }
 crm-core-contracts = { path = "../../../crates/crm-core-contracts" }

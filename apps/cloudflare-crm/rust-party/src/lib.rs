@@ -34,6 +34,8 @@ mod consents;
 #[cfg(feature = "native")]
 mod contact_points;
 #[cfg(feature = "native")]
+mod contracts;
+#[cfg(feature = "native")]
 mod customer_data_operations;
 #[cfg(feature = "native")]
 mod customer_data_operations_jobs;
@@ -66,8 +68,9 @@ mod sales_contract;
 #[cfg(feature = "native")]
 mod sales_deals;
 #[cfg(feature = "native")]
-mod sales_leads;
+mod sales_forecast;
 #[cfg(feature = "native")]
+mod sales_leads;
 mod sales_performance;
 #[cfg(feature = "native")]
 mod sales_pipelines;
@@ -82,6 +85,8 @@ mod sales_views;
 mod support_cases;
 #[cfg(feature = "native")]
 mod support_depth;
+#[cfg(feature = "native")]
+mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
 
@@ -938,6 +943,42 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_success.v2.CustomerSuccessService/CreateRenewalCoordination",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/UpdateRenewalCoordination",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetRenewalCoordination",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListRenewalCoordinations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/ListRenewalCoordinationHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_success.v2.CustomerSuccessService/GetRenewalMutation",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_success.v2.CustomerSuccessService/CreateFollowUpTask",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -1253,6 +1294,72 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.support.v2.SlaService/EscalateCase",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/SaveSupportSkill",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/ListSupportSkills",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/SetMemberRoutingProfile",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/ListMemberRoutingProfiles",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/SaveQueueRoutingPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/GetQueueRoutingPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/GetQueueWorkload",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/PreviewCaseRouting",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/DispatchCaseRouting",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/ListCaseRoutingHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.SupportRoutingService/GetRoutingReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
     (
@@ -1581,6 +1688,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.DealService/GetSalesQuotaPerformance",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/SubmitSalesForecast",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/DecideSalesForecast",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetSalesForecast",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -2013,6 +2138,48 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.catalog.v2.CatalogService/ResolvePrice",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/CreateContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ExecuteContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/AmendContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/TerminateContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/GetContract",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ListContracts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ListContractHistory",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

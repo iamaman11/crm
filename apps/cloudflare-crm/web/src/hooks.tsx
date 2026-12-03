@@ -66,6 +66,7 @@ type Pending={kind:"live";intent:MutationIntent}|
   {kind:"stored";marker:ReceiptMarker}|{kind:"unreadable"};
 type RecoveryOptions={
   storageKey:string;
+  readOnlyRecovery?:boolean;
   lookup:(marker:ReceiptMarker,signal:AbortSignal)=>Promise<ReceiptProof|undefined>;
   refresh:(marker:ReceiptMarker)=>Promise<unknown>;
 };
@@ -212,7 +213,10 @@ export function useMutation(recovery?:RecoveryOptions) {
       const failure=api.decodeError(error);
       // A later rejection cannot prove the outcome of an earlier attempt.
       if(recovering||failure.outcome==="unconfirmed"){
-        setNotice({tone:"warning",text:"Результат записи не подтверждён. "+failure.text+
+        if(recovery?.readOnlyRecovery){
+          changePending({kind:"stored",marker:intent.marker});
+          setNotice({tone:"warning",text:"Результат записи не подтверждён. Проверьте квитанцию чтением. Повтор записи недоступен."});
+        }else setNotice({tone:"warning",text:"Результат записи не подтверждён. "+failure.text+
           " Повторите именно исходную операцию."});
       }else{
         const cleared=clearPending();

@@ -46,7 +46,7 @@ type BrowserOptions = {
  runScheduled: WorkerHandle["scheduled"];
  adminIdentity: string; adminHeaders?: Record<string,string>; viewerHeaders?: Record<string,string>;
  tenantBHeaders?: Record<string,string>; tenantA?: string; features?: string[];
- foreignAccount?: {id:string;name:string};
+ foreignAccount?: {id:string;name:string}; forecastReviewer?:string;
  beforeViewer?: () => Promise<() => Promise<void>>; directory?: string;
 };
 type Recovery = {kind: "replay" | "lookup"; original_request_id: string; subsequent_request_id: string};
@@ -56,7 +56,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  adminHeaders={"cf-access-jwt-assertion":admin},
  viewerHeaders={"cf-access-jwt-assertion":viewer},
  tenantBHeaders={"cf-access-jwt-assertion":tenantB},tenantA="tenant-a",
- features=["native-ci"],foreignAccount,beforeViewer=async()=>async()=>{},
+ features=["native-ci"],foreignAccount,forecastReviewer,beforeViewer=async()=>async()=>{},
  directory=fileURLToPath(new URL("../../e2e-evidence-native/",import.meta.url))}: BrowserOptions) {
  const tenantSql=tenantA.replaceAll("'","''");
  assert.ok(adminIdentity,"Expected signed actor is required for browser audit assertions");
@@ -624,7 +624,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Создать план",exact:true}),CustomerSuccessService.method.createSuccessPlan);
    const successPlanId=await firstId("crm_customer_success_plans","name",successPlanName);
    await page.getByRole("heading",{name:"План успеха",exact:true}).waitFor();
+   await page.getByLabel("Статус плана",{exact:true}).selectOption({label:"Активен"});
+   await mutation(page.getByRole("button",{name:"Сохранить план",exact:true}),CustomerSuccessService.method.updateSuccessPlan);
    await page.getByLabel("Название контрольного этапа",{exact:true}).fill(successMilestoneTitle);
+   await expect(page.getByLabel("Ответственный",{exact:true})).toHaveCount(1);
    await page.getByLabel("Ответственный",{exact:true}).fill(adminIdentity);
    await mutation(page.getByRole("button",{name:"Добавить этап",exact:true}),CustomerSuccessService.method.createOnboardingMilestone);
    const successMilestoneId=await firstId("crm_customer_success_milestones","title",successMilestoneTitle);
@@ -647,7 +650,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(number(record((await sql(
      "SELECT COUNT(*) AS n FROM crm_customer_success_events WHERE tenant=? AND plan_id=?",
      tenantA,successPlanId,
-   ))[0]).n),4,"plan and milestone history must be immutable and versioned");
+   ))[0]).n),5,"plan activation and milestone history must be immutable and versioned");
 
    const tasksBeforeHealth=number((await sql("SELECT COUNT(*) AS n FROM crm_activity_task_records WHERE tenant=? AND account_id=?",tenantA,accountId))[0]?.n);
    await mutation(page.getByRole("button",{name:"Обновить Health Score",exact:true}),CustomerSuccessService.method.refreshHealth);
@@ -662,20 +665,65 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(renewal.renewal_date_epoch_days,Math.floor(Date.parse("2030-06-01T00:00:00Z")/86_400_000));
    assert.equal(renewal.renewal_stage,"review");
    assert.equal(renewal.renewal_risk,"none");
-   const receiptCount=number(record((await sql(
-     "SELECT COUNT(*) AS n FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
+
+   const renewalSnapshotId=String(snapshots[0]?.id);
+   const renewalEditor=page.locator(".crm-renewal-editor");
+   await renewalEditor.getByLabel("Тип сигнала",{exact:true}).selectOption({label:"Health snapshot"});
+   await renewalEditor.getByLabel("ID источника (для Risk: playbookId:snapshotId)",{exact:true}).fill(renewalSnapshotId);
+   await renewalEditor.getByLabel("Версия источника",{exact:true}).fill("1");
+   await mutation(renewalEditor.getByRole("button",{name:"Создать координацию",exact:true}),
+     CustomerSuccessService.method.createRenewalCoordination);
+   const renewalRecordId=await firstId("crm_customer_success_renewal_records","source_id",renewalSnapshotId);
+   const renewalRow=record((await sql(
+     "SELECT id,plan_id,account_id,source_kind,source_version,decision,linked_deal_id,version FROM crm_customer_success_renewal_records WHERE tenant=? AND id=?",
+     tenantA,renewalRecordId,
+   ))[0]);
+   assert.equal(renewalRow.plan_id,successPlanId);
+   assert.equal(renewalRow.account_id,accountId);
+   assert.equal(renewalRow.source_kind,"health_snapshot");
+   assert.equal(renewalRow.source_version,1);
+   assert.equal(renewalRow.decision,"open");
+   assert.equal(renewalRow.linked_deal_id,null);
+   assert.equal(renewalRow.version,1);
+   assert.equal(number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=?",
+     tenantA,renewalRecordId,
+   ))[0]).n),1);
+   assert.equal(number(record((await sql(
+     "SELECT COUNT(*) AS n FROM crm_customer_success_renewal_receipts WHERE tenant=? AND resource_id=?",
+     tenantA,renewalRecordId,
+   ))[0]).n),1);
+   await reloadDocument();
+   await page.getByRole("heading",{name:"Успех клиента",exact:true}).waitFor();
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Без связи"});
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Связанные"});
+   await expect(page.getByText("В очереди пока нет записей.",{exact:true})).toBeVisible();
+   await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Все"});
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   checkpoint("Customer Success renewal coordination create, link filter and reload readback");
+   const successReceipts=await sql(
+     "SELECT resource_kind,version FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+
      "(r.resource_kind='plan' AND r.resource_id=?) OR "+
      "(r.resource_kind='milestone' AND r.resource_id=?) OR "+
      "(r.resource_kind='health_snapshot' AND r.resource_id IN "+
-     "(SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?)))",
+     "(SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? AND plan_id=?))) "+
+     "ORDER BY resource_kind,version",
      tenantA,successPlanId,successMilestoneId,tenantA,accountId,successPlanId,
-   ))[0]).n);
-   assert.equal(receiptCount,5,"plan, milestone and health commits must have receipts");
+   );
+   assert.deepEqual(successReceipts.map(row=>[String(row.resource_kind),Number(row.version)]),[
+     ["health_snapshot",1],["milestone",1],["milestone",2],["milestone",3],["plan",1],["plan",2],
+   ],"all six plan, milestone and health commits must have exact version receipts");
    const successAuditRows=await sql(
-     "SELECT action,actor FROM crm_audit WHERE tenant_id=? AND action LIKE 'customer_success.%' AND subject_id IN (?,?,?)",
+     "SELECT action,actor FROM crm_audit WHERE tenant_id=? AND action LIKE 'customer_success.%' AND subject_id IN (?,?,?) ORDER BY action",
      tenantA,successPlanId,successMilestoneId,String(snapshots[0]?.id),
    );
-   assert.equal(successAuditRows.length,5,"each plan, milestone and health commit must be audited");
+   assert.deepEqual(successAuditRows.map(row=>String(row.action)),[
+     "customer_success.health.refresh","customer_success.milestone.create",
+     "customer_success.milestone.update","customer_success.milestone.update",
+     "customer_success.plan.create","customer_success.plan.update",
+   ],"each of the six plan, milestone and health commits must be audited");
    assert.ok(successAuditRows.every(row=>row.actor===adminIdentity),"Customer Success audit actor must be the authenticated operator");
    await page.getByRole("heading",{name:"Customer Health Score",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Renewal Readiness",exact:true}).waitFor();
@@ -3584,6 +3632,44 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await difference.getByRole("row").filter({has:page.getByRole("rowheader",{name:"Выполнение",exact:true})}).getByRole("cell",{name:"0.00 п. п.",exact:true}).waitFor();
      checkpoint("SK-07.D3 commercial report forecast preview, durable save, direct link, reload and D1");
      checkpoint("SK-07.D3 frozen report comparison through typed Connect");
+     if(forecastReviewer){
+       const governance=reportDetail.getByRole("region",{name:"Согласование прогноза",exact:true});
+       await governance.getByLabel("Причина commit",{exact:true}).fill("Risk reviewed");
+       await governance.getByLabel("Причина best case",{exact:true}).fill("Upside reviewed");
+       await mutation(governance.getByRole("button",{name:"Подать прогноз",exact:true}),DealService.method.submitSalesForecast);
+       await governance.getByRole("heading",{name:"Версия 1 · Подан",exact:true}).waitFor();
+       assert.equal(await governance.getByRole("button",{name:"Начать проверку",exact:true}).count(),0);
+       const href=await reportDetail.getByRole("link",{name:"Постоянная ссылка",exact:false}).first().getAttribute("href");
+       assert.ok(href);
+       const reviewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":forecastReviewer},timezoneId:"UTC"});
+       const viewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC"});
+       watch(reviewerContext);watch(viewerContext);
+       try{
+         const reviewerPage=await reviewerContext.newPage();
+         await reviewerPage.goto(new URL(href,base).href);
+         const rg=reviewerPage.getByRole("region",{name:"Согласование прогноза",exact:true});
+         await rg.getByLabel("Причина решения",{exact:true}).fill("Independent review");
+         const reviewResponse=reviewerPage.waitForResponse(r=>r.url().endsWith("/DecideSalesForecast"));
+         await rg.getByRole("button",{name:"Начать проверку",exact:true}).click();
+         assert.equal((await reviewResponse).status(),200);
+         await rg.getByRole("heading",{name:"Версия 2 · На проверке",exact:true}).waitFor();
+         await rg.getByLabel("Причина решения",{exact:true}).fill("Approved independently");
+         const approvalResponse=reviewerPage.waitForResponse(r=>r.url().endsWith("/DecideSalesForecast"));
+         await rg.getByRole("button",{name:"Утвердить прогноз",exact:true}).click();
+         assert.equal((await approvalResponse).status(),200);
+         await rg.getByRole("heading",{name:"Версия 3 · Утверждён",exact:true}).waitFor();
+         await reviewerPage.reload();
+         await rg.getByRole("heading",{name:"Версия 3 · Утверждён",exact:true}).waitFor();
+         const vp=await viewerContext.newPage();await vp.goto(new URL(href,base).href);
+         const vg=vp.getByRole("region",{name:"Согласование прогноза",exact:true});
+         await vg.getByRole("heading",{name:"Версия 3 · Утверждён",exact:true}).waitFor();
+         assert.equal(await vg.getByRole("button",{name:"Подать прогноз",exact:true}).count(),0);
+         assert.equal(await vg.getByRole("button",{name:"Заменить прогноз",exact:true}).count(),0);
+         await vg.getByRole("button",{name:"Версия 1 · Подан",exact:false}).click();
+         await vg.getByRole("region",{name:"Сравнение с предыдущей версией",exact:true}).getByRole("heading",{name:"Версия 1 · Подан",exact:true}).waitFor();
+       }finally{await reviewerContext.close();await viewerContext.close();}
+       checkpoint("W5 Sales Forecast submit, distinct review, approval, viewer history and reload");
+     }
      const reportDownloadPending=page.waitForEvent("download");
      await reportDetail.getByRole("button",{name:"Скачать отчёт CSV",exact:true}).click();
      const reportDownload=await reportDownloadPending;
@@ -3801,6 +3887,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(deniedPage.getByRole("button",{name:"Создать план",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Обновить Health Score",exact:true})).toHaveCount(0);
    await expect(deniedPage.getByRole("button",{name:"Создать follow-up Task",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Создать координацию",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Сохранить изменения",exact:true})).toHaveCount(0);
+   await expect(deniedPage.getByRole("button",{name:"Создать Follow-up через Activities",exact:true})).toHaveCount(0);
+   await expect(deniedPage.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
    await expect(deniedPage.getByRole("heading",{name:"Stakeholder Maps",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Business Reviews и Touch Plans",exact:true})).toBeVisible();
    await expect(deniedPage.getByRole("heading",{name:"Risk Playbooks",exact:true})).toBeVisible();

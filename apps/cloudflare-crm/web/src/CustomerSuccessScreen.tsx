@@ -2,10 +2,11 @@ import {useCallback,useEffect,useState} from "react";
 import {
   HealthBand,HealthSnapshotStatus,OnboardingMilestoneCommand,OnboardingMilestoneStatus,
   OnboardingStatus,RenewalReadinessStatus,RenewalRisk,RenewalStage,SuccessPlanStatus,TaskPriority,TaskStatus,
-  StakeholderRole,CustomerReviewKind,RiskDecision
+  StakeholderRole,CustomerReviewKind,RiskDecision,
+  RenewalOpportunityKind,RenewalSourceKind,RenewalDecision,RenewalQueueSort,RenewalLinkFilter
 } from "@ultimate-crm/client/cloudflare";
 import type {
-  HealthSnapshot,CustomerSuccessHistoryEntry,CustomerReview,RiskPlaybook
+  HealthSnapshot,CustomerSuccessHistoryEntry,CustomerReview,RiskPlaybook,SuccessPlan
 } from "@ultimate-crm/client/cloudflare";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,dateText,newId,timestamp} from "./api";
@@ -341,6 +342,396 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
   </>;
 }
 
+
+function renewalKindLabel(value:RenewalOpportunityKind):string {
+  switch(value){
+    case RenewalOpportunityKind.RENEWAL:return "Продление";
+    case RenewalOpportunityKind.EXPANSION:return "Расширение";
+    case RenewalOpportunityKind.CHURN:return "Отток";
+    default:return "Не задано";
+  }
+}
+function renewalSourceLabel(value:RenewalSourceKind):string {
+  switch(value){
+    case RenewalSourceKind.MANUAL:return "Ручной сигнал";
+    case RenewalSourceKind.HEALTH_SNAPSHOT:return "Health snapshot";
+    case RenewalSourceKind.RISK_EVALUATION:return "Оценка риска";
+    case RenewalSourceKind.CUSTOMER_REVIEW:return "Customer review";
+    default:return "Не задано";
+  }
+}
+function renewalDecisionLabel(value:RenewalDecision):string {
+  switch(value){
+    case RenewalDecision.OPEN:return "Открыто";
+    case RenewalDecision.PROCEED:return "Продолжить";
+    case RenewalDecision.DEFERRED:return "Отложено";
+    case RenewalDecision.NO_GO:return "Не продолжать";
+    case RenewalDecision.RENEWED:return "Продлено";
+    case RenewalDecision.NOT_RENEWING:return "Не продлевается";
+    case RenewalDecision.EXPANDED:return "Расширено";
+    case RenewalDecision.NOT_EXPANDED:return "Не расширено";
+    case RenewalDecision.CHURNED:return "Отток подтверждён";
+    case RenewalDecision.RETAINED:return "Клиент сохранён";
+    default:return "Не задано";
+  }
+}
+function renewalFinal(value:RenewalDecision):boolean {
+  return [RenewalDecision.NO_GO,RenewalDecision.RENEWED,RenewalDecision.NOT_RENEWING,
+    RenewalDecision.EXPANDED,RenewalDecision.NOT_EXPANDED,RenewalDecision.CHURNED,
+    RenewalDecision.RETAINED].includes(value);
+}
+function dealStatusLabel(value:number|undefined):string {
+  if(value===undefined)return "Нет связанной сделки";
+  return value===1?"Открыта":value===2?"Выиграна":value===3?"Проиграна":"Неизвестно";
+}
+
+function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
+  accountId:string;plan:SuccessPlan|undefined;canWrite:boolean;
+}) {
+  const [kindFilter,setKindFilter]=useState("");
+  const [decisionFilter,setDecisionFilter]=useState("");
+  const [ownerFilter,setOwnerFilter]=useState("");
+  const [dueFrom,setDueFrom]=useState("");
+  const [dueTo,setDueTo]=useState("");
+  const [sort,setSort]=useState<RenewalQueueSort>(RenewalQueueSort.DUE_DATE_ASC);
+  const [linkFilter,setLinkFilter]=useState<RenewalLinkFilter>(RenewalLinkFilter.UNSPECIFIED);
+  const [includeSuperseded,setIncludeSuperseded]=useState(false);
+  const [selectedRecordId,setSelectedRecordId]=useState("");
+  const [mode,setMode]=useState<"create"|"edit">("create");
+  const [kind,setKind]=useState<RenewalOpportunityKind>(RenewalOpportunityKind.RENEWAL);
+  const [sourceKind,setSourceKind]=useState<RenewalSourceKind>(RenewalSourceKind.MANUAL);
+  const [sourceId,setSourceId]=useState<string>(newId());
+  const [sourceVersion,setSourceVersion]=useState("1");
+  const [periodStart,setPeriodStart]=useState("");
+  const [periodEnd,setPeriodEnd]=useState("");
+  const [dueDate,setDueDate]=useState("");
+  const [ownerIdentity,setOwnerIdentity]=useState("");
+  const [decision,setDecision]=useState<RenewalDecision>(RenewalDecision.OPEN);
+  const [nextAction,setNextAction]=useState("");
+  const [reason,setReason]=useState("");
+  const [evidence,setEvidence]=useState("");
+  const [dealId,setDealId]=useState("");
+  const [supersedesId,setSupersedesId]=useState("");
+  const [followupDue,setFollowupDue]=useState("");
+  const [pageTokens,setPageTokens]=useState<string[]>([""]);
+  const pageToken=pageTokens[pageTokens.length-1]??"";
+  const [historyPages,setHistoryPages]=useState<string[]>([""]);
+  const historyPageToken=historyPages[historyPages.length-1]??"";
+  const [dealPages,setDealPages]=useState<string[]>([""]);
+  const dealPageToken=dealPages[dealPages.length-1]??"";
+
+  useEffect(()=>{setHistoryPages([""]);},[selectedRecordId]);
+  useEffect(()=>{setDealPages([""]);setDealId("");},[accountId]);
+
+  useEffect(()=>{
+    setPageTokens([""]);
+  },[accountId,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,sort,linkFilter,includeSuperseded]);
+
+  const queueQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!accountId.trim())return undefined;
+    return api.customerSuccess.listRenewalCoordinations({
+      page:{pageSize:50,pageToken},sort,
+      ...(accountId.trim()?{accountId:accountId.trim()}:{}),
+      ...(kindFilter?{opportunityKind:Number(kindFilter) as RenewalOpportunityKind}:{}),
+      ...(decisionFilter?{decision:Number(decisionFilter) as RenewalDecision}:{}),
+      ...(ownerFilter.trim()?{ownerIdentity:ownerFilter.trim()}:{}),
+      ...(dueFrom&&epochDay(dueFrom)!==undefined?{dueFromEpochDay:epochDay(dueFrom)}:{}),
+      ...(dueTo&&epochDay(dueTo)!==undefined?{dueToEpochDay:epochDay(dueTo)}:{}),
+      includeSuperseded,linkFilter,
+    },{signal});
+  },[accountId,sort,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,includeSuperseded,linkFilter,pageToken]));
+  const items=queueQuery.data?.items??[];
+  const nextPageToken=queueQuery.data?.pageInfo?.nextPageToken;
+  const dealsQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!accountId.trim())return undefined;
+    return api.deals.listDeals({page:{pageSize:100,pageToken:dealPageToken},accountId:accountId.trim()},{signal});
+  },[accountId,dealPageToken]));
+  const detailQuery=useQuery(useCallback(async(signal:AbortSignal)=>
+    selectedRecordId?api.customerSuccess.getRenewalCoordination({recordId:selectedRecordId},{signal}):undefined,
+  [selectedRecordId]));
+  const historyQuery=useQuery(useCallback(async(signal:AbortSignal)=>
+    selectedRecordId?api.customerSuccess.listRenewalCoordinationHistory({
+      recordId:selectedRecordId,page:{pageSize:25,pageToken:historyPageToken}
+    },{signal}):undefined,[selectedRecordId,historyPageToken]));
+  const coordination=detailQuery.data?.item?.coordination;
+  const currentDeal=detailQuery.data?.currentDeal;
+  const history=historyQuery.data?.versions??[];
+  const deals=dealsQuery.data?.deals??[];
+  const selectedDeal=deals.find(value=>value.dealId===dealId);
+  const nextDealPage=dealsQuery.data?.pageInfo?.nextPageToken;
+  const nextHistoryPage=historyQuery.data?.pageInfo?.nextPageToken;
+  const pinnedDeal=mode==="edit"?coordination?.linkedDealSnapshot:undefined;
+  const activePlan=plan?.status===SuccessPlanStatus.ACTIVE;
+
+  useEffect(()=>{
+    const first=items.find(value=>value.coordination)?.coordination;
+    if(!first){setSelectedRecordId("");return;}
+    if(!items.some(value=>value.coordination?.recordId===selectedRecordId))
+      setSelectedRecordId(first.recordId);
+  },[items,selectedRecordId]);
+
+  useEffect(()=>{
+    if(mode!=="create"||!plan)return;
+    const end=plan.renewalDateEpochDays;
+    const start=end===undefined?undefined:end-90;
+    setPeriodStart(start===undefined?"":epochDayText(start));
+    setPeriodEnd(end===undefined?"":epochDayText(end));
+    setDueDate(end===undefined?"":epochDayText(end));
+    setOwnerIdentity(plan.ownerIdentity);
+    setNextAction(plan.renewalNextAction??"Подтвердить решение по продлению");
+    setDealId("");setSupersedesId("");setReason("");setEvidence("");
+  },[plan?.planId,plan?.version,mode]);
+
+  useEffect(()=>{
+    if(mode!=="edit"||!coordination)return;
+    setKind(coordination.opportunityKind);
+    setSourceKind(coordination.sourceKind);
+    setSourceId(coordination.sourceId);
+    setSourceVersion(String(coordination.sourceVersion));
+    setPeriodStart(epochDayText(coordination.periodStartEpochDay));
+    setPeriodEnd(epochDayText(coordination.periodEndEpochDay));
+    setDueDate(epochDayText(coordination.dueDateEpochDay));
+    setOwnerIdentity(coordination.ownerIdentity);
+    setDecision(coordination.decision);
+    setNextAction(coordination.nextAction);
+    setReason(coordination.reason??"");
+    setEvidence(coordination.evidence??"");
+    setDealId(coordination.linkedDealSnapshot?.dealId??"");
+    setFollowupDue(epochDayText(coordination.dueDateEpochDay)+"T09:00");
+  },[coordination?.recordId,coordination?.version,mode]);
+
+  const createMutation=useMutation({
+    storageKey:"crm.customer-success.renewal.create.pending.v1",
+    lookup:async({key},signal)=>(await api.customerSuccess.getRenewalMutation({
+      recordId:"",receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:async()=>{await queueQuery.reload();},
+  });
+  const updateMutation=useMutation({
+    storageKey:"crm.customer-success.renewal.update.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.customerSuccess.getRenewalMutation({
+      recordId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:async()=>{await Promise.all([queueQuery.reload(),detailQuery.reload(),historyQuery.reload()]);},
+  });
+  const followupMutation=useMutation({
+    storageKey:"crm.customer-success.renewal.followup.pending.v1",
+    lookup:async({resourceId,key},signal)=>{
+      const separator=resourceId.indexOf("|");
+      if(separator<1)return undefined;
+      return (await api.customerSuccess.getAccountTask({
+        planId:resourceId.slice(0,separator),taskId:resourceId.slice(separator+1),
+        receiptIdempotencyKey:key
+      },{signal})).confirmedMutation;
+    },
+    refresh:async()=>{await queueQuery.reload();},
+  });
+
+  const resetNew=()=>{
+    setMode("create");setSelectedRecordId("");setSourceId(newId());
+    setSourceVersion("1");setKind(RenewalOpportunityKind.RENEWAL);
+    setSourceKind(RenewalSourceKind.MANUAL);setDecision(RenewalDecision.OPEN);
+    setReason("");setEvidence("");setSupersedesId("");setDealId("");
+  };
+  const create=()=>{
+    if(!canWrite||!activePlan||!plan||!sourceId.trim()||!ownerIdentity.trim()||!nextAction.trim()||(dealId&&!selectedDeal))return;
+    const start=epochDay(periodStart),end=epochDay(periodEnd),due=epochDay(dueDate);
+    if(start===undefined||end===undefined||due===undefined||!/^\d+$/.test(sourceVersion))return;
+    const request={
+      planId:plan.planId,opportunityKind:kind,sourceKind,sourceId:sourceId.trim(),
+      sourceVersion:BigInt(sourceVersion),periodStartEpochDay:start,periodEndEpochDay:end,
+      dueDateEpochDay:due,ownerIdentity:ownerIdentity.trim(),decision,nextAction:nextAction.trim(),
+      ...(reason.trim()?{reason:reason.trim()}:{}),...(evidence.trim()?{evidence:evidence.trim()}:{}),
+      ...(dealId&&selectedDeal?{linkedDealId:dealId,expectedDealVersion:selectedDeal.version}:{}),
+      ...(supersedesId.trim()?{supersedesRecordId:supersedesId.trim()}:{}),
+      precondition:{idempotencyKey:createMutation.key},
+    };
+    void createMutation.runIntent(
+      ()=>prepareMutation(api.customerSuccess.createRenewalCoordination,request,plan.planId+"|"+sourceId.trim()),
+      async()=>{await queueQuery.reload();}
+    );
+  };
+  const update=()=>{
+    if(!canWrite||!coordination||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(dealId&&!pinnedDeal&&!selectedDeal))return;
+    const due=epochDay(dueDate);if(due===undefined)return;
+    const request={
+      recordId:coordination.recordId,expectedVersion:coordination.version,dueDateEpochDay:due,
+      ownerIdentity:ownerIdentity.trim(),decision,nextAction:nextAction.trim(),
+      ...(reason.trim()?{reason:reason.trim()}:{}),...(evidence.trim()?{evidence:evidence.trim()}:{}),
+      ...(dealId&&!coordination.linkedDealSnapshot&&selectedDeal?
+        {linkedDealId:dealId,expectedDealVersion:selectedDeal.version}:{}),
+      precondition:{idempotencyKey:updateMutation.key,expectedVersion:coordination.version},
+    };
+    void updateMutation.runIntent(
+      ()=>prepareMutation(api.customerSuccess.updateRenewalCoordination,request,coordination.recordId),
+      async()=>{await Promise.all([queueQuery.reload(),detailQuery.reload(),historyQuery.reload()]);}
+    );
+  };
+  const createFollowup=()=>{
+    if(!canWrite||!coordination||!followupDue)return;
+    const taskId=newId();
+    const request={
+      planId:coordination.planId,taskId,
+      subject:"Follow-up: "+renewalKindLabel(coordination.opportunityKind),
+      description:"Renewal coordination "+coordination.recordId+
+        "\nDecision: "+renewalDecisionLabel(coordination.decision)+
+        "\nNext action: "+coordination.nextAction,
+      priority:TaskPriority.NORMAL,dueAt:timestamp(followupDue),
+      precondition:{idempotencyKey:followupMutation.key},
+    };
+    void followupMutation.runIntent(
+      ()=>prepareMutation(api.customerSuccess.createFollowUpTask,request,coordination.planId+"|"+taskId),
+      async()=>{await queueQuery.reload();}
+    );
+  };
+
+  return <Card title="Продления, расширения и отток">
+    <p>Очередь координации Customer Success. Готовность, решение и результат Sales показываются раздельно.</p>
+    <FormGrid>
+      <SelectField label="Фильтр по виду возможности" value={kindFilter} onChange={event=>setKindFilter(event.target.value)}>
+        <option value="">Все виды</option>
+        <option value={String(RenewalOpportunityKind.RENEWAL)}>Продление</option>
+        <option value={String(RenewalOpportunityKind.EXPANSION)}>Расширение</option>
+        <option value={String(RenewalOpportunityKind.CHURN)}>Отток</option>
+      </SelectField>
+      <SelectField label="Фильтр по решению" value={decisionFilter} onChange={event=>setDecisionFilter(event.target.value)}>
+        <option value="">Все решения</option>
+        {Object.values(RenewalDecision).filter(value=>typeof value==="number"&&value!==0).map(value=>
+          <option key={value} value={String(value)}>{renewalDecisionLabel(value as RenewalDecision)}</option>)}
+      </SelectField>
+      <TextField label="Фильтр по ответственному за координацию" value={ownerFilter} onChange={event=>setOwnerFilter(event.target.value)}/>
+      <TextField label="Срок с (UTC)" value={dueFrom} onChange={event=>setDueFrom(event.target.value)}/>
+      <TextField label="Срок по (UTC)" value={dueTo} onChange={event=>setDueTo(event.target.value)}/>
+      <SelectField label="Сортировка" value={String(sort)} onChange={event=>setSort(Number(event.target.value) as RenewalQueueSort)}>
+        <option value={String(RenewalQueueSort.DUE_DATE_ASC)}>Сначала ближайшие</option>
+        <option value={String(RenewalQueueSort.DUE_DATE_DESC)}>Сначала поздние</option>
+        <option value={String(RenewalQueueSort.UPDATED_DESC)}>Недавно изменённые</option>
+        <option value={String(RenewalQueueSort.OWNER_ASC)}>По ответственному</option>
+      </SelectField>
+      <SelectField label="Связь с Sales Deal" value={String(linkFilter)}
+        onChange={event=>setLinkFilter(Number(event.target.value) as RenewalLinkFilter)}>
+        <option value={String(RenewalLinkFilter.UNSPECIFIED)}>Все</option>
+        <option value={String(RenewalLinkFilter.LINKED)}>Связанные</option>
+        <option value={String(RenewalLinkFilter.UNLINKED)}>Без связи</option>
+      </SelectField>
+      <SelectField label="Заменённые записи" value={includeSuperseded?"true":"false"}
+        onChange={event=>setIncludeSuperseded(event.target.value==="true")}>
+        <option value="false">Скрыть</option><option value="true">Показать историю</option>
+      </SelectField>
+    </FormGrid>
+    <QueryNotice query={queueQuery}/>
+    {items.length===0&&!queueQuery.busy?<p>В очереди пока нет записей.</p>:null}
+    <div className="crm-renewal-queue" role="list">
+      {items.map(item=>{
+        const record=item.coordination;
+        if(!record)return null;
+        return <div key={record.recordId} role="listitem" className="crm-renewal-queue-row">
+          <Button variant={selectedRecordId===record.recordId?"primary":"secondary"}
+            onClick={()=>{setSelectedRecordId(record.recordId);setMode("edit");}}>
+            {renewalKindLabel(record.opportunityKind)} · {epochDayText(record.dueDateEpochDay)} · {renewalDecisionLabel(record.decision)}
+          </Button>
+          <span>{record.ownerIdentity} · readiness {renewalLabel(item.readiness?.status)} · risk {renewalRiskLabel(item.readiness?.risk??RenewalRisk.UNSPECIFIED)}</span>
+          {item.readiness?.reasonCodes?.length?<span>Причины: {item.readiness.reasonCodes.join(", ")}</span>:null}
+          {record.linkedDealSnapshot?<span>Deal snapshot: {dealStatusLabel(record.linkedDealSnapshot.status)}</span>:<span>Нет связанной Deal — требуется привязка</span>}
+          {item.supersededByRecordId?<span>Заменена записью {item.supersededByRecordId}</span>:null}
+        </div>;
+      })}
+    </div>
+    <div className="crm-renewal-pagination">
+      {pageTokens.length>1?<Button variant="secondary"
+        onClick={()=>setPageTokens(tokens=>tokens.slice(0,-1))}>Предыдущая страница</Button>:null}
+      {nextPageToken?<Button variant="secondary"
+        onClick={()=>setPageTokens(tokens=>[...tokens,nextPageToken])}>Следующая страница</Button>:null}
+      <span>Страница {pageTokens.length}</span>
+    </div>
+    <QueryNotice query={detailQuery}/>
+    {coordination?<section className="crm-renewal-detail">
+      <h3>Детали координации · v{coordination.version.toString()}</h3>
+      <p>План {coordination.planId} · Account {coordination.accountId} · источник {renewalSourceLabel(coordination.sourceKind)} / {coordination.sourceId} v{coordination.sourceVersion.toString()}</p>
+      <p>Период {epochDayText(coordination.periodStartEpochDay)} — {epochDayText(coordination.periodEndEpochDay)} · срок {epochDayText(coordination.dueDateEpochDay)}</p>
+      <p>Решение: {renewalDecisionLabel(coordination.decision)}. Следующее действие: {coordination.nextAction}</p>
+      {coordination.reason?<p>Причина: {coordination.reason}</p>:null}
+      {coordination.evidence?<p>Доказательство: {coordination.evidence}</p>:null}
+      {coordination.linkedDealSnapshot?<p>
+        Deal snapshot: {dealStatusLabel(coordination.linkedDealSnapshot.status)} · v{coordination.linkedDealSnapshot.version.toString()}.
+        Текущее состояние Sales: {dealStatusLabel(currentDeal?.status)} · v{currentDeal?.version?.toString()??"—"}.
+      </p>:null}
+      {detailQuery.data?.item?.planVersionStale?<p role="alert">План или Account изменился. Для новой координации требуется явное supersession; текущую запись обновлять нельзя.</p>:null}
+      <h4>История версий</h4>
+      <QueryNotice query={historyQuery}/>
+      <ul>{history.map((entry,index)=><li key={entry.coordination?.version.toString()??index}>
+        v{entry.coordination?.version.toString()}: {entry.action} · {entry.actor} · {entry.requestId}
+      </li>)}</ul>
+      <div>
+        {historyPages.length>1?<Button variant="secondary" onClick={()=>setHistoryPages(tokens=>tokens.slice(0,-1))}>Предыдущая страница истории</Button>:null}
+        {nextHistoryPage?<Button variant="secondary" onClick={()=>setHistoryPages(tokens=>[...tokens,nextHistoryPage])}>Следующая страница истории</Button>:null}
+      </div>
+      {canWrite?<FormGrid>
+        <TextField label="Новый срок (UTC)" value={followupDue} onChange={event=>setFollowupDue(event.target.value)}/>
+        <Button variant="secondary" disabled={!followupDue||followupMutation.busy||followupMutation.pending}
+          onClick={createFollowup}>Создать Follow-up через Activities</Button>
+      </FormGrid>:null}
+    </section>:null}
+    {canWrite?<section className="crm-renewal-editor">
+      <h3>{mode==="create"?"Новая координация":"Изменить решение / следующее действие"}</h3>
+      <FormGrid>
+        {mode==="create"?<>
+          <p>План для координации: {plan?plan.name+" · "+planStatusLabel(plan.status):"Сначала выберите план"}</p>
+          <SelectField label="Вид возможности" value={String(kind)} onChange={event=>setKind(Number(event.target.value) as RenewalOpportunityKind)}>
+            <option value={String(RenewalOpportunityKind.RENEWAL)}>Продление</option>
+            <option value={String(RenewalOpportunityKind.EXPANSION)}>Расширение</option>
+            <option value={String(RenewalOpportunityKind.CHURN)}>Отток</option>
+          </SelectField>
+          <SelectField label="Тип сигнала" value={String(sourceKind)} onChange={event=>setSourceKind(Number(event.target.value) as RenewalSourceKind)}>
+            <option value={String(RenewalSourceKind.MANUAL)}>Ручной сигнал</option>
+            <option value={String(RenewalSourceKind.HEALTH_SNAPSHOT)}>Health snapshot</option>
+            <option value={String(RenewalSourceKind.RISK_EVALUATION)}>Оценка риска</option>
+            <option value={String(RenewalSourceKind.CUSTOMER_REVIEW)}>Customer review</option>
+          </SelectField>
+          <TextField label="ID источника (для Risk: playbookId:snapshotId)" value={sourceId} onChange={event=>setSourceId(event.target.value)}/>
+          <TextField label="Версия источника" value={sourceVersion} onChange={event=>setSourceVersion(event.target.value)}/>
+          <TextField label="Период с (UTC)" value={periodStart} onChange={event=>setPeriodStart(event.target.value)}/>
+          <TextField label="Период по (UTC)" value={periodEnd} onChange={event=>setPeriodEnd(event.target.value)}/>
+          <TextField label="Заменяет запись (необязательно)" value={supersedesId} onChange={event=>setSupersedesId(event.target.value)}/>
+        </>:null}
+        <TextField label="Срок решения (UTC)" value={dueDate} onChange={event=>setDueDate(event.target.value)}/>
+        <TextField label="Ответственный за координацию (identity)" value={ownerIdentity} onChange={event=>setOwnerIdentity(event.target.value)}/>
+        <SelectField label="Решение" value={String(decision)} onChange={event=>setDecision(Number(event.target.value) as RenewalDecision)}>
+          {Object.values(RenewalDecision).filter(value=>typeof value==="number"&&value!==0).map(value=>
+            <option key={value} value={String(value)}>{renewalDecisionLabel(value as RenewalDecision)}</option>)}
+        </SelectField>
+        <TextField label="Следующее действие" value={nextAction} onChange={event=>setNextAction(event.target.value)}/>
+        <TextField label="Причина" value={reason} onChange={event=>setReason(event.target.value)}/>
+        <TextField label="Доказательство результата" value={evidence} onChange={event=>setEvidence(event.target.value)}/>
+        {pinnedDeal?<p>Связанная Deal: {pinnedDeal.dealId} · v{pinnedDeal.version.toString()} (неизменяемый snapshot)</p>:
+          <SelectField label="Существующая Sales Deal (необязательно)" value={dealId} onChange={event=>setDealId(event.target.value)}>
+            <option value="">Не связывать</option>
+            {deals.map(deal=><option key={deal.dealId} value={deal.dealId}>
+              {deal.name} · {dealStatusLabel(deal.status)} · v{deal.version.toString()}
+            </option>)}
+          </SelectField>}
+      </FormGrid>
+      {!pinnedDeal?<div>
+        {dealPages.length>1?<Button variant="secondary" onClick={()=>{setDealId("");setDealPages(tokens=>tokens.slice(0,-1));}}>Предыдущая страница Deal</Button>:null}
+        {nextDealPage?<Button variant="secondary" onClick={()=>{setDealId("");setDealPages(tokens=>[...tokens,nextDealPage]);}}>Следующая страница Deal</Button>:null}
+      </div>:null}
+      <QueryNotice query={dealsQuery}/>
+      <div className="crm-renewal-actions">
+        {mode==="create"?<Button disabled={!activePlan||createMutation.busy||createMutation.pending||!sourceId.trim()||!periodStart||!periodEnd||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
+          onClick={create}>Создать координацию</Button>:
+          <Button disabled={!coordination||renewalFinal(coordination.decision)||detailQuery.data?.item?.planVersionStale||updateMutation.busy||updateMutation.pending||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
+            onClick={update}>Сохранить изменения</Button>}
+        <Button variant="secondary" onClick={resetNew}>Новая координация</Button>
+      </div>
+      {!activePlan&&mode==="create"?<p>Для создания координации выберите активный Success Plan.</p>:null}
+      {renewalFinal(decision)?<p>Для фиксации итогового решения обязательны причина и доказательство.</p>:null}
+      <MutationNotice state={createMutation}/>
+      <MutationNotice state={updateMutation}/>
+      <MutationNotice state={followupMutation}/>
+    </section>:null}
+  </Card>;
+}
+
 export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:string}={}) {
   const [accountId,setAccountId]=useState(initialAccountId);
   const [selectedPlanId,setSelectedPlanId]=useState("");
@@ -630,6 +1021,8 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       <QueryNotice query={plansQuery}/>
       {plans.length===0&&!plansQuery.busy?<p>Для выбранного Account пока нет планов успеха.</p>:null}
     </Card>
+
+    <CustomerSuccessRenewalQueue accountId={accountId} plan={selectedPlan} canWrite={canWrite}/>
 
     <Card title={selectedPlan?"План успеха":"Создать план успеха"}>
       <FormGrid>

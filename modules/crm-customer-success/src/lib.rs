@@ -10,10 +10,12 @@ pub const HEALTH_RUBRIC_V1: &str = "cs-health-v1";
 
 pub mod domain;
 pub mod persistence;
+pub mod renewals;
 pub mod reviews;
 
 pub use domain::*;
 pub use persistence::*;
+pub use renewals::*;
 pub use reviews::*;
 
 #[cfg(test)]

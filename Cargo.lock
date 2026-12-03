@@ -212,6 +212,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-contracts"
+version = "0.1.0"
+dependencies = [
+ "crm-module-sdk",
+ "crm-orders",
+ "serde",
+]
+
+[[package]]
 name = "crm-core-contracts"
 version = "0.1.0"
 dependencies = [

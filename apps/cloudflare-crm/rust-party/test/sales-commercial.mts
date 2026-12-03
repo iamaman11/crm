@@ -14,9 +14,9 @@ type CommercialFixture = {
  statement: (query: string, ...params: (string | number | null | ArrayBuffer)[]) => Statement;
  batch: (statements: Statement[]) => Promise<unknown>;
 
- accountId: string; admin: string; viewer: string; tenantB: string;
+ accountId: string; admin: string; viewer: string; tenantB: string; forecastReviewer:string;
 };
-export async function verifySalesCommercial({dispatch,sql,statement,batch,accountId,admin,viewer,tenantB}: CommercialFixture) {
+export async function verifySalesCommercial({dispatch,sql,statement,batch,accountId,admin,viewer,tenantB,forecastReviewer}: CommercialFixture) {
  const sales=DealService.method,member=MemberService.method;
  const assertUnconfirmed=(failed: Awaited<ReturnType<typeof fixtureRpcError>>, code: string) => {
    assert.equal(failed.status,503); assert.equal(failed.body.code,"unavailable");
@@ -648,6 +648,58 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    for(const [index,input] of forecastInputs.entries())(await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:input.dealId,outcome:3,reasonCode:"qa.report.cleanup",precondition:pre("report-close-"+index,index===0?2n:1n)})).body;
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
    assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{teamId:reportTeam,active:false,precondition:pre("archive-report-team",1n)})).status,200);
+   // Forecast governance is layered on the pinned report even after mutable deals change.
+   const adjustment=[{name:"commit",adjustmentMinorUnits:"-100",reason:"Commercial risk"},{name:"best_case",adjustmentMinorUnits:"200",reason:"Upside"}];
+   const submit={quotaId,reportId,quotaVersion:2n,currencyCode:"EUR",adjustments:adjustment,precondition:pre("forecast-submit")};
+   assert.equal((await fixtureRpcError(dispatch,sales.submitSalesForecast,viewer,submit)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,sales.submitSalesForecast,tenantB,submit)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.submitSalesForecast,admin,{...submit,currencyCode:"USD"})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,sales.submitSalesForecast,admin,{...submit,quotaVersion:1n})).status,409);
+   const countEvents=async()=>Number((await sql("SELECT COUNT(*) n FROM crm_sales_forecast_events WHERE tenant=? AND quota_id=?","tenant-a",quotaId))[0]?.n);
+   await sql("CREATE TRIGGER fixture_forecast_audit_fail BEFORE INSERT ON crm_audit WHEN NEW.action='sales.forecast.submit' BEGIN SELECT RAISE(ABORT,'fixture forecast audit rollback'); END;");
+   try{
+     assertUnconfirmed(await fixtureRpcError(dispatch,sales.submitSalesForecast,admin,{...submit,precondition:pre("forecast-fault")}),"SALES_FORECAST_COMMIT_UNCONFIRMED");
+     assert.equal(await countEvents(),0);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesForecast,admin,{quotaId,receiptIdempotencyKey:pre("forecast-fault").idempotencyKey})).body.confirmedMutation,undefined);
+   }finally{await sql("DROP TRIGGER fixture_forecast_audit_fail");}
+   const [createdForecast,repeatedForecast]=await Promise.all([
+     fixtureRpc(dispatch,sales.submitSalesForecast,admin,submit),
+     fixtureRpc(dispatch,sales.submitSalesForecast,admin,submit)
+   ]);
+   assert.equal(await countEvents(),1);
+   const firstForecast=required(createdForecast.body.forecast);
+   assert.deepEqual(firstForecast,repeatedForecast.body.forecast);
+   assert.equal(firstForecast.version,1n);
+   assert.deepEqual(firstForecast.source,savedReport.report);
+   assert.equal(firstForecast.scenarios[0]?.totalMinorUnitsTimesBasisPoints,"9005000");
+   assert.equal(firstForecast.scenarios[1]?.totalMinorUnitsTimesBasisPoints,"12005000");
+   assert.equal(Number(required(createdForecast.body.receipt).replayed)+Number(required(repeatedForecast.body.receipt).replayed),1);
+   assert.equal((await fixtureRpcError(dispatch,sales.submitSalesForecast,admin,{...submit,adjustments:adjustment.map(a=>({...a,reason:"Different"}))})).status,409);
+   const review={quotaId,action:1,reason:"Independent review",precondition:pre("forecast-review",1n)};
+   assert.equal((await fixtureRpcError(dispatch,sales.decideSalesForecast,admin,review)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,sales.decideSalesForecast,viewer,review)).status,403);
+   const [reviewA,reviewB]=await Promise.all([fixtureRpc(dispatch,sales.decideSalesForecast,forecastReviewer,review),fixtureRpc(dispatch,sales.decideSalesForecast,forecastReviewer,review)]);
+   assert.deepEqual(reviewA.body.forecast,reviewB.body.forecast);
+   assert.equal(await countEvents(),2);
+   const approved=(await fixtureRpc(dispatch,sales.decideSalesForecast,forecastReviewer,{quotaId,action:2,reason:"Reviewed",precondition:pre("forecast-approve",2n)})).body;
+   assert.equal(required(approved.forecast).status,3);
+   assert.equal((await fixtureRpcError(dispatch,sales.decideSalesForecast,forecastReviewer,{quotaId,action:3,reason:"Stale review",precondition:pre("forecast-stale",2n)})).status,409);
+   const replacement=(await fixtureRpc(dispatch,sales.decideSalesForecast,admin,{quotaId,action:4,reason:"New submission",precondition:pre("forecast-supersede",3n)})).body;
+   assert.equal(required(replacement.forecast).status,5);
+   const resubmit={...submit,precondition:pre("forecast-resubmit",4n)};
+   assert.equal(required((await fixtureRpc(dispatch,sales.submitSalesForecast,admin,resubmit)).body.forecast).version,5n);
+   const old=(await fixtureRpc(dispatch,sales.getSalesForecast,viewer,{quotaId,version:3n,pageSize:1})).body;
+   assert.deepEqual(old.forecast,approved.forecast);
+   assert.deepEqual(old.allowedActions,[]);
+   assert.equal(old.canSubmit,false);
+   const proof=(await fixtureRpc(dispatch,sales.getSalesForecast,viewer,{quotaId,receiptIdempotencyKey:submit.precondition.idempotencyKey,pageSize:1})).body;
+   assert.deepEqual(proof.forecast,firstForecast);
+   assert.equal(required(proof.confirmedMutation).resourceVersion,1n);
+   assert.deepEqual((await fixtureRpc(dispatch,sales.submitSalesForecast,admin,submit)).body.forecast,firstForecast);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesForecast,tenantB,{quotaId})).status,404);
+   assert.equal(await countEvents(),5);
+   await assert.rejects(sql("UPDATE crm_sales_forecast_events SET actor='tampered' WHERE tenant=? AND quota_id=?","tenant-a",quotaId));
+   await assert.rejects(sql("DELETE FROM crm_sales_forecast_events WHERE tenant=? AND quota_id=?","tenant-a",quotaId));
    const beforeQuota=await sql("SELECT state,version FROM crm_sales_quota_records WHERE tenant=? AND id=?","tenant-a",quotaId);
    await sql("CREATE TRIGGER fixture_fail_quota_audit BEFORE INSERT ON crm_audit WHEN NEW.action='sales.quota.update' BEGIN SELECT RAISE(ABORT,'fixture quota audit rollback'); END;");
    try{
@@ -658,12 +710,17 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    }finally{await sql("DROP TRIGGER fixture_fail_quota_audit");}
    const revised=(await fixtureRpc(dispatch,sales.updateSalesQuota,admin,{quotaId,configuration:{...publish.configuration,target:{currencyCode:"EUR",minorUnits:2000n},revisionReason:"qa.revise"},precondition:pre("quota-revise",2n)})).body;
    assert.equal(required(revised.quota).version,3n);
+   assert.equal((await fixtureRpcError(dispatch,sales.decideSalesForecast,forecastReviewer,{quotaId,action:1,reason:"Stale source",precondition:pre("forecast-stale-source",5n)})).status,409);
+   assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesForecast,viewer,{quotaId,version:3n})).body.forecast,approved.forecast);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action LIKE 'sales.forecast.%'","tenant-a",quotaId))[0]?.n,5);
+   assert.equal(await countEvents(),5);
+   console.log(JSON.stringify({event:"crm.sales-forecast.rpc",result:"PASS",exact_source:true,concurrent_replay:true,role_negative:true,tenant_negative:true,stale_source:true,immutable_approval:true,atomic_recovery:true}));
    const historical=(await fixtureRpc(dispatch,sales.getSalesQuotaPerformance,viewer,{quotaId,quotaVersion:2n,asOfUnixNanos:perf.asOfUnixNanos})).body;
    assert.equal(historical.remainingMinorUnits,"1000");
    assert.equal(((await fixtureRpc(dispatch,sales.getSalesQuotaPerformance,viewer,{quotaId})).body).remainingMinorUnits,"2000");
    (await fixtureRpc(dispatch,sales.updateSalesQuota,admin,{quotaId,configuration:{...required(required(revised.quota).configuration),archived:true,revisionReason:"qa.archive"},precondition:pre("quota-archive",3n)})).body;
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quota_revisions WHERE tenant=? AND id=?","tenant-a",quotaId))[0]?.n,4);
-   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",quotaId))[0]?.n,4);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action LIKE 'sales.quota.%'","tenant-a",quotaId))[0]?.n,4);
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
    assert.deepEqual(((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,reportIntent)).body).report,savedReport.report);
    assert.deepEqual((await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,reportExportRequest)).body,reportExport);

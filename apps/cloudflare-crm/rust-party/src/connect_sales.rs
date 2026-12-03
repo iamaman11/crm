@@ -63,6 +63,7 @@ mod automation_handlers;
 mod catalog_handlers;
 mod consent_handlers;
 mod contact_handlers;
+mod contract_handlers;
 mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
@@ -97,6 +98,8 @@ use customer_success_handlers::CustomerSuccessV2Service;
 mod support_depth_handlers;
 mod support_sla_handlers;
 use support_sla_handlers::SupportSlaV2Service;
+mod support_routing_handlers;
+use support_routing_handlers::SupportRoutingV2Service;
 
 // The generated core.v2 oneof is the sole new owner wire contract for Tasks
 // and Deals. The old Task scalar tags are decoded only at this boundary; both
@@ -1927,6 +1930,7 @@ pub(super) fn router(
         request_id.to_owned(),
     )))
     .add_service(Arc::new(SupportSlaV2Service(sales.clone())))
+    .add_service(Arc::new(SupportRoutingV2Service(sales.clone())))
     .add_service(Arc::new(support_depth_handlers::CaseDepthV2Service::new(
         Arc::clone(&env),
         verified.clone(),
@@ -1938,6 +1942,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(order_handlers::OrdersV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(contract_handlers::ContractsV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

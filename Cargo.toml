@@ -17,7 +17,6 @@ members = [
   "modules/crm-contact-points",
   "modules/crm-party-relationships",
   "modules/crm-consents",
-  "modules/crm-communications",
   "modules/crm-identity-resolution",
   "modules/crm-knowledge",
   "modules/crm-customer-data-operations",
@@ -26,7 +25,9 @@ members = [
   "modules/crm-customer-privacy",
   "modules/crm-customer-success",
   "modules/crm-orders",
+  "modules/crm-contracts",
   "modules/crm-catalog",
+  "modules/crm-communications",
   "modules/crm-support",
 ]
 [workspace.package]
