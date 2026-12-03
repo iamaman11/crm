@@ -2,8 +2,9 @@
 //! policy may call this boundary. It is not registered as a public route.
 use crate::telegram_runtime_contract::{
     CONFIGURE_PATH, CONTROL_PATH, ConfigureResponse, ControlMetadata, ControlRequest,
-    ControlResponse, ControlResult, GENERATION_HEADER, MAX_PASSWORD_BYTES, REQUEST_ID_HEADER,
-    RuntimeCommand, RuntimeMode, RuntimeScope, TWO_FACTOR_PATH, VERSION_HEADER,
+    ControlResponse, ControlResult, GENERATION_HEADER, MAX_PASSWORD_BYTES, MAX_REPLY_TEXT_CHARS,
+    MessageCursor, REQUEST_ID_HEADER, RuntimeCommand, RuntimeMode, RuntimeScope, TWO_FACTOR_PATH,
+    VERSION_HEADER,
 };
 use js_sys::Uint8Array;
 use sha2::{Digest, Sha256};
@@ -93,16 +94,103 @@ impl RuntimeClient {
         request_id: &str,
         command: RuntimeCommand,
     ) -> Result<ControlResult> {
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command,
+                ..ControlRequest::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn list_messages(
+        &self,
+        request_id: &str,
+        after: Option<MessageCursor>,
+        limit: u16,
+    ) -> Result<ControlResult> {
+        if !(1..=100).contains(&limit) {
+            return Err(RuntimeClientError::InvalidRequest);
+        }
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command: RuntimeCommand::ListMessages,
+                after,
+                limit: Some(limit),
+                ..ControlRequest::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn send_reply(
+        &self,
+        request_id: &str,
+        peer_user_id: i64,
+        inbound_message_id: i32,
+        random_id: i64,
+        text: String,
+    ) -> Result<ControlResult> {
+        if peer_user_id <= 0
+            || inbound_message_id <= 0
+            || random_id == 0
+            || text.is_empty()
+            || text.chars().count() > MAX_REPLY_TEXT_CHARS
+        {
+            return Err(RuntimeClientError::InvalidRequest);
+        }
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command: RuntimeCommand::SendReply,
+                peer_user_id: Some(peer_user_id),
+                inbound_message_id: Some(inbound_message_id),
+                random_id: Some(random_id),
+                text: Some(text),
+                ..ControlRequest::default()
+            },
+        )
+        .await
+    }
+
+    pub async fn reply_outcome(
+        &self,
+        request_id: &str,
+        random_id: i64,
+    ) -> Result<ControlResult> {
+        if random_id == 0 {
+            return Err(RuntimeClientError::InvalidRequest);
+        }
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command: RuntimeCommand::GetReplyOutcome,
+                random_id: Some(random_id),
+                ..ControlRequest::default()
+            },
+        )
+        .await
+    }
+
+    async fn execute_request(
+        &self,
+        request_id: &str,
+        request: ControlRequest,
+    ) -> Result<ControlResult> {
         let metadata = ControlMetadata::new(request_id, self.scope.generation)
             .ok_or(RuntimeClientError::InvalidRequest)?;
         self.configure().await?;
-        let body = serde_json::to_string(&ControlRequest { command })
-            .map_err(|_| RuntimeClientError::InvalidRequest)?;
+        let body = SecretBytes(
+            serde_json::to_vec(&request).map_err(|_| RuntimeClientError::InvalidRequest)?,
+        );
+        let array = SecretArray(Uint8Array::from(body.0.as_slice()));
         self.control(
             CONTROL_PATH,
             "application/json",
             &metadata,
-            JsValue::from_str(&body),
+            array.0.clone().into(),
         )
         .await
     }
