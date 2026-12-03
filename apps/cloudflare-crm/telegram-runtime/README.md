@@ -15,6 +15,7 @@ remains the only business/API entrypoint.
   container receives no R2 API credentials.
 - Container size: `lite` (1/16 vCPU, 256 MiB RAM, 2 GB disk)
 - STAGING inactivity timeout: 60 seconds after the Durable Object becomes idle
+- Platform maturity: Cloudflare's `durable_object` Container scheduling policy is beta; this is a STAGING proof, not Production approval
 
 The one-minute idle timeout is only for infrastructure proof. It is not
 suitable for real-time Telegram updates. The production session runtime must

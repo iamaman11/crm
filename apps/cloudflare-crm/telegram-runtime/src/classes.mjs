@@ -32,6 +32,7 @@ export class R2Gateway extends WorkerEntrypoint {
       const object = await bucket.get(key, { onlyIf: request.headers });
       if (object === null) return new Response(null, { status: 404 });
       if (!("body" in object)) return new Response(null, { status: 412 });
+      if (object.size > MAX_OBJECT_BYTES) return new Response(null, { status: 413 });
       const headers = new Headers();
       object.writeHttpMetadata(headers);
       headers.set("etag", object.httpEtag);
@@ -42,13 +43,14 @@ export class R2Gateway extends WorkerEntrypoint {
       const createOnly = request.headers.get("if-none-match") === "*";
       const replaceOnly = request.headers.has("if-match");
       if (!createOnly && !replaceOnly) return new Response(null, { status: 428 });
-      const declared = Number(request.headers.get("content-length") ?? 0);
-      if (declared > MAX_OBJECT_BYTES) return new Response(null, { status: 413 });
-      const bytes = await request.arrayBuffer();
-      if (bytes.byteLength < 36 || bytes.byteLength > MAX_OBJECT_BYTES) {
+      const contentLength = request.headers.get("content-length");
+      if (contentLength === null) return new Response(null, { status: 411 });
+      const declared = Number(contentLength);
+      if (!Number.isSafeInteger(declared) || declared < 36 || declared > MAX_OBJECT_BYTES) {
         return new Response(null, { status: 413 });
       }
-      const object = await bucket.put(key, bytes, {
+      if (request.body === null) return new Response(null, { status: 400 });
+      const object = await bucket.put(key, request.body, {
         onlyIf: request.headers,
         httpMetadata: { contentType: "application/octet-stream", cacheControl: "no-store" },
       });

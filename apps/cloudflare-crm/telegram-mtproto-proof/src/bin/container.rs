@@ -44,8 +44,13 @@ async fn tcp_probe() -> Json<Vec<TcpProbe>> {
     let endpoints = ["149.154.167.50:443", "149.154.167.51:443"];
     let mut results = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
-        let reachable = matches!(timeout(Duration::from_secs(4), TcpStream::connect(endpoint)).await,
-            Ok(Ok(stream)) if { drop(stream); true });
+        let reachable = match timeout(Duration::from_secs(4), TcpStream::connect(endpoint)).await {
+            Ok(Ok(stream)) => {
+                drop(stream);
+                true
+            }
+            _ => false,
+        };
         results.push(TcpProbe {
             endpoint,
             reachable,
