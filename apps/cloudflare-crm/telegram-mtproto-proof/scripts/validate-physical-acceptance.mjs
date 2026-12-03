@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,7 +112,7 @@ function validUtcTimestamp(value) {
  * numbers, usernames, peer IDs, QR URIs, API credentials, session material,
  * message contents, passwords, tokens, or free-form notes.
  */
-export function validatePhysicalAcceptance(evidence) {
+export function validatePhysicalAcceptance(evidence, expectedSourceSha) {
   const errors = [];
   if (!exactKeys(evidence, ROOT_KEYS, "root", errors)) {
     return { ok: false, errors };
@@ -120,6 +121,8 @@ export function validatePhysicalAcceptance(evidence) {
   if (evidence.schema_version !== 1) errors.push("schema_version: unsupported");
   if (typeof evidence.source_sha !== "string" || !/^[0-9a-f]{40}$/.test(evidence.source_sha)) {
     errors.push("source_sha: expected a full Git commit SHA");
+  } else if (expectedSourceSha !== undefined && evidence.source_sha !== expectedSourceSha) {
+    errors.push("source_sha: does not match the checked-out source");
   }
   if (evidence.proof_crate_version !== "0.1.0") {
     errors.push("proof_crate_version: does not match the reviewed proof crate");
@@ -173,7 +176,19 @@ function main() {
     return;
   }
 
-  const result = validatePhysicalAcceptance(evidence);
+  let expectedSourceSha;
+  try {
+    expectedSourceSha = execFileSync("git", ["rev-parse", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    process.stderr.write("TELEGRAM_PHYSICAL_ACCEPTANCE=INVALID checked_out_source_unavailable\\n");
+    process.exitCode = 1;
+    return;
+  }
+
+  const result = validatePhysicalAcceptance(evidence, expectedSourceSha);
   if (!result.ok) {
     process.stderr.write("TELEGRAM_PHYSICAL_ACCEPTANCE=INCOMPLETE\n");
     for (const error of result.errors) process.stderr.write(`- ${error}\n`);

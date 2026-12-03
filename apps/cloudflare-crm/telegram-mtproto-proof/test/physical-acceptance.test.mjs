@@ -147,3 +147,11 @@ test("rejects Windows until the native operator and storage backend support it",
   assert.equal(result.ok, false);
   assert.ok(result.errors.includes("operator_platform: unsupported platform"));
 });
+
+test("binds evidence to the exact checked-out source SHA", () => {
+  const evidence = completeEvidence();
+  assert.equal(validatePhysicalAcceptance(evidence, evidence.source_sha).ok, true);
+  const result = validatePhysicalAcceptance(evidence, "0000000000000000000000000000000000000000");
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.includes("source_sha: does not match the checked-out source"));
+});
