@@ -3,7 +3,7 @@ use super::{
     access::Actor,
     bind, native_request_id, now_nanos,
     telegram_accounts::{
-        account_access, account_snapshot, AccountAccess, AccountSnapshot, OwnerConnectionError,
+        AccountAccess, AccountSnapshot, OwnerConnectionError, account_access, account_snapshot,
     },
     telegram_runtime::RuntimeClient,
 };
@@ -200,7 +200,10 @@ async fn message_key(
     let root = decode_hex_key(&master)?;
     master.zeroize();
     let context = format!("{MESSAGE_AAD_DOMAIN}\0{tenant}\0{account_id}\0{version}");
-    Ok(Zeroizing::new(hmac_sha256(root.as_ref(), context.as_bytes())))
+    Ok(Zeroizing::new(hmac_sha256(
+        root.as_ref(),
+        context.as_bytes(),
+    )))
 }
 
 fn message_aad(tenant: &str, account_id: &str, conversation_id: &str) -> Vec<u8> {
@@ -271,14 +274,26 @@ async fn aes_gcm_encrypt(
     let params = Object::new();
     let iv = Uint8Array::from(nonce.as_slice());
     let additional_data = Uint8Array::from(aad);
-    Reflect::set(&params, &JsValue::from_str("name"), &JsValue::from_str("AES-GCM"))
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    Reflect::set(
+        &params,
+        &JsValue::from_str("name"),
+        &JsValue::from_str("AES-GCM"),
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
     Reflect::set(&params, &JsValue::from_str("iv"), &iv.into())
         .map_err(|_| OwnerConnectionError::Storage)?;
-    Reflect::set(&params, &JsValue::from_str("additionalData"), &additional_data.into())
-        .map_err(|_| OwnerConnectionError::Storage)?;
-    Reflect::set(&params, &JsValue::from_str("tagLength"), &JsValue::from_f64(128.0))
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    Reflect::set(
+        &params,
+        &JsValue::from_str("additionalData"),
+        &additional_data.into(),
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    Reflect::set(
+        &params,
+        &JsValue::from_str("tagLength"),
+        &JsValue::from_f64(128.0),
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
     let data = Uint8Array::from(plaintext);
     let promise = encrypt
         .call3(&subtle, &params, &crypto_key, &data.into())
@@ -306,14 +321,26 @@ async fn aes_gcm_decrypt(
     let params = Object::new();
     let iv = Uint8Array::from(nonce);
     let additional_data = Uint8Array::from(aad);
-    Reflect::set(&params, &JsValue::from_str("name"), &JsValue::from_str("AES-GCM"))
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    Reflect::set(
+        &params,
+        &JsValue::from_str("name"),
+        &JsValue::from_str("AES-GCM"),
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
     Reflect::set(&params, &JsValue::from_str("iv"), &iv.into())
         .map_err(|_| OwnerConnectionError::Storage)?;
-    Reflect::set(&params, &JsValue::from_str("additionalData"), &additional_data.into())
-        .map_err(|_| OwnerConnectionError::Storage)?;
-    Reflect::set(&params, &JsValue::from_str("tagLength"), &JsValue::from_f64(128.0))
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    Reflect::set(
+        &params,
+        &JsValue::from_str("additionalData"),
+        &additional_data.into(),
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    Reflect::set(
+        &params,
+        &JsValue::from_str("tagLength"),
+        &JsValue::from_f64(128.0),
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
     let data = Uint8Array::from(ciphertext);
     let promise = decrypt
         .call3(&subtle, &params, &crypto_key, &data.into())
@@ -384,7 +411,10 @@ async fn ensure_sync_state(
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
-    statement.run().await.map_err(|_| OwnerConnectionError::Storage)?;
+    statement
+        .run()
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?;
     let _ = request_id;
     Ok(())
 }
@@ -423,8 +453,12 @@ fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, Owne
         (None, None, None) => Ok(None),
         (Some(sent_at), Some(peer_user_id), Some(message_id)) => Ok(Some(MessageCursor {
             sent_at: sent_at.parse().map_err(|_| OwnerConnectionError::Storage)?,
-            peer_user_id: peer_user_id.parse().map_err(|_| OwnerConnectionError::Storage)?,
-            message_id: message_id.parse().map_err(|_| OwnerConnectionError::Storage)?,
+            peer_user_id: peer_user_id
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
+            message_id: message_id
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
         })),
         _ => Err(OwnerConnectionError::Storage),
     }
@@ -455,7 +489,10 @@ async fn persist_sync_cursor(
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
-    statement.run().await.map_err(|_| OwnerConnectionError::Storage)?;
+    statement
+        .run()
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?;
     Ok(())
 }
 
@@ -500,7 +537,11 @@ async fn set_recovery_state(
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
-    let target_account_status = if next_status == "gap" { "sync_gap" } else { "active" };
+    let target_account_status = if next_status == "gap" {
+        "sync_gap"
+    } else {
+        "active"
+    };
     let update_account = bind(
         db,
         "UPDATE crm_telegram_accounts SET status=?,version=version+1,\
@@ -571,7 +612,11 @@ async fn upsert_runtime_message(
         .edited_at
         .map(|value| i64::from(value).saturating_mul(1_000_000_000));
     let deleted_at = message.deleted.then_some(now);
-    let direction = if message.outgoing { "outbound" } else { "inbound" };
+    let direction = if message.outgoing {
+        "outbound"
+    } else {
+        "inbound"
+    };
     let sender = if message.outgoing {
         account
             .telegram_user_id
@@ -580,60 +625,73 @@ async fn upsert_runtime_message(
     } else {
         &peer
     };
-    let (message_id, origin, actor_identity, actor_membership_version, reply_permit_id, body_ciphertext, body_nonce, key_version, recorded_by, stored_request_id) =
-        if let Some(link) = outbox {
-            (
-                link.outbox_id,
-                "crm_reply",
-                Some(link.actor_identity),
-                Some(link.actor_membership_version),
-                Some(link.reply_permit_id),
-                Some(link.body_ciphertext),
-                Some(link.body_nonce),
-                Some(link.encryption_key_version),
-                "service:telegram-runtime".to_string(),
-                link.request_id,
+    let (
+        message_id,
+        origin,
+        actor_identity,
+        actor_membership_version,
+        reply_permit_id,
+        body_ciphertext,
+        body_nonce,
+        key_version,
+        recorded_by,
+        stored_request_id,
+    ) = if let Some(link) = outbox {
+        (
+            link.outbox_id,
+            "crm_reply",
+            Some(link.actor_identity),
+            Some(link.actor_membership_version),
+            Some(link.reply_permit_id),
+            Some(link.body_ciphertext),
+            Some(link.body_nonce),
+            Some(link.encryption_key_version),
+            "service:telegram-runtime".to_string(),
+            link.request_id,
+        )
+    } else {
+        let message_id = stable_id(
+            "telegram-message",
+            &[
+                &actor.tenant,
+                &account.account_id,
+                &peer,
+                &provider_message_id,
+            ],
+        );
+        let encrypted = if message.deleted {
+            None
+        } else if let Some(text) = text.as_deref() {
+            Some(
+                encrypt_message(
+                    env,
+                    &actor.tenant,
+                    &account.account_id,
+                    &conversation_id,
+                    text,
+                )
+                .await?,
             )
         } else {
-            let message_id = stable_id(
-                "telegram-message",
-                &[&actor.tenant, &account.account_id, &peer, &provider_message_id],
-            );
-            let encrypted = if message.deleted {
-                None
-            } else if let Some(text) = text.as_deref() {
-                Some(
-                    encrypt_message(
-                        env,
-                        &actor.tenant,
-                        &account.account_id,
-                        &conversation_id,
-                        text,
-                    )
-                    .await?,
-                )
-            } else {
-                None
-            };
-            let (ciphertext, nonce, version) = match encrypted {
-                Some((ciphertext, nonce, version)) => {
-                    (Some(ciphertext), Some(nonce), Some(version))
-                }
-                None => (None, None, None),
-            };
-            (
-                message_id,
-                "telegram",
-                None,
-                None,
-                None,
-                ciphertext,
-                nonce,
-                version,
-                "service:telegram-runtime".to_string(),
-                request_id.to_string(),
-            )
+            None
         };
+        let (ciphertext, nonce, version) = match encrypted {
+            Some((ciphertext, nonce, version)) => (Some(ciphertext), Some(nonce), Some(version)),
+            None => (None, None, None),
+        };
+        (
+            message_id,
+            "telegram",
+            None,
+            None,
+            None,
+            ciphertext,
+            nonce,
+            version,
+            "service:telegram-runtime".to_string(),
+            request_id.to_string(),
+        )
+    };
     let existing = bind(
         db,
         "SELECT message_id,state,CAST(edited_at AS TEXT) AS edited_at,CAST(version AS TEXT) AS version \
@@ -669,9 +727,12 @@ async fn upsert_runtime_message(
     .map_err(|_| OwnerConnectionError::Storage)?;
     match existing {
         None => {
-            let optional_text = |value: Option<String>| value.map_or(JsValue::NULL, JsValue::from_str);
+            let optional_text =
+                |value: Option<String>| value.map_or(JsValue::NULL, JsValue::from_str);
             let optional_blob = |value: Option<Vec<u8>>| {
-                value.map_or(JsValue::NULL, |bytes| Uint8Array::from(bytes.as_slice()).buffer().into())
+                value.map_or(JsValue::NULL, |bytes| {
+                    Uint8Array::from(bytes.as_slice()).buffer().into()
+                })
             };
             let insert = bind(
                 db,
@@ -705,7 +766,10 @@ async fn upsert_runtime_message(
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            insert.run().await.map_err(|_| OwnerConnectionError::Storage)?;
+            insert
+                .run()
+                .await
+                .map_err(|_| OwnerConnectionError::Storage)?;
             let update_conversation = bind(
                 db,
                 "UPDATE crm_telegram_conversations SET \
@@ -747,13 +811,31 @@ async fn upsert_runtime_message(
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            update.run().await.map_err(|_| OwnerConnectionError::Storage)?;
+            update
+                .run()
+                .await
+                .map_err(|_| OwnerConnectionError::Storage)?;
         }
-        Some(existing) if edited_at.is_some_and(|edited| {
-            existing.edited_at.as_deref().and_then(|value| value.parse::<i64>().ok()).is_none_or(|old| edited > old)
-        }) && !message.deleted => {
+        Some(existing)
+            if edited_at.is_some_and(|edited| {
+                existing
+                    .edited_at
+                    .as_deref()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .is_none_or(|old| edited > old)
+            }) && !message.deleted =>
+        {
             let encrypted = if let Some(text) = text.as_deref() {
-                Some(encrypt_message(env, &actor.tenant, &account.account_id, &conversation_id, text).await?)
+                Some(
+                    encrypt_message(
+                        env,
+                        &actor.tenant,
+                        &account.account_id,
+                        &conversation_id,
+                        text,
+                    )
+                    .await?,
+                )
             } else {
                 None
             };
@@ -778,7 +860,10 @@ async fn upsert_runtime_message(
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            update.run().await.map_err(|_| OwnerConnectionError::Storage)?;
+            update
+                .run()
+                .await
+                .map_err(|_| OwnerConnectionError::Storage)?;
         }
         _ => {}
     }
@@ -798,7 +883,10 @@ pub async fn sync_account(
     ensure_sync_state(&db, actor, &account, request_id).await?;
     let state = read_sync_state(&db, actor, &account).await?;
     let recovery_id = native_request_id()?;
-    let mut recovery = match runtime.execute(&recovery_id, RuntimeCommand::RecoverOnce).await? {
+    let mut recovery = match runtime
+        .execute(&recovery_id, RuntimeCommand::RecoverOnce)
+        .await?
+    {
         ControlResult::Recovery { outcome } => outcome,
         ControlResult::Rejected {
             code: FailureCode::RecoveryCheckpointAbsent,
@@ -818,7 +906,10 @@ pub async fn sync_account(
                 _ => return Err(OwnerConnectionError::InvalidState),
             }
             let retry_id = native_request_id()?;
-            match runtime.execute(&retry_id, RuntimeCommand::RecoverOnce).await? {
+            match runtime
+                .execute(&retry_id, RuntimeCommand::RecoverOnce)
+                .await?
+            {
                 ControlResult::Recovery { outcome } => outcome,
                 ControlResult::Rejected { code, .. } => {
                     return Err(OwnerConnectionError::RuntimeRejected(code));
@@ -836,7 +927,10 @@ pub async fn sync_account(
             break;
         }
         let next_id = native_request_id()?;
-        recovery = match runtime.execute(&next_id, RuntimeCommand::RecoverOnce).await? {
+        recovery = match runtime
+            .execute(&next_id, RuntimeCommand::RecoverOnce)
+            .await?
+        {
             ControlResult::Recovery { outcome } => outcome,
             ControlResult::Rejected { code, .. } => {
                 return Err(OwnerConnectionError::RuntimeRejected(code));
@@ -849,11 +943,19 @@ pub async fn sync_account(
     let state = read_sync_state(&db, actor, &account).await?;
     let cursor = cursor_from_state(&state)?;
     let list_id = native_request_id()?;
-    let page = match runtime.list_messages(&list_id, cursor, MESSAGE_PAGE_SIZE).await? {
-        ControlResult::Messages { items, next_cursor, has_more, revision } => {
-            (items, next_cursor, has_more, revision)
+    let page = match runtime
+        .list_messages(&list_id, cursor, MESSAGE_PAGE_SIZE)
+        .await?
+    {
+        ControlResult::Messages {
+            items,
+            next_cursor,
+            has_more,
+            revision,
+        } => (items, next_cursor, has_more, revision),
+        ControlResult::Rejected { code, .. } => {
+            return Err(OwnerConnectionError::RuntimeRejected(code));
         }
-        ControlResult::Rejected { code, .. } => return Err(OwnerConnectionError::RuntimeRejected(code)),
         _ => return Err(OwnerConnectionError::InvalidState),
     };
     let (items, next_cursor, has_more, revision) = page;
@@ -884,8 +986,16 @@ async fn load_message_rows(
         return Err(OwnerConnectionError::InvalidInput);
     }
     let (cursor_at, cursor_id) = if let Some(token) = page_token {
-        let (at, id) = token.split_once(':').ok_or(OwnerConnectionError::InvalidInput)?;
-        (Some(at.parse::<i64>().map_err(|_| OwnerConnectionError::InvalidInput)?), Some(id))
+        let (at, id) = token
+            .split_once(':')
+            .ok_or(OwnerConnectionError::InvalidInput)?;
+        (
+            Some(
+                at.parse::<i64>()
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?,
+            ),
+            Some(id),
+        )
     } else {
         (None, None)
     };
@@ -920,7 +1030,9 @@ async fn load_message_rows(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let mut items = rows;
     let next = if items.len() > limit as usize {
-        items.pop().map(|item| format!("{}:{}", item.occurred_at, item.message_id))
+        items
+            .pop()
+            .map(|item| format!("{}:{}", item.occurred_at, item.message_id))
     } else {
         None
     };
@@ -936,9 +1048,15 @@ pub async fn list_messages(
     limit: u32,
 ) -> Result<MessagePage, OwnerConnectionError> {
     let (account, _, db) = accessible_account(env, actor, account_id).await?;
-    let (rows, next_page_token) =
-        load_message_rows(&db, &actor.tenant, account_id, conversation_id, page_token, limit)
-            .await?;
+    let (rows, next_page_token) = load_message_rows(
+        &db,
+        &actor.tenant,
+        account_id,
+        conversation_id,
+        page_token,
+        limit,
+    )
+    .await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let body_text = match (
@@ -977,9 +1095,11 @@ pub async fn list_messages(
         });
     }
     let _ = account;
-    Ok(MessagePage { items, next_page_token })
+    Ok(MessagePage {
+        items,
+        next_page_token,
+    })
 }
-
 
 #[cfg(test)]
 mod tests {
