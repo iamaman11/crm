@@ -9,12 +9,13 @@ use axum::{
     response::IntoResponse,
 };
 use crm_telegram_mtproto_proof::{
-    AuthProgress as NativeProgress, AuthState, ProofRuntime, ProviderError, ProviderHold,
+    AuthProgress as NativeProgress, AuthState, ProofRuntime, ProviderError, ProviderHold, ReplyIntent,
     RecoveryOutcome as NativeRecoveryOutcome, SendReadiness,
     runtime_contract::{
         AuthPhase, AuthProgress, ControlMetadata, ControlRequest, ControlResponse, ControlResult,
-        FailureCode, GENERATION_HEADER, MAX_PASSWORD_BYTES, REQUEST_ID_HEADER, RecoveryOutcome,
-        RuntimeCommand, RuntimeStatus, VERSION_HEADER,
+        FailureCode, GENERATION_HEADER, MAX_PASSWORD_BYTES, MessageCursor, REQUEST_ID_HEADER,
+        RecoveryOutcome, RuntimeCommand, RuntimeMessage, RuntimeSendOutcome, RuntimeStatus,
+        VERSION_HEADER,
     },
 };
 use zeroize::Zeroizing;
@@ -125,8 +126,8 @@ fn response(metadata: ControlMetadata, result: ControlResult) -> impl IntoRespon
     )
 }
 
-async fn run(runtime: &mut ProofRuntime, command: RuntimeCommand) -> ControlResult {
-    match command {
+async fn run(runtime: &mut ProofRuntime, mut request: ControlRequest) -> ControlResult {
+    match request.command {
         RuntimeCommand::StartQr => runtime.begin_qr().await.map_or_else(rejected, progress),
         RuntimeCommand::PollQr => match runtime.poll_login_progress().await {
             Ok(Some(value)) => progress(value),
@@ -166,6 +167,70 @@ async fn run(runtime: &mut ProofRuntime, command: RuntimeCommand) -> ControlResu
                 },
             }
         }
+        RuntimeCommand::ListMessages => {
+            match runtime.messages_after(request.after, request.limit.unwrap_or(100)) {
+                Ok((items, next_cursor, revision)) => ControlResult::Messages {
+                    items,
+                    next_cursor,
+                    revision,
+                },
+                Err(error) => rejected(error),
+            }
+        }
+        RuntimeCommand::SendReply => {
+            let peer_user_id = request.peer_user_id.unwrap_or_default();
+            let inbound_message_id = request.inbound_message_id.unwrap_or_default();
+            let random_id = request.random_id.unwrap_or_default();
+            let Some(text) = request.text.take() else {
+                return rejected(ProviderError::InvalidReply);
+            };
+            let intent = match ReplyIntent::new(
+                peer_user_id,
+                inbound_message_id,
+                random_id,
+                Zeroizing::new(text),
+            ) {
+                Ok(intent) => intent,
+                Err(error) => return rejected(error),
+            };
+            match runtime.send_reply(intent).await {
+                Ok(outcome) => ControlResult::SendOutcome {
+                    random_id,
+                    outcome: runtime_send_outcome(outcome),
+                },
+                Err(error) => rejected(error),
+            }
+        }
+        RuntimeCommand::GetReplyOutcome => {
+            let random_id = request.random_id.unwrap_or_default();
+            if random_id == 0 {
+                return rejected(ProviderError::InvalidReply);
+            }
+            match runtime.outcome(random_id) {
+                Ok(outcome) => ControlResult::ReplyOutcome {
+                    random_id,
+                    outcome: outcome.map(runtime_send_outcome),
+                },
+                Err(error) => rejected(error),
+            }
+        }
+    }
+}
+
+fn runtime_send_outcome(outcome: crm_telegram_mtproto_proof::SendOutcome) -> RuntimeSendOutcome {
+    match outcome {
+        crm_telegram_mtproto_proof::SendOutcome::Accepted { message_id } => {
+            RuntimeSendOutcome::Accepted { message_id }
+        }
+        crm_telegram_mtproto_proof::SendOutcome::Unknown => RuntimeSendOutcome::Unknown,
+        crm_telegram_mtproto_proof::SendOutcome::Held(hold) => {
+            let (code, retry_after_seconds) = match hold {
+                ProviderHold::FloodWait { seconds } => (FailureCode::FloodWait, seconds),
+                ProviderHold::PeerFlood => (FailureCode::PeerFlood, None),
+                ProviderHold::ReauthRequired => (FailureCode::ReauthRequired, None),
+            };
+            RuntimeSendOutcome::Held { code, retry_after_seconds }
+        }
     }
 }
 
@@ -182,7 +247,7 @@ pub(super) async fn execute(
     if runtime.diagnostics().generation != metadata.generation {
         return Err(StatusCode::CONFLICT);
     }
-    let result = run(&mut runtime, request.command).await;
+    let result = run(&mut runtime, request).await;
     Ok(response(metadata, result))
 }
 
