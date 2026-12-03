@@ -215,7 +215,7 @@ impl Snapshot {
             || self
                 .dc_options
                 .iter()
-                .any(|(id, dc)| *id <= 0 || *id != dc.id)
+                .any(|(id, dc)| *id <= 0 || *id != dc.id || !session::is_allowed_dc_option(dc))
             || self.peers.len() > 2
             || (self.peers.len() == 2 && self.peers[0].id() == self.peers[1].id())
             || self

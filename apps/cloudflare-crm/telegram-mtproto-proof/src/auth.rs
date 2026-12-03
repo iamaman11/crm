@@ -87,6 +87,13 @@ where
             PeerId::user(expected_account_id).ok_or(ProviderError::InvalidConfiguration)?;
         let test_peer_id =
             PeerId::user(expected_test_peer_id).ok_or(ProviderError::InvalidConfiguration)?;
+        let proxy_url = match std::env::var("CRM_TELEGRAM_SOCKS5_PROXY") {
+            Ok(proxy) if proxy == "socks5://127.0.0.1:1080" => Some(proxy),
+            Ok(_) | Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(ProviderError::InvalidConfiguration);
+            }
+            Err(std::env::VarError::NotPresent) => None,
+        };
         let SenderPool {
             handle,
             runner,
@@ -96,6 +103,7 @@ where
             api_id,
             ConnectionParams {
                 retry_policy: Box::new(NoRetries),
+                proxy_url,
                 ..ConnectionParams::default()
             },
         );

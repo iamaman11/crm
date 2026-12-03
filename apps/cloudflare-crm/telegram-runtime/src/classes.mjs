@@ -128,7 +128,7 @@ export class TelegramRuntime extends DurableObject {
     const url = new URL(request.url);
     if (url.pathname === "/v1/runtime/configure") return this.configure(request);
     if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
-    if (!["/health", "/r2-probe"].includes(url.pathname)) return empty(404);
+    if (!["/health", "/r2-probe", "/telegram-egress-probe"].includes(url.pathname)) return empty(404);
 
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     if (!scope) return empty(409);
@@ -367,12 +367,15 @@ export async function runStagingProbeIfRequested(_controller, env) {
   if (!health.ok) throw new Error("telegram_staging_container_health_failed");
   const r2 = await stub.fetch("https://telegram-runtime/r2-probe", { method: "POST" });
   if (!r2.ok) throw new Error("telegram_staging_r2_probe_failed");
+  const egress = await stub.fetch("https://telegram-runtime/telegram-egress-probe");
+  if (!egress.ok) throw new Error("telegram_staging_allowlisted_egress_probe_failed");
 
   const result = {
     result: "INFRASTRUCTURE_PASS",
     container: await health.json(),
     r2: await r2.json(),
-    telegram_transport: "NOT_CONFIGURED",
+    telegram_egress: await egress.json(),
+    telegram_authentication: "NOT_RUN",
     checked_at: new Date().toISOString(),
   };
   await env.TELEGRAM_SESSIONS.put(

@@ -10,6 +10,8 @@ RUN apt-get update \
     && apt-get install --no-install-recommends -y ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /workspace/telegram-mtproto-proof/target/release/crm-telegram-container /usr/local/bin/crm-telegram-container
+ENV CRM_TELEGRAM_SOCKS5_PROXY=socks5://127.0.0.1:1080
+
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/crm-telegram-container"]

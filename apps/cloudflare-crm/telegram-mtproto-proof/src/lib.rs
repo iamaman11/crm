@@ -10,6 +10,8 @@ mod provider;
 mod recovery;
 mod reply;
 #[cfg(unix)]
+mod telegram_dc;
+#[cfg(unix)]
 mod runtime;
 #[cfg(unix)]
 mod storage;
@@ -23,6 +25,8 @@ pub use recovery::{
     RecoveryPage,
 };
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
+#[cfg(unix)]
+pub use telegram_dc::is_allowed_telegram_dc;
 #[cfg(unix)]
 pub use runtime::{ProofDiagnostics, ProofRuntime, SendReadiness, UpdateWake};
 #[cfg(unix)]

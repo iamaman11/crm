@@ -16,19 +16,22 @@ Windows installation is part of the runtime.
 
 - Container starts with `enableInternet: false`.
 - Its only outbound HTTP interceptions are `crm-r2` and `crm-tcp`.
-- `TcpGateway` is an internal WorkerEntrypoint, not a public route.
+- Grammers is configured to use a local SOCKS5 adapter on
+  `127.0.0.1:1080`; the adapter sends HTTP tunnel commands to the internal
+  `TcpGateway` WorkerEntrypoint.
+- `TcpGateway` is not a public route. It forwards to the same account DO.
 - The account-scoped Durable Object opens TCP sockets with
   `cloudflare:sockets.connect()`.
-- The DO validates exact Telegram DC IP addresses and TCP port 443 against
-  the shared `telegram-dc-allowlist.json`.
+- The Rust adapter and DO validate exact Telegram DC IP addresses and TCP
+  port 443 against the shared `telegram-dc-allowlist.json`.
 - Arbitrary IPs, hostnames, other ports and un-intercepted Container egress
   are denied.
 
 The internal TCP gateway has bounded per-DO socket count, bounded queues,
 single-reader long polling, a 1 MiB backpressure ceiling and 64 KiB write
-chunks. The local Container SOCKS5 adapter is the next integration step; until
-it is present, the Container has no Telegram TCP transport and reports
-`telegram_transport: NOT_CONFIGURED`.
+chunks. A 30-second heartbeat renews the DO/Container inactivity timeout.
+The staging egress probe opens and immediately closes one allowlisted DC TCP
+connection; it does not authenticate or exchange Telegram messages.
 
 ## R2 object contract
 
@@ -62,8 +65,8 @@ harness; its platform limitation is not a CRM deployment prerequisite.
 
 ## Current acceptance boundary
 
-The current Container proves health and synthetic R2 round-trip only. The
-Cloudflare DO has the allowlisted TCP socket gateway, but the Container's
-SOCKS5 adapter and live Grammers startup are not yet wired. No QR login, 2FA,
-message ingestion, sending, CRM outbox reconciliation or revocation has been
-physically accepted. Do not authorize real accounts yet.
+The current Container proves health, synthetic R2 round-trip and the
+allowlisted Telegram DC TCP gateway. It still does not start the full
+Grammers ProofRuntime from R2 or expose QR/2FA, message ingestion, sending,
+CRM outbox reconciliation or revocation. No physical account acceptance has
+been performed. Do not authorize real accounts yet.

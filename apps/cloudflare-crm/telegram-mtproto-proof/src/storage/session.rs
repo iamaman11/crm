@@ -9,6 +9,16 @@ use zeroize::Zeroize;
 
 pub struct ProofSession(pub(super) Arc<Store>);
 
+pub(super) fn is_allowed_dc_option(dc: &DcOption) -> bool {
+    crate::is_allowed_telegram_dc(
+        std::net::IpAddr::V4(*dc.ipv4.ip()),
+        dc.ipv4.port(),
+    ) && crate::is_allowed_telegram_dc(
+        std::net::IpAddr::V6(*dc.ipv6.ip()),
+        dc.ipv6.port(),
+    )
+}
+
 pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
     match peer {
         PeerInfo::User {
@@ -97,7 +107,7 @@ impl Session for ProofSession {
         let dc = dc.clone();
         Box::pin(async move {
             self.0.change(|snapshot| {
-                if dc.id <= 0 {
+                if dc.id <= 0 || !is_allowed_dc_option(&dc) {
                     return Err(StoreError::InvalidState);
                 }
                 if snapshot
@@ -198,7 +208,32 @@ impl Session for ProofSession {
 mod tests {
     use super::*;
     use crate::{ProofStore, RecoveryCheckpoint, RecoveryJournal};
+    use std::net::SocketAddrV4;
     use zeroize::Zeroizing;
+
+    #[tokio::test]
+    async fn dc_option_updates_cannot_expand_the_tcp_egress_allowlist() {
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
+        let (session, _journal) = ProofStore::create(
+            directory.path(),
+            scope,
+            Zeroizing::new([9; 32]),
+        )
+        .unwrap()
+        .into_parts();
+        let dc_id = session.home_dc_id().unwrap();
+        let original = session.dc_option(dc_id).unwrap().unwrap();
+        let mut changed = original.clone();
+        changed.ipv4 = "1.1.1.1:443".parse().unwrap();
+        assert!(session.set_dc_option(&changed).await.is_err());
+        let current = session.dc_option(dc_id).unwrap().unwrap();
+        assert_eq!(current.ipv4, original.ipv4);
+
+        let mut changed_port = original.clone();
+        changed_port.ipv4 = SocketAddrV4::new(*original.ipv4.ip(), 80);
+        assert!(session.set_dc_option(&changed_port).await.is_err());
+    }
 
     #[test]
     fn crash_after_revocation_barrier_blocks_restore() {
