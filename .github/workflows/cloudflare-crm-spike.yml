@@ -193,6 +193,9 @@ jobs:
           "$deny" --locked --config deny.toml --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc check --show-stats
           (cd apps/cloudflare-crm/rust-party && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target wasm32-unknown-unknown check --show-stats)
           echo "CRM_ROOT_AND_WORKER_DEPENDENCY_SECURITY=PASS"
+          # Independent native MTProto proof graph: same strict policy, no exceptions.
+          (cd apps/cloudflare-crm/telegram-mtproto-proof && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target x86_64-unknown-linux-gnu check --show-stats)
+          echo "CRM_TELEGRAM_PROOF_DEPENDENCY_SECURITY=PASS"
       # Keep Clippy after Buf/TypeScript to avoid runner process exhaustion.
       - name: Check Worker with WASM Clippy
         shell: bash

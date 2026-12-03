@@ -111,3 +111,9 @@ interrupted observation and revocation; verify that the revoked generation
 cannot restore and confirm logout in official Telegram. Do not retry UNKNOWN
 or any provider hold. Stop on mismatch. The native executable and this procedure
 require CI and live proof before acceptance.
+
+The native proof lock is committed from actual Cargo resolution. CI checks the
+isolated graph using the existing pinned cargo-deny scanner and repository
+policy, separately from root and Worker results. No advisory or license
+exception is introduced by this proof. A successful dependency audit is not
+proof of live Telegram behavior.

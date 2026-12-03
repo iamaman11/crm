@@ -3,8 +3,7 @@ use crm_telegram_mtproto_proof::{
 };
 use qrcode::{QrCode, render::unicode::Dense1x2};
 use std::{
-    env,
-    fmt,
+    env, fmt,
     io::{self, IsTerminal, Write},
     path::PathBuf,
     process::ExitCode,
@@ -12,8 +11,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const USAGE: &str =
-    "crm-telegram-mtproto-proof <create|restore> <private-directory> <account-id> \
+const USAGE: &str = "crm-telegram-mtproto-proof <create|restore> <private-directory> <account-id> \
 <test-peer-id> <generation> <key-version> <api-id>\n\
 Only disposable accounts with explicit owner/recipient consent.\n\
 Secrets are prompted on the local terminal, never accepted as arguments.\n\
@@ -70,7 +68,16 @@ struct Config {
 
 impl Config {
     fn parse(args: &[String]) -> Result<Self, Error> {
-        let [mode, directory, account, peer, generation, key_version, api_id] = args else {
+        let [
+            mode,
+            directory,
+            account,
+            peer,
+            generation,
+            key_version,
+            api_id,
+        ] = args
+        else {
             return Err(Error::Arguments);
         };
         let mode = match mode.as_str() {
