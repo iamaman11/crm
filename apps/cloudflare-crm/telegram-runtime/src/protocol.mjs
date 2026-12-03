@@ -2,6 +2,66 @@ import TELEGRAM_DC_IPS from "../telegram-dc-allowlist.json" with { type: "json" 
 
 const allowedTelegramDcIps = new Set(TELEGRAM_DC_IPS);
 const scopeKeys = ["generation", "key_version", "mode"];
+export const CONTROL_PATH = "/v1/runtime/control";
+export const TWO_FACTOR_PATH = "/v1/runtime/control/2fa";
+export const MAX_PASSWORD_BYTES = 4096;
+const controlCommands = new Set([
+  "start_qr", "poll_qr", "initialize_recovery", "recover_once", "status",
+]);
+
+export function parseControlMetadata(headers, scope) {
+  const requestId = headers.get("x-crm-telegram-request-id");
+  const generation = headers.get("x-crm-telegram-generation");
+  if (
+    scope?.mode !== "account" ||
+    headers.get("x-crm-telegram-protocol-version") !== "1" ||
+    !isTunnelId(requestId) ||
+    !matchesRuntimeGeneration(scope, Number(generation)) ||
+    String(scope.generation) !== generation
+  ) return null;
+  return Object.freeze({ requestId, generation: scope.generation });
+}
+
+export function parseControlCommand(bytes) {
+  try {
+    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (
+      value === null || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).length !== 1 || !Object.hasOwn(value, "command") ||
+      !controlCommands.has(value.command)
+    ) return null;
+    return value.command;
+  } catch {
+    return null;
+  }
+}
+
+// Bounded copy of the request body; no unbounded arrayBuffer allocation.
+export async function readControlBody(request, limit) {
+  if (!request.body) return null;
+  const reader = request.body.getReader();
+  const buffer = new Uint8Array(limit);
+  let length = 0;
+  let success = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > limit) {
+        await reader.cancel();
+        return null;
+      }
+      buffer.set(value, length);
+      length += value.byteLength;
+    }
+    if (!length) return null;
+    success = true;
+    return buffer.subarray(0, length);
+  } finally {
+    if (!success) buffer.fill(0);
+    reader.releaseLock();
+  }
+}
 
 export async function deriveTelegramSessionKey(masterKeyHex, scopeId, generation, keyVersion) {
   if (
@@ -53,8 +113,8 @@ export async function accountRuntimeName(tenantId, accountId) {
     typeof accountId !== "string" ||
     tenantId.length === 0 ||
     accountId.length === 0 ||
-    tenantId.length > 256 ||
-    accountId.length > 256 ||
+    new TextEncoder().encode(tenantId).byteLength > 256 ||
+    new TextEncoder().encode(accountId).byteLength > 256 ||
     tenantId.includes("\0") ||
     accountId.includes("\0")
   ) {
@@ -80,6 +140,7 @@ export function parseRuntimeScope(value) {
     generation <= 0 ||
     !Number.isSafeInteger(keyVersion) ||
     keyVersion <= 0 ||
+    keyVersion > 0xffff_ffff ||
     !["smoke", "account"].includes(mode)
   ) {
     return null;

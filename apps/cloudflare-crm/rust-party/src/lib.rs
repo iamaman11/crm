@@ -30,6 +30,10 @@ mod catalog;
 #[cfg(feature = "native")]
 mod connect_sales;
 #[cfg(feature = "native")]
+pub mod telegram_runtime;
+#[path = "../../telegram-runtime/contract.rs"]
+pub mod telegram_runtime_contract;
+#[cfg(feature = "native")]
 mod consents;
 #[cfg(feature = "native")]
 mod contact_points;

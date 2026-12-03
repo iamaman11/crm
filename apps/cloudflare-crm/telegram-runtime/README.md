@@ -49,9 +49,8 @@ create, journal mutation, restore and checkpoint.
 
 The Worker gateway maps the R2 session object to the opaque DO ID, generation
 and key version. It receives no R2 credentials. The Container's current
-`/r2-probe` is still a synthetic encrypted fixture; the Container HTTP
-process has not yet been wired to start the full `ProofRuntime` from the
-R2-backed store. This proof store is not yet the final multi-peer production
+`/r2-probe` is a synthetic encrypted fixture. Account mode starts the real
+`ProofRuntime` from the R2-backed store; probes are restricted to smoke scope. This proof store is not yet the final multi-peer production
 session/journal schema. The object limit is 16 MiB and must be revisited
 before production-scale history.
 
@@ -75,7 +74,11 @@ harness; its platform limitation is not a CRM deployment prerequisite.
 Account-mode Container startup now creates or restores the real
 Grammers ProofRuntime from the encrypted R2 snapshot and reports metadata-only
 runtime status. This path requires the Worker secrets/configuration described
-above; they have not been provisioned by this code change. The Container still
-does not expose owner QR/2FA operations, ingest messages, send replies,
-reconcile CRM outbox or revoke sessions. No physical account acceptance has
+above; they have not been provisioned by this code change. The private v1 control interface exposes QR start/progress, binary 2FA,
+status, recovery initialization and one difference step. It validates
+request ID, generation and protocol version, and refuses smoke scope.
+The Container serializes provider operations and returns typed redacted
+outcomes. The CRM Connect handlers and owner authorization are still required;
+there is no public control endpoint. Inbound ingestion, replies, outbox
+reconciliation and session revocation remain open. No physical account acceptance has
 been performed. Do not authorize real accounts yet.

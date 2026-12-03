@@ -2,6 +2,12 @@ import { connect } from "cloudflare:sockets";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
+  CONTROL_PATH,
+  MAX_PASSWORD_BYTES,
+  TWO_FACTOR_PATH,
+  parseControlCommand,
+  parseControlMetadata,
+  readControlBody,
   deriveTelegramSessionKey,
   isAllowedTelegramDc,
   matchesRuntimeGeneration,
@@ -21,7 +27,7 @@ const MAX_TUNNEL_QUEUE_BYTES = 1024 * 1024;
 const TUNNEL_READ_WAIT_MS = 55_000;
 const RUNTIME_SCOPE_KEY = "telegram-runtime-scope-v1";
 const NETWORK_POLICY_KEY = "telegram-network-policy-version";
-const NETWORK_POLICY_VERSION = 3;
+const NETWORK_POLICY_VERSION = 4;
 
 async function accountContainerEnv(env, scopeId, scope) {
   const apiId = String(env.TELEGRAM_API_ID ?? "");
@@ -160,6 +166,7 @@ export class TelegramRuntime extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sockets = new Map();
+    this.startingContainer = null;
 
     // A Durable Object restart does not preserve the Container inactivity
     // timeout. Reapply the persisted scope's policy when the process survives.
@@ -179,14 +186,74 @@ export class TelegramRuntime extends DurableObject {
     const url = new URL(request.url);
     if (url.pathname === "/v1/runtime/configure") return this.configure(request);
     if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
+    if (url.pathname === CONTROL_PATH || url.pathname === TWO_FACTOR_PATH) {
+      return this.fetchControl(request, url.pathname);
+    }
     if (!["/health", "/r2-probe", "/telegram-egress-probe", "/internal/mtproto/status"].includes(url.pathname)) return empty(404);
 
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     if (!scope) return empty(409);
+    // Infrastructure probes must never operate on a real account session.
+    if (scope.mode !== "smoke" && ["/r2-probe", "/telegram-egress-probe"].includes(url.pathname)) return empty(403);
+    const port = await this.ensureContainer(scope);
+    if (port === null) return empty(503);
+    return port.fetch(new Request(`http://container${url.pathname}`, request));
+  }
 
+  async fetchControl(request, path) {
+    if (request.method !== "POST") return empty(405);
+    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    if (!scope || scope.mode !== "account") return empty(409);
+    const metadata = parseControlMetadata(request.headers, scope);
+    if (!metadata) return empty(400);
+    const secret = path === TWO_FACTOR_PATH;
+    const contentType = secret ? "application/octet-stream" : "application/json";
+    if (request.headers.get("content-type") !== contentType) return empty(415);
+    let bytes;
+    try {
+      bytes = await readControlBody(request, secret ? MAX_PASSWORD_BYTES : 512);
+      if (!bytes) return empty(413);
+      if (!secret && parseControlCommand(bytes) === null) return empty(400);
+      const port = await this.ensureContainer(scope);
+      if (port === null) return empty(503);
+      const response = await port.fetch(new Request(`http://container${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": contentType,
+          "x-crm-telegram-protocol-version": "1",
+          "x-crm-telegram-generation": String(metadata.generation),
+          "x-crm-telegram-request-id": metadata.requestId,
+        },
+        body: bytes,
+      }));
+      return new Response(response.body, {
+        status: response.status,
+        headers: { "content-type": response.headers.get("content-type") ?? "application/json", ...noStore },
+      });
+    } catch {
+      return empty(502);
+    } finally {
+      if (secret) bytes?.fill(0);
+    }
+  }
+
+  async ensureContainer(scope) {
+    // Share an in-flight start, without blocking the TCP callbacks required
+    // by the native process while it restores its Telegram connection.
+    if (this.startingContainer) return this.startingContainer;
+    const starting = this.startContainer(scope);
+    this.startingContainer = starting;
+    try {
+      return await starting;
+    } finally {
+      if (this.startingContainer === starting) this.startingContainer = null;
+    }
+  }
+
+  async startContainer(scope) {
     const container = this.ctx.container;
     const image = container?.images?.base;
-    if (!container || !image) return empty(503);
+    if (!container || !image) return null;
 
     // Restart older Container instances when either the deny-by-default
     // network policy or the account-runtime startup contract changes.
@@ -207,7 +274,7 @@ export class TelegramRuntime extends DurableObject {
     const runtimeEnv = scope.mode === "account"
       ? await accountContainerEnv(this.env, scopeId, scope)
       : { CRM_TELEGRAM_RUNTIME_MODE: "smoke" };
-    if (runtimeEnv === null) return empty(503);
+    if (runtimeEnv === null) return null;
 
     if (!container.running) {
       await container.start({
@@ -232,7 +299,7 @@ export class TelegramRuntime extends DurableObject {
         if (response.ok) {
           if (scope.mode === "account") {
             const health = await response.json();
-            if (health.mtproto_runtime !== "ready") continue;
+            if (!["ready", "busy"].includes(health.mtproto_runtime)) continue;
           }
           ready = true;
           break;
@@ -241,8 +308,7 @@ export class TelegramRuntime extends DurableObject {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
-    if (!ready) return empty(503);
-    return port.fetch(new Request(`http://container${url.pathname}`, request));
+    return ready ? port : null;
   }
 
   async configure(request) {

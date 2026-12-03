@@ -6,6 +6,8 @@
 
 #[path = "container/socks5.rs"]
 mod socks5;
+#[path = "container/control.rs"]
+mod control;
 
 use axum::{
     Json, Router,
@@ -67,10 +69,10 @@ fn auth_phase_name(phase: AuthState) -> &'static str {
 
 async fn health(State(state): State<AppState>) -> Json<Health> {
     let mtproto_runtime = if let Some(runtime) = state.runtime {
-        if runtime.lock().await.diagnostics().runner_alive {
-            "ready"
-        } else {
-            "failed"
+        match runtime.try_lock() {
+            Ok(runtime) if runtime.diagnostics().runner_alive => "ready",
+            Ok(_) => "failed",
+            Err(_) => "busy",
         }
     } else {
         "disabled"
@@ -242,6 +244,15 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(health))
         .route("/internal/mtproto/status", get(runtime_status))
+        .route(
+            crm_telegram_mtproto_proof::runtime_contract::CONTROL_PATH,
+            post(control::execute),
+        )
+        .route(
+            crm_telegram_mtproto_proof::runtime_contract::TWO_FACTOR_PATH,
+            post(control::complete_password),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(4096))
         .route("/r2-probe", post(r2_probe))
         .route("/telegram-egress-probe", get(telegram_egress_probe))
         .with_state(state);

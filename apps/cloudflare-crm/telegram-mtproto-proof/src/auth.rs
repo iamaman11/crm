@@ -172,7 +172,9 @@ where
         if !matches!(self.phase, Phase::Waiting { expires_at } if now > 0 && now < expires_at) {
             return None;
         }
-        self.current_challenge.as_ref().map(LoginChallenge::duplicate)
+        self.current_challenge
+            .as_ref()
+            .map(LoginChallenge::duplicate)
     }
 
     /// Restore a previously authorized session without issuing a new QR.
@@ -442,7 +444,10 @@ fn make_challenge(
     }
     let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(token));
     Ok(LoginChallenge {
-        uri: Arc::new(Zeroizing::new(format!("tg://login?token={}", encoded.as_str()))),
+        uri: Arc::new(Zeroizing::new(format!(
+            "tg://login?token={}",
+            encoded.as_str()
+        ))),
         expires_at,
     })
 }

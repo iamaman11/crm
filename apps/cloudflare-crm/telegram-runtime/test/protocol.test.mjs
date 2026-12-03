@@ -7,6 +7,9 @@ import {
   isTunnelId,
   matchesRuntimeGeneration,
   parseRuntimeScope,
+  parseControlCommand,
+  parseControlMetadata,
+  readControlBody,
   parseTunnelTarget,
   sameRuntimeScope,
   sessionObjectKey,
@@ -32,7 +35,7 @@ test("account runtime names are stable, opaque and tenant scoped", async () => {
   const otherTenant = await accountRuntimeName("tenant-b", "telegram-account-1");
   assert.equal(first, repeated);
   assert.notEqual(first, otherTenant);
-  assert.match(first, /^crm-telegram-v1-[0-9a-f]{64}$/);
+  assert.equal(first, "crm-telegram-v1-e21fca73e94599b86ddc4f3dd642d082986594bf4c2fbce9756e74aa3059905f");
   assert.equal(first.includes("tenant-a"), false);
   assert.equal(first.includes("telegram-account-1"), false);
 });
@@ -96,4 +99,37 @@ test("tunnel identifiers are opaque UUIDs", () => {
   assert.equal(isTunnelId("123e4567-e89b-12d3-a456-426614174000"), true);
   assert.equal(isTunnelId("../../session"), false);
   assert.equal(isTunnelId("123e4567-e89b-12d3-a456-42661417400Z"), false);
+});
+
+test("control metadata fences generations, canonical request IDs and smoke", () => {
+  const scope = parseRuntimeScope({ generation: 7, key_version: 1, mode: "account" });
+  const headers = new Headers({
+    "x-crm-telegram-protocol-version": "1",
+    "x-crm-telegram-generation": "7",
+    "x-crm-telegram-request-id": "123e4567-e89b-12d3-a456-426614174000",
+  });
+  assert.equal(parseControlMetadata(headers, scope)?.generation, 7);
+  assert.equal(parseControlMetadata(headers, { ...scope, mode: "smoke" }), null);
+  headers.set("x-crm-telegram-generation", "07");
+  assert.equal(parseControlMetadata(headers, scope), null);
+  headers.set("x-crm-telegram-generation", "8");
+  assert.equal(parseControlMetadata(headers, scope), null);
+  headers.set("x-crm-telegram-generation", "7");
+  headers.set("x-crm-telegram-protocol-version", "2");
+  assert.equal(parseControlMetadata(headers, scope), null);
+});
+
+test("control accepts only the closed command set and bounded bodies", async () => {
+  const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
+  assert.equal(parseControlCommand(encode({ command: "start_qr" })), "start_qr");
+  assert.equal(parseControlCommand(encode({ command: "send_raw" })), null);
+  assert.equal(parseControlCommand(encode({ command: "status", password: "x" })), null);
+  assert.equal(parseControlCommand(new Uint8Array([0xff])), null);
+  const bytes = await readControlBody(new Request("https://runtime", {
+    method: "POST", body: new Uint8Array([1, 2, 3]),
+  }), 3);
+  assert.deepEqual([...bytes], [1, 2, 3]);
+  assert.equal(await readControlBody(new Request("https://runtime", {
+    method: "POST", body: new Uint8Array(4),
+  }), 3), null);
 });

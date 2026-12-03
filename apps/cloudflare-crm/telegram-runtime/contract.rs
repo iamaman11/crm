@@ -1,0 +1,282 @@
+//! Private v1 account-runtime wire contract. The two existing Rust hosts
+//! compile this same source; the Durable Object only validates and forwards.
+//! No CRM authorization, business records or reusable secrets belong here.
+
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u32 = 1;
+pub const CONFIGURE_PATH: &str = "/v1/runtime/configure";
+pub const CONTROL_PATH: &str = "/v1/runtime/control";
+pub const TWO_FACTOR_PATH: &str = "/v1/runtime/control/2fa";
+pub const VERSION_HEADER: &str = "x-crm-telegram-protocol-version";
+pub const GENERATION_HEADER: &str = "x-crm-telegram-generation";
+pub const REQUEST_ID_HEADER: &str = "x-crm-telegram-request-id";
+pub const MAX_PASSWORD_BYTES: usize = 4096;
+const MAX_SAFE_GENERATION: u64 = 9_007_199_254_740_991;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    Account,
+    Smoke,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeScope {
+    pub generation: u64,
+    pub key_version: u32,
+    pub mode: RuntimeMode,
+}
+
+impl RuntimeScope {
+    pub fn is_valid(self) -> bool {
+        valid_generation(self.generation) && self.key_version > 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigureResponse {
+    pub configured: bool,
+    pub generation: u64,
+    pub key_version: u32,
+    pub mode: RuntimeMode,
+}
+
+impl ConfigureResponse {
+    pub fn matches(self, scope: RuntimeScope) -> bool {
+        self.configured
+            && self.generation == scope.generation
+            && self.key_version == scope.key_version
+            && self.mode == scope.mode
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeCommand {
+    StartQr,
+    PollQr,
+    InitializeRecovery,
+    RecoverOnce,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRequest {
+    pub command: RuntimeCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlMetadata {
+    pub request_id: String,
+    pub generation: u64,
+}
+
+impl ControlMetadata {
+    pub fn new(request_id: &str, generation: u64) -> Option<Self> {
+        if !valid_generation(generation) || !valid_request_id(request_id) {
+            return None;
+        }
+        Some(Self {
+            request_id: request_id.to_owned(),
+            generation,
+        })
+    }
+
+    pub fn from_headers(version: &str, generation: &str, request_id: &str) -> Option<Self> {
+        if version != "1" {
+            return None;
+        }
+        let number = generation.parse::<u64>().ok()?;
+        if number.to_string() != generation {
+            return None;
+        }
+        Self::new(request_id, number)
+    }
+}
+
+fn valid_generation(generation: u64) -> bool {
+    generation > 0 && generation <= MAX_SAFE_GENERATION
+}
+
+fn valid_request_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase(),
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthPhase {
+    New,
+    Waiting,
+    PasswordRequired,
+    Verified,
+    Failed,
+    ReauthRequired,
+    Revoked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeStatus {
+    pub telegram_user_id: Option<i64>,
+    pub auth_phase: AuthPhase,
+    pub runner_alive: bool,
+    pub send_ready: bool,
+}
+
+/// A QR URI is an owner-only ephemeral credential. No Debug implementation.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AuthProgress {
+    New,
+    Waiting {
+        login_uri: String,
+        expires_at: i64,
+    },
+    PasswordRequired {
+        expires_at: i64,
+    },
+    Verified {
+        telegram_user_id: i64,
+    },
+    Failed,
+    ReauthRequired,
+    Revoked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryOutcome {
+    Initialized,
+    CaughtUp,
+    More,
+    SyncGap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCode {
+    InvalidConfiguration,
+    InvalidTransition,
+    AuthorizationFailed,
+    UnexpectedLoginToken,
+    IdentityMismatch,
+    SessionStorage,
+    ProviderRead,
+    InvalidPrivatePeer,
+    InvalidReply,
+    JournalUnconfirmed,
+    RevocationUnconfirmed,
+    RecoveryCursorInvalid,
+    RecoveryCheckpointAbsent,
+    RecoveryGapActive,
+    RecoveryCommitUnconfirmed,
+    RecoveryPeerUnresolved,
+    UnexpectedPasswordChallenge,
+    OwnerPasswordRejected,
+    InvalidOwnerPassword,
+    RunnerUnavailable,
+    UpdateStreamClosed,
+    ClockInvalid,
+    FloodWait,
+    PeerFlood,
+    UnresolvedSend,
+    ReauthRequired,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ControlResult {
+    Auth {
+        progress: AuthProgress,
+    },
+    Status {
+        status: RuntimeStatus,
+    },
+    Recovery {
+        outcome: RecoveryOutcome,
+    },
+    Rejected {
+        code: FailureCode,
+        retry_after_seconds: Option<u32>,
+    },
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlResponse {
+    pub protocol_version: u32,
+    pub request_id: String,
+    pub generation: u64,
+    pub result: ControlResult,
+}
+
+impl ControlResponse {
+    pub fn new(metadata: ControlMetadata, result: ControlResult) -> Self {
+        Self {
+            protocol_version: VERSION,
+            request_id: metadata.request_id,
+            generation: metadata.generation,
+            result,
+        }
+    }
+
+    pub fn matches(&self, metadata: &ControlMetadata) -> bool {
+        self.protocol_version == VERSION
+            && self.request_id == metadata.request_id
+            && self.generation == metadata.generation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
+
+    #[test]
+    fn metadata_is_canonical_and_generation_bounded() {
+        assert!(ControlMetadata::from_headers("1", "7", ID).is_some());
+        assert!(ControlMetadata::from_headers("2", "7", ID).is_none());
+        assert!(ControlMetadata::from_headers("1", "07", ID).is_none());
+        assert!(ControlMetadata::from_headers("1", "0", ID).is_none());
+        assert!(ControlMetadata::from_headers("1", "9007199254740992", ID).is_none());
+        assert!(ControlMetadata::from_headers("1", "7", "not-a-uuid").is_none());
+    }
+
+    #[test]
+    fn requests_reject_unknown_commands_and_fields() {
+        let request: ControlRequest =
+            serde_json::from_str(r#"{"command":"start_qr"}"#).unwrap();
+        assert_eq!(request.command, RuntimeCommand::StartQr);
+        assert!(serde_json::from_str::<ControlRequest>(r#"{"command":"send_raw"}"#).is_err());
+        assert!(
+            serde_json::from_str::<ControlRequest>(r#"{"command":"status","password":"x"}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn response_correlation_checks_request_and_generation() {
+        let metadata = ControlMetadata::new(ID, 7).unwrap();
+        let response = ControlResponse::new(
+            metadata.clone(),
+            ControlResult::Recovery {
+                outcome: RecoveryOutcome::CaughtUp,
+            },
+        );
+        assert!(response.matches(&metadata));
+        assert!(!response.matches(&ControlMetadata::new(ID, 8).unwrap()));
+        let mut encoded = serde_json::to_value(response).unwrap();
+        encoded["protocol_version"] = 2.into();
+        let decoded: ControlResponse = serde_json::from_value(encoded).unwrap();
+        assert!(!decoded.matches(&metadata));
+    }
+}
