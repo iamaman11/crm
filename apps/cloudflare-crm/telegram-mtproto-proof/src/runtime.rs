@@ -34,7 +34,6 @@ pub enum SendReadiness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProofDiagnostics {
     pub account_id: i64,
-    pub peer_id: i64,
     pub generation: u64,
     pub key_version: u32,
     pub auth: Phase,
@@ -213,7 +212,6 @@ impl ProofRuntime {
         let journal = self.journal.status();
         ProofDiagnostics {
             account_id: scope.account(),
-            peer_id: scope.peer(),
             generation: scope.generation(),
             key_version: scope.key_version(),
             auth: self.transport.phase,

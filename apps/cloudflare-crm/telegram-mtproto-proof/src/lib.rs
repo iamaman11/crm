@@ -54,6 +54,7 @@ pub enum ProviderError {
     RecoveryCheckpointAbsent,
     RecoveryGapActive,
     RecoveryCommitUnconfirmed,
+    RecoveryPeerUnresolved,
     UnexpectedPasswordChallenge,
     OwnerPasswordRejected,
     InvalidOwnerPassword,

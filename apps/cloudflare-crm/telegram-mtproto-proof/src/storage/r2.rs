@@ -202,7 +202,7 @@ impl R2SnapshotStore {
         getrandom::fill(&mut nonce).map_err(|_| StoreError::Unavailable)?;
         let endpoint = format!("{PROBE_ENDPOINT}{}", hex(&nonce));
         let store = Self::with_endpoint(&endpoint)?;
-        let scope = ProofScope::new(900_001, 900_002, 1, 1)?;
+        let scope = ProofScope::new(900_001, 1, 1)?;
         let key = Zeroizing::new([0x5a; 32]);
         let snapshot = Snapshot::fresh();
         let plaintext =

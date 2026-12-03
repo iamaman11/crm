@@ -9,6 +9,8 @@ use zeroize::Zeroize;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct MessageRecord {
+    peer_user_id: i64,
+    message_id: i32,
     outgoing: bool,
     sent_at: i32,
     edited_at: Option<i32>,
@@ -34,6 +36,7 @@ enum ReplyState {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ReplyRecord {
+    peer_user_id: i64,
     inbound_message_id: i32,
     text: String,
     state: ReplyState,
@@ -45,42 +48,50 @@ impl Drop for ReplyRecord {
     }
 }
 
+const MAX_JOURNAL_MESSAGES: usize = 10_000;
+const MAX_JOURNAL_REPLIES: usize = 10_000;
+
+pub(super) fn message_key(peer_user_id: i64, message_id: i32) -> String {
+    format!("{peer_user_id}:{message_id}")
+}
+
 pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
-    if snapshot.messages.iter().any(|(id, message)| {
-        *id <= 0
-            || message.sent_at <= 0
-            || message.edited_at.is_some_and(|date| date < message.sent_at)
-            || (message.deleted && message.text.is_some())
-            || message
-                .text
-                .as_ref()
-                .is_some_and(|text| text.trim().is_empty())
-    }) {
+    if snapshot.messages.len() > MAX_JOURNAL_MESSAGES
+        || snapshot.replies.len() > MAX_JOURNAL_REPLIES
+        || snapshot.messages.iter().any(|(key, message)| {
+            message.peer_user_id <= 0
+                || message.message_id <= 0
+                || *key != message_key(message.peer_user_id, message.message_id)
+                || message.sent_at <= 0
+                || message.edited_at.is_some_and(|date| date < message.sent_at)
+                || (message.deleted && message.text.is_some())
+                || message.text.as_ref().is_some_and(|text| {
+                    text.trim().is_empty() || text.chars().count() > 4096
+                })
+        })
+    {
         return Err(StoreError::InvalidState);
     }
     let mut accepted = BTreeSet::new();
     let mut inbound = BTreeSet::new();
     let mut pending = 0;
     for (random_id, reply) in &snapshot.replies {
+        let inbound_key = message_key(reply.peer_user_id, reply.inbound_message_id);
         if *random_id == 0
+            || reply.peer_user_id <= 0
             || reply.inbound_message_id <= 0
-            || !inbound.insert(reply.inbound_message_id)
-            || !snapshot
-                .messages
-                .get(&reply.inbound_message_id)
-                .is_some_and(|m| !m.outgoing)
+            || !inbound.insert((reply.peer_user_id, reply.inbound_message_id))
+            || !snapshot.messages.get(&inbound_key).is_some_and(|m| !m.outgoing)
             || reply.text.trim().is_empty()
             || reply.text.chars().count() > 4096
         {
             return Err(StoreError::InvalidState);
         }
         if let ReplyState::Accepted { message_id } = reply.state {
+            let accepted_key = message_key(reply.peer_user_id, message_id);
             if message_id <= 0
-                || !accepted.insert(message_id)
-                || snapshot
-                    .messages
-                    .get(&message_id)
-                    .is_some_and(|message| !message.outgoing)
+                || !accepted.insert((reply.peer_user_id, message_id))
+                || snapshot.messages.get(&accepted_key).is_some_and(|message| !message.outgoing)
             {
                 return Err(StoreError::InvalidState);
             }
@@ -160,9 +171,9 @@ impl ProofJournal {
                     .filter(|(_, message)| {
                         !message.outgoing && !message.deleted && message.text.is_some()
                     })
-                    .map(|(message_id, _)| InboundIdentity {
-                        peer_user_id: self.0.scope.peer(),
-                        message_id: *message_id,
+                    .map(|(_, message)| InboundIdentity {
+                        peer_user_id: message.peer_user_id,
+                        message_id: message.message_id,
                     })
                     .collect())
             })
@@ -212,88 +223,64 @@ impl ProofJournal {
 impl RecoveryJournal for ProofJournal {
     fn checkpoint(&self, account: i64) -> Result<RecoveryCheckpoint, ProviderError> {
         self.0.require_account(account)?;
-        self.0
-            .journal_read(|snapshot| {
-                Ok(match snapshot.checkpoint {
-                    Checkpoint::Absent => RecoveryCheckpoint::Absent,
-                    Checkpoint::Current(cursor) => RecoveryCheckpoint::Current(cursor.cursor()?),
-                    Checkpoint::Gap { .. } => RecoveryCheckpoint::Gap,
-                })
-            })
-            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+        self.0.journal_read(|snapshot| Ok(match snapshot.checkpoint {
+            Checkpoint::Absent => RecoveryCheckpoint::Absent,
+            Checkpoint::Current(cursor) => RecoveryCheckpoint::Current(cursor.cursor()?),
+            Checkpoint::Gap { .. } => RecoveryCheckpoint::Gap,
+        })).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
     fn initialize(&mut self, account: i64, cursor: RecoveryCursor) -> Result<(), ProviderError> {
         self.0.require_account(account)?;
-        self.0
-            .journal_change(|snapshot| {
-                if snapshot.checkpoint != Checkpoint::Absent {
-                    return Err(StoreError::InvalidState);
-                }
-                snapshot.checkpoint = Checkpoint::Current(cursor.into());
-                Ok(())
-            })
-            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+        self.0.journal_change(|snapshot| {
+            if snapshot.checkpoint != Checkpoint::Absent { return Err(StoreError::InvalidState); }
+            snapshot.checkpoint = Checkpoint::Current(cursor.into());
+            Ok(())
+        }).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
-    fn tracks_message(&self, account: i64, peer: i64, id: i32) -> Result<bool, ProviderError> {
-        self.0.require_peer(account, peer)?;
-        self.0
-            .journal_read(|snapshot| Ok(snapshot.messages.contains_key(&id)))
-            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
-    }
-
-    fn tracks_random_id(&self, account: i64, peer: i64, id: i64) -> Result<bool, ProviderError> {
-        self.0.require_peer(account, peer)?;
-        self.0
-            .journal_read(|snapshot| Ok(snapshot.replies.contains_key(&id)))
-            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
-    }
-
-    fn commit_page(
-        &mut self,
-        account: i64,
-        peer: i64,
-        page: &RecoveryPage,
-    ) -> Result<(), ProviderError> {
-        self.0.require_peer(account, peer)?;
-        page.before()
-            .ensure_forward(page.after(), page.more() || !page.events().is_empty())?;
-        self.0
-            .journal_change(|snapshot| {
-                if snapshot.checkpoint != Checkpoint::Current(page.before().into()) {
-                    return Err(StoreError::InvalidState);
-                }
-                for event in page.events() {
-                    apply_event(snapshot, event)?;
-                }
-                snapshot.checkpoint = Checkpoint::Current(page.after().into());
-                Ok(())
-            })
-            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
-    }
-
-    fn mark_gap(
-        &mut self,
-        account: i64,
-        before: RecoveryCursor,
-        provider_pts: i32,
-    ) -> Result<(), ProviderError> {
+    fn peer_for_message_id(&self, account: i64, id: i32) -> Result<Option<i64>, ProviderError> {
         self.0.require_account(account)?;
-        self.0
-            .journal_change(|snapshot| {
-                if snapshot.checkpoint != Checkpoint::Current(before.into())
-                    || provider_pts < before.pts()
-                {
-                    return Err(StoreError::InvalidState);
+        self.0.journal_read(|snapshot| {
+            let mut peer = None;
+            for message in snapshot.messages.values().filter(|message| message.message_id == id) {
+                if peer.is_some_and(|known| known != message.peer_user_id) {
+                    return Ok(None);
                 }
-                snapshot.checkpoint = Checkpoint::Gap {
-                    before: CursorRecord::from(before),
-                    provider_pts,
-                };
-                Ok(())
-            })
+                peer = Some(message.peer_user_id);
+            }
+            Ok(peer)
+        }).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+    }
+
+    fn tracks_random_id(&self, account: i64, id: i64) -> Result<bool, ProviderError> {
+        self.0.require_account(account)?;
+        self.0.journal_read(|snapshot| Ok(snapshot.replies.contains_key(&id)))
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+    }
+
+    fn commit_page(&mut self, account: i64, page: &RecoveryPage) -> Result<(), ProviderError> {
+        self.0.require_account(account)?;
+        page.before().ensure_forward(page.after(), page.more() || !page.events().is_empty())?;
+        self.0.journal_change(|snapshot| {
+            if snapshot.checkpoint != Checkpoint::Current(page.before().into()) {
+                return Err(StoreError::InvalidState);
+            }
+            for event in page.events() { apply_event(snapshot, event)?; }
+            snapshot.checkpoint = Checkpoint::Current(page.after().into());
+            Ok(())
+        }).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+    }
+
+    fn mark_gap(&mut self, account: i64, before: RecoveryCursor, provider_pts: i32) -> Result<(), ProviderError> {
+        self.0.require_account(account)?;
+        self.0.journal_change(|snapshot| {
+            if snapshot.checkpoint != Checkpoint::Current(before.into()) || provider_pts < before.pts() {
+                return Err(StoreError::InvalidState);
+            }
+            snapshot.checkpoint = Checkpoint::Gap { before: CursorRecord::from(before), provider_pts };
+            Ok(())
+        }).map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 }
 
@@ -305,7 +292,9 @@ impl ReplyJournal for ProofJournal {
         intent: &ReplyIntent,
     ) -> Result<(), ProviderError> {
         self.0.require_peer(account, inbound.peer_user_id)?;
-        if inbound.message_id != intent.inbound_message_id() {
+        if inbound.peer_user_id != intent.peer_user_id()
+            || inbound.message_id != intent.inbound_message_id()
+        {
             return Err(ProviderError::InvalidReply);
         }
         self.0
@@ -313,13 +302,14 @@ impl ReplyJournal for ProofJournal {
                 if !matches!(snapshot.checkpoint, Checkpoint::Current(_))
                     || !snapshot
                         .messages
-                        .get(&inbound.message_id)
+                        .get(&message_key(inbound.peer_user_id, inbound.message_id))
                         .is_some_and(|message| {
                             !message.outgoing && !message.deleted && message.text.is_some()
                         })
                     || snapshot.replies.contains_key(&intent.random_id())
                     || snapshot.replies.values().any(|reply| {
-                        reply.inbound_message_id == inbound.message_id
+                        (reply.peer_user_id == inbound.peer_user_id
+                            && reply.inbound_message_id == inbound.message_id)
                             || !matches!(reply.state, ReplyState::Accepted { .. })
                     })
                 {
@@ -328,6 +318,7 @@ impl ReplyJournal for ProofJournal {
                 snapshot.replies.insert(
                     intent.random_id(),
                     ReplyRecord {
+                        peer_user_id: inbound.peer_user_id,
                         inbound_message_id: inbound.message_id,
                         text: intent.text().to_owned(),
                         state: ReplyState::Sending,
@@ -370,98 +361,63 @@ impl ReplyJournal for ProofJournal {
 
 fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), StoreError> {
     match event {
-        RecoveryEvent::Text {
-            message_id,
-            outgoing,
-            sent_at,
-            edited_at,
-            text,
-        } => upsert_message(
-            snapshot,
-            *message_id,
+        RecoveryEvent::Text { peer_user_id, message_id, outgoing, sent_at, edited_at, text } => upsert_message(
+            snapshot, *peer_user_id, *message_id,
             MessageRecord {
-                outgoing: *outgoing,
-                sent_at: *sent_at,
-                edited_at: *edited_at,
-                text: Some(text.to_string()),
-                deleted: false,
+                peer_user_id: *peer_user_id, message_id: *message_id, outgoing: *outgoing,
+                sent_at: *sent_at, edited_at: *edited_at, text: Some(text.to_string()), deleted: false,
             },
         ),
-        RecoveryEvent::UnsupportedMessage {
-            message_id,
-            outgoing,
-            sent_at,
-            edited_at,
-        } => upsert_message(
-            snapshot,
-            *message_id,
+        RecoveryEvent::UnsupportedMessage { peer_user_id, message_id, outgoing, sent_at, edited_at } => upsert_message(
+            snapshot, *peer_user_id, *message_id,
             MessageRecord {
-                outgoing: *outgoing,
-                sent_at: *sent_at,
-                edited_at: *edited_at,
-                text: None,
-                deleted: false,
+                peer_user_id: *peer_user_id, message_id: *message_id, outgoing: *outgoing,
+                sent_at: *sent_at, edited_at: *edited_at, text: None, deleted: false,
             },
         ),
-        RecoveryEvent::Deleted { message_id } => {
-            let message = snapshot
-                .messages
-                .get_mut(message_id)
+        RecoveryEvent::Deleted { peer_user_id, message_id } => {
+            let message = snapshot.messages.get_mut(&message_key(*peer_user_id, *message_id))
                 .ok_or(StoreError::InvalidState)?;
-            if let Some(mut text) = message.text.take() {
-                text.zeroize();
-            }
+            if let Some(mut text) = message.text.take() { text.zeroize(); }
             message.deleted = true;
             Ok(())
         }
-        RecoveryEvent::AcceptedMapping {
-            random_id,
-            message_id,
-        } => {
-            if *message_id <= 0 {
-                return Err(StoreError::InvalidState);
-            }
-            let reply = snapshot
-                .replies
-                .get_mut(random_id)
-                .ok_or(StoreError::InvalidState)?;
+        RecoveryEvent::AcceptedMapping { random_id, message_id } => {
+            if *message_id <= 0 { return Err(StoreError::InvalidState); }
+            let reply = snapshot.replies.get_mut(random_id).ok_or(StoreError::InvalidState)?;
             match reply.state {
-                // A contradictory receipt cannot silently lift a provider hold.
                 ReplyState::Held(_) => return Err(StoreError::InvalidState),
-                ReplyState::Accepted { message_id: known } if known != *message_id => {
-                    return Err(StoreError::InvalidState);
-                }
-                _ => {
-                    reply.state = ReplyState::Accepted {
-                        message_id: *message_id,
-                    }
-                }
+                ReplyState::Accepted { message_id: known } if known != *message_id => return Err(StoreError::InvalidState),
+                _ => reply.state = ReplyState::Accepted { message_id: *message_id },
             }
             Ok(())
         }
     }
 }
 
-fn upsert_message(snapshot: &mut Snapshot, id: i32, next: MessageRecord) -> Result<(), StoreError> {
-    if id <= 0 || next.sent_at <= 0 || next.edited_at.is_some_and(|date| date < next.sent_at) {
+fn upsert_message(
+    snapshot: &mut Snapshot,
+    peer_user_id: i64,
+    id: i32,
+    next: MessageRecord,
+) -> Result<(), StoreError> {
+    if peer_user_id <= 0 || id <= 0 || next.peer_user_id != peer_user_id
+        || next.message_id != id || next.sent_at <= 0
+        || next.edited_at.is_some_and(|date| date < next.sent_at)
+    {
         return Err(StoreError::InvalidState);
     }
-    if let Some(current) = snapshot.messages.get(&id) {
+    let key = message_key(peer_user_id, id);
+    if let Some(current) = snapshot.messages.get(&key) {
         if current.outgoing != next.outgoing || current.sent_at != next.sent_at {
             return Err(StoreError::InvalidState);
         }
-        if current.deleted || current.edited_at > next.edited_at {
-            return Ok(());
-        }
+        if current.deleted || current.edited_at > next.edited_at { return Ok(()); }
         if current.edited_at == next.edited_at {
-            return if current == &next {
-                Ok(())
-            } else {
-                Err(StoreError::InvalidState)
-            };
+            return if current == &next { Ok(()) } else { Err(StoreError::InvalidState) };
         }
     }
-    snapshot.messages.insert(id, next);
+    snapshot.messages.insert(key, next);
     Ok(())
 }
 
@@ -474,7 +430,7 @@ mod tests {
     #[test]
     fn committed_intention_survives_restart_and_unknown_never_resends() {
         let directory = super::super::tests::private_directory();
-        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
         let key = || Zeroizing::new([3; 32]);
         let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
             .unwrap()
@@ -488,6 +444,7 @@ mod tests {
                 apply_event(
                     snapshot,
                     &RecoveryEvent::Text {
+                        peer_user_id: 20,
                         message_id: 17,
                         outgoing: false,
                         sent_at: 101,
@@ -497,12 +454,32 @@ mod tests {
                 )
             })
             .unwrap();
-        let intent = ReplyIntent::new(17, 91, Zeroizing::new("proof reply".into())).unwrap();
+        let intent = ReplyIntent::new(20, 17, 91, Zeroizing::new("proof reply".into())).unwrap();
         let inbound = InboundIdentity {
             peer_user_id: 20,
             message_id: 17,
         };
         journal.mark_sending(10, inbound, &intent).unwrap();
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 21,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: None,
+                        text: Zeroizing::new("other conversation inbound".into()),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(journal.inbound_messages().unwrap().len(), 2);
+        assert_eq!(journal.peer_for_message_id(10, 17).unwrap(), None);
+        let wrong_peer = ReplyIntent::new(21, 17, 92, Zeroizing::new("wrong conversation".into())).unwrap();
+        assert!(journal.mark_sending(10, inbound, &wrong_peer).is_err());
         drop(session);
         drop(journal);
         let (session, mut journal) = ProofStore::restore(directory.path(), scope, key())
@@ -533,6 +510,7 @@ mod tests {
                 apply_event(
                     snapshot,
                     &RecoveryEvent::Text {
+                        peer_user_id: 20,
                         message_id: 19,
                         outgoing: false,
                         sent_at: 102,
@@ -542,7 +520,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let next = ReplyIntent::new(19, 92, Zeroizing::new("next reply".into())).unwrap();
+        let next = ReplyIntent::new(20, 19, 92, Zeroizing::new("next reply".into())).unwrap();
         let next_inbound = InboundIdentity {
             peer_user_id: 20,
             message_id: 19,
@@ -564,7 +542,7 @@ mod tests {
     #[test]
     fn provider_hold_survives_restart_and_blocks_new_intentions() {
         let directory = super::super::tests::private_directory();
-        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
         let key = || Zeroizing::new([3; 32]);
         let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
             .unwrap()
@@ -589,7 +567,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let intent = ReplyIntent::new(17, 91, Zeroizing::new("fixture".into())).unwrap();
+        let intent = ReplyIntent::new(20, 17, 91, Zeroizing::new("fixture".into())).unwrap();
         let inbound = InboundIdentity {
             peer_user_id: 20,
             message_id: 17,
@@ -613,7 +591,7 @@ mod tests {
             })
         );
         assert!(journal.observe_mapping(91, 42).is_err());
-        let next = ReplyIntent::new(18, 92, Zeroizing::new("fixture".into())).unwrap();
+        let next = ReplyIntent::new(20, 18, 92, Zeroizing::new("fixture".into())).unwrap();
         let next_inbound = InboundIdentity {
             peer_user_id: 20,
             message_id: 18,
@@ -625,6 +603,7 @@ mod tests {
     fn tombstone_prevents_late_replay_and_conflicting_mapping_fails() {
         let mut snapshot = Snapshot::fresh();
         let event = || RecoveryEvent::Text {
+            peer_user_id: 20,
             message_id: 17,
             outgoing: false,
             sent_at: 101,
@@ -632,10 +611,11 @@ mod tests {
             text: Zeroizing::new("test inbound".into()),
         };
         apply_event(&mut snapshot, &event()).unwrap();
-        apply_event(&mut snapshot, &RecoveryEvent::Deleted { message_id: 17 }).unwrap();
+        apply_event(&mut snapshot, &RecoveryEvent::Deleted { peer_user_id: 20, message_id: 17 }).unwrap();
         apply_event(&mut snapshot, &event()).unwrap();
-        assert!(snapshot.messages[&17].deleted);
-        assert!(snapshot.messages[&17].text.is_none());
+        let deleted = &snapshot.messages[&message_key(20, 17)];
+        assert!(deleted.deleted);
+        assert!(deleted.text.is_none());
         assert!(
             apply_event(
                 &mut snapshot,

@@ -11,11 +11,12 @@ order; observing a QR notification must not discard other updates. Never store
 or log LoginChallenge URIs, API credentials, authorization keys, raw updates,
 or message bodies. Only show the short-lived challenge to the consenting owner.
 
-The proof transport allows only a separately configured ordinary test account
-and a distinct allowlisted private test peer. It verifies the current provider
-identity, reads back an existing inbound message, records the preallocated
-random_id before the write, and conservatively treats any uncertain result as
-UNKNOWN. The journal must enforce the same durable intent across restarts.
+The proof transport uses one identity-verified ordinary test account and
+supports multiple ordinary private-user conversations. Each reply intention
+carries the exact peer user ID and inbound message ID; the provider reads back
+that message in the same peer before sending. It records the preallocated
+random_id before the write and treats any uncertain result as UNKNOWN. The
+journal enforces the same durable intent across restarts.
 
 For initial activation only, initialize the durable recovery checkpoint from
 updates.getState before the test recipient sends a message. On restart use the
@@ -23,8 +24,10 @@ existing checkpoint, never overwrite it with getState. Recover using a single
 updates.getDifference page per call; commit the filtered observations and next
 cursor atomically through RecoveryJournal before asking for the next slice.
 TooLong is an explicit persistent gap, not permission to reset the cursor.
-Recovery uses only the configured private test peer; unrelated message bodies,
-secret chats and unrelated users are not projected. The proof does not expose
+Recovery projects ordinary private-user conversations for the verified
+account. Group/channel and secret-chat content is not projected; non-bot
+private peers are cached only when they are referenced by recovered messages.
+An unresolved private peer or ambiguous deletion blocks cursor advancement. The proof does not expose
 raw TL objects to CRM. The proof store implements local durable deduplication, cursor CAS, restart
 fencing and tombstones. Cloudflare account coordination is not implemented. An edit or deletion is an observation, not an
 instruction to edit/delete anything on Telegram. Sending remains blocked until
@@ -32,7 +35,7 @@ an actual catch-up page commits. The file lock is local to the proof volume; it 
 The store has explicit create/open modes, and an existing missing, corrupt or
 wrong-key snapshot is a hard error. Only a trusted owner-provisioned 0700
 directory and separately supplied 256-bit key may be used. AES-256-GCM binds
-the snapshot to the account, peer, session generation and key version. Atomic
+the snapshot to the account, session generation and key version. Atomic
 replacement and file/directory sync precede acknowledgement. Storage errors
 poison the current handle; no fallback to older data. The proof permits one
 reply intention per recovered inbound message and does not retry unknown sends.
@@ -91,13 +94,13 @@ trusted separate key custodian, not a password or a key stored in the account
 directory. The operator must create the private 0700 directory beforehand.
 
 ```text
-crm-telegram-mtproto-proof create <private-directory> <account-id> <peer-id> <generation> <key-version> <api-id>
-crm-telegram-mtproto-proof restore <private-directory> <account-id> <peer-id> <generation> <key-version> <api-id>
+crm-telegram-mtproto-proof create <private-directory> <account-id> <generation> <key-version> <api-id>
+crm-telegram-mtproto-proof restore <private-directory> <account-id> <generation> <key-version> <api-id>
 ```
 
 Run `baseline` only after verified fresh authorization and before the independent
 recipient writes. Use `recover` for one durable page, `wait 60` for an actual
-update event, `inbound` for message IDs, `reply <message-id>` for one explicitly
+update event, `inbound` for peer/message ID pairs, `reply <peer-user-id> <message-id>` for one explicitly
 confirmed test reply, `outcome <random-id>` and `status` for metadata. `quit`
 shuts down; `revoke` requires explicit confirmation. No send is automatic.
 Do not overwrite a gap, remove the lock or recreate an unresolved generation.
