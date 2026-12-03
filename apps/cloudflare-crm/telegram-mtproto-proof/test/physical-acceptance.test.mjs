@@ -139,3 +139,11 @@ test("never accepts a result that is only a software proof", () => {
   assert.equal(result.ok, false);
   assert.ok(result.errors.includes("result: physical acceptance is not PASS"));
 });
+
+test("rejects Windows until the native operator and storage backend support it", () => {
+  const evidence = completeEvidence();
+  evidence.operator_platform = "windows";
+  const result = validatePhysicalAcceptance(evidence);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.includes("operator_platform: unsupported platform"));
+});
