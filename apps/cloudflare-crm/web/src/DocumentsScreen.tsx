@@ -221,8 +221,8 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <TextField label="Адрес поставщика" value={draftTemplate.address} onChange={e=>patchTemplate({address:e.target.value})}/>
           <TextField label="Регистрационные реквизиты поставщика" value={draftTemplate.registration} onChange={e=>patchTemplate({registration:e.target.value})}/>
           <TextField label="Платёжные реквизиты поставщика" required={draftTemplate.kind===Kind.PAYMENT_REQUEST} value={draftTemplate.payment} onChange={e=>patchTemplate({payment:e.target.value})}/>
-          <label>Вводный текст<textarea rows={4} maxLength={8000} value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/></label>
-          <label>Заключительный текст<textarea rows={4} maxLength={8000} value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/></label>
+          <div><label htmlFor="document-template-intro">Вводный текст</label><textarea id="document-template-intro" rows={4} maxLength={8000} value={draftTemplate.intro} onChange={e=>patchTemplate({intro:e.target.value})}/></div>
+          <div><label htmlFor="document-template-footer">Заключительный текст</label><textarea id="document-template-footer" rows={4} maxLength={8000} value={draftTemplate.footer} onChange={e=>patchTemplate({footer:e.target.value})}/></div>
           <SelectField label="Оформление" value={draftTemplate.compactLayout?"compact":"standard"} onChange={e=>patchTemplate({compactLayout:e.target.value==="compact"})}><option value="standard">Стандартное</option><option value="compact">Компактное</option></SelectField>
           <label>Логотип поставщика (PNG до 16 КиБ, 1024 × 512)<input type="file" accept="image/png" disabled={busy||logoLoading} onChange={e=>{chooseLogo(e.currentTarget.files?.[0]);e.currentTarget.value="";}}/></label>
           {draftTemplate.logoPngBase64&&<img alt="Предпросмотр логотипа" src={"data:image/png;base64,"+draftTemplate.logoPngBase64} width={120}/>}
@@ -260,7 +260,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
           <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
-          <label>Примечание к документу<textarea rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></label>
+          <div><label htmlFor="document-new-note">Примечание к документу</label><textarea id="document-new-note" rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></div>
         </FormGrid>
         <QueryNotice query={source}/>
         {read&&<p>Клиент: {read.accountId?<a href={accountHref(read.accountId)}>{read.accountId}</a>:"не указан"} · Версия источника: {read.sourceVersion.toString()} · {read.eligible?"допустим":"недоступен для выпуска"}</p>}
@@ -317,7 +317,7 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
         {selected.status===Status.DRAFT&&<>
-          <label>Изменить примечание<textarea rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></label>
+          <div><label htmlFor="document-edit-note">Изменить примечание</label><textarea id="document-edit-note" rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></div>
           <TextField label="Изменить адрес покупателя" value={editAddress} onChange={e=>{setEditAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Изменить регистрационные реквизиты покупателя" value={editRegistration} onChange={e=>{setEditRegistration(e.target.value);documentMutation.changed();}}/>
           <SelectField label="Редакция шаблона черновика" value={editTemplate?sourceKey(editTemplate):""} disabled={busy} onChange={e=>{
