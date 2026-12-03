@@ -1,0 +1,27 @@
+#![forbid(unsafe_code)]
+
+//! Native MTProto provider boundary for the isolated #550 proof.
+//! Not a CRM runtime, service endpoint, or owner of business state.
+//! The caller owns the session store, runner, durable receipts and update
+//! commit/recovery. No credentials or raw provider payloads enter diagnostics.
+
+mod auth;
+mod reply;
+
+pub use auth::{AuthProgress, LoginChallenge, NativeTransport, login_token_present};
+pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderError {
+    InvalidConfiguration,
+    InvalidTransition,
+    AuthorizationFailed,
+    UnexpectedLoginToken,
+    IdentityMismatch,
+    SessionStorage,
+    ProviderRead,
+    InvalidPrivatePeer,
+    InvalidReply,
+    JournalUnconfirmed,
+    RevocationUnconfirmed,
+}

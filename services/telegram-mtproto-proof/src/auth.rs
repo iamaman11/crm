@@ -1,0 +1,339 @@
+use crate::ProviderError;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use grammers_client::{Client, peer::Peer};
+use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, SenderPoolRunner};
+use grammers_session::{
+    Session,
+    types::{PeerId, PeerInfo},
+    updates::UpdatesLike,
+};
+use grammers_tl_types as tl;
+use std::{error::Error, sync::Arc};
+use tokio::sync::mpsc::Receiver;
+use zeroize::{Zeroize, Zeroizing};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    New,
+    Waiting { expires_at: i64 },
+    PasswordRequired,
+    Verified,
+    Failed,
+    Revoked,
+}
+
+/// Ephemeral owner-only credential. Intentionally not Debug, Clone or Serialize.
+pub struct LoginChallenge {
+    uri: Zeroizing<String>,
+    expires_at: i64,
+}
+
+impl LoginChallenge {
+    pub fn uri(&self) -> &str {
+        self.uri.as_str()
+    }
+
+    pub fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+}
+
+pub enum AuthProgress {
+    OwnerConfirmation(LoginChallenge),
+    PasswordRequired,
+    Verified { telegram_user_id: i64 },
+}
+
+/// One native sender pool, one session, one update receiver, one expected
+/// account and one independent allowlisted test recipient.
+pub struct NativeTransport<S: Session> {
+    pub(crate) client: Client,
+    pub(crate) session: Arc<S>,
+    api_id: i32,
+    api_hash: Zeroizing<String>,
+    pub(crate) account_id: PeerId,
+    pub(crate) test_peer_id: PeerId,
+    pub(crate) phase: Phase,
+    pub(crate) send_blocked: bool,
+}
+
+impl<S: Session> NativeTransport<S>
+where
+    S::Error: Error + Send + Sync + 'static,
+{
+    pub fn new(
+        session: Arc<S>,
+        api_id: i32,
+        api_hash: Zeroizing<String>,
+        expected_account_id: i64,
+        expected_test_peer_id: i64,
+    ) -> Result<(Self, SenderPoolRunner, Receiver<UpdatesLike>), ProviderError> {
+        if api_id <= 0
+            || api_hash.len() != 32
+            || !api_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || expected_account_id <= 0
+            || expected_test_peer_id <= 0
+            || expected_account_id == expected_test_peer_id
+        {
+            return Err(ProviderError::InvalidConfiguration);
+        }
+        let account_id =
+            PeerId::user(expected_account_id).ok_or(ProviderError::InvalidConfiguration)?;
+        let test_peer_id =
+            PeerId::user(expected_test_peer_id).ok_or(ProviderError::InvalidConfiguration)?;
+        let SenderPool {
+            handle,
+            runner,
+            updates,
+        } = SenderPool::with_configuration(
+            Arc::clone(&session),
+            api_id,
+            ConnectionParams {
+                retry_policy: Box::new(NoRetries),
+                ..ConnectionParams::default()
+            },
+        );
+        let client = Client::new(handle);
+        Ok((
+            Self {
+                client,
+                session,
+                api_id,
+                api_hash,
+                account_id,
+                test_peer_id,
+                phase: Phase::New,
+                send_blocked: false,
+            },
+            runner,
+            updates,
+        ))
+    }
+
+    /// The caller must drive the runner and retain the same update receiver.
+    /// No polling. A second export is allowed only on token acceptance or expiry.
+    pub async fn begin_qr(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
+        if self.phase != Phase::New || now <= 0 {
+            return Err(ProviderError::InvalidTransition);
+        }
+        self.phase = Phase::Failed;
+        if self
+            .client
+            .is_authorized()
+            .await
+            .map_err(|_| ProviderError::AuthorizationFailed)?
+        {
+            return self.complete_identity().await;
+        }
+        self.export_step(now).await
+    }
+
+    /// Observe the batch without consuming or discarding it. The caller must
+    /// preserve all ordinary updates for durable catch-up.
+    pub async fn on_update(
+        &mut self,
+        batch: &UpdatesLike,
+        now: i64,
+    ) -> Result<Option<AuthProgress>, ProviderError> {
+        if !matches!(self.phase, Phase::Waiting { .. }) || !login_token_present(batch) {
+            return Ok(None);
+        }
+        self.export_step(now).await.map(Some)
+    }
+
+    pub async fn on_expiry(&mut self, now: i64) -> Result<Option<AuthProgress>, ProviderError> {
+        match self.phase {
+            Phase::Waiting { expires_at } if now >= expires_at => {
+                self.export_step(now).await.map(Some)
+            }
+            Phase::Waiting { .. } => Ok(None),
+            _ => Err(ProviderError::InvalidTransition),
+        }
+    }
+
+    async fn export_step(&mut self, now: i64) -> Result<AuthProgress, ProviderError> {
+        self.phase = Phase::Failed;
+        let mut request = tl::functions::auth::ExportLoginToken {
+            api_id: self.api_id,
+            api_hash: self.api_hash.to_string(),
+            except_ids: Vec::new(),
+        };
+        let response = self.client.invoke(&request).await;
+        request.api_hash.zeroize();
+        let response = match response {
+            Ok(value) => value,
+            Err(error) if error.is("SESSION_PASSWORD_NEEDED") => {
+                return Ok(self.password_required());
+            }
+            Err(_) => return Err(ProviderError::AuthorizationFailed),
+        };
+        self.resolve_token(response, now).await
+    }
+
+    async fn resolve_token(
+        &mut self,
+        response: tl::enums::auth::LoginToken,
+        now: i64,
+    ) -> Result<AuthProgress, ProviderError> {
+        use tl::enums::auth::LoginToken;
+        match response {
+            LoginToken::LoginToken(token) => {
+                let token_bytes = Zeroizing::new(token.token);
+                let challenge = make_challenge(&token_bytes, i64::from(token.expires), now)?;
+                self.phase = Phase::Waiting {
+                    expires_at: challenge.expires_at,
+                };
+                Ok(AuthProgress::OwnerConfirmation(challenge))
+            }
+            LoginToken::Success(_) => self.complete_identity().await,
+            LoginToken::MigrateTo(migration) => {
+                // importLoginToken is exclusively the provider's migration path.
+                let mut request = tl::functions::auth::ImportLoginToken {
+                    token: migration.token,
+                };
+                let response = self
+                    .client
+                    .invoke_in_dc(migration.dc_id, &request)
+                    .await;
+                request.token.zeroize();
+                match response {
+                    Ok(LoginToken::Success(_)) => {
+                        self.persist_home_dc(migration.dc_id).await?;
+                        self.complete_identity().await
+                    }
+                    Err(error) if error.is("SESSION_PASSWORD_NEEDED") => {
+                        self.persist_home_dc(migration.dc_id).await?;
+                        Ok(self.password_required())
+                    }
+                    Ok(_) => Err(ProviderError::UnexpectedLoginToken),
+                    Err(_) => Err(ProviderError::AuthorizationFailed),
+                }
+            }
+        }
+    }
+
+    async fn persist_home_dc(&self, dc_id: i32) -> Result<(), ProviderError> {
+        self.session
+            .set_home_dc_id(dc_id)
+            .await
+            .map_err(|_| ProviderError::SessionStorage)
+    }
+
+    fn password_required(&mut self) -> AuthProgress {
+        // Fail closed until an owner-only SRP challenge is implemented.
+        // Never request a password through the ordinary CRM/UI form.
+        self.phase = Phase::PasswordRequired;
+        AuthProgress::PasswordRequired
+    }
+
+    async fn complete_identity(&mut self) -> Result<AuthProgress, ProviderError> {
+        let user = self
+            .client
+            .get_me()
+            .await
+            .map_err(|_| ProviderError::AuthorizationFailed)?;
+        if user.id() != self.account_id || user.is_bot() || user.deleted() {
+            return Err(ProviderError::IdentityMismatch);
+        }
+        let telegram_user_id = user.id().bare_id().ok_or(ProviderError::IdentityMismatch)?;
+        self.session
+            .cache_peer(PeerInfo::from(&Peer::User(user)))
+            .await
+            .map_err(|_| ProviderError::SessionStorage)?;
+        self.phase = Phase::Verified;
+        Ok(AuthProgress::Verified { telegram_user_id })
+    }
+
+    pub(crate) async fn verify_current_account(&mut self) -> Result<(), ProviderError> {
+        if self.phase != Phase::Verified {
+            return Err(ProviderError::InvalidTransition);
+        }
+        // A provider error or a different identity must not leave the transport
+        // available for a subsequent write without re-verification.
+        self.phase = Phase::Failed;
+        self.complete_identity().await?;
+        Ok(())
+    }
+
+    pub async fn revoke(&mut self) -> Result<(), ProviderError> {
+        self.verify_current_account().await?;
+        self.phase = Phase::Failed;
+        self.client
+            .sign_out()
+            .await
+            .map_err(|_| ProviderError::RevocationUnconfirmed)?;
+        self.phase = Phase::Revoked;
+        // The storage owner must durably invalidate/remove this session.
+        Ok(())
+    }
+
+    pub fn disconnect(&self) {
+        self.client.disconnect();
+    }
+}
+
+fn make_challenge(
+    token: &[u8],
+    expires_at: i64,
+    now: i64,
+) -> Result<LoginChallenge, ProviderError> {
+    if token.is_empty() || now <= 0 || expires_at <= now {
+        return Err(ProviderError::UnexpectedLoginToken);
+    }
+    let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(token));
+    Ok(LoginChallenge {
+        uri: Zeroizing::new(format!("tg://login?token={}", encoded.as_str())),
+        expires_at,
+    })
+}
+
+pub fn login_token_present(batch: &UpdatesLike) -> bool {
+    use tl::enums::{Update, Updates};
+    let UpdatesLike::Updates(updates) = batch else {
+        return false;
+    };
+    match updates {
+        Updates::UpdateShort(short) => matches!(short.update, Update::LoginToken),
+        Updates::Updates(container) => container
+            .updates
+            .iter()
+            .any(|update| matches!(update, Update::LoginToken)),
+        Updates::Combined(container) => container
+            .updates
+            .iter()
+            .any(|update| matches!(update, Update::LoginToken)),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_uri_uses_base64url_without_padding_and_has_provider_expiry() {
+        let challenge = make_challenge(&[251, 255], 150, 100).unwrap();
+        assert_eq!(challenge.uri(), "tg://login?token=-_8");
+        assert_eq!(challenge.expires_at(), 150);
+    }
+
+    #[test]
+    fn empty_or_expired_token_cannot_be_presented() {
+        assert!(make_challenge(&[], 150, 100).is_err());
+        assert!(make_challenge(&[1], 100, 100).is_err());
+        assert!(make_challenge(&[1], 99, 100).is_err());
+    }
+
+    #[test]
+    fn short_login_token_notification_is_recognized_without_consuming_batch() {
+        let batch = UpdatesLike::Updates(tl::enums::Updates::UpdateShort(
+            tl::types::UpdateShort {
+                update: tl::enums::Update::LoginToken,
+                date: 100,
+            },
+        ));
+        assert!(login_token_present(&batch));
+        assert!(login_token_present(&batch));
+        assert!(!login_token_present(&UpdatesLike::MalformedUpdates));
+    }
+}

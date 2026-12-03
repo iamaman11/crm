@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import {record, records, string, strings} from "./json-boundary.mts";
 import {execFileSync} from "node:child_process";
-import {readFileSync, writeFileSync} from "node:fs";
+import {existsSync, readFileSync, writeFileSync} from "node:fs";
 import {dirname, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
@@ -125,6 +125,23 @@ function main(): void {
   const production = metadata("native");
   const owners = ownerPlan(report, production, root, worker);
   cargo(["test", "--locked", "--workspace", "--all-targets"]);
+  // Isolated native provider graph: never a WASM dependency or a second pipeline.
+  const proofManifest = resolve(root, "services/telegram-mtproto-proof/Cargo.toml");
+  const proofLock = resolve(dirname(proofManifest), "Cargo.lock");
+  const lockWasCommitted = existsSync(proofLock);
+  if (!lockWasCommitted) {
+    // Bootstrap the real Cargo lock on the GitHub runner. The draft must not
+    // receive Gate A PASS until this exact generated lock is committed.
+    cargo(["generate-lockfile", "--manifest-path", proofManifest]);
+    console.log("CRM_MT_PROTO_LOCK_BEGIN");
+    console.log(readFileSync(proofLock, "utf8"));
+    console.log("CRM_MT_PROTO_LOCK_END");
+  }
+  cargo(["test", "--locked", "--manifest-path", proofManifest,
+    "--target-dir", resolve(root, "target"), "--all-targets"]);
+  cargo(["fmt", "--manifest-path", proofManifest, "--all", "--", "--check"]);
+  assert(lockWasCommitted, "Native Telegram proof Cargo.lock must be committed before Gate A");
+
   const diagnosticsStarted=performance.now();
   cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),
     "--target-dir", resolve(root, "target"), "--features", "native", "--lib", "diagnostics::tests"]);

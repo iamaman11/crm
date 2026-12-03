@@ -1,0 +1,265 @@
+use crate::{NativeTransport, ProviderError, auth::Phase};
+use grammers_client::{message::Message, peer::Peer};
+use grammers_session::{Session, types::PeerId};
+use grammers_tl_types as tl;
+use std::{error::Error, num::NonZeroI64};
+use zeroize::{Zeroize, Zeroizing};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboundIdentity {
+    pub peer_user_id: i64,
+    pub message_id: i32,
+}
+
+impl InboundIdentity {
+    /// Only incoming messages from the exact ordinary, non-bot test peer.
+    pub(crate) fn from_message(message: &Message, expected: PeerId) -> Option<Self> {
+        let Some(Peer::User(user)) = message.peer() else {
+            return None;
+        };
+        if message.outgoing()
+            || message.peer_id() != expected
+            || message.sender_id() != Some(expected)
+            || user.id() != expected
+            || user.is_bot()
+            || user.deleted()
+            || message.id() <= 0
+        {
+            return None;
+        }
+        Some(Self {
+            peer_user_id: expected.bare_id()?,
+            message_id: message.id(),
+        })
+    }
+}
+
+/// A reply intention supplied by the durable proof journal. No Debug/Serialize
+/// implementation, because text is not diagnostic data.
+pub struct ReplyIntent {
+    inbound_message_id: i32,
+    random_id: NonZeroI64,
+    text: Zeroizing<String>,
+}
+
+impl ReplyIntent {
+    pub fn new(
+        inbound_message_id: i32,
+        random_id: i64,
+        text: Zeroizing<String>,
+    ) -> Result<Self, ProviderError> {
+        if inbound_message_id <= 0 || text.trim().is_empty() || text.chars().count() > 4096 {
+            return Err(ProviderError::InvalidReply);
+        }
+        Ok(Self {
+            inbound_message_id,
+            random_id: NonZeroI64::new(random_id).ok_or(ProviderError::InvalidReply)?,
+            text,
+        })
+    }
+
+    pub fn inbound_message_id(&self) -> i32 {
+        self.inbound_message_id
+    }
+
+    pub fn random_id(&self) -> i64 {
+        self.random_id.get()
+    }
+
+    pub fn text(&self) -> &str {
+        self.text.as_str()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    Accepted { message_id: i32 },
+    Unknown,
+}
+
+/// Not a storage implementation. The physical proof must supply a durable,
+/// account-scoped implementation that refuses duplicate intents, unresolved
+/// writes and stale leases. The provider does not own those rules.
+pub trait ReplyJournal {
+    fn mark_sending(
+        &mut self,
+        account_user_id: i64,
+        inbound: InboundIdentity,
+        intent: &ReplyIntent,
+    ) -> Result<(), ProviderError>;
+
+    fn record_outcome(
+        &mut self,
+        account_user_id: i64,
+        random_id: i64,
+        outcome: SendOutcome,
+    ) -> Result<(), ProviderError>;
+}
+
+impl<S: Session> NativeTransport<S>
+where
+    S::Error: Error + Send + Sync + 'static,
+{
+    /// Read back an existing inbound message from the verified account itself.
+    /// No username guessing, cold send, bot, group, channel, or read receipt.
+    pub async fn verify_inbound(
+        &mut self,
+        message_id: i32,
+    ) -> Result<InboundIdentity, ProviderError> {
+        self.verify_current_account().await?;
+        if message_id <= 0 {
+            return Err(ProviderError::InvalidReply);
+        }
+        let peer = self
+            .session
+            .peer_ref(self.test_peer_id)
+            .await
+            .map_err(|_| ProviderError::SessionStorage)?
+            .ok_or(ProviderError::InvalidPrivatePeer)?;
+        let messages = self
+            .client
+            .get_messages_by_id(peer, &[message_id])
+            .await
+            .map_err(|_| ProviderError::ProviderRead)?;
+        let mut messages = messages.into_iter();
+        let message = messages
+            .next()
+            .flatten()
+            .ok_or(ProviderError::InvalidPrivatePeer)?;
+        if messages.next().is_some() || message.id() != message_id {
+            return Err(ProviderError::InvalidPrivatePeer);
+        }
+        InboundIdentity::from_message(&message, self.test_peer_id)
+            .ok_or(ProviderError::InvalidPrivatePeer)
+    }
+
+    /// Exactly one application-level MTProto write. The durable SENDING record
+    /// must exist first; a lost acknowledgement must never trigger another send.
+    pub async fn send_reply<J: ReplyJournal>(
+        &mut self,
+        journal: &mut J,
+        intent: ReplyIntent,
+    ) -> Result<SendOutcome, ProviderError> {
+        if self.phase != Phase::Verified || self.send_blocked {
+            return Err(ProviderError::InvalidTransition);
+        }
+        let inbound = self.verify_inbound(intent.inbound_message_id()).await?;
+        let account_id = self.account_id.bare_id().ok_or(ProviderError::IdentityMismatch)?;
+        let peer = self
+            .session
+            .peer_ref(self.test_peer_id)
+            .await
+            .map_err(|_| ProviderError::SessionStorage)?
+            .ok_or(ProviderError::InvalidPrivatePeer)?;
+        if peer.id != self.test_peer_id {
+            return Err(ProviderError::InvalidPrivatePeer);
+        }
+        let mut request = reply_request(peer.into(), &intent);
+        // Keep this instance blocked even when a journal write fails: it could
+        // have committed without acknowledgement.
+        self.send_blocked = true;
+        journal
+            .mark_sending(account_id, inbound, &intent)
+            .map_err(|_| ProviderError::JournalUnconfirmed)?;
+        let response = self.client.invoke(&request).await;
+        request.message.zeroize();
+        let outcome = match response {
+            Ok(updates) => classify_response(&updates, intent.random_id()),
+            // Conservative proof classification: even RPC errors are UNKNOWN
+            // until the exact provider rejection semantics have been reviewed.
+            Err(_) => SendOutcome::Unknown,
+        };
+        journal
+            .record_outcome(account_id, intent.random_id(), outcome)
+            .map_err(|_| ProviderError::JournalUnconfirmed)?;
+        if matches!(outcome, SendOutcome::Accepted { .. }) {
+            self.send_blocked = false;
+        }
+        Ok(outcome)
+    }
+}
+
+fn reply_request(peer: tl::enums::InputPeer, intent: &ReplyIntent) -> tl::functions::messages::SendMessage {
+    tl::functions::messages::SendMessage {
+        no_webpage: true,
+        silent: false,
+        background: false,
+        clear_draft: false,
+        peer,
+        reply_to: None,
+        message: intent.text().to_owned(),
+        random_id: intent.random_id(),
+        reply_markup: None,
+        entities: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_floodskip: false,
+        allow_paid_stars: None,
+        suggested_post: None,
+        rich_message: None,
+    }
+}
+
+fn classify_response(updates: &tl::enums::Updates, random_id: i64) -> SendOutcome {
+    use tl::enums::Updates;
+    let message_id = match updates {
+        Updates::UpdateShortSentMessage(message) => Some(message.id),
+        Updates::Updates(container) => matching_id(&container.updates, random_id),
+        Updates::Combined(container) => matching_id(&container.updates, random_id),
+        _ => None,
+    };
+    match message_id.filter(|id| *id > 0) {
+        Some(message_id) => SendOutcome::Accepted { message_id },
+        None => SendOutcome::Unknown,
+    }
+}
+
+fn matching_id(updates: &[tl::enums::Update], random_id: i64) -> Option<i32> {
+    let mut matched = None;
+    for update in updates {
+        if let tl::enums::Update::MessageId(value) = update {
+            if value.random_id == random_id {
+                if value.id <= 0 || matched.is_some_and(|id| id != value.id) {
+                    return None;
+                }
+                matched = Some(value.id);
+            }
+        }
+    }
+    matched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intent_validates_ids_and_text_without_generating_a_new_random_id() {
+        assert!(ReplyIntent::new(0, 7, Zeroizing::new("x".into())).is_err());
+        assert!(ReplyIntent::new(1, 0, Zeroizing::new("x".into())).is_err());
+        assert!(ReplyIntent::new(1, 7, Zeroizing::new(" ".into())).is_err());
+        let intent = ReplyIntent::new(4, -7, Zeroizing::new("proof".into())).unwrap();
+        assert_eq!(intent.random_id(), -7);
+        let request = reply_request(tl::enums::InputPeer::Empty, &intent);
+        assert_eq!(request.random_id, -7);
+        assert_eq!(request.message, "proof");
+    }
+
+    #[test]
+    fn response_matching_rejects_missing_invalid_and_conflicting_ids() {
+        let mapping = |random_id, id| {
+            tl::enums::Update::MessageId(tl::types::UpdateMessageId { random_id, id })
+        };
+        assert_eq!(matching_id(&[mapping(7, 42)], 7), Some(42));
+        assert_eq!(matching_id(&[mapping(7, 42)], 8), None);
+        assert_eq!(matching_id(&[mapping(7, 0)], 7), None);
+        assert_eq!(matching_id(&[mapping(7, 42), mapping(7, 43)], 7), None);
+        assert_eq!(matching_id(&[mapping(7, 42), mapping(7, 42)], 7), Some(42));
+    }
+}
