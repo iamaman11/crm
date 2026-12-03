@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { TelegramAccountService } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
+import { fixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture = {
+  dispatch: Parameters<typeof fixtureRpc>[0];
+  sql: (query: string, ...params: string[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
+  admin: string;
+  viewer: string;
+  tenantB: string;
+  jwt: (email: string) => string;
+};
+
+const receipt = (value: any, response: Response, version: bigint) => {
+  assert.ok(value, "mutation/control receipt is required");
+  assert.equal(value.requestId, response.headers.get("x-request-id"));
+  assert.equal(value.resourceVersion, version);
+};
+
+export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, tenantB, jwt }: Fixture) {
+  const rpc = TelegramAccountService.method;
+  const ownerEmail = "telegram-owner-" + randomUUID() + "@example.test";
+  await sql(
+    "INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",
+    ownerEmail, "tenant-a", "viewer",
+  );
+  const owner = jwt(ownerEmail);
+  const accountId = "telegram-account-" + randomUUID();
+  const activeAccountId = "telegram-account-" + randomUUID();
+  const create = async (id: string, expectedId: bigint) => {
+    const response = await fixtureRpc(dispatch, rpc.createTelegramAccount, admin, {
+      accountId: id,
+      ownerIdentity: ownerEmail,
+      mode: 1,
+      expectedTelegramUserId: expectedId,
+      precondition: { idempotencyKey: "telegram-create-" + randomUUID() },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.account?.accountId, id);
+    assert.equal(response.body.account?.status, 1);
+    receipt(response.body.receipt, response, 1n);
+    return response.body.account;
+  };
+
+  await create(accountId, 12345n);
+
+  // QR start, poll and 2FA are owner-only, one-shot Runtime operations.
+  // The native workerd fixture has no Telegram Container credentials, so the
+  // correct result is a durable typed RUNNER_UNAVAILABLE outcome, never a fake login.
+  const startOperation = randomUUID();
+  const start = await fixtureRpc(dispatch, rpc.startOwnerConnection, owner, {
+    accountId,
+    operationId: startOperation,
+  });
+  assert.equal(start.status, 200);
+  assert.equal(start.body.connectionPhase, 5, "unavailable Runtime must be explicit FAILED, not a fake QR");
+  assert.equal(start.body.receipt?.failureCode, "runner_unavailable");
+  receipt(start.body.receipt, start, 1n);
+  assert.equal(start.body.receipt?.originalRequestId, startOperation);
+  assert.equal(start.body.loginUri, undefined, "no QR credential may be fabricated");
+
+  const poll = await fixtureRpc(dispatch, rpc.pollOwnerConnection, owner, {
+    accountId,
+    operationId: randomUUID(),
+  });
+  assert.equal(poll.status, 200);
+  assert.equal(poll.body.receipt?.failureCode, "runner_unavailable");
+  receipt(poll.body.receipt, poll, 1n);
+
+  const password = await fixtureRpc(dispatch, rpc.completeAccountPassword, owner, {
+    accountId,
+    operationId: randomUUID(),
+    password: new TextEncoder().encode("native-fixture-not-a-real-password"),
+  });
+  assert.equal(password.status, 200);
+  assert.equal(password.body.connectionPhase, 5);
+  assert.equal(password.body.receipt?.failureCode, "runner_unavailable");
+  receipt(password.body.receipt, password, 1n);
+  assert.equal(JSON.stringify(password.body).includes("native-fixture-not-a-real-password"), false);
+
+  const notOwnerStart = await fixtureRpc(dispatch, rpc.startOwnerConnection, viewer, {
+    accountId,
+    operationId: randomUUID(),
+  });
+  assert.equal(notOwnerStart.status, 403, "only the account owner can obtain QR");
+  const notOwnerPassword = await fixtureRpc(dispatch, rpc.completeAccountPassword, viewer, {
+    accountId,
+    operationId: randomUUID(),
+    password: new TextEncoder().encode("must-not-be-forwarded"),
+  });
+  assert.equal(notOwnerPassword.status, 403, "only the account owner can submit 2FA");
+
+  const confirm = await fixtureRpc(dispatch, rpc.confirmAccountConnection, owner, {
+    accountId,
+    precondition: { expectedVersion: 1n, idempotencyKey: "telegram-confirm-" + randomUUID() },
+  });
+  assert.equal(confirm.status, 200);
+  assert.equal(confirm.body.changed, false, "an unverified Telegram identity must not activate the CRM account");
+  assert.equal(confirm.body.receipt, undefined);
+  assert.equal(confirm.body.connectionPhase, 5);
+  assert.equal(confirm.body.failureCode, "runner_unavailable");
+
+  const ownerStatus = await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, owner, { accountId });
+  assert.equal(ownerStatus.status, 200);
+  assert.equal(ownerStatus.body.connectionPhase, 5);
+  assert.equal(ownerStatus.body.failureCode, "runner_unavailable");
+
+  await create(activeAccountId, 67890n);
+  const runtimeName = "crm-telegram-v1-" + createHash("sha256")
+    .update("crm-telegram-runtime-v1\0tenant-a\0" + activeAccountId)
+    .digest("hex");
+  const seedRequest = randomUUID();
+  await sql(
+    "UPDATE crm_telegram_accounts SET status='active',telegram_user_id=?,session_ref=?,session_key_version=1," +
+      "version=version+1,updated_at=updated_at+1,updated_by='service:telegram-runtime',request_id=? " +
+      "WHERE tenant='tenant-a' AND account_id=? AND status='pending_qr'",
+    "67890", runtimeName + ":1", seedRequest, activeAccountId,
+  );
+  const activeRow = (await sql(
+    "SELECT status,version,session_ref,session_key_version FROM crm_telegram_accounts " +
+      "WHERE tenant='tenant-a' AND account_id=?",
+    activeAccountId,
+  ))[0];
+  assert.equal(activeRow?.status, "active");
+  assert.equal(activeRow?.version, 2);
+
+  const setGrant = async (permission: number, label: string) => {
+    const response = await fixtureRpc(dispatch, rpc.setAccountGrant, admin, {
+      accountId: activeAccountId,
+      subject: { owner: { case: "assigneeIdentity", value: "native-viewer@example.test" } },
+      permission,
+      precondition: { idempotencyKey: "telegram-" + label + "-" + randomUUID() },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.grant?.permission, permission);
+    receipt(response.body.receipt, response, 1n);
+    return response.body.grant;
+  };
+
+  const readGrant = await setGrant(1, "read");
+  const replyGrant = await setGrant(2, "reply");
+  const visible = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
+  assert.equal(visible.status, 200);
+  assert.ok(visible.body.accounts.some((item: any) => item.accountId === activeAccountId));
+  const status = await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
+  assert.equal(status.status, 200);
+  assert.equal(status.body.account?.status, 3, "active account is visible through a live grant");
+  assert.equal(status.body.connectionPhase, 4);
+
+  const tenantIsolation = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, tenantB, { page: { pageSize: 25 } });
+  assert.equal(tenantIsolation.status, 200);
+  assert.equal(tenantIsolation.body.accounts.some((item: any) => item.accountId === activeAccountId), false);
+
+  const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
+    grantId: replyGrant.grantId,
+    precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-reply-" + randomUUID() },
+  });
+  assert.equal(revokeReply.status, 200);
+  assert.equal(revokeReply.body.grant?.status, 2);
+  receipt(revokeReply.body.receipt, revokeReply, 2n);
+  assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 200,
+    "READ remains after REPLY is revoked");
+
+  const revokeRead = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
+    grantId: readGrant.grantId,
+    precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-read-" + randomUUID() },
+  });
+  assert.equal(revokeRead.status, 200);
+  assert.equal(revokeRead.body.grant?.status, 2);
+  receipt(revokeRead.body.receipt, revokeRead, 2n);
+  assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
+  const hidden = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
+  assert.equal(hidden.body.accounts.some((item: any) => item.accountId === activeAccountId), false);
+
+  const disconnect = await fixtureRpc(dispatch, rpc.disconnectAccount, admin, {
+    accountId: activeAccountId,
+    precondition: { expectedVersion: 2n, idempotencyKey: "telegram-disconnect-" + randomUUID() },
+  });
+  assert.equal(disconnect.status, 200);
+  assert.equal(disconnect.body.account?.status, 6, "local CRM access is fenced before provider logout");
+  assert.equal(disconnect.body.localAccessRevoked, true);
+  assert.equal(disconnect.body.providerLogoutConfirmed, false,
+    "CI must not claim Telegram logout without a running provider");
+  receipt(disconnect.body.receipt, disconnect, 3n);
+
+  const finalStatus = await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
+  assert.equal(finalStatus.status, 403);
+  console.log(JSON.stringify({
+    event: "crm.native-g3-telegram-account-rpc",
+    result: "PASS",
+    account_create: true,
+    owner_only_qr_2fa: true,
+    stable_operation_ids: true,
+    runtime_unavailable_is_typed: true,
+    unverified_identity_not_activated: true,
+    shared_read_reply_grants: true,
+    grant_revocation: true,
+    tenant_isolation: true,
+    disconnect_fences_local_access: true,
+    provider_logout_not_falsely_confirmed: true,
+  }));
+}
