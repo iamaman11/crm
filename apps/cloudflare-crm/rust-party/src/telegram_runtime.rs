@@ -164,11 +164,7 @@ impl RuntimeClient {
         .await
     }
 
-    pub async fn reply_outcome(
-        &self,
-        request_id: &str,
-        random_id: i64,
-    ) -> Result<ControlResult> {
+    pub async fn reply_outcome(&self, request_id: &str, random_id: i64) -> Result<ControlResult> {
         if random_id == 0 {
             return Err(RuntimeClientError::InvalidRequest);
         }
