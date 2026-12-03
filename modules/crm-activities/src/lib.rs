@@ -3,6 +3,7 @@
 pub const MODULE_ID: &str = "crm.activities";
 
 pub mod automation;
+pub mod automation_approvals;
 pub mod domain;
 pub mod interactions;
 pub mod persistence;

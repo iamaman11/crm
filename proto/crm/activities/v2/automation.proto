@@ -14,6 +14,47 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_DEAL_CREATED = 3;
 }
 
+// A bounded, immutable, all-of approval policy for Deal-created follow-up.
+enum AutomationApprovalMode {
+  AUTOMATION_APPROVAL_MODE_UNSPECIFIED = 0;
+  AUTOMATION_APPROVAL_MODE_SINGLE = 1;
+  AUTOMATION_APPROVAL_MODE_SERIAL = 2;
+  AUTOMATION_APPROVAL_MODE_PARALLEL = 3;
+}
+message AutomationApprovalPolicy {
+  AutomationApprovalMode mode = 1;
+  string first_approver = 2;
+  string second_approver = 3;
+  int64 delay_seconds = 4;
+  int64 expiry_seconds = 5;
+}
+enum AutomationApprovalDecision {
+  AUTOMATION_APPROVAL_DECISION_UNSPECIFIED = 0;
+  AUTOMATION_APPROVAL_DECISION_APPROVE = 1;
+  AUTOMATION_APPROVAL_DECISION_REJECT = 2;
+}
+enum AutomationApprovalGateStatus {
+  AUTOMATION_APPROVAL_GATE_STATUS_UNSPECIFIED = 0;
+  AUTOMATION_APPROVAL_GATE_STATUS_WAITING_APPROVAL = 1;
+  AUTOMATION_APPROVAL_GATE_STATUS_WAITING_TIME = 2;
+  AUTOMATION_APPROVAL_GATE_STATUS_READY = 3;
+  AUTOMATION_APPROVAL_GATE_STATUS_REJECTED = 4;
+  AUTOMATION_APPROVAL_GATE_STATUS_EXPIRED = 5;
+  AUTOMATION_APPROVAL_GATE_STATUS_AUTHORITY_MISSING = 6;
+  AUTOMATION_APPROVAL_GATE_STATUS_SUPERSEDED = 7;
+  AUTOMATION_APPROVAL_GATE_STATUS_CANCELLED = 8;
+  AUTOMATION_APPROVAL_GATE_STATUS_COMMITTED = 9;
+}
+message AutomationApprovalGate {
+  AutomationApprovalMode mode = 1;
+  string first_approver = 2;
+  string second_approver = 3;
+  AutomationApprovalDecision first_decision = 4;
+  AutomationApprovalDecision second_decision = 5;
+  int64 not_before_unix_millis = 6;
+  int64 expires_at_unix_millis = 7;
+  AutomationApprovalGateStatus status = 8;
+}
 message AutomationRule {
   string rule_id = 1;
   int64 version = 2;
@@ -23,6 +64,7 @@ message AutomationRule {
   // Only a real, active human from this tenant; service identities are forbidden.
   string assignee_email = 6;
   int64 due_after_seconds = 7;
+  AutomationApprovalPolicy approval_policy = 8;
 }
 
 message PutAutomationRuleRequest {
@@ -34,6 +76,7 @@ message PutAutomationRuleRequest {
   int64 due_after_seconds = 6;
   // Absent expected_version creates; present expected_version replaces by CAS.
   crm.core.v2.MutationPrecondition precondition = 7;
+  AutomationApprovalPolicy approval_policy = 8;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -118,6 +161,7 @@ message AutomationRun {
   int64 source_version = 23;
   // Last safe error code from an attempt; never contains raw provider text.
   string last_error_code = 24;
+  AutomationApprovalGate approval_gate = 25;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;
@@ -160,7 +204,23 @@ message ListAutomationRunsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// The signed actor is the approver; no caller-supplied actor or tenant.
+message DecideAutomationApprovalRequest {
+  string rule_id = 1;
+  int64 rule_version = 2;
+  string source_id = 3;
+  string expected_task_id = 4;
+  AutomationApprovalDecision decision = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message DecideAutomationApprovalResponse {
+  AutomationRun run = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 service AutomationService {
+  rpc DecideAutomationApproval(DecideAutomationApprovalRequest) returns (DecideAutomationApprovalResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc PutAutomationRule(PutAutomationRuleRequest) returns (PutAutomationRuleResponse) {
     option idempotency_level = IDEMPOTENT;
   }
