@@ -189,25 +189,59 @@ impl ProofJournal {
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
-    /// An exact live UpdateMessageId may reconcile an already durable
-    /// intention independently of the difference cursor. No guessed mapping.
-    pub(crate) fn observe_mapping(
-        &mut self,
-        random_id: i64,
-        message_id: i32,
-    ) -> Result<(), ProviderError> {
+    /// Bounded, stable timeline page. Text is copied into a zeroizing wire
+    /// DTO; the decrypted snapshot is cleared when journal_read returns.
+    pub(crate) fn messages_after(
+        &self,
+        after: Option<crate::runtime_contract::MessageCursor>,
+        limit: u16,
+    ) -> Result<
+        (
+            Vec<crate::runtime_contract::RuntimeMessage>,
+            Option<crate::runtime_contract::MessageCursor>,
+            u64,
+        ),
+        ProviderError,
+    > {
+        if !(1..=100).contains(&limit) {
+            return Err(ProviderError::InvalidReply);
+        }
         self.0
-            .journal_change(|snapshot| {
-                if !snapshot.replies.contains_key(&random_id) {
-                    return Ok(());
+            .journal_read(|snapshot| {
+                let mut items = snapshot
+                    .messages
+                    .values()
+                    .map(|message| crate::runtime_contract::RuntimeMessage {
+                        peer_user_id: message.peer_user_id,
+                        message_id: message.message_id,
+                        outgoing: message.outgoing,
+                        sent_at: message.sent_at,
+                        edited_at: message.edited_at,
+                        text: message.text.clone(),
+                        deleted: message.deleted,
+                    })
+                    .collect::<Vec<_>>();
+                items.sort_by_key(|message| {
+                    (message.sent_at, message.peer_user_id, message.message_id)
+                });
+                if let Some(after) = after {
+                    items.retain(|message| {
+                        (message.sent_at, message.peer_user_id, message.message_id)
+                            > (after.sent_at, after.peer_user_id, after.message_id)
+                    });
                 }
-                apply_event(
-                    snapshot,
-                    &RecoveryEvent::AcceptedMapping {
-                        random_id,
-                        message_id,
-                    },
-                )
+                let has_more = items.len() > usize::from(limit);
+                items.truncate(usize::from(limit));
+                let next = if has_more {
+                    items.last().map(|message| crate::runtime_contract::MessageCursor {
+                        sent_at: message.sent_at,
+                        peer_user_id: message.peer_user_id,
+                        message_id: message.message_id,
+                    })
+                } else {
+                    None
+                };
+                Ok((items, next, snapshot.revision))
             })
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
