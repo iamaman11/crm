@@ -1,4 +1,5 @@
 import {useCallback,useState} from "react";
+import {SubscriptionsPanel} from "./SubscriptionsPanel";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {ContractState,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Contract} from "@ultimate-crm/client/cloudflare";
@@ -161,5 +162,6 @@ export function ContractsScreen(){
       </Card>
     </Card>}
     <MutationNotice state={mutation}/>
+    <SubscriptionsPanel canWrite={canWrite} contract={selected}/>
   </>;
 }

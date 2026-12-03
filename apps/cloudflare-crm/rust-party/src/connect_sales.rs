@@ -76,6 +76,7 @@ mod quality_stewardship_handlers;
 mod relationship_handlers;
 mod sales_handlers;
 mod sales_quote_handlers;
+mod subscription_handlers;
 mod task_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
@@ -1947,6 +1948,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(contract_handlers::ContractsV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(subscription_handlers::SubscriptionsV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

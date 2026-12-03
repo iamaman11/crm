@@ -1,0 +1,289 @@
+syntax = "proto3";
+
+package crm.contracts.v2;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+enum SubscriptionState {
+  SUBSCRIPTION_STATE_UNSPECIFIED = 0;
+  SUBSCRIPTION_STATE_DRAFT = 1;
+  SUBSCRIPTION_STATE_ACTIVE = 2;
+  SUBSCRIPTION_STATE_SUSPENDED = 3;
+  SUBSCRIPTION_STATE_TERMINATED = 4;
+}
+
+enum SubscriptionTransition {
+  SUBSCRIPTION_TRANSITION_UNSPECIFIED = 0;
+  SUBSCRIPTION_TRANSITION_ACTIVATE = 1;
+  SUBSCRIPTION_TRANSITION_SUSPEND = 2;
+  SUBSCRIPTION_TRANSITION_RESUME = 3;
+  SUBSCRIPTION_TRANSITION_TERMINATE = 4;
+}
+
+enum EntitlementStatus {
+  ENTITLEMENT_STATUS_UNSPECIFIED = 0;
+  ENTITLEMENT_STATUS_AVAILABLE = 1;
+  ENTITLEMENT_STATUS_SUBSCRIPTION_INACTIVE = 2;
+  ENTITLEMENT_STATUS_OUTSIDE_PERIOD = 3;
+  ENTITLEMENT_STATUS_CONTRACT_INELIGIBLE = 4;
+  ENTITLEMENT_STATUS_GRANT_MISSING = 5;
+  ENTITLEMENT_STATUS_EXHAUSTED = 6;
+}
+
+message SubscriptionPeriod {
+  google.protobuf.Timestamp start = 1;
+  google.protobuf.Timestamp end = 2;
+}
+
+message EntitlementRule {
+  string code = 1;
+  string unit = 2;
+  int64 limit = 3;
+}
+
+message SubscriptionPlanRevision {
+  string plan_id = 1;
+  int64 version = 2;
+  string label = 3;
+  string catalog_item_id = 4;
+  string catalog_item_version_id = 5;
+  string price_book_version_id = 6;
+  repeated EntitlementRule grants = 7;
+}
+
+message SubscriptionSource {
+  string contract_id = 1;
+  int64 contract_version = 2;
+  int64 contract_revision = 3;
+  string account_id = 4;
+  string order_id = 5;
+  int64 order_version = 6;
+  string quote_id = 7;
+  int64 quote_revision = 8;
+  uint32 line_index = 9;
+  string catalog_item_id = 10;
+  string catalog_item_version_id = 11;
+  string price_book_version_id = 12;
+  string currency_code = 13;
+  uint32 currency_precision = 14;
+  int64 quantity_micros = 15;
+  int64 unit_minor = 16;
+  int64 net_minor = 17;
+  int64 gross_minor = 18;
+}
+
+message SubscriptionUsageBalance {
+  string grant_code = 1;
+  string unit = 2;
+  int64 used = 3;
+}
+
+message Subscription {
+  string subscription_id = 1;
+  int64 version = 2;
+  SubscriptionSource source = 3;
+  SubscriptionPlanRevision plan = 4;
+  SubscriptionPeriod period = 5;
+  SubscriptionState state = 6;
+  repeated SubscriptionUsageBalance balances = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message SubscriptionUsage {
+  string grant_code = 1;
+  string unit = 2;
+  int64 amount = 3;
+  string source_reference = 4;
+}
+
+message SubscriptionEvent {
+  Subscription subscription = 1;
+  string action = 2;
+  string actor = 3;
+  string request_id = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+  SubscriptionUsage usage = 6;
+}
+
+message PublishSubscriptionPlanRequest {
+  SubscriptionPlanRevision plan = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message PublishSubscriptionPlanResponse {
+  SubscriptionPlanRevision plan = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetSubscriptionPlanRequest {
+  string plan_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+
+message GetSubscriptionPlanResponse {
+  SubscriptionPlanRevision plan = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListSubscriptionPlansRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+
+message ListSubscriptionPlansResponse {
+  repeated SubscriptionPlanRevision plans = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message CreateSubscriptionRequest {
+  string subscription_id = 1;
+  string contract_id = 2;
+  int64 contract_version = 3;
+  string plan_id = 4;
+  int64 plan_version = 5;
+  uint32 line_index = 6;
+  SubscriptionPeriod period = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+
+message CreateSubscriptionResponse {
+  Subscription subscription = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message TransitionSubscriptionRequest {
+  string subscription_id = 1;
+  SubscriptionTransition transition = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message TransitionSubscriptionResponse {
+  Subscription subscription = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ChangeSubscriptionPlanRequest {
+  string subscription_id = 1;
+  int64 contract_version = 2;
+  string plan_id = 3;
+  int64 plan_version = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message ChangeSubscriptionPlanResponse {
+  Subscription subscription = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RenewSubscriptionPeriodRequest {
+  string subscription_id = 1;
+  int64 contract_version = 2;
+  string plan_id = 3;
+  int64 plan_version = 4;
+  SubscriptionPeriod period = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+
+message RenewSubscriptionPeriodResponse {
+  Subscription subscription = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RecordSubscriptionUsageRequest {
+  string subscription_id = 1;
+  string grant_code = 2;
+  int64 amount = 3;
+  string source_reference = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message RecordSubscriptionUsageResponse {
+  Subscription subscription = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetSubscriptionRequest {
+  string subscription_id = 1;
+  google.protobuf.Timestamp as_of = 2;
+  optional string receipt_idempotency_key = 3;
+}
+
+message GetSubscriptionResponse {
+  Subscription subscription = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListSubscriptionsRequest {
+  optional string account_id = 1;
+  optional string contract_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+
+message ListSubscriptionsResponse {
+  repeated Subscription subscriptions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ListSubscriptionHistoryRequest {
+  string subscription_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListSubscriptionHistoryResponse {
+  repeated SubscriptionEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message CheckEntitlementRequest {
+  string subscription_id = 1;
+  string grant_code = 2;
+  google.protobuf.Timestamp as_of = 3;
+}
+
+message CheckEntitlementResponse {
+  Subscription subscription = 1;
+  EntitlementStatus status = 2;
+  optional int64 remaining = 3;
+  google.protobuf.Timestamp as_of = 4;
+}
+
+service SubscriptionService {
+  rpc PublishSubscriptionPlan(PublishSubscriptionPlanRequest) returns (PublishSubscriptionPlanResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetSubscriptionPlan(GetSubscriptionPlanRequest) returns (GetSubscriptionPlanResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSubscriptionPlans(ListSubscriptionPlansRequest) returns (ListSubscriptionPlansResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateSubscription(CreateSubscriptionRequest) returns (CreateSubscriptionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc TransitionSubscription(TransitionSubscriptionRequest) returns (TransitionSubscriptionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ChangeSubscriptionPlan(ChangeSubscriptionPlanRequest) returns (ChangeSubscriptionPlanResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RenewSubscriptionPeriod(RenewSubscriptionPeriodRequest) returns (RenewSubscriptionPeriodResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordSubscriptionUsage(RecordSubscriptionUsageRequest) returns (RecordSubscriptionUsageResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetSubscription(GetSubscriptionRequest) returns (GetSubscriptionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSubscriptions(ListSubscriptionsRequest) returns (ListSubscriptionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListSubscriptionHistory(ListSubscriptionHistoryRequest) returns (ListSubscriptionHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CheckEntitlement(CheckEntitlementRequest) returns (CheckEntitlementResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

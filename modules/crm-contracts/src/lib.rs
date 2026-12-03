@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
 //! Contracts owns effective-dated commercial commitments, not Orders,
-//! Quotes, signatures, subscriptions, or billing.
+//! Quotes, signatures, or billing. Subscription terms and entitlements extend
+//! this same commercial owner.
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use crm_orders::{Order, OrderStatus};
 use serde::{Deserialize, Serialize};
+
+pub mod subscriptions;
 
 pub const MODULE_ID: &str = "crm.contracts";
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {verifySubscriptions} from "./subscriptions.mts";
 import {chromium} from "playwright";
 import {ContractService,ContractState} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -94,7 +95,8 @@ export async function verifyContracts(f:Fixture){
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   await assert.rejects(sql("UPDATE crm_contract_events SET action='create' WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   await assert.rejects(sql("DELETE FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId));
-  await verifyBrowser(f,browserSource.orderId,browserSource.version);
+  const subscriptionContractId=await verifyBrowser(f,browserSource.orderId,browserSource.version);
+  await verifySubscriptions(f,subscriptionContractId);
   console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:4,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true}));
   return contractId;
 }
@@ -113,7 +115,7 @@ async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint){
       await page.getByLabel("Order ID",{exact:true}).fill(orderId);
       await page.getByLabel("Версия заказа",{exact:true}).fill(orderVersion.toString());
       await page.getByLabel("Account ID",{exact:true}).fill(f.accountId);
-      await page.getByLabel("Начало действия",{exact:true}).fill(local(Date.now()+3_600_000));
+      await page.getByLabel("Начало действия",{exact:true}).fill(local(Date.now()-3_600_000));
       await page.getByLabel("Истечение (не включительно)",{exact:true}).fill(local(Date.now()+86_400_000));
       await page.getByLabel("Условия",{exact:true}).fill("Browser terms");
       const response=page.waitForResponse(r=>r.url().endsWith(fixtureRpcPath(ContractService.method.createContract))&&r.request().method()==="POST");
@@ -157,4 +159,5 @@ async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint){
       assert.equal(await page.getByRole("button",{name:"Расторгнуть договор",exact:true}).count(),0);
     }finally{await viewer.close();}
   }finally{await browser.close();}
+  return id;
 }
