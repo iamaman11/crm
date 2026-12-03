@@ -49,7 +49,8 @@ jobs:
           node --check apps/cloudflare-crm/e2e/live.mts
           node --check apps/cloudflare-crm/e2e/published-smoke.mts
           node --check apps/cloudflare-crm/scripts/deploy.mts
-          node --check apps/cloudflare-crm/telegram-runtime/src/index.mjs
+          node --check apps/cloudflare-crm/worker-entrypoint.mjs
+          node --check apps/cloudflare-crm/telegram-runtime/src/classes.mjs
       - name: Verify Python governance and affected-scope tests using declared dependencies
         env:
           PUSH_BEFORE: ${{ github.event.before }}
@@ -188,15 +189,28 @@ jobs:
           set -euo pipefail
           deny="$RUNNER_TEMP/crm-cargo-deny/bin/cargo-deny"
           if [ ! -x "$deny" ] || [ "$("$deny" --version 2>/dev/null)" != "cargo-deny 0.22.0" ]; then
-            cargo install --locked --root "$RUNNER_TEMP/crm-cargo-deny" cargo-deny --version 0.22.0
+            # P17: upstream's exact release archive; verify the pinned digest
+            # before extracting only the executable. Network failure retains
+            # the original Cargo path; digest mismatch fails closed.
+            archive="$RUNNER_TEMP/cargo-deny-0.22.0-x86_64-unknown-linux-musl.tar.gz"
+            if [[ "$(uname -m)" == x86_64 ]] &&
+               curl --fail --silent --show-error --location --connect-timeout 5 --max-time 25 \
+                 --output "$archive" 'https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.0/cargo-deny-0.22.0-x86_64-unknown-linux-musl.tar.gz'; then
+              printf '%s  %s\n' '98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786' "$archive" | sha256sum --check --strict
+              mkdir -p "$(dirname "$deny")"
+              tar -xOzf "$archive" cargo-deny-0.22.0-x86_64-unknown-linux-musl/cargo-deny > "$deny.tmp"
+              chmod 0755 "$deny.tmp"
+              mv "$deny.tmp" "$deny"
+              echo 'crm.cli-delivery cargo-deny=upstream-verified'
+            else
+              echo 'crm.cli-delivery cargo-deny=cargo-fallback'
+              cargo install --locked --root "$RUNNER_TEMP/crm-cargo-deny" cargo-deny --version 0.22.0
+            fi
           fi
           "$deny" --version | grep -Fx 'cargo-deny 0.22.0'
           "$deny" --locked --config deny.toml --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc check --show-stats
           (cd apps/cloudflare-crm/rust-party && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target wasm32-unknown-unknown check --show-stats)
           echo "CRM_ROOT_AND_WORKER_DEPENDENCY_SECURITY=PASS"
-          # Independent native MTProto proof graph: same strict policy, no exceptions.
-          (cd apps/cloudflare-crm/telegram-mtproto-proof && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target x86_64-unknown-linux-gnu check --show-stats)
-          echo "CRM_TELEGRAM_PROOF_DEPENDENCY_SECURITY=PASS"
       # Keep Clippy after Buf/TypeScript to avoid runner process exhaustion.
       - name: Check Worker with WASM Clippy
         shell: bash
@@ -213,12 +227,26 @@ jobs:
             ~/.cargo/bin/worker-build
           key: ${{ runner.os }}-crm-rust1100-wasm-bindgen-0.2.130-worker-build-0.9.0-v1
       - name: Install exact native wasm-bindgen CLI from Cargo registry
-        # worker-build 0.9.0 officially supports WASM_BINDGEN_BIN. Fetching the
-        # pinned CLI from crates.io avoids unstable GitHub Releases binary URLs.
+        # worker-build 0.9.0 supports WASM_BINDGEN_BIN. P17 tries the exact
+        # upstream release digest first, retaining the pinned Cargo fallback.
         run: |
+          set -euo pipefail
           if ! command -v wasm-bindgen >/dev/null ||
              [ "$(wasm-bindgen --version)" != "wasm-bindgen 0.2.130" ]; then
-            cargo install --locked wasm-bindgen-cli --version 0.2.130
+            archive="$RUNNER_TEMP/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz"
+            if [[ "$(uname -m)" == x86_64 ]] &&
+               curl --fail --silent --show-error --location --connect-timeout 5 --max-time 25 \
+                 --output "$archive" 'https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz'; then
+              printf '%s  %s\n' '9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' "$archive" | sha256sum --check --strict
+              mkdir -p "$HOME/.cargo/bin"
+              tar -xOzf "$archive" wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen > "$HOME/.cargo/bin/wasm-bindgen.tmp"
+              chmod 0755 "$HOME/.cargo/bin/wasm-bindgen.tmp"
+              mv "$HOME/.cargo/bin/wasm-bindgen.tmp" "$HOME/.cargo/bin/wasm-bindgen"
+              echo 'crm.cli-delivery wasm-bindgen=upstream-verified'
+            else
+              echo 'crm.cli-delivery wasm-bindgen=cargo-fallback'
+              cargo install --locked wasm-bindgen-cli --version 0.2.130
+            fi
           fi
           test "$(wasm-bindgen --version)" = "wasm-bindgen 0.2.130"
           echo "WASM_BINDGEN_BIN=$(command -v wasm-bindgen)" >> "$GITHUB_ENV"
@@ -257,6 +285,13 @@ jobs:
           wait "$owners_pid" || status=$?
           wait "$worker_pid" || status=$?
           exit "$status"
+      - name: Verify locked native MTProto proof dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          deny="$RUNNER_TEMP/crm-cargo-deny/bin/cargo-deny"
+          (cd apps/cloudflare-crm/telegram-mtproto-proof && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target x86_64-unknown-linux-gnu check --show-stats)
+          echo "CRM_TELEGRAM_PROOF_DEPENDENCY_SECURITY=PASS"
       - name: Build the release Worker and test signed workerd/D1/Chromium
         id: crm_native_workerd
         working-directory: apps/cloudflare-crm

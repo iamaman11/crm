@@ -1,16 +1,18 @@
 # CRM Telegram native runtime — STAGING
 
-This package is an isolated Cloudflare Container pilot for the existing
-Grammers proof crate. It is not a CRM API, does not read D1, and has no
-Telegram authorization or send command.
+This is an internal Container attached to the existing `crm-dev` Worker.
+It is not a second Worker, public API, CRM business service or D1 consumer.
+The Durable Object controls one Container lifecycle; the existing Worker
+remains the only business/API entrypoint.
 
-## Cloudflare resources
+## Resources
 
-- Worker and Container application: `crm-telegram-staging-runtime`
+- Existing Worker: `crm-dev` (same script, no new Worker)
 - Durable Object class: `TelegramRuntime`, SQLite-backed
+- Container application: `TelegramRuntime`, `durable_object` scheduling policy
 - R2 bucket: `crm-telegram-staging-sessions` (WEUR location hint, default jurisdiction)
 - R2 gateway: internal WorkerEntrypoint outbound HTTP intercept; the
-  container receives no R2 access keys.
+  container receives no R2 API credentials.
 - Container size: `lite` (1/16 vCPU, 256 MiB RAM, 2 GB disk)
 - STAGING inactivity timeout: 60 seconds after the Durable Object becomes idle
 
@@ -28,7 +30,7 @@ The container can access only two fixed paths:
   replacement uses `If-Match` with the exact ETag. Session objects cannot
   be deleted through the container gateway.
 - `/probe/{32 lowercase hex chars}`: unique synthetic probe objects. The
-  gateway scopes the key under the current DO ID and allows cleanup.
+  gateway scopes the key under the current DO ID and allows conditional cleanup.
 
 The Rust `R2SnapshotStore` validates the existing `CRMTGP01` envelope,
 uses conditional R2 writes, reconciles ambiguous responses by reading the
@@ -43,21 +45,18 @@ native storage primitive; wiring it into the Grammers Session and journal
 requires the next explicit async-storage refactor. Do not claim that a live
 Telegram session already persists to R2.
 
-## Container build
+## Deployment and one-time probe
 
-From `apps/cloudflare-crm`, Wrangler uses the isolated Dockerfile and Cargo.lock
-to build a `linux/amd64` native binary:
+The existing `crm-dev` Wrangler configuration builds this image from
+`telegram-runtime/Dockerfile`; the existing Worker script exports the DO
+class and internal R2 gateway. The Worker has no new public route. Its
+existing scheduled handler checks for a one-time R2 object at
+`staging/probe-trigger`; when present, it deletes the trigger, starts one
+Container, performs health/R2/TCP probes, and writes sanitized results to
+`staging/probe-results/latest.json`. Without that trigger, no Container is
+started by the scheduled handler.
 
-```sh
-pnpm exec wrangler deploy --config telegram-runtime/wrangler.jsonc
-```
-
-The staging Worker has no public route; its fetch handler always returns 404.
-A temporary scheduled probe can be configured through the Cloudflare API and
-must be removed after one successful run. Sanitized results are written to
-`staging/probe-results/latest.json`.
-
-## Safety
+## Safety and open work
 
 - No Telegram API ID/hash, owner account, 2FA password or session key in
   source, Worker variables, build arguments, image or CI.

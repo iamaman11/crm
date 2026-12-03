@@ -1,10 +1,10 @@
 {
   "name": "crm-dev",
-  "main": "./rust-party/build/index.js",
+  "main": "./worker-entrypoint.mjs",
   "workers_dev": false,
   "preview_urls": false,
   "account_id": "5bd5e1e1e813f061afc259e91334262d",
-  "compatibility_date": "2026-11-07",
+  "compatibility_date": "2026-12-03",
   "vars": {
     "CRM_ACCESS_AUDIENCE": "e0a664cf4f46f0d13d0ac0d8dd621c718c70842a377bf6738d1a24f0d16cedc7"
   },
@@ -16,6 +16,23 @@
       "migrations_dir": "migrations"
     }
   ],
+  "containers": [{
+    "class_name": "TelegramRuntime",
+    "scheduling_policy": "durable_object",
+    "images": {
+      "base": { "dockerfile": "./telegram-runtime/Dockerfile" }
+    }
+  }],
+  "durable_objects": {
+    "bindings": [{ "name": "TELEGRAM_RUNTIME", "class_name": "TelegramRuntime" }]
+  },
+  "exports": {
+    "TelegramRuntime": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "r2_buckets": [{
+    "binding": "TELEGRAM_SESSIONS",
+    "bucket_name": "crm-telegram-staging-sessions"
+  }],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
