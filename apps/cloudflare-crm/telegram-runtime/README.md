@@ -1,70 +1,69 @@
-# CRM Telegram native runtime — STAGING
+# CRM Telegram Cloudflare runtime — STAGING
 
-This is an internal Container attached to the existing `crm-dev` Worker.
-It is not a second Worker, public API, CRM business service or D1 consumer.
-The Durable Object controls one Container lifecycle; the existing Worker
-remains the only business/API entrypoint.
+## Approved placement
 
-## Resources
+The existing CRM Workers-rs Worker remains the sole API and business owner.
+One Durable Object is assigned to each tenant/CRM Telegram account using an
+opaque deterministic identity. That DO owns the account generation, Container
+lifecycle, R2 scope and allowlisted TCP egress sockets.
 
-- Existing Worker: `crm-dev` (same script, no new Worker)
-- Durable Object class: `TelegramRuntime`, SQLite-backed
-- Container application: `TelegramRuntime`, `durable_object` scheduling policy
-- R2 bucket: `crm-telegram-staging-sessions` (WEUR location hint, default jurisdiction)
-- R2 gateway: internal WorkerEntrypoint outbound HTTP intercept; the
-  container receives no R2 API credentials.
-- Container size: `lite` (1/16 vCPU, 256 MiB RAM, 2 GB disk)
-- STAGING inactivity timeout: 60 seconds after the Durable Object becomes idle
-- Platform maturity: Cloudflare's `durable_object` Container scheduling policy is beta; this is a STAGING proof, not Production approval
+A Linux Cloudflare Container runs the native Tokio/Grammers process. It has no
+D1 access and no public endpoint. The browser only talks to the existing CRM
+Connect API. No second Worker, self-managed VM, separate database or local
+Windows installation is part of the runtime.
 
-The one-minute idle timeout is only for infrastructure proof. It is not
-suitable for real-time Telegram updates. The production session runtime must
-remain connected while an account is active and recover updates after
-Cloudflare stops or replaces a Container.
+## Network boundary
+
+- Container starts with `enableInternet: false`.
+- Its only outbound HTTP interceptions are `crm-r2` and `crm-tcp`.
+- `TcpGateway` is an internal WorkerEntrypoint, not a public route.
+- The account-scoped Durable Object opens TCP sockets with
+  `cloudflare:sockets.connect()`.
+- The DO validates exact Telegram DC IP addresses and TCP port 443 against
+  the shared `telegram-dc-allowlist.json`.
+- Arbitrary IPs, hostnames, other ports and un-intercepted Container egress
+  are denied.
+
+The internal TCP gateway has bounded per-DO socket count, bounded queues,
+single-reader long polling, a 1 MiB backpressure ceiling and 64 KiB write
+chunks. The local Container SOCKS5 adapter is the next integration step; until
+it is present, the Container has no Telegram TCP transport and reports
+`telegram_transport: NOT_CONFIGURED`.
 
 ## R2 object contract
 
-The container can access only two fixed paths:
+The native proof crate now provides `ProofStore::create_r2` and
+`ProofStore::restore_r2`. Grammers Session and RecoveryJournal mutations
+write an encrypted snapshot to a private ephemeral cache and synchronously
+commit the same ciphertext to R2 with ETag compare-and-swap before returning.
+A failed or ambiguous R2 commit poisons the store. A local mock-R2 test covers
+create, journal mutation, restore and checkpoint.
 
-- `/session/state.enc`: one encrypted snapshot for the DO/account/generation
-  supplied by the owning Durable Object. Create uses `If-None-Match: *`;
-  replacement uses `If-Match` with the exact ETag. Session objects cannot
-  be deleted through the container gateway.
-- `/probe/{32 lowercase hex chars}`: unique synthetic probe objects. The
-  gateway scopes the key under the current DO ID and allows conditional cleanup.
+The Worker gateway maps the R2 session object to the opaque DO ID, generation
+and key version. It receives no R2 credentials. The Container's current
+`/r2-probe` is still a synthetic encrypted fixture; the Container HTTP
+process has not yet been wired to start the full `ProofRuntime` from the
+R2-backed store. This proof store is not yet the final multi-peer production
+session/journal schema. The object limit is 16 MiB and must be revisited
+before production-scale history.
 
-The Rust `R2SnapshotStore` validates the existing `CRMTGP01` envelope,
-uses conditional R2 writes, reconciles ambiguous responses by reading the
-expected ciphertext, and fails closed on ETag conflicts. The container probe
-creates, reads, CAS-replaces, decrypts and validates a synthetic AES-GCM
-snapshot, then deletes the probe object. No real session key or Telegram
-credential is used.
+## Runtime lifecycle
 
-The current local `ProofStore` still uses its private Unix directory and
-exclusive file lock. The asynchronous R2 snapshot repository is a separate
-native storage primitive; wiring it into the Grammers Session and journal
-requires the next explicit async-storage refactor. Do not claim that a live
-Telegram session already persists to R2.
+The DO configuration is immutable for one generation and key version. A
+different generation requires a separate authorized lifecycle transition;
+it cannot overwrite an existing scope. Account-mode Containers use the
+Cloudflare `basic` instance and a six-hour inactivity timeout renewed by
+internal heartbeat. The staging smoke uses `lite` and a 60-second timeout.
 
-## Deployment and one-time probe
+Cloudflare's `durable_object` Container scheduling policy remains public
+beta as of 2026-12-03. This architecture is STAGING-only until a separate
+Production review. The optional local Unix proof operator remains a developer
+harness; its platform limitation is not a CRM deployment prerequisite.
 
-The existing `crm-dev` Wrangler configuration builds this image from
-`telegram-runtime/Dockerfile`; the existing Worker script exports the DO
-class and internal R2 gateway. The Worker has no new public route. Its
-existing scheduled handler checks for a one-time R2 object at
-`staging/probe-trigger`; when present, it deletes the trigger, starts one
-Container, performs health/R2/TCP probes, and writes sanitized results to
-`staging/probe-results/latest.json`. Without that trigger, no Container is
-started by the scheduled handler.
+## Current acceptance boundary
 
-## Safety and open work
-
-- No Telegram API ID/hash, owner account, 2FA password or session key in
-  source, Worker variables, build arguments, image or CI.
-- No real Telegram account is authorized by the smoke binary.
-- Outbound Internet is enabled only for the staging probe's TCP reachability
-  check. Before real MTProto use, restrict outbound destinations to documented
-  Telegram DC endpoints and review the network policy.
-- R2 bucket has a WEUR location hint but default jurisdiction; it is not an
-  EU-jurisdiction storage guarantee. Do not store real personal Telegram
-  sessions here until the data-residency decision is made.
+The current Container proves health and synthetic R2 round-trip only. The
+Cloudflare DO has the allowlisted TCP socket gateway, but the Container's
+SOCKS5 adapter and live Grammers startup are not yet wired. No QR login, 2FA,
+message ingestion, sending, CRM outbox reconciliation or revocation has been
+physically accepted. Do not authorize real accounts yet.

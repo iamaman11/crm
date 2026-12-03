@@ -9,20 +9,14 @@ use axum::{
 };
 use crm_telegram_mtproto_proof::{R2ProbeStatus, R2SnapshotStore};
 use serde::Serialize;
-use std::{net::SocketAddr, time::Duration};
-use tokio::{net::TcpStream, time::timeout};
+use std::net::SocketAddr;
 
 #[derive(Serialize)]
 struct Health {
     status: &'static str,
     component: &'static str,
     version: &'static str,
-}
-
-#[derive(Serialize)]
-struct TcpProbe {
-    endpoint: &'static str,
-    reachable: bool,
+    internet_enabled: bool,
 }
 
 async fn health() -> Json<Health> {
@@ -30,6 +24,7 @@ async fn health() -> Json<Health> {
         status: "ready",
         component: "crm-telegram-container",
         version: env!("CARGO_PKG_VERSION"),
+        internet_enabled: false,
     })
 }
 
@@ -38,25 +33,6 @@ async fn r2_probe() -> Result<Json<R2ProbeStatus>, StatusCode> {
         .await
         .map(Json)
         .map_err(|_| StatusCode::BAD_GATEWAY)
-}
-
-async fn tcp_probe() -> Json<Vec<TcpProbe>> {
-    let endpoints = ["149.154.167.50:443", "149.154.167.51:443"];
-    let mut results = Vec::with_capacity(endpoints.len());
-    for endpoint in endpoints {
-        let reachable = match timeout(Duration::from_secs(4), TcpStream::connect(endpoint)).await {
-            Ok(Ok(stream)) => {
-                drop(stream);
-                true
-            }
-            _ => false,
-        };
-        results.push(TcpProbe {
-            endpoint,
-            reachable,
-        });
-    }
-    Json(results)
 }
 
 async fn shutdown_signal() {
@@ -78,8 +54,7 @@ async fn shutdown_signal() {
 async fn main() {
     let app = Router::new()
         .route("/health", get(health))
-        .route("/r2-probe", post(r2_probe))
-        .route("/telegram-tcp-probe", get(tcp_probe));
+        .route("/r2-probe", post(r2_probe));
     let address = SocketAddr::from(([0, 0, 0, 0], 8080));
     let Ok(listener) = tokio::net::TcpListener::bind(address).await else {
         std::process::exit(1);

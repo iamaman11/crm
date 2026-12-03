@@ -1,38 +1,58 @@
+import { connect } from "cloudflare:sockets";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import {
+  accountRuntimeName,
+  isAllowedTelegramDc,
+  isTunnelId,
+  parseRuntimeScope,
+  parseTunnelTarget,
+  sameRuntimeScope,
+  sessionObjectKey,
+} from "./protocol.mjs";
 
 const PORT = 8080;
-const IDLE_TIMEOUT_MS = 60_000;
+const SMOKE_IDLE_TIMEOUT_MS = 60_000;
+const ACTIVE_IDLE_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const MAX_OBJECT_BYTES = 16 * 1024 * 1024 + 36;
+const MAX_TUNNEL_WRITE_BYTES = 64 * 1024;
+const MAX_TUNNEL_QUEUE_BYTES = 1024 * 1024;
+const TUNNEL_READ_WAIT_MS = 55_000;
+const RUNTIME_SCOPE_KEY = "telegram-runtime-scope-v1";
+const NETWORK_POLICY_KEY = "telegram-network-policy-version";
+const NETWORK_POLICY_VERSION = 2;
+
+const noStore = { "cache-control": "no-store" };
+const empty = (status) => new Response(null, { status, headers: noStore });
+const json = (value, status = 200) =>
+  Response.json(value, { status, headers: noStore });
 
 export class R2Gateway extends WorkerEntrypoint {
   async fetch(request) {
     const url = new URL(request.url);
     const props = this.ctx.props;
-    const containerId = String(props?.containerId ?? "");
-    if (!containerId || containerId.length > 128) return new Response(null, { status: 404 });
+    const scopeId = String(props?.scopeId ?? "");
+    const generation = Number(props?.generation);
+    const keyVersion = Number(props?.keyVersion);
+    if (!/^[0-9a-f]{64}$/.test(scopeId)) return empty(404);
 
     let key;
     let probe = false;
     if (url.pathname === "/session/state.enc") {
-      const accountId = String(props?.accountId ?? "");
-      const generation = Number(props?.generation);
-      if (!/^[1-9][0-9]{0,18}$/.test(accountId) || !Number.isSafeInteger(generation) || generation <= 0) {
-        return new Response(null, { status: 404 });
-      }
-      key = `sessions/${containerId}/${accountId}/${generation}/state.enc`;
+      key = sessionObjectKey(scopeId, generation, keyVersion);
+      if (key === null) return empty(404);
     } else {
       const match = url.pathname.match(/^\/probe\/([0-9a-f]{32})$/);
-      if (!match) return new Response(null, { status: 404 });
+      if (!match) return empty(404);
       probe = true;
-      key = `staging/probes/${containerId}/${match[1]}.enc`;
+      key = `staging/probes/${scopeId}/${match[1]}.enc`;
     }
 
     const bucket = this.env.TELEGRAM_SESSIONS;
     if (request.method === "GET") {
       const object = await bucket.get(key, { onlyIf: request.headers });
-      if (object === null) return new Response(null, { status: 404 });
-      if (!("body" in object)) return new Response(null, { status: 412 });
-      if (object.size > MAX_OBJECT_BYTES) return new Response(null, { status: 413 });
+      if (object === null) return empty(404);
+      if (!("body" in object)) return empty(412);
+      if (object.size > MAX_OBJECT_BYTES) return empty(413);
       const headers = new Headers();
       object.writeHttpMetadata(headers);
       headers.set("etag", object.httpEtag);
@@ -42,53 +62,107 @@ export class R2Gateway extends WorkerEntrypoint {
     if (request.method === "PUT") {
       const createOnly = request.headers.get("if-none-match") === "*";
       const replaceOnly = request.headers.has("if-match");
-      if (!createOnly && !replaceOnly) return new Response(null, { status: 428 });
+      if (!createOnly && !replaceOnly) return empty(428);
       const contentLength = request.headers.get("content-length");
-      if (contentLength === null) return new Response(null, { status: 411 });
+      if (contentLength === null) return empty(411);
       const declared = Number(contentLength);
       if (!Number.isSafeInteger(declared) || declared < 36 || declared > MAX_OBJECT_BYTES) {
-        return new Response(null, { status: 413 });
+        return empty(413);
       }
-      if (request.body === null) return new Response(null, { status: 400 });
+      if (request.body === null) return empty(400);
       const object = await bucket.put(key, request.body, {
         onlyIf: request.headers,
         httpMetadata: { contentType: "application/octet-stream", cacheControl: "no-store" },
       });
-      if (object === null) return new Response(null, { status: 412 });
-      return new Response(null, { status: 204, headers: { etag: object.httpEtag } });
+      if (object === null) return empty(412);
+      return new Response(null, { status: 204, headers: { etag: object.httpEtag, ...noStore } });
     }
     if (request.method === "DELETE" && probe) {
       const object = await bucket.get(key);
-      if (object === null) return new Response(null, { status: 404 });
-      if (request.headers.get("if-match") !== object.httpEtag) return new Response(null, { status: 412 });
+      if (object === null) return empty(404);
+      if (request.headers.get("if-match") !== object.httpEtag) return empty(412);
       await bucket.delete(key);
-      return new Response(null, { status: 204 });
+      return empty(204);
     }
-    return new Response(null, { status: 405, headers: { allow: probe ? "GET, PUT, DELETE" : "GET, PUT" } });
+    return new Response(null, {
+      status: 405,
+      headers: { allow: probe ? "GET, PUT, DELETE" : "GET, PUT", ...noStore },
+    });
+  }
+}
+
+/// Internal-only TCP gateway. The Container can reach this WorkerEntrypoint
+/// only through outbound HTTP interception; it is not a public Worker route.
+export class TcpGateway extends WorkerEntrypoint {
+  async fetch(request) {
+    const scopeId = String(this.ctx.props?.scopeId ?? "");
+    if (!/^[0-9a-f]{64}$/.test(scopeId)) return empty(404);
+    const url = new URL(request.url);
+    const allowed =
+      (url.pathname === "/open" && request.method === "POST") ||
+      (url.pathname === "/heartbeat" && request.method === "POST") ||
+      (/^\/(write|close)\/[0-9a-f-]{36}$/.test(url.pathname) && request.method === "POST") ||
+      (/^\/read\/[0-9a-f-]{36}$/.test(url.pathname) && request.method === "GET");
+    if (!allowed) return empty(404);
+
+    try {
+      const id = this.env.TELEGRAM_RUNTIME.idFromString(scopeId);
+      const stub = this.env.TELEGRAM_RUNTIME.get(id);
+      const target = new URL(
+        `https://telegram-runtime/internal/tcp${url.pathname}${url.search}`,
+      );
+      return await stub.fetch(new Request(target, request));
+    } catch {
+      return empty(502);
+    }
   }
 }
 
 export class TelegramRuntime extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sockets = new Map();
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
-    if (!["/health", "/r2-probe", "/telegram-tcp-probe"].includes(url.pathname)) {
-      return new Response(null, { status: 404 });
-    }
+    if (url.pathname === "/v1/runtime/configure") return this.configure(request);
+    if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
+    if (!["/health", "/r2-probe"].includes(url.pathname)) return empty(404);
+
+    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    if (!scope) return empty(409);
+
     const container = this.ctx.container;
     const image = container?.images?.base;
-    if (!container || !image) return new Response(null, { status: 503 });
+    if (!container || !image) return empty(503);
 
+    // The old staging smoke had direct internet enabled and no real session.
+    // Destroy it once before applying the deny-by-default network policy.
+    const policyVersion = await this.ctx.storage.get(NETWORK_POLICY_KEY);
+    if (container.running && policyVersion !== NETWORK_POLICY_VERSION) {
+      await container.destroy();
+    }
+    await this.ctx.storage.put(NETWORK_POLICY_KEY, NETWORK_POLICY_VERSION);
+
+    const scopeId = this.ctx.id.toString();
+    const props = { scopeId, generation: scope.generation, keyVersion: scope.keyVersion };
+    await container.interceptOutboundHttp("crm-r2", this.ctx.exports.R2Gateway({ props }));
     await container.interceptOutboundHttp(
-      "crm-r2",
-      this.ctx.exports.R2Gateway({
-        props: { containerId: this.ctx.id.toString(), accountId: "900001", generation: 1 },
-      }),
+      "crm-tcp",
+      this.ctx.exports.TcpGateway({ props: { scopeId } }),
     );
 
     if (!container.running) {
-      container.start({ image, instance: "lite", enableInternet: true });
+      await container.start({
+        image,
+        instance: scope.mode === "account" ? "basic" : "lite",
+        enableInternet: false,
+      });
     }
-    await container.setInactivityTimeout(IDLE_TIMEOUT_MS);
+    await container.setInactivityTimeout(
+      scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
+    );
 
     const port = container.getTcpPort(PORT);
     const deadline = Date.now() + 30_000;
@@ -106,8 +180,172 @@ export class TelegramRuntime extends DurableObject {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
-    if (!ready) return new Response(null, { status: 503 });
+    if (!ready) return empty(503);
     return port.fetch(new Request(`http://container${url.pathname}`, request));
+  }
+
+  async configure(request) {
+    if (request.method !== "POST") return empty(405);
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength === 0 || bytes.byteLength > 512) return empty(413);
+    const body = JSON.parse(new TextDecoder().decode(bytes));
+    const next = parseRuntimeScope(body);
+    if (!next) return empty(400);
+    const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    if (current && !sameRuntimeScope(current, next)) return empty(409);
+    if (!current) await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
+    return json({
+      configured: true,
+      generation: next.generation,
+      key_version: next.keyVersion,
+      mode: next.mode,
+    });
+  }
+
+  async fetchTcp(request, url) {
+    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    if (!scope) return empty(409);
+    const action = url.pathname.slice("/internal/tcp/".length);
+
+    if (action === "heartbeat") {
+      if (request.method !== "POST") return empty(405);
+      const container = this.ctx.container;
+      if (container?.running) {
+        await container.setInactivityTimeout(
+          scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
+        );
+      }
+      return empty(204);
+    }
+
+    if (action === "open") {
+      if (request.method !== "POST") return empty(405);
+      if (this.sockets.size >= 16) return empty(429);
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.byteLength === 0 || bytes.byteLength > 512) return empty(413);
+      const target = parseTunnelTarget(JSON.parse(new TextDecoder().decode(bytes)));
+      if (!target || !isAllowedTelegramDc(target.host, target.port)) return empty(403);
+      try {
+        const socket = connect({ hostname: target.host, port: target.port });
+        await socket.opened;
+        const tunnelId = crypto.randomUUID();
+        const state = {
+          socket,
+          reader: socket.readable.getReader(),
+          writer: socket.writable.getWriter(),
+          queue: [],
+          queuedBytes: 0,
+          waiter: null,
+          closed: false,
+        };
+        this.sockets.set(tunnelId, state);
+        this.ctx.waitUntil(this.pumpTunnel(tunnelId, state));
+        return json({ tunnel_id: tunnelId });
+      } catch {
+        return empty(502);
+      }
+    }
+
+    const match = action.match(/^(read|write|close)\/([0-9a-f-]{36})$/);
+    if (!match || !isTunnelId(match[2])) return empty(404);
+    const [, operation, tunnelId] = match;
+    const state = this.sockets.get(tunnelId);
+    if (!state) return empty(404);
+
+    if (operation === "write") {
+      if (request.method !== "POST") return empty(405);
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.byteLength > MAX_TUNNEL_WRITE_BYTES) return empty(413);
+      try {
+        if (bytes.byteLength > 0) await state.writer.write(bytes);
+        return empty(204);
+      } catch {
+        await this.closeTunnel(tunnelId, state);
+        return empty(410);
+      }
+    }
+
+    if (operation === "read") {
+      if (request.method !== "GET") return empty(405);
+      if (state.queue.length === 0 && !state.closed) {
+        if (state.waiter !== null) return empty(409);
+        const result = await this.waitForTunnelData(state);
+        if (result === "timeout") return empty(204);
+      }
+      if (state.queue.length > 0) {
+        const chunk = state.queue.shift();
+        state.queuedBytes -= chunk.byteLength;
+        return new Response(chunk, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream", ...noStore },
+        });
+      }
+      return state.closed ? empty(410) : empty(204);
+    }
+
+    if (operation === "close") {
+      if (request.method !== "POST") return empty(405);
+      await this.closeTunnel(tunnelId, state);
+      return empty(204);
+    }
+    return empty(404);
+  }
+
+  async pumpTunnel(tunnelId, state) {
+    try {
+      while (!state.closed) {
+        const { value, done } = await state.reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const chunk = new Uint8Array(value);
+        if (state.queuedBytes + chunk.byteLength > MAX_TUNNEL_QUEUE_BYTES) {
+          state.closed = true;
+          await state.socket.close();
+          break;
+        }
+        state.queue.push(chunk);
+        state.queuedBytes += chunk.byteLength;
+        this.notifyTunnelReader(state);
+      }
+    } catch {
+      // A transport close is surfaced to the local SOCKS5 peer as EOF.
+    } finally {
+      state.closed = true;
+      this.notifyTunnelReader(state);
+    }
+  }
+
+  async waitForTunnelData(state) {
+    let wake;
+    const wait = new Promise((resolve) => {
+      wake = resolve;
+      state.waiter = resolve;
+    });
+    const timeout = new Promise((resolve) =>
+      setTimeout(() => resolve("timeout"), TUNNEL_READ_WAIT_MS),
+    );
+    const result = await Promise.race([wait, timeout]);
+    if (state.waiter === wake) state.waiter = null;
+    return result;
+  }
+
+  notifyTunnelReader(state) {
+    if (state.waiter !== null) {
+      const wake = state.waiter;
+      state.waiter = null;
+      wake("ready");
+    }
+  }
+
+  async closeTunnel(tunnelId, state) {
+    this.sockets.delete(tunnelId);
+    state.closed = true;
+    this.notifyTunnelReader(state);
+    await Promise.allSettled([
+      state.writer.close(),
+      state.reader.cancel(),
+      state.socket.close(),
+    ]);
   }
 }
 
@@ -116,20 +354,25 @@ export async function runStagingProbeIfRequested(_controller, env) {
   if (trigger === null) return;
   await env.TELEGRAM_SESSIONS.delete("staging/probe-trigger");
 
-  const id = env.TELEGRAM_RUNTIME.idFromName("crm-telegram-staging-smoke");
+  const name = await accountRuntimeName("crm-staging", "telegram-infrastructure-probe");
+  const id = env.TELEGRAM_RUNTIME.idFromName(name);
   const stub = env.TELEGRAM_RUNTIME.get(id);
+  const configured = await stub.fetch("https://telegram-runtime/v1/runtime/configure", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ generation: 1, key_version: 1, mode: "smoke" }),
+  });
+  if (!configured.ok) throw new Error("telegram_staging_runtime_scope_failed");
   const health = await stub.fetch("https://telegram-runtime/health");
   if (!health.ok) throw new Error("telegram_staging_container_health_failed");
   const r2 = await stub.fetch("https://telegram-runtime/r2-probe", { method: "POST" });
   if (!r2.ok) throw new Error("telegram_staging_r2_probe_failed");
-  const tcp = await stub.fetch("https://telegram-runtime/telegram-tcp-probe");
-  if (!tcp.ok) throw new Error("telegram_staging_tcp_probe_failed");
 
   const result = {
-    result: "PASS",
+    result: "INFRASTRUCTURE_PASS",
     container: await health.json(),
     r2: await r2.json(),
-    telegram_tcp: await tcp.json(),
+    telegram_transport: "NOT_CONFIGURED",
     checked_at: new Date().toISOString(),
   };
   await env.TELEGRAM_SESSIONS.put(
@@ -138,3 +381,5 @@ export async function runStagingProbeIfRequested(_controller, env) {
     { httpMetadata: { contentType: "application/json", cacheControl: "no-store" } },
   );
 }
+
+export { accountRuntimeName };

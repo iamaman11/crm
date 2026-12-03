@@ -51,6 +51,8 @@ jobs:
           node --check apps/cloudflare-crm/scripts/deploy.mts
           node --check apps/cloudflare-crm/worker-entrypoint.mjs
           node --check apps/cloudflare-crm/telegram-runtime/src/classes.mjs
+          node --check apps/cloudflare-crm/telegram-runtime/src/protocol.mjs
+          node --test apps/cloudflare-crm/telegram-runtime/test/protocol.test.mjs
           node --check apps/cloudflare-crm/telegram-mtproto-proof/scripts/validate-physical-acceptance.mjs
           node --test apps/cloudflare-crm/telegram-mtproto-proof/test/physical-acceptance.test.mjs
       - name: Verify Python governance and affected-scope tests using declared dependencies

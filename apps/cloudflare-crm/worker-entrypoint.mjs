@@ -1,11 +1,12 @@
 import crmWorker from "./rust-party/build/index.js";
 import {
   R2Gateway,
+  TcpGateway,
   TelegramRuntime,
   runStagingProbeIfRequested,
 } from "./telegram-runtime/src/classes.mjs";
 
-export { R2Gateway, TelegramRuntime };
+export { R2Gateway, TcpGateway, TelegramRuntime };
 
 export default {
   ...crmWorker,
