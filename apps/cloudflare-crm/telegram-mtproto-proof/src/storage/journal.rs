@@ -463,6 +463,30 @@ mod tests {
             Some(SendOutcome::Accepted { message_id: 18 })
         );
         assert!(journal.mark_sending(10, inbound, &intent).is_err());
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        message_id: 19,
+                        outgoing: false,
+                        sent_at: 102,
+                        edited_at: None,
+                        text: Zeroizing::new("next inbound".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let next = ReplyIntent::new(19, 92, Zeroizing::new("next reply".into())).unwrap();
+        let next_inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 19,
+        };
+        journal.mark_sending(10, next_inbound, &next).unwrap();
+        journal
+            .record_outcome(10, 92, SendOutcome::Accepted { message_id: 20 })
+            .unwrap();
         journal.mark_gap(10, cursor, 30).unwrap();
         drop(session);
         drop(journal);

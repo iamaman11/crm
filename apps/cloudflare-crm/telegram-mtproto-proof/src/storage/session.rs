@@ -11,7 +11,9 @@ pub struct ProofSession(pub(super) Arc<Store>);
 
 pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
     match peer {
-        PeerInfo::User { id, bot, is_self, .. } => {
+        PeerInfo::User {
+            id, bot, is_self, ..
+        } => {
             *bot != Some(true)
                 && ((*id == scope.account && *is_self != Some(false))
                     || (*id == scope.peer && *is_self != Some(true)))
@@ -87,7 +89,8 @@ impl Session for ProofSession {
     }
 
     fn dc_option(&self, dc_id: i32) -> Result<Option<DcOption>, Self::Error> {
-        self.0.read(|snapshot| Ok(snapshot.dc_options.get(&dc_id).cloned()))
+        self.0
+            .read(|snapshot| Ok(snapshot.dc_options.get(&dc_id).cloned()))
     }
 
     fn set_dc_option(&self, dc: &DcOption) -> BoxFuture<'_, Result<(), Self::Error>> {
@@ -97,9 +100,11 @@ impl Session for ProofSession {
                 if dc.id <= 0 {
                     return Err(StoreError::InvalidState);
                 }
-                if snapshot.dc_options.get(&dc.id).is_some_and(|old| {
-                    old.auth_key.is_some() && dc.auth_key.is_none()
-                }) {
+                if snapshot
+                    .dc_options
+                    .get(&dc.id)
+                    .is_some_and(|old| old.auth_key.is_some() && dc.auth_key.is_none())
+                {
                     return Err(StoreError::InvalidState);
                 }
                 if let Some(mut old) = snapshot.dc_options.insert(dc.id, dc) {
@@ -122,7 +127,10 @@ impl Session for ProofSession {
                         if peer == PeerId::self_user() {
                             matches!(
                                 cached,
-                                PeerInfo::User { is_self: Some(true), .. }
+                                PeerInfo::User {
+                                    is_self: Some(true),
+                                    ..
+                                }
                             )
                         } else {
                             cached.id() == peer
@@ -136,7 +144,8 @@ impl Session for ProofSession {
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {
         Box::pin(async move {
             let scope = self.0.scope;
-            if matches!(&peer, PeerInfo::User { id, is_self: Some(true), .. } if *id != scope.account) {
+            if matches!(&peer, PeerInfo::User { id, is_self: Some(true), .. } if *id != scope.account)
+            {
                 return Err(StoreError::InvalidScope);
             }
             if !is_scoped_peer(scope, &peer) {
@@ -214,7 +223,9 @@ mod tests {
         let directory = super::super::tests::private_directory();
         let scope = ProofScope::new(10, 20, 1, 1).unwrap();
         let key = || Zeroizing::new([9; 32]);
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         let (session, journal) = ProofStore::create(directory.path(), scope, key())
             .unwrap()
             .into_parts();
@@ -252,10 +263,25 @@ mod tests {
             .unwrap()
             .into_parts();
         assert_eq!(session.home_dc_id().unwrap(), dc_id);
-        assert_eq!(session.dc_option(dc_id).unwrap().unwrap().auth_key, Some([42; 256]));
+        assert_eq!(
+            session.dc_option(dc_id).unwrap().unwrap().auth_key,
+            Some([42; 256])
+        );
         rt.block_on(async {
-            assert!(session.peer(PeerId::user(20).unwrap()).await.unwrap().is_some());
-            assert!(session.peer(PeerId::chat(555).unwrap()).await.unwrap().is_none());
+            assert!(
+                session
+                    .peer(PeerId::user(20).unwrap())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                session
+                    .peer(PeerId::chat(555).unwrap())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         });
         assert_eq!(journal.checkpoint(10).unwrap(), RecoveryCheckpoint::Absent);
         session.invalidate().unwrap();

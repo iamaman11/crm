@@ -1,4 +1,4 @@
-use crate::ProviderError;
+use crate::{ProviderError, reply::SendGate};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use grammers_client::{Client, SignInError, client::PasswordToken, peer::Peer};
 use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool, SenderPoolRunner};
@@ -55,7 +55,7 @@ pub struct NativeTransport<S: Session> {
     pub(crate) account_id: PeerId,
     pub(crate) test_peer_id: PeerId,
     pub(crate) phase: Phase,
-    pub(crate) send_blocked: bool,
+    pub(crate) send_gate: SendGate,
     pub(crate) recovery_ready: bool,
 }
 
@@ -107,7 +107,7 @@ where
                 account_id,
                 test_peer_id,
                 phase: Phase::New,
-                send_blocked: false,
+                send_gate: SendGate::Ready,
                 recovery_ready: false,
             },
             runner,
@@ -338,11 +338,7 @@ where
     }
 }
 
-fn require_password_attempt(
-    phase: Phase,
-    now: i64,
-    password: &[u8],
-) -> Result<(), ProviderError> {
+fn require_password_attempt(phase: Phase, now: i64, password: &[u8]) -> Result<(), ProviderError> {
     match phase {
         Phase::PasswordRequired { expires_at } if now > 0 && now < expires_at => {}
         _ => return Err(ProviderError::InvalidTransition),

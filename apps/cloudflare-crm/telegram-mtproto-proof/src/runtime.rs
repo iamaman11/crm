@@ -4,7 +4,7 @@
 use crate::{
     AuthProgress, InboundIdentity, NativeTransport, ProofJournal, ProofSession, ProofStore,
     ProviderError, RecoveryCheckpoint, RecoveryJournal, RecoveryOutcome, ReplyIntent, SendOutcome,
-    auth::Phase,
+    auth::Phase, reply::SendGate,
 };
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
@@ -114,7 +114,14 @@ impl ProofRuntime {
     /// One actual difference RPC; callers handle More and SyncGap explicitly.
     pub async fn recover_once(&mut self) -> Result<RecoveryOutcome, ProviderError> {
         self.ensure_runner()?;
-        self.transport.recover_once(&mut self.journal).await
+        let outcome = self.transport.recover_once(&mut self.journal).await?;
+        if outcome == RecoveryOutcome::CaughtUp
+            && let SendGate::AwaitingReceipt(random_id) = self.transport.send_gate
+        {
+            let receipt = self.journal.outcome(random_id)?;
+            self.transport.send_gate.reconcile(receipt);
+        }
+        Ok(outcome)
     }
 
     /// Wait on the native receiver, not an artificial sleep. A malformed or
@@ -235,6 +242,19 @@ fn live_mappings(batch: &UpdatesLike) -> Vec<(i64, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_durable_acceptance_releases_uncertain_send() {
+        let mut gate = SendGate::AwaitingReceipt(44);
+        gate.reconcile(None);
+        gate.reconcile(Some(SendOutcome::Unknown));
+        assert_eq!(gate, SendGate::AwaitingReceipt(44));
+        gate.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
+        assert_eq!(gate, SendGate::Ready);
+        let mut prewrite = SendGate::JournalUnconfirmed;
+        prewrite.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
+        assert_eq!(prewrite, SendGate::JournalUnconfirmed);
+    }
 
     #[test]
     fn mapping_projection_uses_only_exact_valid_provider_mapping() {

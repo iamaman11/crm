@@ -27,8 +27,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{NativeTransport, ProviderError, RecoveryCursor};
 use grammers_mtsender::SenderPoolRunner;
 use grammers_session::updates::UpdatesLike;
-use tokio::sync::mpsc::Receiver;
 use journal::{MessageRecord, ReplyRecord};
+use tokio::sync::mpsc::Receiver;
 
 pub use journal::ProofJournal;
 pub use session::ProofSession;
@@ -197,10 +197,16 @@ impl Snapshot {
     fn validate(&self, scope: ProofScope) -> Result<(), StoreError> {
         if self.revision == 0
             || !self.dc_options.contains_key(&self.home_dc)
-            || self.dc_options.iter().any(|(id, dc)| *id <= 0 || *id != dc.id)
+            || self
+                .dc_options
+                .iter()
+                .any(|(id, dc)| *id <= 0 || *id != dc.id)
             || self.peers.len() > 2
             || (self.peers.len() == 2 && self.peers[0].id() == self.peers[1].id())
-            || self.peers.iter().any(|peer| !session::is_scoped_peer(scope, peer))
+            || self
+                .peers
+                .iter()
+                .any(|peer| !session::is_scoped_peer(scope, peer))
             || self.library_updates.pts < 0
             || self.library_updates.qts < 0
             || self.library_updates.date < 0
@@ -223,7 +229,10 @@ impl Snapshot {
             Checkpoint::Current(cursor) => {
                 cursor.cursor()?;
             }
-            Checkpoint::Gap { before, provider_pts } => {
+            Checkpoint::Gap {
+                before,
+                provider_pts,
+            } => {
                 before.cursor()?;
                 if provider_pts < before.pts {
                     return Err(StoreError::InvalidState);

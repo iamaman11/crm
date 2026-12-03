@@ -80,6 +80,25 @@ pub enum SendOutcome {
     Unknown,
 }
 
+/// A failed prewrite remains fail-closed until a deliberate restart.
+/// Only the exact durable receipt can release an in-flight write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendGate {
+    Ready,
+    JournalUnconfirmed,
+    AwaitingReceipt(i64),
+}
+
+impl SendGate {
+    pub(crate) fn reconcile(&mut self, receipt: Option<SendOutcome>) {
+        if matches!(self, Self::AwaitingReceipt(_))
+            && matches!(receipt, Some(SendOutcome::Accepted { .. }))
+        {
+            *self = Self::Ready;
+        }
+    }
+}
+
 /// Not a storage implementation. The physical proof must supply a durable,
 /// account-scoped implementation that refuses duplicate intents, unresolved
 /// writes and stale leases. The provider does not own those rules.
@@ -143,7 +162,10 @@ where
         journal: &mut J,
         intent: ReplyIntent,
     ) -> Result<SendOutcome, ProviderError> {
-        if self.phase != Phase::Verified || self.send_blocked || !self.recovery_ready {
+        if self.phase != Phase::Verified
+            || self.send_gate != SendGate::Ready
+            || !self.recovery_ready
+        {
             return Err(ProviderError::InvalidTransition);
         }
         let inbound = self.verify_inbound(intent.inbound_message_id()).await?;
@@ -162,10 +184,11 @@ where
         }
         // Keep this instance blocked even when a journal write fails: it could
         // have committed without acknowledgement.
-        self.send_blocked = true;
+        self.send_gate = SendGate::JournalUnconfirmed;
         journal
             .mark_sending(account_id, inbound, &intent)
             .map_err(|_| ProviderError::JournalUnconfirmed)?;
+        self.send_gate = SendGate::AwaitingReceipt(intent.random_id());
         let mut request = reply_request(peer.into(), &intent);
         let response = self.client.invoke(&request).await;
         request.message.zeroize();
@@ -178,9 +201,7 @@ where
         journal
             .record_outcome(account_id, intent.random_id(), outcome)
             .map_err(|_| ProviderError::JournalUnconfirmed)?;
-        if matches!(outcome, SendOutcome::Accepted { .. }) {
-            self.send_blocked = false;
-        }
+        self.send_gate.reconcile(Some(outcome));
         Ok(outcome)
     }
 }

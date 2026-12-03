@@ -52,7 +52,10 @@ an alternate journal. Only the trusted local owner may call the in-process
 challenge. It expires after 120 seconds and allows one attempt; Grammers
 handles SRP. There is no password collection endpoint or operator terminal
 yet. Exact live random-id mappings reconcile recorded intentions without
-advancing the authoritative difference cursor. No provider trace logging.
+advancing the authoritative difference cursor. A live uncertain send releases
+the transport gate only after successful catch-up and the exact durable
+accepted receipt. Failed/ambiguous prewrite remains blocked for that instance;
+restart does not bypass the durable journal. No provider trace logging.
 Physical validation of the owner-only presentation/input and 2FA is open.
 
 Do not deploy or use with employee/customer accounts. Physical proof requires the agreed disposable account setup, a verified
