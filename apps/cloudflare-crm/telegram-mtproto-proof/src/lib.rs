@@ -9,10 +9,10 @@ mod auth;
 mod provider;
 mod recovery;
 mod reply;
-#[path = "../../telegram-runtime/contract.rs"]
-pub mod runtime_contract;
 #[cfg(unix)]
 mod runtime;
+#[path = "../../telegram-runtime/contract.rs"]
+pub mod runtime_contract;
 #[cfg(unix)]
 mod storage;
 #[cfg(unix)]

@@ -47,7 +47,8 @@ fn rejected(error: ProviderError) -> ControlResult {
             (FailureCode::FloodWait, seconds)
         }
         ProviderError::ProviderHeld(ProviderHold::PeerFlood) => (FailureCode::PeerFlood, None),
-        ProviderError::ReauthRequired | ProviderError::ProviderHeld(ProviderHold::ReauthRequired) => {
+        ProviderError::ReauthRequired
+        | ProviderError::ProviderHeld(ProviderHold::ReauthRequired) => {
             (FailureCode::ReauthRequired, None)
         }
         ProviderError::InvalidConfiguration => (FailureCode::InvalidConfiguration, None),
@@ -66,7 +67,9 @@ fn rejected(error: ProviderError) -> ControlResult {
         ProviderError::RecoveryGapActive => (FailureCode::RecoveryGapActive, None),
         ProviderError::RecoveryCommitUnconfirmed => (FailureCode::RecoveryCommitUnconfirmed, None),
         ProviderError::RecoveryPeerUnresolved => (FailureCode::RecoveryPeerUnresolved, None),
-        ProviderError::UnexpectedPasswordChallenge => (FailureCode::UnexpectedPasswordChallenge, None),
+        ProviderError::UnexpectedPasswordChallenge => {
+            (FailureCode::UnexpectedPasswordChallenge, None)
+        }
         ProviderError::OwnerPasswordRejected => (FailureCode::OwnerPasswordRejected, None),
         ProviderError::InvalidOwnerPassword => (FailureCode::InvalidOwnerPassword, None),
         ProviderError::RunnerUnavailable => (FailureCode::RunnerUnavailable, None),
@@ -86,8 +89,12 @@ fn progress(value: NativeProgress) -> ControlResult {
             login_uri: challenge.uri().to_owned(),
             expires_at: challenge.expires_at(),
         },
-        NativeProgress::PasswordRequired { expires_at } => AuthProgress::PasswordRequired { expires_at },
-        NativeProgress::Verified { telegram_user_id } => AuthProgress::Verified { telegram_user_id },
+        NativeProgress::PasswordRequired { expires_at } => {
+            AuthProgress::PasswordRequired { expires_at }
+        }
+        NativeProgress::Verified { telegram_user_id } => {
+            AuthProgress::Verified { telegram_user_id }
+        }
     };
     ControlResult::Auth { progress }
 }
@@ -163,7 +170,9 @@ pub(super) async fn execute(
 ) -> Result<impl IntoResponse, StatusCode> {
     let metadata = metadata(&headers)?;
     let runtime = state.runtime.ok_or(StatusCode::NOT_FOUND)?;
-    let mut runtime = runtime.try_lock().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let mut runtime = runtime
+        .try_lock()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     if runtime.diagnostics().generation != metadata.generation {
         return Err(StatusCode::CONFLICT);
     }
@@ -182,7 +191,9 @@ pub(super) async fn complete_password(
         raw.as_mut().fill(0);
     }
     let metadata = metadata(&headers)?;
-    if headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
         != Some("application/octet-stream")
     {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
@@ -191,7 +202,9 @@ pub(super) async fn complete_password(
         return Err(StatusCode::BAD_REQUEST);
     }
     let runtime = state.runtime.ok_or(StatusCode::NOT_FOUND)?;
-    let mut runtime = runtime.try_lock().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let mut runtime = runtime
+        .try_lock()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     if runtime.diagnostics().generation != metadata.generation {
         return Err(StatusCode::CONFLICT);
     }

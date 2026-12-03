@@ -4,10 +4,10 @@
 //! Telegram TCP is reachable only through the local SOCKS5 adapter and the
 //! allowlisted Cloudflare Durable Object gateway.
 
-#[path = "container/socks5.rs"]
-mod socks5;
 #[path = "container/control.rs"]
 mod control;
+#[path = "container/socks5.rs"]
+mod socks5;
 
 use axum::{
     Json, Router,

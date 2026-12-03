@@ -357,7 +357,7 @@ where
             Err(SignInError::InvalidPassword(_)) => {
                 self.phase = retry_phase_after_invalid_password(password_phase, now);
                 Err(ProviderError::OwnerPasswordRejected)
-            },
+            }
             Err(_) => Err(ProviderError::AuthorizationFailed),
         }
     }
@@ -516,8 +516,14 @@ mod tests {
             retry_phase_after_invalid_password(phase, 119),
             Phase::PasswordRequired { expires_at: 120 }
         );
-        assert_eq!(retry_phase_after_invalid_password(phase, 120), Phase::Failed);
-        assert_eq!(retry_phase_after_invalid_password(Phase::Failed, 119), Phase::Failed);
+        assert_eq!(
+            retry_phase_after_invalid_password(phase, 120),
+            Phase::Failed
+        );
+        assert_eq!(
+            retry_phase_after_invalid_password(Phase::Failed, 119),
+            Phase::Failed
+        );
     }
 
     #[test]
