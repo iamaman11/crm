@@ -2,9 +2,9 @@
 //! Not a CRM database, cloud lease, or production R2 implementation.
 
 mod journal;
-mod session;
 #[cfg(feature = "container")]
 mod r2;
+mod session;
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -33,9 +33,9 @@ use journal::{MessageRecord, ReplyRecord};
 use tokio::sync::mpsc::Receiver;
 
 pub use journal::{JournalStatus, PendingReply, PendingState, ProofJournal};
-pub use session::ProofSession;
 #[cfg(feature = "container")]
 pub use r2::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
+pub use session::ProofSession;
 
 const MAGIC: &[u8; 8] = b"CRMTGP01";
 const MAX_PLAINTEXT: usize = 16 * 1024 * 1024;

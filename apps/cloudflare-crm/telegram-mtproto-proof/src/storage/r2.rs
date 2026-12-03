@@ -1,7 +1,10 @@
 //! Encrypted snapshot objects over the Cloudflare Container outbound R2 binding.
 //! No R2 API credentials enter the native container.
 use super::{MAGIC, MAX_FILE, ProofScope, Snapshot, StoreError, seal, unseal};
-use reqwest::{Client, StatusCode, Url, header::{ETAG, IF_MATCH, IF_NONE_MATCH}};
+use reqwest::{
+    Client, StatusCode, Url,
+    header::{ETAG, IF_MATCH, IF_NONE_MATCH},
+};
 use serde::Serialize;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -75,7 +78,10 @@ impl R2SnapshotStore {
             return Err(StoreError::Protocol);
         }
         let etag = response_etag(&response)?;
-        if response.content_length().is_some_and(|size| size > MAX_FILE as u64) {
+        if response
+            .content_length()
+            .is_some_and(|size| size > MAX_FILE as u64)
+        {
             return Err(StoreError::Capacity);
         }
         let bytes = response

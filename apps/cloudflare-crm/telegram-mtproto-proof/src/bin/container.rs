@@ -2,7 +2,11 @@
 
 //! Isolated Cloudflare Container probe. No Telegram credentials, session
 //! authorization, message reads or sends are available in this binary.
-use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+use axum::{
+    Json, Router,
+    http::StatusCode,
+    routing::{get, post},
+};
 use crm_telegram_mtproto_proof::{R2ProbeStatus, R2SnapshotStore};
 use serde::Serialize;
 use std::{net::SocketAddr, time::Duration};
@@ -22,11 +26,18 @@ struct TcpProbe {
 }
 
 async fn health() -> Json<Health> {
-    Json(Health { status: "ready", component: "crm-telegram-container", version: env!("CARGO_PKG_VERSION") })
+    Json(Health {
+        status: "ready",
+        component: "crm-telegram-container",
+        version: env!("CARGO_PKG_VERSION"),
+    })
 }
 
 async fn r2_probe() -> Result<Json<R2ProbeStatus>, StatusCode> {
-    R2SnapshotStore::probe_round_trip().await.map(Json).map_err(|_| StatusCode::BAD_GATEWAY)
+    R2SnapshotStore::probe_round_trip()
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
 async fn tcp_probe() -> Json<Vec<TcpProbe>> {
@@ -35,7 +46,10 @@ async fn tcp_probe() -> Json<Vec<TcpProbe>> {
     for endpoint in endpoints {
         let reachable = matches!(timeout(Duration::from_secs(4), TcpStream::connect(endpoint)).await,
             Ok(Ok(stream)) if { drop(stream); true });
-        results.push(TcpProbe { endpoint, reachable });
+        results.push(TcpProbe {
+            endpoint,
+            reachable,
+        });
     }
     Json(results)
 }
@@ -44,11 +58,15 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let Ok(mut terminate) = signal(SignalKind::terminate()) else { return; };
+        let Ok(mut terminate) = signal(SignalKind::terminate()) else {
+            return;
+        };
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
     }
     #[cfg(not(unix))]
-    { let _ = tokio::signal::ctrl_c().await; }
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[tokio::main]
@@ -58,8 +76,14 @@ async fn main() {
         .route("/r2-probe", post(r2_probe))
         .route("/telegram-tcp-probe", get(tcp_probe));
     let address = SocketAddr::from(([0, 0, 0, 0], 8080));
-    let Ok(listener) = tokio::net::TcpListener::bind(address).await else { std::process::exit(1); };
-    if axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await.is_err() {
+    let Ok(listener) = tokio::net::TcpListener::bind(address).await else {
+        std::process::exit(1);
+    };
+    if axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .is_err()
+    {
         std::process::exit(1);
     }
 }
