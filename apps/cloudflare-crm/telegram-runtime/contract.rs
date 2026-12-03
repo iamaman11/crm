@@ -141,7 +141,9 @@ impl Drop for RuntimeMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RuntimeSendOutcome {
-    Accepted { message_id: i32 },
+    Accepted {
+        message_id: i32,
+    },
     Unknown,
     Held {
         code: FailureCode,
