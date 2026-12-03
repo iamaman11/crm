@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Native MTProto account-scoped provider boundary for the #550 proof.
+//! Native MTProto provider boundary for the isolated #550 proof.
 //! Not a CRM runtime, service endpoint, or owner of business state.
 //! The caller owns the session store, runner, durable receipts and update
 //! commit/recovery. No credentials or raw provider payloads enter diagnostics.

@@ -12,7 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const USAGE: &str = "crm-telegram-mtproto-proof <create|restore> <private-directory> <account-id> \
-<generation> <key-version> <api-id>\n\
+<test-peer-id> <generation> <key-version> <api-id>\n\
 Only disposable accounts with explicit owner/recipient consent.\n\
 Secrets are prompted on the local terminal, never accepted as arguments.\n\
 Commands: status, baseline, recover, wait <seconds>, inbound, reply <message-id>,\n\
@@ -68,7 +68,15 @@ struct Config {
 
 impl Config {
     fn parse(args: &[String]) -> Result<Self, Error> {
-        let [mode, directory, account, generation, key_version, api_id] = args
+        let [
+            mode,
+            directory,
+            account,
+            peer,
+            generation,
+            key_version,
+            api_id,
+        ] = args
         else {
             return Err(Error::Arguments);
         };
@@ -79,6 +87,7 @@ impl Config {
         };
         let scope = ProofScope::new(
             account.parse().map_err(|_| Error::Arguments)?,
+            peer.parse().map_err(|_| Error::Arguments)?,
             generation.parse().map_err(|_| Error::Arguments)?,
             key_version.parse().map_err(|_| Error::Arguments)?,
         )?;
@@ -102,7 +111,7 @@ enum Command {
     Recover,
     Wait(u64),
     Inbound,
-    Reply(i64, i32),
+    Reply(i32),
     Outcome(i64),
     Revoke,
     Quit,
@@ -124,13 +133,12 @@ fn parse_command(line: &str) -> Result<Command, Error> {
             }
             Ok(Command::Wait(seconds))
         }
-        ["reply", peer, value] => {
-            let peer_id = peer.parse().map_err(|_| Error::Arguments)?;
-            let message_id = value.parse().map_err(|_| Error::Arguments)?;
-            if peer_id <= 0 || message_id <= 0 {
+        ["reply", value] => {
+            let id = value.parse().map_err(|_| Error::Arguments)?;
+            if id <= 0 {
                 return Err(Error::Arguments);
             }
-            Ok(Command::Reply(peer_id, message_id))
+            Ok(Command::Reply(id))
         }
         ["outcome", value] => {
             let id = value.parse().map_err(|_| Error::Arguments)?;
@@ -258,13 +266,9 @@ fn random_id() -> Result<i64, Error> {
     Ok(id)
 }
 
-async fn reply(
-    runtime: &mut ProofRuntime,
-    peer_user_id: i64,
-    message_id: i32,
-) -> Result<(), Error> {
+async fn reply(runtime: &mut ProofRuntime, message_id: i32) -> Result<(), Error> {
     let text = read_secret("Test reply text (hidden): ").await?;
-    let intent = ReplyIntent::new(peer_user_id, message_id, random_id()?, text)?;
+    let intent = ReplyIntent::new(message_id, random_id()?, text)?;
     println!(
         "Intent: inbound={} random_id={}",
         intent.inbound_message_id(),
@@ -328,9 +332,7 @@ async fn commands(runtime: &mut ProofRuntime) -> Result<ExitAction, Error> {
                 .outcome(id)
                 .map(|outcome| println!("{outcome:?}"))
                 .map_err(Error::from),
-            Command::Reply(peer_user_id, message_id) => {
-                reply(runtime, peer_user_id, message_id).await
-            },
+            Command::Reply(message_id) => reply(runtime, message_id).await,
         };
         if let Err(error) = result {
             eprintln!("{error}");
@@ -412,12 +414,10 @@ mod tests {
 
     #[test]
     fn operator_commands_do_not_accept_raw_text_or_arbitrary_peers() {
-        assert_eq!(parse_command("reply 20 17").unwrap(), Command::Reply(20, 17));
+        assert_eq!(parse_command("reply 17").unwrap(), Command::Reply(17));
         assert_eq!(parse_command("wait 300").unwrap(), Command::Wait(300));
-        assert!(parse_command("reply 17").is_err());
-        assert!(parse_command("reply 20 17 body").is_err());
-        assert!(parse_command("reply 0 17").is_err());
-        assert!(parse_command("reply 20 0").is_err());
+        assert!(parse_command("reply 17 body").is_err());
+        assert!(parse_command("reply 0").is_err());
         assert!(parse_command("wait 301").is_err());
         assert!(parse_command("send 20 17").is_err());
         assert!(parse_command("outcome 0").is_err());

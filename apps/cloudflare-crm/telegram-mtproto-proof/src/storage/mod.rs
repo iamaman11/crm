@@ -37,9 +37,7 @@ pub use journal::{JournalStatus, PendingReply, PendingState, ProofJournal};
 pub use r2::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
 pub use session::ProofSession;
 
-// Account-wide snapshot format; incompatible with the earlier single-peer proof envelope.
-const MAGIC: &[u8; 8] = b"CRMTGA02";
-const MAX_CACHED_PEERS: usize = 20_000;
+const MAGIC: &[u8; 8] = b"CRMTGP01";
 const MAX_PLAINTEXT: usize = 16 * 1024 * 1024;
 const MAX_FILE: usize = MAX_PLAINTEXT + 8 + 12 + 16;
 
@@ -75,25 +73,56 @@ impl std::error::Error for StoreError {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProofScope {
     account: i64,
+    peer: i64,
     generation: u64,
     key_version: u32,
 }
 
 impl ProofScope {
-    pub fn new(account: i64, generation: u64, key_version: u32) -> Result<Self, StoreError> {
+    pub fn new(
+        account: i64,
+        peer: i64,
+        generation: u64,
+        key_version: u32,
+    ) -> Result<Self, StoreError> {
         if grammers_session::types::PeerId::user(account).is_none()
-            || account <= 0 || generation == 0 || key_version == 0
+            || grammers_session::types::PeerId::user(peer).is_none()
+            || account <= 0
+            || peer <= 0
+            || account == peer
+            || generation == 0
+            || key_version == 0
         {
             return Err(StoreError::InvalidScope);
         }
-        Ok(Self { account, generation, key_version })
+        Ok(Self {
+            account,
+            peer,
+            generation,
+            key_version,
+        })
     }
-    pub fn account(self) -> i64 { self.account }
-    pub fn generation(self) -> u64 { self.generation }
-    pub fn key_version(self) -> u32 { self.key_version }
+
+    pub fn account(self) -> i64 {
+        self.account
+    }
+
+    pub fn peer(self) -> i64 {
+        self.peer
+    }
+
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
+
+    pub fn key_version(self) -> u32 {
+        self.key_version
+    }
+
     fn aad(self) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
         bytes.extend(self.account.to_be_bytes());
+        bytes.extend(self.peer.to_be_bytes());
         bytes.extend(self.generation.to_be_bytes());
         bytes.extend(self.key_version.to_be_bytes());
         bytes
@@ -101,7 +130,6 @@ impl ProofScope {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct CursorRecord#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct CursorRecord {
     pts: i32,
     qts: i32,
@@ -149,7 +177,7 @@ struct Snapshot {
     peers: Vec<PeerInfo>,
     library_updates: UpdatesState,
     checkpoint: Checkpoint,
-    messages: BTreeMap<String, MessageRecord>,
+    messages: BTreeMap<i32, MessageRecord>,
     replies: BTreeMap<i64, ReplyRecord>,
 }
 
@@ -188,8 +216,12 @@ impl Snapshot {
                 .dc_options
                 .iter()
                 .any(|(id, dc)| *id <= 0 || *id != dc.id || !session::is_allowed_dc_option(dc))
-            || self.peers.len() > MAX_CACHED_PEERS
-            || self.peers.iter().any(|peer| !session::is_scoped_peer(scope, peer))
+            || self.peers.len() > 2
+            || (self.peers.len() == 2 && self.peers[0].id() == self.peers[1].id())
+            || self
+                .peers
+                .iter()
+                .any(|peer| !session::is_scoped_peer(scope, peer))
             || self.library_updates.pts < 0
             || self.library_updates.qts < 0
             || self.library_updates.date < 0
@@ -341,9 +373,7 @@ impl Store {
 
     fn require_peer(&self, account: i64, peer: i64) -> Result<(), ProviderError> {
         self.require_account(account)?;
-        if peer <= 0 || peer == self.scope.account
-            || grammers_session::types::PeerId::user(peer).is_none()
-        {
+        if peer != self.scope.peer {
             return Err(ProviderError::InvalidPrivatePeer);
         }
         Ok(())
@@ -563,6 +593,7 @@ impl ProofStore {
             api_id,
             api_hash,
             scope.account(),
+            scope.peer(),
             fresh,
         )?;
         Ok((transport, journal, runner, updates))
@@ -655,7 +686,7 @@ mod tests {
     use super::*;
 
     fn scope() -> ProofScope {
-        ProofScope::new(10, 1, 1).unwrap()
+        ProofScope::new(10, 20, 1, 1).unwrap()
     }
 
     fn key() -> Zeroizing<[u8; 32]> {
@@ -707,10 +738,10 @@ mod tests {
         assert_eq!(&*unseal(scope(), &key(), &encrypted).unwrap(), plaintext);
         assert!(unseal(scope(), &[8; 32], &encrypted).is_err());
         for other in [
-            ProofScope::new(11, 1, 1).unwrap(),
-            ProofScope::new(10, 1, 1).unwrap(),
-            ProofScope::new(10, 2, 1).unwrap(),
-            ProofScope::new(10, 1, 2).unwrap(),
+            ProofScope::new(11, 20, 1, 1).unwrap(),
+            ProofScope::new(10, 21, 1, 1).unwrap(),
+            ProofScope::new(10, 20, 2, 1).unwrap(),
+            ProofScope::new(10, 20, 1, 2).unwrap(),
         ] {
             assert!(unseal(other, &key(), &encrypted).is_err());
         }

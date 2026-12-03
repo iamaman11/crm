@@ -16,10 +16,12 @@ pub(super) fn is_allowed_dc_option(dc: &DcOption) -> bool {
 
 pub(super) fn is_scoped_peer(scope: ProofScope, peer: &PeerInfo) -> bool {
     match peer {
-        PeerInfo::User { id, bot, is_self, .. } => {
+        PeerInfo::User {
+            id, bot, is_self, ..
+        } => {
             *bot != Some(true)
                 && ((*id == scope.account && *is_self != Some(false))
-                    || (*id != scope.account && *is_self != Some(true)))
+                    || (*id == scope.peer && *is_self != Some(true)))
         }
         _ => false,
     }
@@ -161,9 +163,6 @@ impl Session for ProofSession {
                         return Err(StoreError::InvalidState);
                     }
                 } else {
-                    if snapshot.peers.len() >= super::MAX_CACHED_PEERS {
-                        return Err(StoreError::Capacity);
-                    }
                     snapshot.peers.push(peer);
                 }
                 Ok(())
@@ -210,7 +209,7 @@ mod tests {
     #[tokio::test]
     async fn dc_option_updates_cannot_expand_the_tcp_egress_allowlist() {
         let directory = super::super::tests::private_directory();
-        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
         let (session, _journal) =
             ProofStore::create(directory.path(), scope, Zeroizing::new([9; 32]))
                 .unwrap()
@@ -231,7 +230,7 @@ mod tests {
     #[test]
     fn crash_after_revocation_barrier_blocks_restore() {
         let directory = super::super::tests::private_directory();
-        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
         let key = || Zeroizing::new([9; 32]);
         let (session, journal) = ProofStore::create(directory.path(), scope, key())
             .unwrap()
@@ -247,9 +246,9 @@ mod tests {
     }
 
     #[test]
-    fn restore_keeps_dc_key_and_all_private_user_peers_but_not_non_user_peers_or_authoritative_cursor() {
+    fn restore_keeps_dc_key_and_peer_but_not_unrelated_peers_or_authoritative_cursor() {
         let directory = super::super::tests::private_directory();
-        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let scope = ProofScope::new(10, 20, 1, 1).unwrap();
         let key = || Zeroizing::new([9; 32]);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -266,15 +265,6 @@ mod tests {
                 .cache_peer(PeerInfo::User {
                     id: 20,
                     auth: Some(grammers_session::types::PeerAuth::from_hash(123)),
-                    bot: Some(false),
-                    is_self: Some(false),
-                })
-                .await
-                .unwrap();
-            session
-                .cache_peer(PeerInfo::User {
-                    id: 21,
-                    auth: Some(grammers_session::types::PeerAuth::from_hash(456)),
                     bot: Some(false),
                     is_self: Some(false),
                 })
@@ -308,13 +298,6 @@ mod tests {
             assert!(
                 session
                     .peer(PeerId::user(20).unwrap())
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-            assert!(
-                session
-                    .peer(PeerId::user(21).unwrap())
                     .await
                     .unwrap()
                     .is_some()

@@ -12,7 +12,7 @@ pub struct InboundIdentity {
 }
 
 impl InboundIdentity {
-    /// Only incoming messages from the exact ordinary, non-bot private peer.
+    /// Only incoming messages from the exact ordinary, non-bot test peer.
     pub(crate) fn from_message(message: &Message, expected: PeerId) -> Option<Self> {
         let Some(Peer::User(user)) = message.peer() else {
             return None;
@@ -40,7 +40,6 @@ impl InboundIdentity {
 /// A reply intention supplied by the durable proof journal. No Debug/Serialize
 /// implementation, because text is not diagnostic data.
 pub struct ReplyIntent {
-    peer_user_id: i64,
     inbound_message_id: i32,
     random_id: NonZeroI64,
     text: Zeroizing<String>,
@@ -48,25 +47,19 @@ pub struct ReplyIntent {
 
 impl ReplyIntent {
     pub fn new(
-        peer_user_id: i64,
         inbound_message_id: i32,
         random_id: i64,
         text: Zeroizing<String>,
     ) -> Result<Self, ProviderError> {
-        if peer_user_id <= 0 || inbound_message_id <= 0
-            || text.trim().is_empty() || text.chars().count() > 4096
-        {
+        if inbound_message_id <= 0 || text.trim().is_empty() || text.chars().count() > 4096 {
             return Err(ProviderError::InvalidReply);
         }
         Ok(Self {
-            peer_user_id,
             inbound_message_id,
             random_id: NonZeroI64::new(random_id).ok_or(ProviderError::InvalidReply)?,
             text,
         })
     }
-
-    pub fn peer_user_id(&self) -> i64 { self.peer_user_id }
 
     pub fn inbound_message_id(&self) -> i32 {
         self.inbound_message_id
@@ -134,16 +127,16 @@ where
     /// No username guessing, cold send, bot, group, channel, or read receipt.
     pub async fn verify_inbound(
         &mut self,
-        peer_user_id: i64,
         message_id: i32,
     ) -> Result<InboundIdentity, ProviderError> {
         self.verify_current_account().await?;
-        let account_user_id = self.account_id.bare_id().ok_or(ProviderError::IdentityMismatch)?;
-        if peer_user_id <= 0 || peer_user_id == account_user_id || message_id <= 0 {
+        if message_id <= 0 {
             return Err(ProviderError::InvalidReply);
         }
-        let expected_peer = PeerId::user(peer_user_id).ok_or(ProviderError::InvalidPrivatePeer)?;
-        let peer = self.session.peer_ref(expected_peer).await
+        let peer = self
+            .session
+            .peer_ref(self.test_peer_id)
+            .await
             .map_err(|_| ProviderError::SessionStorage)?
             .ok_or(ProviderError::InvalidPrivatePeer)?;
         let messages = self
@@ -159,7 +152,7 @@ where
         if messages.next().is_some() || message.id() != message_id {
             return Err(ProviderError::InvalidPrivatePeer);
         }
-        InboundIdentity::from_message(&message, expected_peer)
+        InboundIdentity::from_message(&message, self.test_peer_id)
             .ok_or(ProviderError::InvalidPrivatePeer)
     }
 
@@ -176,19 +169,18 @@ where
         {
             return Err(ProviderError::InvalidTransition);
         }
-        let inbound = self.verify_inbound(intent.peer_user_id(), intent.inbound_message_id()).await?;
+        let inbound = self.verify_inbound(intent.inbound_message_id()).await?;
         let account_id = self
             .account_id
             .bare_id()
             .ok_or(ProviderError::IdentityMismatch)?;
-        let peer_id = PeerId::user(intent.peer_user_id()).ok_or(ProviderError::InvalidPrivatePeer)?;
-        if inbound.peer_user_id != intent.peer_user_id() {
-            return Err(ProviderError::InvalidPrivatePeer);
-        }
-        let peer = self.session.peer_ref(peer_id).await
+        let peer = self
+            .session
+            .peer_ref(self.test_peer_id)
+            .await
             .map_err(|_| ProviderError::SessionStorage)?
             .ok_or(ProviderError::InvalidPrivatePeer)?;
-        if peer.id != peer_id {
+        if peer.id != self.test_peer_id {
             return Err(ProviderError::InvalidPrivatePeer);
         }
         // Keep this instance blocked even when a journal write fails: it could
@@ -288,12 +280,10 @@ mod tests {
 
     #[test]
     fn intent_validates_ids_and_text_without_generating_a_new_random_id() {
-        assert!(ReplyIntent::new(0, 1, 7, Zeroizing::new("x".into())).is_err());
-        assert!(ReplyIntent::new(20, 0, 7, Zeroizing::new("x".into())).is_err());
-        assert!(ReplyIntent::new(20, 1, 0, Zeroizing::new("x".into())).is_err());
-        assert!(ReplyIntent::new(20, 1, 7, Zeroizing::new(" ".into())).is_err());
-        let intent = ReplyIntent::new(20, 4, -7, Zeroizing::new("proof".into())).unwrap();
-        assert_eq!(intent.peer_user_id(), 20);
+        assert!(ReplyIntent::new(0, 7, Zeroizing::new("x".into())).is_err());
+        assert!(ReplyIntent::new(1, 0, Zeroizing::new("x".into())).is_err());
+        assert!(ReplyIntent::new(1, 7, Zeroizing::new(" ".into())).is_err());
+        let intent = ReplyIntent::new(4, -7, Zeroizing::new("proof".into())).unwrap();
         assert_eq!(intent.random_id(), -7);
         let request = reply_request(tl::enums::InputPeer::Empty, &intent);
         assert_eq!(request.random_id, -7);
