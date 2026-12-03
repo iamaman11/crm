@@ -276,6 +276,25 @@ impl ProofRuntime {
         self.journal.inbound_messages()
     }
 
+    pub fn messages_after(
+        &self,
+        after: Option<crate::runtime_contract::MessageCursor>,
+        limit: u16,
+    ) -> Result<
+        (
+            Vec<crate::runtime_contract::RuntimeMessage>,
+            Option<crate::runtime_contract::MessageCursor>,
+            u64,
+        ),
+        ProviderError,
+    > {
+        self.ensure_runner()?;
+        if self.transport.phase != Phase::Verified {
+            return Err(ProviderError::InvalidTransition);
+        }
+        self.journal.messages_after(after, limit)
+    }
+
     pub fn outcome(&self, random_id: i64) -> Result<Option<SendOutcome>, ProviderError> {
         self.journal.outcome(random_id)
     }
