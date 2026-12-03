@@ -259,9 +259,12 @@ fn receipt(value: &telegram_accounts::Confirmation, request_id: &str) -> core_v2
     }
 }
 
-fn control_operation_id(value: &str) -> std::result::Result<(), ConnectError> {
-    if ControlMetadata::new(value, 1).is_some() {
-        Ok(())
+fn control_operation_id(
+    precondition: Option<&core_v2::MutationPrecondition>,
+) -> std::result::Result<String, ConnectError> {
+    let (value, _) = wire_precondition(precondition, true)?;
+    if ControlMetadata::new(&value, 1).is_some() {
+        Ok(value)
     } else {
         Err(ConnectError::invalid_argument(
             "TELEGRAM_OPERATION_ID_INVALID",
@@ -417,13 +420,13 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         req: ServiceRequest<'_, telegram_wire::StartOwnerConnectionRequest>,
     ) -> ServiceResult<telegram_wire::StartOwnerConnectionResponse> {
         let input = req.to_owned_message();
-        control_operation_id(&input.operation_id)?;
+        let operation_id = control_operation_id(input.precondition.as_option())?;
         let id = account_id(&input.account_id)?;
         let result = telegram_accounts::connection(
             &self.env,
             &self.actor,
             id.as_str(),
-            &input.operation_id,
+            &operation_id,
             telegram_accounts::OwnerRead::Start,
         )
         .await
@@ -441,7 +444,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 receipt: Some(control_receipt(
                     &snapshot,
                     &self.request_id,
-                    &input.operation_id,
+                    &operation_id,
                     projection.failure_code.as_deref(),
                 )?)
                 .into(),
@@ -457,13 +460,13 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         req: ServiceRequest<'_, telegram_wire::PollOwnerConnectionRequest>,
     ) -> ServiceResult<telegram_wire::PollOwnerConnectionResponse> {
         let input = req.to_owned_message();
-        control_operation_id(&input.operation_id)?;
+        let operation_id = control_operation_id(input.precondition.as_option())?;
         let id = account_id(&input.account_id)?;
         let result = telegram_accounts::connection(
             &self.env,
             &self.actor,
             id.as_str(),
-            &input.operation_id,
+            &operation_id,
             telegram_accounts::OwnerRead::Poll,
         )
         .await
@@ -481,7 +484,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 receipt: Some(control_receipt(
                     &snapshot,
                     &self.request_id,
-                    &input.operation_id,
+                    &operation_id,
                     projection.failure_code.as_deref(),
                 )?)
                 .into(),
@@ -498,7 +501,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
     ) -> ServiceResult<telegram_wire::CompleteAccountPasswordResponse> {
         let mut input = req.to_owned_message();
         let mut password = SensitiveBytes(std::mem::take(&mut input.password));
-        control_operation_id(&input.operation_id)?;
+        let operation_id = control_operation_id(input.precondition.as_option())?;
         let id = account_id(&input.account_id)?;
         if password.0.is_empty()
             || password.0.len() > crate::telegram_runtime_contract::MAX_PASSWORD_BYTES
@@ -509,7 +512,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             &self.env,
             &self.actor,
             id.as_str(),
-            &input.operation_id,
+            &operation_id,
             std::mem::take(&mut password.0),
         )
         .await
@@ -525,7 +528,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
                 receipt: Some(control_receipt(
                     &snapshot,
                     &self.request_id,
-                    &input.operation_id,
+                    &operation_id,
                     projection.failure_code.as_deref(),
                 )?)
                 .into(),

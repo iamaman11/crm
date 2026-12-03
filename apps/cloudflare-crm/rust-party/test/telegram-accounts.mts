@@ -52,7 +52,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const startOperation = randomUUID();
   const start = await fixtureRpc(dispatch, rpc.startOwnerConnection, owner, {
     accountId,
-    operationId: startOperation,
+    precondition: { idempotencyKey: startOperation },
   });
   assert.equal(start.status, 200);
   assert.equal(start.body.connectionPhase, 5, "unavailable Runtime must be explicit FAILED, not a fake QR");
@@ -63,7 +63,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   const poll = await fixtureRpc(dispatch, rpc.pollOwnerConnection, owner, {
     accountId,
-    operationId: randomUUID(),
+    precondition: { idempotencyKey: randomUUID() },
   });
   assert.equal(poll.status, 200);
   assert.equal(poll.body.receipt?.failureCode, "runner_unavailable");
@@ -71,7 +71,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   const password = await fixtureRpc(dispatch, rpc.completeAccountPassword, owner, {
     accountId,
-    operationId: randomUUID(),
+    precondition: { idempotencyKey: randomUUID() },
     password: new TextEncoder().encode("native-fixture-not-a-real-password"),
   });
   assert.equal(password.status, 200);
@@ -82,12 +82,12 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   const notOwnerStart = await fixtureRpc(dispatch, rpc.startOwnerConnection, viewer, {
     accountId,
-    operationId: randomUUID(),
+    precondition: { idempotencyKey: randomUUID() },
   });
   assert.equal(notOwnerStart.status, 403, "only the account owner can obtain QR");
   const notOwnerPassword = await fixtureRpc(dispatch, rpc.completeAccountPassword, viewer, {
     accountId,
-    operationId: randomUUID(),
+    precondition: { idempotencyKey: randomUUID() },
     password: new TextEncoder().encode("must-not-be-forwarded"),
   });
   assert.equal(notOwnerPassword.status, 403, "only the account owner can submit 2FA");

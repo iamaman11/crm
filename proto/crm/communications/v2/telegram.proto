@@ -221,7 +221,7 @@ message TelegramControlAttemptReceipt {
 message StartOwnerConnectionRequest {
   string account_id = 1;
   // Stable canonical UUID. Reuse only to reconcile an unknown result.
-  string operation_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 2;
 }
 message StartOwnerConnectionResponse {
   TelegramAccount account = 1;
@@ -234,7 +234,7 @@ message StartOwnerConnectionResponse {
 message PollOwnerConnectionRequest {
   string account_id = 1;
   // A fresh canonical UUID for each intentional poll operation.
-  string operation_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 2;
 }
 message PollOwnerConnectionResponse {
   TelegramAccount account = 1;
@@ -246,7 +246,7 @@ message PollOwnerConnectionResponse {
 
 message CompleteAccountPasswordRequest {
   string account_id = 1;
-  string operation_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 2;
   // Binary avoids implicit UTF-8 copies in generated client bindings.
   // Never log, trace, or persist this field.
   bytes password = 3;
