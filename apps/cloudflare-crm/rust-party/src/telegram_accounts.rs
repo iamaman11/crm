@@ -49,6 +49,7 @@ struct AccountRow {
     status: AccountStatus,
     generation: String,
     key_version: Option<u32>,
+    session_ref: Option<String>,
     expected_user: Option<String>,
     bound_user: Option<String>,
     version: String,
@@ -154,7 +155,7 @@ async fn account_row(
     bind(
         db,
         "SELECT owner_identity,status,CAST(session_generation AS TEXT) AS generation,\
-         session_key_version AS key_version,\
+         session_key_version AS key_version,session_ref,\
          CAST(expected_telegram_user_id AS TEXT) AS expected_user,\
          CAST(telegram_user_id AS TEXT) AS bound_user,CAST(version AS TEXT) AS version \
          FROM crm_telegram_accounts \
@@ -893,13 +894,20 @@ pub struct DisconnectOutcome {
     pub state: DisconnectState,
 }
 
-fn previous_generation(generation: &str) -> Result<u64> {
-    generation
+fn retired_generation(scope: &str, reference: &str, fence: &str) -> Result<u64> {
+    let (owner, generation) = reference
+        .rsplit_once(':')
+        .ok_or(OwnerConnectionError::InvalidState)?;
+    let fence = fence
         .parse::<u64>()
-        .ok()
-        .and_then(|value| value.checked_sub(1))
-        .filter(|value| *value > 0)
-        .ok_or(OwnerConnectionError::InvalidState)
+        .map_err(|_| OwnerConnectionError::InvalidState)?;
+    let generation = generation
+        .parse::<u64>()
+        .map_err(|_| OwnerConnectionError::InvalidState)?;
+    if owner != scope || generation == 0 || generation >= fence {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    Ok(generation)
 }
 
 /// Explicit admin disconnect. D1 first denies messaging and advances the
@@ -1015,7 +1023,12 @@ pub async fn disconnect_account(
         AccountStatus::RevocationPending
             if row.version.parse::<i64>().ok() == Some(receipt.version) =>
         {
-            let generation = previous_generation(&row.generation)?;
+            let scope = runtime_name(&actor.tenant, id.as_str())?;
+            let generation = retired_generation(
+                &scope,
+                row.session_ref.as_deref().ok_or(OwnerConnectionError::InvalidState)?,
+                &row.generation,
+            )?;
             let runtime = RuntimeClient::new(
                 env,
                 &actor.tenant,
@@ -1110,6 +1123,7 @@ mod tests {
             status,
             generation: "1".into(),
             key_version: None,
+            session_ref: None,
             expected_user: Some("9007199254740993".into()),
             bound_user: None,
             version: "1".into(),
@@ -1117,15 +1131,15 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_targets_the_previous_generation_only() {
-        assert_eq!(previous_generation("2"), Ok(1));
-        assert_eq!(previous_generation("5"), Ok(4));
+    fn disconnect_targets_the_persisted_session_only() {
+        assert_eq!(retired_generation("scope", "scope:1", "2"), Ok(1));
+        assert_eq!(retired_generation("scope", "scope:3", "5"), Ok(3));
         assert_eq!(
-            previous_generation("1"),
+            retired_generation("scope", "scope:5", "5"),
             Err(OwnerConnectionError::InvalidState)
         );
         assert_eq!(
-            previous_generation("invalid"),
+            retired_generation("scope", "other:1", "2"),
             Err(OwnerConnectionError::InvalidState)
         );
     }
