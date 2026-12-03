@@ -4,9 +4,8 @@ use super::{access::Actor, bind, now_nanos, telegram_runtime::RuntimeClient};
 use crate::telegram_runtime::{RuntimeClientError, runtime_name};
 use crate::telegram_runtime_contract::{AuthPhase, AuthProgress, ControlResult, RuntimeCommand};
 use crm_communications::{
-    AccountAssignment, AccountMode, AccountStatus, ActorIdentity, CreateTelegramAccount,
-    GrantId, GrantPermission, GrantSubject, TelegramAccount, TelegramAccountId, TelegramUserId,
-    TenantId,
+    AccountAssignment, AccountMode, AccountStatus, ActorIdentity, CreateTelegramAccount, GrantId,
+    GrantPermission, GrantSubject, TelegramAccount, TelegramAccountId, TelegramUserId, TenantId,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -731,7 +730,16 @@ pub async fn revoke_grant(
         next,
     )?;
     let _write = db.batch(vec![update, receipt]).await;
-    finish_grant(&db, actor, id, key, &digest, request_id, Mutation::RevokeGrant).await
+    finish_grant(
+        &db,
+        actor,
+        id,
+        key,
+        &digest,
+        request_id,
+        Mutation::RevokeGrant,
+    )
+    .await
 }
 
 fn confirmed_status(row: &AccountRow, user_id: i64) -> Result<&'static str> {
@@ -1030,7 +1038,9 @@ pub async fn disconnect_account(
             let scope = runtime_name(&actor.tenant, id.as_str())?;
             let generation = retired_generation(
                 &scope,
-                row.session_ref.as_deref().ok_or(OwnerConnectionError::InvalidState)?,
+                row.session_ref
+                    .as_deref()
+                    .ok_or(OwnerConnectionError::InvalidState)?,
                 &row.generation,
             )?;
             let runtime = RuntimeClient::new(
@@ -1144,8 +1154,8 @@ pub async fn account_snapshot(
     actor: &Actor,
     account_id: &str,
 ) -> Result<AccountSnapshot> {
-    let id = TelegramAccountId::try_new(account_id)
-        .map_err(|_| OwnerConnectionError::InvalidAccount)?;
+    let id =
+        TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     bind(
         &db,
@@ -1166,11 +1176,7 @@ pub async fn account_snapshot(
     .ok_or(OwnerConnectionError::NotAuthorized)
 }
 
-pub async fn grant_snapshot(
-    env: &Env,
-    actor: &Actor,
-    grant_id: &str,
-) -> Result<GrantSnapshot> {
+pub async fn grant_snapshot(env: &Env, actor: &Actor, grant_id: &str) -> Result<GrantSnapshot> {
     let id = GrantId::try_new(grant_id).map_err(|_| OwnerConnectionError::InvalidInput)?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     bind(
