@@ -21,8 +21,13 @@ pub struct R2Snapshot {
 }
 
 impl R2Snapshot {
-    pub fn bytes(&self) -> &[u8] { &self.bytes }
-    pub fn etag(&self) -> &str { &self.etag }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn etag(&self) -> &str {
+        &self.etag
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,27 +62,47 @@ impl R2SnapshotStore {
     /// Missing is distinct from an empty session. Restore must never create
     /// a replacement when this method returns None.
     pub async fn load(&self) -> Result<Option<R2Snapshot>, StoreError> {
-        let response = self.client.get(self.endpoint.clone()).send().await
+        let response = self
+            .client
+            .get(self.endpoint.clone())
+            .send()
+            .await
             .map_err(|_| StoreError::Unavailable)?;
-        if response.status() == StatusCode::NOT_FOUND { return Ok(None); }
-        if response.status() != StatusCode::OK { return Err(StoreError::Protocol); }
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if response.status() != StatusCode::OK {
+            return Err(StoreError::Protocol);
+        }
         let etag = response_etag(&response)?;
         if response.content_length().is_some_and(|size| size > MAX_FILE as u64) {
             return Err(StoreError::Capacity);
         }
-        let bytes = response.bytes().await.map_err(|_| StoreError::Unavailable)?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
         validate_envelope(&bytes)?;
-        Ok(Some(R2Snapshot { bytes: Zeroizing::new(bytes.to_vec()), etag }))
+        Ok(Some(R2Snapshot {
+            bytes: Zeroizing::new(bytes.to_vec()),
+            etag,
+        }))
     }
 
     /// Create-only write. The R2 gateway enforces If-None-Match atomically.
     pub async fn create(&self, envelope: &[u8]) -> Result<String, StoreError> {
         validate_envelope(envelope)?;
-        let response = self.client.put(self.endpoint.clone())
-            .header(IF_NONE_MATCH, "*").body(envelope.to_vec()).send().await;
+        let response = self
+            .client
+            .put(self.endpoint.clone())
+            .header(IF_NONE_MATCH, "*")
+            .body(envelope.to_vec())
+            .send()
+            .await;
         match response {
-            Ok(response) if response.status() == StatusCode::PRECONDITION_FAILED =>
-                Err(StoreError::AlreadyExists),
+            Ok(response) if response.status() == StatusCode::PRECONDITION_FAILED => {
+                Err(StoreError::AlreadyExists)
+            }
             Ok(response) if response.status().is_success() => response_etag(&response),
             Ok(_) => Err(StoreError::Protocol),
             Err(_) => self.reconcile(envelope).await,
@@ -86,14 +111,26 @@ impl R2SnapshotStore {
 
     /// Optimistic compare-and-swap. A stale writer cannot overwrite a newer
     /// snapshot even if a Container generation is replaced.
-    pub async fn compare_and_swap(&self, envelope: &[u8], etag: &str) -> Result<String, StoreError> {
+    pub async fn compare_and_swap(
+        &self,
+        envelope: &[u8],
+        etag: &str,
+    ) -> Result<String, StoreError> {
         validate_envelope(envelope)?;
-        if etag.is_empty() || etag.len() > 256 { return Err(StoreError::InvalidState); }
-        let response = self.client.put(self.endpoint.clone())
-            .header(IF_MATCH, etag).body(envelope.to_vec()).send().await;
+        if etag.is_empty() || etag.len() > 256 {
+            return Err(StoreError::InvalidState);
+        }
+        let response = self
+            .client
+            .put(self.endpoint.clone())
+            .header(IF_MATCH, etag)
+            .body(envelope.to_vec())
+            .send()
+            .await;
         match response {
-            Ok(response) if response.status() == StatusCode::PRECONDITION_FAILED =>
-                Err(StoreError::Conflict),
+            Ok(response) if response.status() == StatusCode::PRECONDITION_FAILED => {
+                Err(StoreError::Conflict)
+            }
             Ok(response) if response.status().is_success() => response_etag(&response),
             Ok(_) => Err(StoreError::Protocol),
             Err(_) => self.reconcile(envelope).await,
@@ -108,13 +145,22 @@ impl R2SnapshotStore {
     }
 
     async fn delete(&self, etag: &str) -> Result<(), StoreError> {
-        let response = self.client.delete(self.endpoint.clone())
-            .header(IF_MATCH, etag).send().await;
+        let response = self
+            .client
+            .delete(self.endpoint.clone())
+            .header(IF_MATCH, etag)
+            .send()
+            .await;
         match response {
-            Ok(response) if response.status() == StatusCode::PRECONDITION_FAILED =>
-                Err(StoreError::Conflict),
-            Ok(response) if response.status() == StatusCode::NO_CONTENT
-                || response.status() == StatusCode::NOT_FOUND => Ok(()),
+            Ok(response) if response.status() == StatusCode::PRECONDITION_FAILED => {
+                Err(StoreError::Conflict)
+            }
+            Ok(response)
+                if response.status() == StatusCode::NO_CONTENT
+                    || response.status() == StatusCode::NOT_FOUND =>
+            {
+                Ok(())
+            }
             Ok(_) => Err(StoreError::Protocol),
             Err(_) => match self.load().await? {
                 None => Ok(()),
@@ -134,33 +180,49 @@ impl R2SnapshotStore {
         let scope = ProofScope::new(900_001, 900_002, 1, 1)?;
         let key = Zeroizing::new([0x5a; 32]);
         let snapshot = Snapshot::fresh();
-        let plaintext = Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| StoreError::Corrupt)?);
+        let plaintext =
+            Zeroizing::new(serde_json::to_vec(&snapshot).map_err(|_| StoreError::Corrupt)?);
         let envelope = seal(scope, &key, &plaintext)?;
 
         let etag = store.create(&envelope).await?;
         let loaded = store.load().await?.ok_or(StoreError::Missing)?;
-        if loaded.bytes() != envelope { return Err(StoreError::Corrupt); }
+        if loaded.bytes() != envelope {
+            return Err(StoreError::Corrupt);
+        }
         let decoded = unseal(scope, &key, loaded.bytes())?;
-        let restored: Snapshot = serde_json::from_slice(&decoded).map_err(|_| StoreError::Corrupt)?;
+        let restored: Snapshot =
+            serde_json::from_slice(&decoded).map_err(|_| StoreError::Corrupt)?;
         restored.validate(scope)?;
 
         let replacement = seal(scope, &key, &plaintext)?;
         let next_etag = store.compare_and_swap(&replacement, &etag).await?;
         let latest = store.load().await?.ok_or(StoreError::Missing)?;
-        if latest.bytes() != replacement { return Err(StoreError::Corrupt); }
+        if latest.bytes() != replacement {
+            return Err(StoreError::Corrupt);
+        }
         store.delete(latest.etag()).await?;
-        if store.load().await?.is_some() { return Err(StoreError::InvalidState); }
+        if store.load().await?.is_some() {
+            return Err(StoreError::InvalidState);
+        }
 
         Ok(R2ProbeStatus {
-            create: true, read: true, compare_and_swap: true,
-            decrypt_and_validate: true, delete: true,
+            create: true,
+            read: true,
+            compare_and_swap: true,
+            decrypt_and_validate: true,
+            delete: true,
         })
     }
 }
 
 fn response_etag(response: &reqwest::Response) -> Result<String, StoreError> {
-    response.headers().get(ETAG).and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty()).map(str::to_owned).ok_or(StoreError::Protocol)
+    response
+        .headers()
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or(StoreError::Protocol)
 }
 
 fn validate_envelope(bytes: &[u8]) -> Result<(), StoreError> {
