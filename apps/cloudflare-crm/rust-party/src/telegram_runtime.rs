@@ -155,24 +155,48 @@ impl RuntimeClient {
         .await
     }
 
-    pub async fn acknowledge_messages(&self,request_id:&str,through:MessageCursor)->Result<ControlResult> {
-        self.execute_request(request_id,ControlRequest {
-            command:RuntimeCommand::AcknowledgeMessages,
-            after:Some(through),
-            ..Default::default()
-        }).await
+    pub async fn acknowledge_messages(
+        &self,
+        request_id: &str,
+        through: MessageCursor,
+    ) -> Result<ControlResult> {
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command: RuntimeCommand::AcknowledgeMessages,
+                after: Some(through),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
-    pub async fn list_accepted_replies(&self,request_id:&str)->Result<ControlResult> {
-        self.execute_request(request_id,ControlRequest {
-            command:RuntimeCommand::ListAcceptedReplies,limit:Some(100),..Default::default()
-        }).await
+    pub async fn list_accepted_replies(&self, request_id: &str) -> Result<ControlResult> {
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command: RuntimeCommand::ListAcceptedReplies,
+                limit: Some(100),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
-    pub async fn acknowledge_replies(&self,request_id:&str,receipts:Vec<crate::telegram_runtime_contract::AcceptedReply>)->Result<ControlResult> {
-        self.execute_request(request_id,ControlRequest {
-            command:RuntimeCommand::AcknowledgeReplies,accepted_replies:receipts,..Default::default()
-        }).await
+    pub async fn acknowledge_replies(
+        &self,
+        request_id: &str,
+        receipts: Vec<crate::telegram_runtime_contract::AcceptedReply>,
+    ) -> Result<ControlResult> {
+        self.execute_request(
+            request_id,
+            ControlRequest {
+                command: RuntimeCommand::AcknowledgeReplies,
+                accepted_replies: receipts,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     pub async fn send_reply(

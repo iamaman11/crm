@@ -458,7 +458,7 @@ pub(super) async fn list_runs(
     after: i64,
     limit: u32,
 ) -> Result<Vec<RunRow>, ConnectError> {
-    let access=activity_interactions::interaction_access();
+    let access = activity_interactions::interaction_access();
     bind(
         db,
         &format!(
@@ -538,9 +538,10 @@ pub(super) async fn execute_interaction(
     let rule_id = rule_id(rule_name)?;
     crm_activities::interactions::validate_identifier(interaction_id)
         .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
-    let original=activity_interactions::get_visible(db,principal,interaction_id)
-        .await.map_err(|_|storage())?
-        .ok_or_else(||ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
+    let original = activity_interactions::get_visible(db, principal, interaction_id)
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
     let source = source(db, tenant, interaction_id).await?;
     let request_digest = format!(
         "{:x}",
@@ -574,7 +575,7 @@ pub(super) async fn execute_interaction(
             ));
         }
         let domain = check(&wire_input(&rule), rule.version)?;
-         let plan = domain
+        let plan = domain
             .plan(AutomationSource::InteractionCreated(&original), now_nanos())
             .map_err(|error| ConnectError::invalid_argument(error.code))?
             .ok_or_else(|| {
@@ -1560,9 +1561,16 @@ pub(super) async fn cancel(
         rule_version: expected_version,
     } = identity;
     let tenant = &principal.tenant;
-    let row = get_run(db, principal, rule, source_type, source_id, expected_version)
-        .await?
-        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
+    let row = get_run(
+        db,
+        principal,
+        rule,
+        source_type,
+        source_id,
+        expected_version,
+    )
+    .await?
+    .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
     // Preserve the historical Interaction idempotency digest exactly;
     // new autonomous source kinds bind both their type and source id.
     let identity = if source_type == "interaction_created" {
@@ -1661,9 +1669,13 @@ pub(super) async fn get_run(
     }
     RecordId::try_new(source_id.to_owned())
         .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
-    let tenant=&principal.tenant;
-    if source_type=="interaction_created" && activity_interactions::get_visible(db,principal,source_id)
-        .await.map_err(|_|storage())?.is_none() {
+    let tenant = &principal.tenant;
+    if source_type == "interaction_created"
+        && activity_interactions::get_visible(db, principal, source_id)
+            .await
+            .map_err(|_| storage())?
+            .is_none()
+    {
         return Ok(None);
     }
     let Some(event) = bind(

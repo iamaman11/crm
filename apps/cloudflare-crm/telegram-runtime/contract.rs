@@ -46,10 +46,7 @@ mod decimal_random_id {
 mod optional_random_id {
     use super::*;
 
-    pub fn serialize<S: Serializer>(
-        value: &Option<i64>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(value: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
         match value {
             Some(0) => Err(serde::ser::Error::custom("random_id must be nonzero")),
             Some(value) => serializer.serialize_some(&value.to_string()),
@@ -351,9 +348,15 @@ pub enum ControlResult {
         has_more: bool,
         revision: u64,
     },
-    MessagesAcknowledged { through: MessageCursor },
-    AcceptedReplies { receipts: Vec<AcceptedReply> },
-    RepliesAcknowledged { receipts: Vec<AcceptedReply> },
+    MessagesAcknowledged {
+        through: MessageCursor,
+    },
+    AcceptedReplies {
+        receipts: Vec<AcceptedReply>,
+    },
+    RepliesAcknowledged {
+        receipts: Vec<AcceptedReply>,
+    },
     SendOutcome {
         #[serde(with = "decimal_random_id")]
         random_id: i64,

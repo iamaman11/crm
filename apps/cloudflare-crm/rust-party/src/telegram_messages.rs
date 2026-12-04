@@ -9,8 +9,8 @@ use super::{
     telegram_runtime::RuntimeClient,
 };
 use crate::telegram_runtime_contract::{
-    AcceptedReply, ControlResult, FailureCode, MessageCursor, RecoveryOutcome, RuntimeCommand, RuntimeMessage,
-    RuntimeSendOutcome,
+    AcceptedReply, ControlResult, FailureCode, MessageCursor, RecoveryOutcome, RuntimeCommand,
+    RuntimeMessage, RuntimeSendOutcome,
 };
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use serde::Deserialize;
@@ -422,10 +422,7 @@ async fn queue_receipt(
          FROM crm_telegram_mutation_receipts r JOIN crm_telegram_outbox o \
          ON o.tenant=r.tenant AND o.outbox_id=r.resource_id \
          WHERE r.tenant=? AND r.operation='outbox.queue_reply' AND r.idempotency_key=?",
-        &[
-            JsValue::from_str(&actor.tenant),
-            JsValue::from_str(key),
-        ],
+        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
     .first::<QueueReceiptRow>(None)
@@ -486,7 +483,10 @@ async fn support_policy_revision(
     let row = bind(
         db,
         &sql,
-        &[JsValue::from_str(tenant), JsValue::from_str(conversation_id)],
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(conversation_id),
+        ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
     .first::<SupportRevision>(None)
@@ -507,10 +507,7 @@ async fn require_support_policy(
     conversation_id: &str,
 ) -> Result<String, OwnerConnectionError> {
     let before = support_policy_revision(db, tenant, conversation_id).await?;
-    let identity = [
-        JsValue::from_str(tenant),
-        JsValue::from_str(peer_user_id),
-    ];
+    let identity = [JsValue::from_str(tenant), JsValue::from_str(peer_user_id)];
     let suppressed = bind(
         db,
         "SELECT conversation_id FROM crm_telegram_conversations \
@@ -607,7 +604,10 @@ pub(crate) async fn recover_reply_receipt(
     .map_err(|_| OwnerConnectionError::Storage)?;
     row.map(|row| {
         Ok(super::telegram_accounts::Confirmation {
-            version: row.version.parse().map_err(|_| OwnerConnectionError::Storage)?,
+            version: row
+                .version
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
             original_request_id: row.original_request_id,
             replayed: true,
         })
@@ -643,7 +643,14 @@ pub(crate) async fn can_reply(
     if permit.is_none() {
         return Ok(false);
     }
-    match require_support_policy(&db, &actor.tenant, &item.peer_user_id, &item.conversation_id).await {
+    match require_support_policy(
+        &db,
+        &actor.tenant,
+        &item.peer_user_id,
+        &item.conversation_id,
+    )
+    .await
+    {
         Ok(_) => Ok(true),
         Err(OwnerConnectionError::NotAuthorized) => Ok(false),
         Err(error) => Err(error),
@@ -684,7 +691,10 @@ pub async fn queue_reply(
             text,
         ],
     );
-    let digest: String = fingerprint.iter().map(|byte| format!("{byte:02X}")).collect();
+    let digest: String = fingerprint
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
     if let Some(receipt) = queue_receipt(
         &db,
         actor,
@@ -773,9 +783,9 @@ pub async fn queue_reply(
     .map_err(|_| OwnerConnectionError::Storage)?
     .run()
     .await;
-    let inserted = result.as_ref().is_ok_and(|value| {
-        value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1)
-    });
+    let inserted = result
+        .as_ref()
+        .is_ok_and(|value| value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1));
     // The response can be lost after the D1 commit, and concurrent duplicate
     // requests may race. Only the exact immutable receipt proves success.
     if let Some(receipt) = queue_receipt(
@@ -887,9 +897,8 @@ fn validate_page_cursor(
     match (items.last(), next) {
         (None, None) if !has_more => Ok(()),
         (Some(last), Some(next)) => {
-            let key = |cursor: MessageCursor| {
-                (cursor.revision, cursor.peer_user_id, cursor.message_id)
-            };
+            let key =
+                |cursor: MessageCursor| (cursor.revision, cursor.peer_user_id, cursor.message_id);
             if next.revision == 0
                 || next.revision > revision
                 || next.peer_user_id != last.peer_user_id
@@ -1137,26 +1146,12 @@ async fn upsert_runtime_message(
     } else {
         let message_id = stable_id(
             "telegram-message",
-            &[
-                tenant,
-                &account.account_id,
-                &peer,
-                &provider_message_id,
-            ],
+            &[tenant, &account.account_id, &peer, &provider_message_id],
         );
         let encrypted = if message.deleted {
             None
         } else if let Some(text) = text.as_deref() {
-            Some(
-                encrypt_message(
-                    env,
-                    tenant,
-                    &account.account_id,
-                    &conversation_id,
-                    text,
-                )
-                .await?,
-            )
+            Some(encrypt_message(env, tenant, &account.account_id, &conversation_id, text).await?)
         } else {
             None
         };
@@ -1181,14 +1176,8 @@ async fn upsert_runtime_message(
         (None, None, None)
     } else if origin == "crm_reply" && edited_at.is_some() {
         let text = text.as_deref().ok_or(OwnerConnectionError::InvalidState)?;
-        let (ciphertext, nonce, version) = encrypt_message(
-            env,
-            tenant,
-            &account.account_id,
-            &conversation_id,
-            text,
-        )
-        .await?;
+        let (ciphertext, nonce, version) =
+            encrypt_message(env, tenant, &account.account_id, &conversation_id, text).await?;
         (Some(ciphertext), Some(nonce), Some(version))
     } else {
         (body_ciphertext, body_nonce, key_version)
@@ -1353,14 +1342,8 @@ async fn upsert_runtime_message(
         {
             let encrypted = if let Some(text) = text.as_deref() {
                 Some(
-                    encrypt_message(
-                        env,
-                        tenant,
-                        &account.account_id,
-                        &conversation_id,
-                        text,
-                    )
-                    .await?,
+                    encrypt_message(env, tenant, &account.account_id, &conversation_id, text)
+                        .await?,
                 )
             } else {
                 None
@@ -1581,34 +1564,59 @@ async fn reclaim_accepted_replies(
     runtime: &RuntimeClient,
     tenant: &str,
     account: &AccountSnapshot,
-) -> Result<(),OwnerConnectionError> {
-    let offered=match runtime.list_accepted_replies(&sync_request_id()?).await? {
-        ControlResult::AcceptedReplies {receipts}=>receipts,
-        ControlResult::Rejected {code,..}=>return Err(OwnerConnectionError::RuntimeRejected(code)),
-        _=>return Err(OwnerConnectionError::InvalidState),
+) -> Result<(), OwnerConnectionError> {
+    let offered = match runtime.list_accepted_replies(&sync_request_id()?).await? {
+        ControlResult::AcceptedReplies { receipts } => receipts,
+        ControlResult::Rejected { code, .. } => {
+            return Err(OwnerConnectionError::RuntimeRejected(code));
+        }
+        _ => return Err(OwnerConnectionError::InvalidState),
     };
-    if offered.is_empty() {return Ok(());}
-    if offered.len()>100 || offered.iter().any(|receipt|receipt.random_id==0 || receipt.message_id<=0) {
+    if offered.is_empty() {
+        return Ok(());
+    }
+    if offered.len() > 100
+        || offered
+            .iter()
+            .any(|receipt| receipt.random_id == 0 || receipt.message_id <= 0)
+    {
         return Err(OwnerConnectionError::InvalidState);
     }
-    let encoded=serde_json::to_string(&offered).map_err(|_|OwnerConnectionError::Storage)?;
-    let confirmed=bind(db,
+    let encoded = serde_json::to_string(&offered).map_err(|_| OwnerConnectionError::Storage)?;
+    let confirmed = bind(
+        db,
         "SELECT CAST(o.random_id AS TEXT) AS random_id,o.provider_message_id AS message_id \
          FROM crm_telegram_outbox o JOIN json_each(?) j \
            ON o.random_id=CAST(json_extract(j.value,'$.random_id') AS INTEGER) \
            AND o.provider_message_id=json_extract(j.value,'$.message_id') \
          WHERE o.tenant=? AND o.account_id=? AND o.session_generation=CAST(? AS INTEGER) \
            AND o.state='accepted_by_telegram'",
-        &[JsValue::from_str(&encoded),JsValue::from_str(tenant),JsValue::from_str(&account.account_id),
-          JsValue::from_str(&account.generation)])
-        .map_err(|_|OwnerConnectionError::Storage)?.all().await.map_err(|_|OwnerConnectionError::Storage)?
-        .results::<AcceptedReply>().map_err(|_|OwnerConnectionError::Storage)?;
-    if confirmed.is_empty() {return Ok(());}
-    if !confirmed.iter().all(|receipt|offered.contains(receipt)) {return Err(OwnerConnectionError::InvalidState);}
-    match runtime.acknowledge_replies(&sync_request_id()?,confirmed.clone()).await? {
-        ControlResult::RepliesAcknowledged {receipts} if receipts==confirmed=>Ok(()),
-        ControlResult::Rejected {code,..}=>Err(OwnerConnectionError::RuntimeRejected(code)),
-        _=>Err(OwnerConnectionError::InvalidState),
+        &[
+            JsValue::from_str(&encoded),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<AcceptedReply>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if confirmed.is_empty() {
+        return Ok(());
+    }
+    if !confirmed.iter().all(|receipt| offered.contains(receipt)) {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    match runtime
+        .acknowledge_replies(&sync_request_id()?, confirmed.clone())
+        .await?
+    {
+        ControlResult::RepliesAcknowledged { receipts } if receipts == confirmed => Ok(()),
+        ControlResult::Rejected { code, .. } => Err(OwnerConnectionError::RuntimeRejected(code)),
+        _ => Err(OwnerConnectionError::InvalidState),
     }
 }
 
@@ -1658,7 +1666,9 @@ async fn reconcile_dispatch(
             .random_id
             .parse::<i64>()
             .map_err(|_| OwnerConnectionError::Storage)?;
-        let result = runtime.reply_outcome(&sync_request_id()?, random_id).await?;
+        let result = runtime
+            .reply_outcome(&sync_request_id()?, random_id)
+            .await?;
         let outcome = classify_dispatch_result(&result, random_id);
         if outcome != DispatchResult::Unknown {
             finish_dispatch(
@@ -1714,20 +1724,16 @@ async fn dispatch_claimed_intent(
     lease_owner: &str,
     lease_expiry: i64,
 ) -> Result<(), OwnerConnectionError> {
-    let policy = match require_support_policy(
-        db,
-        tenant,
-        &intent.peer_user_id,
-        &intent.conversation_id,
-    )
-    .await
-    {
-        Ok(policy) => policy,
-        Err(OwnerConnectionError::NotAuthorized) => {
-            return cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await;
-        }
-        Err(error) => return Err(error),
-    };
+    let policy =
+        match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
+            .await
+        {
+            Ok(policy) => policy,
+            Err(OwnerConnectionError::NotAuthorized) => {
+                return cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await;
+            }
+            Err(error) => return Err(error),
+        };
     let now = now_nanos().to_string();
     let claim_sql = format!(
         "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=lease_generation+1,\
@@ -1791,20 +1797,16 @@ async fn dispatch_claimed_intent(
         .random_id
         .parse::<i64>()
         .map_err(|_| OwnerConnectionError::Storage)?;
-    let policy = match require_support_policy(
-        db,
-        tenant,
-        &intent.peer_user_id,
-        &intent.conversation_id,
-    )
-    .await
-    {
-        Ok(policy) => policy,
-        Err(OwnerConnectionError::NotAuthorized) => {
-            return cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version).await;
-        }
-        Err(error) => return Err(error),
-    };
+    let policy =
+        match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
+            .await
+        {
+            Ok(policy) => policy,
+            Err(OwnerConnectionError::NotAuthorized) => {
+                return cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version).await;
+            }
+            Err(error) => return Err(error),
+        };
     let send_sql = format!(
         "UPDATE crm_telegram_outbox SET state='sending',version=version+1,\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
@@ -1858,8 +1860,10 @@ async fn dispatch_outbox_account(
     account_id: &str,
 ) -> Result<(), OwnerConnectionError> {
     let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
-    if account.status != "active" {return Ok(());}
-    reclaim_accepted_replies(&db,&runtime,tenant,&account).await?;
+    if account.status != "active" {
+        return Ok(());
+    }
+    reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
     if !reconcile_dispatch(&db, &runtime, tenant, &account).await? {
         return Ok(());
     }
@@ -1895,9 +1899,13 @@ async fn dispatch_outbox_account(
     .first::<DispatchIntent>(None)
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
-    let Some(intent) = candidate else { return Ok(()) };
+    let Some(intent) = candidate else {
+        return Ok(());
+    };
     let lease_owner = sync_request_id()?;
-    let expiry = now.checked_add(OUTBOX_LEASE_NANOS).ok_or(OwnerConnectionError::Storage)?;
+    let expiry = now
+        .checked_add(OUTBOX_LEASE_NANOS)
+        .ok_or(OwnerConnectionError::Storage)?;
     let lease = bind(
         &db,
         "UPDATE crm_telegram_accounts SET lease_owner=?,lease_generation=lease_generation+1,\
@@ -1924,7 +1932,14 @@ async fn dispatch_outbox_account(
         return Ok(());
     }
     let outcome = dispatch_claimed_intent(
-        env, &db, &runtime, tenant, &account, &intent, &lease_owner, expiry,
+        env,
+        &db,
+        &runtime,
+        tenant,
+        &account,
+        &intent,
+        &lease_owner,
+        expiry,
     )
     .await;
     let release = bind(
@@ -2040,8 +2055,10 @@ pub(crate) async fn dispatch_scheduled(
                     summary.journal_revision,
                     summary.recovery
                 );
-                if summary.recovery == RecoveryOutcome::CaughtUp && !summary.has_more
-                    && let Err(error) = dispatch_outbox_account(env, &account.tenant, &account.account_id).await
+                if summary.recovery == RecoveryOutcome::CaughtUp
+                    && !summary.has_more
+                    && let Err(error) =
+                        dispatch_outbox_account(env, &account.tenant, &account.account_id).await
                 {
                     worker::console_error!(
                         "CRM_TELEGRAM_OUTBOX_FAILED request={} code={:?}",
@@ -2097,14 +2114,19 @@ async fn sync_account_inner(
     }
     let state = read_sync_state(&db, tenant, &account).await?;
     // Only the persisted D1 cursor authorizes removal of projected text.
-    if let Some(through)=cursor_from_state(&state)? {
-        match runtime.acknowledge_messages(&sync_request_id()?,through).await? {
-            ControlResult::MessagesAcknowledged {through:confirmed} if confirmed==through=>{},
-            ControlResult::Rejected {code,..}=>return Err(OwnerConnectionError::RuntimeRejected(code)),
-            _=>return Err(OwnerConnectionError::InvalidState),
+    if let Some(through) = cursor_from_state(&state)? {
+        match runtime
+            .acknowledge_messages(&sync_request_id()?, through)
+            .await?
+        {
+            ControlResult::MessagesAcknowledged { through: confirmed } if confirmed == through => {}
+            ControlResult::Rejected { code, .. } => {
+                return Err(OwnerConnectionError::RuntimeRejected(code));
+            }
+            _ => return Err(OwnerConnectionError::InvalidState),
         }
     }
-    reclaim_accepted_replies(&db,&runtime,tenant,&account).await?;
+    reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
     let recovery_id = sync_request_id()?;
     let mut recovery = match runtime
         .execute(&recovery_id, RuntimeCommand::RecoverOnce)
@@ -2186,16 +2208,22 @@ async fn sync_account_inner(
             break;
         }
     }
-    let committed=read_sync_state(&db,tenant,&account).await?;
-    if let Some(through)=cursor_from_state(&committed)? {
-        match runtime.acknowledge_messages(&sync_request_id()?,through).await? {
-            ControlResult::MessagesAcknowledged {through:confirmed} if confirmed==through=>{},
-            ControlResult::Rejected {code,..}=>return Err(OwnerConnectionError::RuntimeRejected(code)),
-            _=>return Err(OwnerConnectionError::InvalidState),
+    let committed = read_sync_state(&db, tenant, &account).await?;
+    if let Some(through) = cursor_from_state(&committed)? {
+        match runtime
+            .acknowledge_messages(&sync_request_id()?, through)
+            .await?
+        {
+            ControlResult::MessagesAcknowledged { through: confirmed } if confirmed == through => {}
+            ControlResult::Rejected { code, .. } => {
+                return Err(OwnerConnectionError::RuntimeRejected(code));
+            }
+            _ => return Err(OwnerConnectionError::InvalidState),
         }
     }
-    super::activity_interactions::project_telegram(&db,tenant,account_id,request_id).await
-        .map_err(|_|OwnerConnectionError::Storage)?;
+    super::activity_interactions::project_telegram(&db, tenant, account_id, request_id)
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?;
     Ok(Some(SyncSummary {
         synced_messages: count,
         has_more: has_more || recovery_more,
@@ -2214,15 +2242,30 @@ mod tests {
             random_id: -91,
             outcome: RuntimeSendOutcome::Accepted { message_id: 7 },
         };
-        assert_eq!(classify_dispatch_result(&accepted, -91), DispatchResult::Accepted(7));
-        assert_eq!(classify_dispatch_result(&accepted, 91), DispatchResult::Unknown);
+        assert_eq!(
+            classify_dispatch_result(&accepted, -91),
+            DispatchResult::Accepted(7)
+        );
+        assert_eq!(
+            classify_dispatch_result(&accepted, 91),
+            DispatchResult::Unknown
+        );
         let invalid = ControlResult::ReplyOutcome {
             random_id: -91,
             outcome: Some(RuntimeSendOutcome::Accepted { message_id: 0 }),
         };
-        assert_eq!(classify_dispatch_result(&invalid, -91), DispatchResult::Unknown);
-        let absent = ControlResult::ReplyOutcome { random_id: -91, outcome: None };
-        assert_eq!(classify_dispatch_result(&absent, -91), DispatchResult::Unknown);
+        assert_eq!(
+            classify_dispatch_result(&invalid, -91),
+            DispatchResult::Unknown
+        );
+        let absent = ControlResult::ReplyOutcome {
+            random_id: -91,
+            outcome: None,
+        };
+        assert_eq!(
+            classify_dispatch_result(&absent, -91),
+            DispatchResult::Unknown
+        );
         let held = ControlResult::ReplyOutcome {
             random_id: -91,
             outcome: Some(RuntimeSendOutcome::Held {
@@ -2230,7 +2273,10 @@ mod tests {
                 retry_after_seconds: Some(31),
             }),
         };
-        assert_eq!(classify_dispatch_result(&held, -91), DispatchResult::FloodWait(31));
+        assert_eq!(
+            classify_dispatch_result(&held, -91),
+            DispatchResult::FloodWait(31)
+        );
         assert_eq!(classify_dispatch_result(&held, 91), DispatchResult::Unknown);
     }
 

@@ -275,14 +275,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
-        let mut rows = automation::list_runs(
-            &self.d1()?,
-            &self.actor,
-            &input.rule_id,
-            after,
-            size + 1,
-        )
-        .await?;
+        let mut rows =
+            automation::list_runs(&self.d1()?, &self.actor, &input.rule_id, after, size + 1)
+                .await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
             rows.last()

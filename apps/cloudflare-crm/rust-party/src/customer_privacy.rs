@@ -514,11 +514,17 @@ pub(super) async fn preview_own_scope(
     for contract in registry.contracts() {
         let owner = contract.owner_module_id().as_str();
         if owner == crm_communications::MODULE_ID {
-            contributions.push(OwnerScopeContribution::new(
-                contract.clone(), tenant_id.clone(), subject.canonical_party_id.clone(),
-                subject.identity_resolution_generation, communications.resources.clone(),
-                communications.proof.clone(),
-            ).map_err(as_scope_error)?);
+            contributions.push(
+                OwnerScopeContribution::new(
+                    contract.clone(),
+                    tenant_id.clone(),
+                    subject.canonical_party_id.clone(),
+                    subject.identity_resolution_generation,
+                    communications.resources.clone(),
+                    communications.proof.clone(),
+                )
+                .map_err(as_scope_error)?,
+            );
             continue;
         }
         let resources = match owner {

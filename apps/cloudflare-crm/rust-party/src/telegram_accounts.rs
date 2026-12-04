@@ -476,7 +476,8 @@ pub(crate) const LIVE_GRANT_PREDICATE: &str = "g.status='active' \
 /// identity at the single placeholder. Administration is not a read grant.
 pub(crate) fn read_grant_exists() -> String {
     "EXISTS (SELECT 1 FROM crm_telegram_account_readers r \
-         WHERE r.tenant=a.tenant AND r.account_id=a.account_id AND r.identity=?)".to_owned()
+         WHERE r.tenant=a.tenant AND r.account_id=a.account_id AND r.identity=?)"
+        .to_owned()
 }
 
 /// This check is for reads and UI projection. A queued send must still
@@ -1232,10 +1233,7 @@ pub(crate) async fn account_snapshot_for_tenant(
          CAST(lease_generation AS TEXT) AS lease_generation,\
          CAST(lease_expires_at AS TEXT) AS lease_expires_at FROM crm_telegram_accounts \
          WHERE tenant=? AND account_id=?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(id.as_str()),
-        ],
+        &[JsValue::from_str(tenant), JsValue::from_str(id.as_str())],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
     .first::<AccountSnapshot>(None)
@@ -1313,7 +1311,10 @@ pub async fn recover_account_mutation(
     match rows.as_slice() {
         [] => Ok(None),
         [row] => Ok(Some(Confirmation {
-            version: row.resource_version.parse().map_err(|_| OwnerConnectionError::Storage)?,
+            version: row
+                .resource_version
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
             original_request_id: row.original_request_id.clone(),
             replayed: true,
         })),

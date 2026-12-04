@@ -94,9 +94,9 @@ mod support_sla;
 pub mod telegram_accounts;
 #[cfg(feature = "native")]
 mod telegram_inbox;
-mod telegram_privacy;
 #[cfg(feature = "native")]
 pub mod telegram_messages;
+mod telegram_privacy;
 #[cfg(feature = "native")]
 pub mod telegram_runtime;
 #[path = "../../telegram-runtime/contract.rs"]
@@ -2648,7 +2648,8 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 let enqueue = path == "/crm.communications.v2.TelegramInboxService/QueueReply"
                     && method == Method::Post;
                 let dispatch_env = enqueue.then(|| env.clone());
-                let result = dispatch(req, env, &actor.tenant, &request_id, &actor, technical).await;
+                let result =
+                    dispatch(req, env, &actor.tenant, &request_id, &actor, technical).await;
                 if let Some(dispatch_env) = dispatch_env {
                     let tenant = actor.tenant.clone();
                     let identity = actor.identity.clone();

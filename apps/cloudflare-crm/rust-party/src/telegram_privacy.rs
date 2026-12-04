@@ -2,26 +2,26 @@
 //! References only. No account credentials, plaintext, raw provider data or
 //! unrelated employee accounts may be returned by this read.
 use super::bind;
-use crm_customer_privacy::{ContributionCompletenessProof,EvidenceClass,ScopeResource};
-use crm_module_sdk::{DataClass,RecordId,RetentionPolicyId};
+use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
+use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
 use serde::Deserialize;
-use sha2::{Digest,Sha256};
+use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
-use worker::{D1Database,Result};
+use worker::{D1Database, Result};
 
-const PAGE_SIZE:u32=128;
+const PAGE_SIZE: u32 = 128;
 #[derive(Deserialize)]
 struct ResourceRow {
-    kind:String,
-    id:String,
-    version:String,
+    kind: String,
+    id: String,
+    version: String,
 }
 pub(super) struct ScopeInventory {
-    pub resources:Vec<ScopeResource>,
-    pub proof:ContributionCompletenessProof,
+    pub resources: Vec<ScopeResource>,
+    pub proof: ContributionCompletenessProof,
 }
 
-fn invalid()->worker::Error {
+fn invalid() -> worker::Error {
     worker::Error::RustError("PRIVACY_COMMUNICATIONS_SCOPE_INVALID".into())
 }
 
@@ -30,13 +30,18 @@ fn invalid()->worker::Error {
 /// working accounts in this tenant, including conversations not yet linked.
 /// Do not infer identity from username or phone, and do not enumerate the
 /// working account's session or other customers.
-pub(super) async fn inventory(db:&D1Database,tenant:&str,party:&str)->Result<ScopeInventory> {
-    let mut resources=Vec::new();
-    let mut pages=0u32;
-    let mut after_kind=String::new();
-    let mut after_id=String::new();
-    let retention=RetentionPolicyId::try_new(crm_communications::PRIVACY_RECORD_RETENTION_POLICY_ID)
-        .map_err(|_|invalid())?;
+pub(super) async fn inventory(
+    db: &D1Database,
+    tenant: &str,
+    party: &str,
+) -> Result<ScopeInventory> {
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    let mut after_kind = String::new();
+    let mut after_id = String::new();
+    let retention =
+        RetentionPolicyId::try_new(crm_communications::PRIVACY_RECORD_RETENTION_POLICY_ID)
+            .map_err(|_| invalid())?;
     loop {
         // One statement per page, exact stable key ordering. No message
         // ciphertext, provider username or customer content is selected.
@@ -54,32 +59,70 @@ pub(super) async fn inventory(db:&D1Database,tenant:&str,party:&str)->Result<Sco
             &[JsValue::from_str(tenant),JsValue::from_str(party),JsValue::from_str(tenant),JsValue::from_str(party),
               JsValue::from_str(&after_kind),JsValue::from_str(&after_kind),JsValue::from_str(&after_id),
               JsValue::from_f64(f64::from(PAGE_SIZE))])?.all().await?.results::<ResourceRow>()?;
-        pages=pages.checked_add(1).ok_or_else(invalid)?;
-        let terminal=rows.len()<PAGE_SIZE as usize;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < PAGE_SIZE as usize;
         for row in rows {
-            if (row.kind.as_str(),row.id.as_str()) <= (after_kind.as_str(),after_id.as_str()) {
+            if (row.kind.as_str(), row.id.as_str()) <= (after_kind.as_str(), after_id.as_str()) {
                 return Err(invalid());
             }
-            let (record_type,data_class,evidence)=match row.kind.as_str() {
-                "conversation"=>(crm_communications::CONVERSATION_RECORD_TYPE,DataClass::Personal,EvidenceClass::RetainMinimizedEvidence),
-                "message"=>(crm_communications::MESSAGE_RECORD_TYPE,DataClass::SensitivePersonal,EvidenceClass::DestroyableSubjectData),
-                "outbox"=>(crm_communications::OUTBOX_RECORD_TYPE,DataClass::SensitivePersonal,EvidenceClass::DestroyableSubjectData),
-                "reply_permit"=>(crm_communications::REPLY_PERMIT_RECORD_TYPE,DataClass::Personal,EvidenceClass::RetainMinimizedEvidence),
-                _=>return Err(invalid()),
+            let (record_type, data_class, evidence) = match row.kind.as_str() {
+                "conversation" => (
+                    crm_communications::CONVERSATION_RECORD_TYPE,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                ),
+                "message" => (
+                    crm_communications::MESSAGE_RECORD_TYPE,
+                    DataClass::SensitivePersonal,
+                    EvidenceClass::DestroyableSubjectData,
+                ),
+                "outbox" => (
+                    crm_communications::OUTBOX_RECORD_TYPE,
+                    DataClass::SensitivePersonal,
+                    EvidenceClass::DestroyableSubjectData,
+                ),
+                "reply_permit" => (
+                    crm_communications::REPLY_PERMIT_RECORD_TYPE,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                ),
+                _ => return Err(invalid()),
             };
-            resources.push(ScopeResource::new(record_type,RecordId::try_new(row.id.clone()).map_err(|_|invalid())?,
-                row.version.parse::<u64>().map_err(|_|invalid())?,data_class,evidence,retention.clone())
-                .map_err(|_|invalid())?);
-            after_kind=row.kind;
-            after_id=row.id;
+            resources.push(
+                ScopeResource::new(
+                    record_type,
+                    RecordId::try_new(row.id.clone()).map_err(|_| invalid())?,
+                    row.version.parse::<u64>().map_err(|_| invalid())?,
+                    data_class,
+                    evidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_kind = row.kind;
+            after_id = row.id;
         }
-        if terminal {break;}
+        if terminal {
+            break;
+        }
     }
-    let count=u64::try_from(resources.len()).map_err(|_|invalid())?;
+    let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     // This is a current D1 inventory, not durable export authorization.
     // The existing Privacy owner must still finalize and approve a scope.
-    let digest:[u8;32]=Sha256::digest(serde_json::to_vec(&("communications-scope-v1",tenant,party,&after_kind,&after_id,pages,count))
-        .map_err(|_|invalid())?).into();
-    let proof=ContributionCompletenessProof::new(true,pages,count,count,digest).map_err(|_|invalid())?;
-    Ok(ScopeInventory {resources,proof})
+    let digest: [u8; 32] = Sha256::digest(
+        serde_json::to_vec(&(
+            "communications-scope-v1",
+            tenant,
+            party,
+            &after_kind,
+            &after_id,
+            pages,
+            count,
+        ))
+        .map_err(|_| invalid())?,
+    )
+    .into();
+    let proof = ContributionCompletenessProof::new(true, pages, count, count, digest)
+        .map_err(|_| invalid())?;
+    Ok(ScopeInventory { resources, proof })
 }

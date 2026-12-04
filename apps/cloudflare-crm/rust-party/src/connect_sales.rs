@@ -1652,10 +1652,17 @@ impl InteractionV2Service {
             account_id: item.account_id.clone(),
             deal_id: item.deal_id.clone().unwrap_or_default(),
             kind: kind.into(),
-            telegram_source:item.telegram_source.as_ref().map(|source|interaction_wire::TelegramInteractionSource {
-                conversation_id:source.conversation_id.clone(),message_id:source.message_id.clone(),
-                provider_sender_id:source.provider_sender_id,inbound:source.inbound,..Default::default()
-            }).into(),
+            telegram_source: item
+                .telegram_source
+                .as_ref()
+                .map(|source| interaction_wire::TelegramInteractionSource {
+                    conversation_id: source.conversation_id.clone(),
+                    message_id: source.message_id.clone(),
+                    provider_sender_id: source.provider_sender_id,
+                    inbound: source.inbound,
+                    ..Default::default()
+                })
+                .into(),
             text: item.text.clone(),
             author: item.author.clone(),
             occurred_at: Some(ContactPointV2Service::timestamp(item.occurred_at_nanos)).into(),
