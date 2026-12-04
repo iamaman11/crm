@@ -2127,11 +2127,15 @@ pub(crate) async fn dispatch_scheduled(
          LEFT JOIN crm_telegram_sync_state s ON s.tenant=a.tenant \
          AND s.account_id=a.account_id AND s.session_generation=a.session_generation \
          WHERE a.status='active' AND a.session_ref IS NOT NULL \
-         AND COALESCE(s.last_attempted_at,0)<CAST(? AS INTEGER) \
+         AND (s.last_attempted_at IS NULL OR s.last_attempted_at=0 OR s.last_attempted_at<=CAST(? AS INTEGER)) \
          AND COALESCE(s.recovery_retry_at,0)<=CAST(? AS INTEGER) \
          ORDER BY COALESCE(s.last_attempted_at,0),a.tenant,a.account_id LIMIT 10",
         &[
-            JsValue::from_str(&scheduled_at.to_string()),
+            JsValue::from_str(
+                &scheduled_at
+                    .saturating_sub(ACCOUNT_POLL_INTERVAL_NANOS)
+                    .to_string(),
+            ),
             JsValue::from_str(&scheduled_at.to_string()),
         ],
     )
@@ -2212,15 +2216,12 @@ async fn next_outbox_deadline(
         .transpose()
 }
 
-// Initial bounded receive-latency policy: after observed message traffic
-// check sooner; quiet accounts sleep between catch-up windows.
-fn next_account_poll(now: i64, synced_messages: usize) -> i64 {
-    let interval = if synced_messages > 0 {
-        60_000_000_000
-    } else {
-        300_000_000_000
-    };
-    now.saturating_add(interval)
+// One fixed account-wide receive cadence. Live updates and queued sends
+// still wake immediately; the idle account does not poll more frequently.
+const ACCOUNT_POLL_INTERVAL_NANOS: i64 = 600_000_000_000;
+
+fn next_account_poll(now: i64) -> i64 {
+    now.saturating_add(ACCOUNT_POLL_INTERVAL_NANOS)
 }
 
 fn alarm_millis(nanos: i64) -> f64 {
@@ -2386,7 +2387,7 @@ pub(crate) async fn dispatch_runtime_wake(
         }
         let deadline =
             next_outbox_deadline(&db, &account.tenant, &account.account_id, generation).await?;
-        let poll_at = next_account_poll(now_nanos(), summary.synced_messages);
+        let poll_at = next_account_poll(now_nanos());
         return Ok(alarm_millis(deadline.map_or(poll_at, |at| at.min(poll_at))));
     }
     Ok(if summary.has_more {
@@ -2625,10 +2626,9 @@ mod tests {
     }
 
     #[test]
-    fn active_account_polls_sooner_after_message_traffic() {
-        assert_eq!(next_account_poll(100, 1), 60_000_000_100);
-        assert_eq!(next_account_poll(100, 0), 300_000_000_100);
-        assert_eq!(next_account_poll(i64::MAX, 1), i64::MAX);
+    fn account_poll_interval_is_fixed_at_ten_minutes() {
+        assert_eq!(next_account_poll(100), 600_000_000_100);
+        assert_eq!(next_account_poll(i64::MAX), i64::MAX);
     }
 
     #[test]
