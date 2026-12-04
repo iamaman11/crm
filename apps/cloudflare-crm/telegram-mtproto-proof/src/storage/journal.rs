@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use crate::runtime_contract::{AcceptedReply, MessageCursor};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::{BTreeMap,BTreeSet}, sync::Arc};
 use zeroize::Zeroize;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +56,122 @@ impl Drop for ReplyRecord {
 }
 
 const MAX_JOURNAL_MESSAGES: usize = 10_000;
+const INDEX_PARTITIONS_PER_PASS: usize = 8;
+fn partition_for(id:i32)->Result<u32,StoreError> {
+    if id<=0 {return Err(StoreError::InvalidState);}
+    Ok((id as u32)>>12)
+}
+
+/// Only metadata whose full message state is durable in D1 is archived.
+/// Partition identity is inside the authenticated envelope.
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IndexPartition {
+    format: String,
+    pub(super) partition:u32,
+    messages:BTreeMap<String,MessageRecord>,
+    excluded:BTreeSet<i32>,
+}
+impl IndexPartition {
+    fn new(partition:u32)->Self {
+        Self {format:"telegram-message-index-v1".into(),partition,messages:BTreeMap::new(),excluded:BTreeSet::new()}
+    }
+    pub(super) fn validate(&self,partition:u32)->Result<(),StoreError> {
+        if self.format!="telegram-message-index-v1" || self.partition!=partition || partition>0x7ffff {
+            return Err(StoreError::Corrupt);
+        }
+        for (key,message) in &self.messages {
+            if partition_for(message.message_id)?!=partition || message.peer_user_id<=0 ||
+                *key!=message_key(message.peer_user_id,message.message_id) || message.change_revision==0 ||
+                message.sent_at<=0 || message.edited_at.is_some_and(|date|date<message.sent_at) ||
+                message.text.is_some() || (message.deleted&&message.archived_text_hash.is_some()) {
+                return Err(StoreError::Corrupt);
+            }
+        }
+        for id in &self.excluded {
+            if partition_for(*id)?!=partition {return Err(StoreError::Corrupt);}
+        }
+        Ok(())
+    }
+    fn merge_message(&mut self,key:&str,message:&MessageRecord)->Result<(),StoreError> {
+        if let Some(old)=self.messages.get(key) {
+            if old.change_revision>message.change_revision ||
+                (old.change_revision==message.change_revision&&old!=message) ||
+                old.outgoing!=message.outgoing || old.sent_at!=message.sent_at ||
+                (old.deleted&&!message.deleted) {
+                return Err(StoreError::Conflict);
+            }
+        }
+        self.messages.insert(key.to_owned(),message.clone());
+        Ok(())
+    }
+}
+
+fn read_partition(store:&Store,snapshot:&Snapshot,id:i32)->Result<Option<IndexPartition>,StoreError> {
+    let partition=partition_for(id)?;
+    if !snapshot.archived_partitions.contains(&partition) {return Ok(None);}
+    let (page,_)=store.load_index(partition)?.ok_or(StoreError::Missing)?;
+    // An index write may have survived a failed snapshot CAS. Do not use
+    // metadata ahead of the authoritative committed projection cursor.
+    if page.messages.values().any(|message| !snapshot.archived_through.is_some_and(|floor|message_position(message)<=cursor_position(floor))) {
+        return Err(StoreError::Conflict);
+    }
+    Ok(Some(page))
+}
+
+fn hydrate_message(store:&Store,snapshot:&mut Snapshot,peer:i64,id:i32)->Result<(),StoreError> {
+    let key=message_key(peer,id);
+    if snapshot.messages.contains_key(&key) {return Ok(());}
+    if let Some(page)=read_partition(store,snapshot,id)? {
+        if let Some(message)=page.messages.get(&key) {
+            snapshot.messages.insert(key,message.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Copy before dropping from the snapshot; a failed write retains all
+/// source metadata. Re-running the same pass is safe after lost responses.
+fn compact_index(store:&Store,snapshot:&mut Snapshot)->Result<(),StoreError> {
+    if !store.has_remote_index() {return Ok(());}
+    let pinned:BTreeSet<_>=snapshot.replies.values()
+        .map(|reply|message_key(reply.peer_user_id,reply.inbound_message_id)).collect();
+    let eligible=|key:&String,message:&MessageRecord| {
+        !pinned.contains(key) && message.text.is_none() &&
+        snapshot.archived_through.is_some_and(|floor|message_position(message)<=cursor_position(floor))
+    };
+    let mut partitions=BTreeSet::new();
+    for (key,message) in &snapshot.messages {
+        if eligible(key,message) {partitions.insert(partition_for(message.message_id)?);}
+    }
+    for id in &snapshot.excluded_message_ids {partitions.insert(partition_for(*id)?);}
+    let mut remove_messages=BTreeSet::new();
+    let mut remove_excluded=BTreeSet::new();
+    let mut committed=BTreeSet::new();
+    for partition in partitions.into_iter().take(INDEX_PARTITIONS_PER_PASS) {
+        let (mut page,etag)=match store.load_index(partition)? {
+            Some((page,etag))=>(page,Some(etag)),
+            None if snapshot.archived_partitions.contains(&partition)=>return Err(StoreError::Missing),
+            None=>(IndexPartition::new(partition),None),
+        };
+        for (key,message) in &snapshot.messages {
+            if eligible(key,message)&&partition_for(message.message_id)?==partition {
+                page.merge_message(key,message)?;
+                remove_messages.insert(key.clone());
+            }
+        }
+        for id in &snapshot.excluded_message_ids {
+            if partition_for(*id)?==partition {page.excluded.insert(*id);remove_excluded.insert(*id);}
+        }
+        store.save_index(&page,etag)?;
+        committed.insert(partition);
+    }
+    snapshot.archived_partitions.extend(committed);
+    snapshot.messages.retain(|key,_|!remove_messages.contains(key));
+    snapshot.excluded_message_ids.retain(|id|!remove_excluded.contains(id));
+    Ok(())
+}
+
 const MAX_JOURNAL_REPLIES: usize = 10_000;
 
 pub(super) fn message_key(peer_user_id: i64, message_id: i32) -> String {
@@ -76,7 +192,8 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
     if snapshot.archived_through.is_some_and(|cursor| cursor.revision==0 || cursor.revision>snapshot.revision || cursor.peer_user_id<=0 || cursor.message_id<=0) {
         return Err(StoreError::InvalidState);
     }
-    if snapshot.messages.len() + snapshot.excluded_message_ids.len() > MAX_JOURNAL_MESSAGES
+    if snapshot.archived_partitions.iter().any(|partition|*partition>0x7ffff)
+        || snapshot.messages.len() + snapshot.excluded_message_ids.len() > MAX_JOURNAL_MESSAGES
         || snapshot.excluded_message_ids.iter().any(|id| *id <= 0)
         || snapshot.replies.len() > MAX_JOURNAL_REPLIES
         || snapshot.messages.iter().any(|(key, message)| {
@@ -293,7 +410,7 @@ impl ProofJournal {
             if through.revision==0 || through.revision>snapshot.revision || through.peer_user_id<=0 || through.message_id<=0 {
                 return Err(StoreError::InvalidState);
             }
-            if snapshot.archived_through.is_some_and(|old| cursor_position(through)<=cursor_position(old)) {
+            if snapshot.archived_through.is_some_and(|old| cursor_position(through)<cursor_position(old)) {
                 return Ok(());
             }
             for message in snapshot.messages.values_mut() {
@@ -305,7 +422,7 @@ impl ProofJournal {
                 }
             }
             snapshot.archived_through=Some(through);
-            Ok(())
+            compact_index(&self.0,snapshot)
         }).map_err(|_|ProviderError::RecoveryCommitUnconfirmed)
     }
 
@@ -451,7 +568,17 @@ impl RecoveryJournal for ProofJournal {
                     }
                     peer = Some(message.peer_user_id);
                 }
-                match (peer, snapshot.excluded_message_ids.contains(&id)) {
+                let mut excluded=snapshot.excluded_message_ids.contains(&id);
+                if let Some(page)=read_partition(&self.0,snapshot,id)? {
+                    excluded|=page.excluded.contains(&id);
+                    for message in page.messages.values().filter(|message|message.message_id==id) {
+                        if peer.is_some_and(|known|known!=message.peer_user_id) {
+                            return Ok(MessagePeerResolution::Ambiguous);
+                        }
+                        peer=Some(message.peer_user_id);
+                    }
+                }
+                match (peer, excluded) {
                     (Some(_), true) => Ok(MessagePeerResolution::Ambiguous),
                     (Some(peer_user_id), false) => Ok(MessagePeerResolution::Private(peer_user_id)),
                     (None, true) => Ok(MessagePeerResolution::Excluded),
@@ -478,12 +605,25 @@ impl RecoveryJournal for ProofJournal {
                     return Err(StoreError::InvalidState);
                 }
                 for event in page.events() {
+                    match event {
+                        RecoveryEvent::Text {peer_user_id,message_id,..} |
+                        RecoveryEvent::UnsupportedMessage {peer_user_id,message_id,..} |
+                        RecoveryEvent::Deleted {peer_user_id,message_id} =>
+                            hydrate_message(&self.0,snapshot,*peer_user_id,*message_id)?,
+                        _=>{}
+                    }
                     apply_event(snapshot, event)?;
                 }
                 snapshot.checkpoint = Checkpoint::Current(page.after().into());
                 Ok(())
             })
-            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)?;
+        // Excluded IDs have no D1 body. Archive only after their recovery
+        // checkpoint has committed, independently of message projection.
+        self.0.journal_change(|snapshot| {
+            if snapshot.excluded_message_ids.len()>=1024 {compact_index(&self.0,snapshot)?;}
+            Ok(())
+        }).map_err(|_|ProviderError::RecoveryCommitUnconfirmed)
     }
 
     fn mark_gap(
@@ -526,6 +666,7 @@ impl ProofJournal {
         }
         self.0
             .journal_change(|snapshot| {
+                hydrate_message(&self.0,snapshot,inbound.peer_user_id,inbound.message_id)?;
                 if !matches!(snapshot.checkpoint, Checkpoint::Current(_))
                     || !snapshot
                         .messages
@@ -1087,6 +1228,30 @@ mod tests {
         assert!(items[0].deleted);
         assert!(items[0].text.is_none());
         assert!(!more);
+    }
+
+    #[test]
+    fn index_partition_refuses_conflicting_versions_and_plaintext() {
+        let mut snapshot=Snapshot::fresh(ProofScope::new(10,1,1).unwrap());
+        apply_event(&mut snapshot,&RecoveryEvent::Text {
+            peer_user_id:20,message_id:4097,outgoing:false,sent_at:101,edited_at:None,
+            text:Zeroizing::new("original".into()),
+        }).unwrap();
+        let mut message=snapshot.messages.remove(&message_key(20,4097)).unwrap();
+        let mut page=IndexPartition::new(1);
+        page.merge_message(&message_key(20,4097),&message).unwrap();
+        assert!(page.validate(1).is_err());
+        message.archived_text_hash=Some(text_hash("original"));
+        message.text=None;
+        page.messages.clear();
+        page.merge_message(&message_key(20,4097),&message).unwrap();
+        assert!(page.validate(1).is_ok());
+        assert!(page.validate(2).is_err());
+        let mut conflicting=message.clone();
+        conflicting.archived_text_hash=Some(text_hash("other"));
+        assert!(page.merge_message(&message_key(20,4097),&conflicting).is_err());
+        page.excluded.insert(8192);
+        assert!(page.validate(1).is_err());
     }
 
     #[test]

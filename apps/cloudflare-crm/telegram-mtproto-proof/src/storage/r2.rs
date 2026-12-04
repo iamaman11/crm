@@ -81,6 +81,13 @@ impl R2SnapshotStore {
         Ok(Self { client, endpoint })
     }
 
+    fn index_partition(&self, partition: u32) -> Result<Self, StoreError> {
+        if partition > 0x7ffff { return Err(StoreError::InvalidState); }
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path(&format!("/session/index/{partition:08x}.enc"));
+        Ok(Self { client: self.client.clone(), endpoint })
+    }
+
     /// Missing is distinct from an empty session. Restore must never create
     /// a replacement when this method returns None.
     pub async fn load(&self) -> Result<Option<R2Snapshot>, StoreError> {
@@ -247,6 +254,16 @@ enum CommitCommand {
         envelope: Zeroizing<Vec<u8>>,
         reply: SyncSender<Result<(), StoreError>>,
     },
+    ReadIndex {
+        partition: u32,
+        reply: SyncSender<Result<Option<R2Snapshot>, StoreError>>,
+    },
+    WriteIndex {
+        partition: u32,
+        envelope: Zeroizing<Vec<u8>>,
+        expected_etag: Option<String>,
+        reply: SyncSender<Result<(), StoreError>>,
+    },
     Shutdown,
 }
 
@@ -305,6 +322,22 @@ impl R2Committer {
                                 break;
                             }
                         }
+                        CommitCommand::ReadIndex {partition,reply} => {
+                            let result=runtime.block_on(async {
+                                store.index_partition(partition)?.load().await
+                            });
+                            let _=reply.send(result);
+                        }
+                        CommitCommand::WriteIndex {partition,envelope,expected_etag,reply} => {
+                            let result=runtime.block_on(async {
+                                let index=store.index_partition(partition)?;
+                                match expected_etag {
+                                    Some(etag)=>index.compare_and_swap(&envelope,&etag).await,
+                                    None=>index.create(&envelope).await,
+                                }.map(|_|())
+                            });
+                            let _=reply.send(result);
+                        }
                         CommitCommand::Shutdown => break,
                     }
                 }
@@ -318,6 +351,19 @@ impl R2Committer {
             sender,
             thread: Mutex::new(Some(thread)),
         })
+    }
+
+    pub(super) fn read_index(&self,partition:u32)->Result<Option<R2Snapshot>,StoreError> {
+        let (reply,result)=mpsc::sync_channel(0);
+        self.sender.send(CommitCommand::ReadIndex {partition,reply}).map_err(|_|StoreError::Unavailable)?;
+        result.recv().map_err(|_|StoreError::Unavailable)?
+    }
+
+    pub(super) fn write_index(&self,partition:u32,envelope:Vec<u8>,expected_etag:Option<String>)->Result<(),StoreError> {
+        let (reply,result)=mpsc::sync_channel(0);
+        self.sender.send(CommitCommand::WriteIndex {partition,envelope:Zeroizing::new(envelope),expected_etag,reply})
+            .map_err(|_|StoreError::Unavailable)?;
+        result.recv().map_err(|_|StoreError::Unavailable)?
     }
 
     pub(super) fn commit(&self, envelope: Vec<u8>) -> Result<(), StoreError> {
@@ -377,7 +423,7 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
         body::{Body, Bytes},
         extract::State,
         http::{
-            HeaderMap, HeaderValue, StatusCode,
+            HeaderMap, HeaderValue, StatusCode, Uri,
             header::{ETAG, IF_MATCH, IF_NONE_MATCH},
         },
         response::Response,
@@ -390,13 +436,13 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
 
     #[derive(Clone, Default)]
     struct StateData {
-        object: Arc<Mutex<Option<(Vec<u8>, String)>>>,
+        objects: Arc<Mutex<std::collections::BTreeMap<String,(Vec<u8>,String)>>>,
         next_etag: Arc<AtomicU64>,
     }
 
-    async fn get_object(State(state): State<StateData>) -> Response {
-        let current = state.object.lock().unwrap();
-        match current.as_ref() {
+    async fn get_object(State(state): State<StateData>,uri:Uri) -> Response {
+        let current = state.objects.lock().unwrap();
+        match current.get(uri.path()) {
             Some((bytes, etag)) => {
                 let mut response = Response::new(Body::from(bytes.clone()));
                 *response.status_mut() = StatusCode::OK;
@@ -414,10 +460,12 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
 
     async fn put_object(
         State(state): State<StateData>,
+        uri: Uri,
         headers: HeaderMap,
         body: Bytes,
     ) -> Response {
-        let mut current = state.object.lock().unwrap();
+        let mut objects = state.objects.lock().unwrap();
+        let current=objects.get(uri.path());
         let create_only = headers.get(IF_NONE_MATCH).is_some_and(|v| v == "*");
         let expected = headers.get(IF_MATCH).and_then(|v| v.to_str().ok());
         if (!create_only && expected.is_none())
@@ -432,7 +480,7 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
         }
         let next = state.next_etag.fetch_add(1, Ordering::SeqCst) + 1;
         let etag = format!("\"mock-{next}\"");
-        *current = Some((body.to_vec(), etag.clone()));
+        objects.insert(uri.path().to_owned(),(body.to_vec(),etag.clone()));
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::NO_CONTENT;
         response
@@ -444,6 +492,7 @@ pub(super) async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
     let state = StateData::default();
     let app = Router::new()
         .route("/session/state.enc", get(get_object).put(put_object))
+        .route("/session/index/{partition}",get(get_object).put(put_object))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

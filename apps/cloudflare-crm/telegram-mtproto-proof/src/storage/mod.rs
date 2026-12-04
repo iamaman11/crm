@@ -193,6 +193,8 @@ struct Snapshot {
     messages: BTreeMap<String, MessageRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archived_through: Option<crate::runtime_contract::MessageCursor>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    archived_partitions: BTreeSet<u32>,
     excluded_message_ids: BTreeSet<i32>,
     replies: BTreeMap<i64, ReplyRecord>,
 }
@@ -212,6 +214,7 @@ impl Snapshot {
             checkpoint: Checkpoint::Absent,
             messages: BTreeMap::new(),
             archived_through: None,
+            archived_partitions: BTreeSet::new(),
             excluded_message_ids: BTreeSet::new(),
             replies: BTreeMap::new(),
         }
@@ -308,6 +311,38 @@ struct Store {
 }
 
 impl Store {
+    fn has_remote_index(&self)->bool {
+        #[cfg(feature="container")]
+        { self.remote.is_some() }
+        #[cfg(not(feature="container"))]
+        { false }
+    }
+
+    fn load_index(&self,partition:u32)->Result<Option<(journal::IndexPartition,String)>,StoreError> {
+        #[cfg(feature="container")]
+        if let Some(remote)=&self.remote {
+            return remote.read_index(partition)?.map(|object| {
+                let clear=unseal(self.scope,&self.key,object.bytes())?;
+                let page:journal::IndexPartition=serde_json::from_slice(&clear).map_err(|_|StoreError::Corrupt)?;
+                page.validate(partition)?;
+                Ok((page,object.etag().to_owned()))
+            }).transpose();
+        }
+        let _=partition;
+        Err(StoreError::Unavailable)
+    }
+
+    fn save_index(&self,page:&journal::IndexPartition,etag:Option<String>)->Result<(),StoreError> {
+        #[cfg(feature="container")]
+        if let Some(remote)=&self.remote {
+            page.validate(page.partition)?;
+            let clear=Zeroizing::new(serde_json::to_vec(page).map_err(|_|StoreError::Corrupt)?);
+            return remote.write_index(page.partition,seal(self.scope,&self.key,&clear)?,etag);
+        }
+        let _=(page,etag);
+        Err(StoreError::Unavailable)
+    }
+
     fn state(&self) -> Result<MutexGuard<'_, State>, StoreError> {
         let state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
         if state.poisoned {

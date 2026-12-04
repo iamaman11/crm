@@ -324,6 +324,15 @@ export function sessionObjectKey(scopeId, generation, keyVersion) {
   return `sessions/${scopeId}/${generation}/${keyVersion}/state.enc`;
 }
 
+// One index partition covers 4096 positive i32 provider message IDs.
+// It uses the same opaque account/generation/key namespace as the session.
+export function messageIndexObjectKey(scopeId, generation, keyVersion, partition) {
+  const session = sessionObjectKey(scopeId, generation, keyVersion);
+  if (session === null || typeof partition !== "string" ||
+      !/^[0-9a-f]{8}$/.test(partition) || Number.parseInt(partition, 16) > 0x7ffff) return null;
+  return session.replace(/state\.enc$/, `index/${partition}.enc`);
+}
+
 export function isAllowedTelegramDc(host, port) {
   return typeof host === "string" && port === 443 && allowedTelegramDcIps.has(host);
 }

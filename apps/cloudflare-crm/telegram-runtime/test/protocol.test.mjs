@@ -21,6 +21,7 @@ import {
   parseTunnelTarget,
   sameRuntimeScope,
   sessionObjectKey,
+  messageIndexObjectKey,
 } from "../src/protocol.mjs";
 
 test("session encryption key is derived per opaque account scope and generation", async () => {
@@ -256,4 +257,14 @@ test("send command identity and receipt preserve the exact signed 64-bit random_
   assert.equal(controlCompletion("send_reply", metadata, {
     ...response, result: { ...response.result, random_id: Number(id) },
   }), null);
+});
+
+test("message index partitions stay inside the existing account namespace", () => {
+  const scope = "aa".repeat(32);
+  assert.equal(messageIndexObjectKey(scope, 2, 1, "00000001"), `sessions/${scope}/2/1/index/00000001.enc`);
+  assert.equal(messageIndexObjectKey(scope, 2, 1, "0007ffff"), `sessions/${scope}/2/1/index/0007ffff.enc`);
+  for (const invalid of ["../state", "00080000", "1", "0000000A", "00000001.enc"]) {
+    assert.equal(messageIndexObjectKey(scope, 2, 1, invalid), null);
+  }
+  assert.notEqual(messageIndexObjectKey(scope, 2, 1, "00000001"),messageIndexObjectKey(scope, 3, 1, "00000001"));
 });

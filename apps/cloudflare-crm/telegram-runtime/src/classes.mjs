@@ -24,6 +24,7 @@ import {
   parseTunnelTarget,
   sameRuntimeScope,
   sessionObjectKey,
+  messageIndexObjectKey,
 } from "./protocol.mjs";
 
 const PORT = 8080;
@@ -85,8 +86,15 @@ export class R2Gateway extends WorkerEntrypoint {
 
     let key;
     let probe = false;
+    let index = false;
     if (url.pathname === "/session/state.enc") {
       key = sessionObjectKey(scopeId, generation, keyVersion);
+      if (key === null) return empty(404);
+    } else if (url.pathname.startsWith("/session/index/")) {
+      const match = url.pathname.match(/^\/session\/index\/([0-9a-f]{8})\.enc$/);
+      if (!match) return empty(404);
+      index = true;
+      key = messageIndexObjectKey(scopeId, generation, keyVersion, match[1]);
       if (key === null) return empty(404);
     } else {
       const match = url.pathname.match(/^\/probe\/([0-9a-f]{32})$/);
@@ -116,7 +124,7 @@ export class R2Gateway extends WorkerEntrypoint {
       if (object === null) return empty(404);
       if (!("body" in object)) return empty(412);
       if (object.size > MAX_OBJECT_BYTES) return empty(413);
-      if (!probe) {
+      if (!probe && !index) {
         const marked = await runtime.fetch("https://telegram-runtime/internal/r2/mark-session", {
           method: "POST",
           headers: {
@@ -148,7 +156,7 @@ export class R2Gateway extends WorkerEntrypoint {
         httpMetadata: { contentType: "application/octet-stream", cacheControl: "no-store" },
       });
       if (object === null) return empty(412);
-      if (!probe) {
+      if (!probe && !index) {
         const marked = await runtime.fetch("https://telegram-runtime/internal/r2/mark-session", {
           method: "POST",
           headers: {
