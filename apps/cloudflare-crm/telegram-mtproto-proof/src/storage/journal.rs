@@ -1230,6 +1230,67 @@ mod tests {
         assert!(!more);
     }
 
+    #[cfg(feature="container")]
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn r2_index_restores_old_messages_and_projects_late_changes() {
+        let (endpoint,server)=super::super::r2::mock_server().await;
+        let remote=super::super::R2SnapshotStore::with_test_endpoint(&endpoint).unwrap();
+        let scope=ProofScope::for_crm_scope([0xA7;32],1,1).unwrap();
+        let key=||Zeroizing::new([7;32]);
+        let (session,mut journal)=ProofStore::create_r2(scope,key(),remote.clone()).await.unwrap().into_parts();
+        session.bind_telegram_identity(10).unwrap();
+        journal.initialize(10,RecoveryCursor::new(1,1,1,1).unwrap()).unwrap();
+        journal.0.journal_change(|snapshot| {
+            for message_id in [17,4097] {
+                apply_event(snapshot,&RecoveryEvent::Text {
+                    peer_user_id:20,message_id,outgoing:false,sent_at:101,edited_at:None,
+                    text:Zeroizing::new("original".into()),
+                })?;
+            }
+            apply_event(snapshot,&RecoveryEvent::ExcludedMessage {message_id:8192})
+        }).unwrap();
+        let (items,cursor,more,_)=journal.messages_after(None,100).unwrap();
+        assert_eq!(items.len(),2);
+        assert!(!more);
+        let cursor=cursor.unwrap();
+        journal.acknowledge_messages(cursor).unwrap();
+        journal.0.journal_read(|snapshot| {
+            assert!(snapshot.messages.is_empty());
+            assert!(snapshot.excluded_message_ids.is_empty());
+            assert_eq!(snapshot.archived_partitions.iter().copied().collect::<Vec<_>>(),vec![0,1,2]);
+            Ok(())
+        }).unwrap();
+        drop(session);
+        drop(journal);
+        let (session,journal)=ProofStore::restore_r2(scope,key(),remote).await.unwrap().into_parts();
+        assert_eq!(journal.resolve_message_id(10,17).unwrap(),MessagePeerResolution::Private(20));
+        assert_eq!(journal.resolve_message_id(10,8192).unwrap(),MessagePeerResolution::Excluded);
+        assert!(journal.messages_after(Some(cursor),100).unwrap().0.is_empty());
+        journal.0.journal_change(|snapshot| {
+            hydrate_message(&journal.0,snapshot,20,17)?;
+            apply_event(snapshot,&RecoveryEvent::Text {
+                peer_user_id:20,message_id:17,outgoing:false,sent_at:101,edited_at:Some(102),
+                text:Zeroizing::new("edited".into()),
+            })
+        }).unwrap();
+        let (items,next,_,_)=journal.messages_after(Some(cursor),100).unwrap();
+        assert_eq!(items.len(),1);
+        assert_eq!(items[0].text.as_deref(),Some("edited"));
+        let next=next.unwrap();
+        journal.acknowledge_messages(next).unwrap();
+        journal.0.journal_change(|snapshot| {
+            hydrate_message(&journal.0,snapshot,20,17)?;
+            apply_event(snapshot,&RecoveryEvent::Deleted {peer_user_id:20,message_id:17})
+        }).unwrap();
+        let (items,_,_,_)=journal.messages_after(Some(next),100).unwrap();
+        assert_eq!(items.len(),1);
+        assert!(items[0].deleted);
+        assert!(items[0].text.is_none());
+        drop(session);
+        drop(journal);
+        server.abort();
+    }
+
     #[test]
     fn index_partition_refuses_conflicting_versions_and_plaintext() {
         let mut snapshot=Snapshot::fresh(ProofScope::new(10,1,1).unwrap());
