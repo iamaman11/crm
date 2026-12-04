@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { PartyService } from "../../../../packages/client/gen/crm/party/v2/party_pb.js";
+import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {
   TelegramAccountMode,
   TelegramAccountPermission,
@@ -233,6 +235,100 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     assert.equal((await fixtureRpcError(dispatch,inbox.getConversation,token,{conversationId})).status,403);
     assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,token,{conversationId})).status,403);
   }
+
+  // Assignment and linking require admin plus explicit account READ. Test
+  // the actual typed handlers, not a direct SQL replacement for the writes.
+  const adminGrant = await fixtureRpc(dispatch, rpc.setAccountGrant, admin, {
+    accountId: activeAccountId,
+    subject: { owner: { case: "assigneeIdentity", value: "native-a@example.test" } },
+    permission: TelegramAccountPermission.READ,
+    precondition: { idempotencyKey: "telegram-admin-read-" + randomUUID() },
+  });
+  assert.equal(adminGrant.status, 200);
+  const assignKey = "telegram-assign-" + randomUUID();
+  const assignment = await fixtureRpc(dispatch, inbox.assignConversation, admin, {
+    conversationId,
+    assignment: { operation: { case: "set", value: { owner: {
+      case: "assigneeIdentity", value: "native-viewer@example.test",
+    } } } },
+    precondition: { expectedVersion: 1n, idempotencyKey: assignKey },
+  });
+  assert.equal(assignment.status, 200);
+  receipt(assignment.body.receipt, assignment, 2n);
+  assert.equal(assignment.body.conversation?.assignedTo?.owner.case, "assigneeIdentity");
+  const assignmentProof = await fixtureRpc(dispatch, inbox.getConversationMutationReceipt, admin, {
+    conversationId, receiptIdempotencyKey: assignKey,
+  });
+  assert.equal(assignmentProof.body.confirmedMutation?.originalRequestId, assignment.headers.get("x-request-id"));
+
+  const partyId = "party-telegram-" + randomUUID();
+  const contactPointId = "contact-telegram-" + randomUUID();
+  assert.equal((await fixtureRpc(dispatch, PartyService.method.createParty, admin, {
+    partyId, kind: 2, displayName: "Telegram typed RPC customer",
+    precondition: { idempotencyKey: "telegram-party-" + randomUUID() },
+  })).status, 200);
+  assert.equal((await fixtureRpc(dispatch, ContactPointService.method.createContactPoint, admin, {
+    partyId, contactPointId, kind: 5, value: "telegram:801", preferred: false,
+    precondition: { idempotencyKey: "telegram-contact-" + randomUUID() },
+  })).status, 200);
+  const linkKey = "telegram-link-" + randomUUID();
+  const linked = await fixtureRpc(dispatch, inbox.linkConversationToParty, admin, {
+    conversationId, partyId, contactPointId,
+    precondition: { expectedVersion: 2n, idempotencyKey: linkKey },
+  });
+  assert.equal(linked.status, 200);
+  receipt(linked.body.receipt, linked, 3n);
+  assert.equal(linked.body.conversation?.partyId, partyId);
+  assert.equal(linked.body.conversation?.contactPointId, contactPointId);
+  const linkProof = await fixtureRpc(dispatch, inbox.getConversationMutationReceipt, admin, {
+    conversationId, receiptIdempotencyKey: linkKey,
+  });
+  assert.equal(linkProof.body.confirmedMutation?.originalRequestId, linked.headers.get("x-request-id"));
+
+  // Seed a synthetic provider observation using the same account-scoped
+  // authenticated encryption as the owner. The D1 trigger issues the permit.
+  // No real Telegram credentials or provider acceptance are asserted here.
+  const inboundId = "telegram-message-" + randomUUID();
+  const domain = "crm-telegram-message-v1";
+  const key = createHmac("sha256", Buffer.from("47".repeat(32), "hex"))
+    .update([domain, "tenant-a", activeAccountId, "1"].join("\0")).digest();
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from([domain, "tenant-a", activeAccountId, conversationId].join("\0")));
+  const encrypted = Buffer.concat([cipher.update("Synthetic Telegram inbound", "utf8"),
+    cipher.final(), cipher.getAuthTag()]);
+  await sql("INSERT INTO crm_telegram_messages " +
+    "(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state," +
+    "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id) " +
+    "VALUES('tenant-a',?,?,79,801,'inbound','telegram','received'," +
+    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,140,141,1,?,?)",
+    inboundId, conversationId, runtime, randomUUID());
+  const canReply = await fixtureRpc(dispatch, inbox.getConversation, viewer, { conversationId });
+  assert.equal(canReply.body.canReply, true);
+  const replyKey = "telegram-reply-" + randomUUID();
+  const replyInput = { conversationId, text: "Synthetic CRM reply",
+    precondition: { idempotencyKey: replyKey } };
+  const queued = await fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput);
+  assert.equal(queued.status, 200);
+  receipt(queued.body.receipt, queued, 1n);
+  const outboxId = queued.body.outboxItem?.outboxId;
+  assert.ok(outboxId);
+  assert.equal(queued.body.outboxItem?.actorIdentity, "native-viewer@example.test");
+  assert.equal(queued.body.outboxItem?.bodyText, replyInput.text);
+  const repeated = await fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput);
+  assert.equal(repeated.body.outboxItem?.outboxId, outboxId);
+  assert.equal(repeated.body.receipt?.replayed, true);
+  const replyProof = await fixtureRpc(dispatch, inbox.getReplyReceipt, viewer, {
+    conversationId, receiptIdempotencyKey: replyKey,
+  });
+  assert.equal(replyProof.body.confirmedMutation?.originalRequestId, queued.headers.get("x-request-id"));
+  const outboxRead = await fixtureRpc(dispatch, inbox.getMessage, viewer, {
+    target: { case: "outboxId", value: outboxId }, receiptIdempotencyKey: replyKey,
+  });
+  assert.equal(outboxRead.status, 200);
+  assert.equal(outboxRead.body.entry?.entry.case, "outboxItem");
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=? AND state='queued'", outboxId))[0]?.n, 1);
+  assert.equal((await fixtureRpcError(dispatch, inbox.queueReply, tenantB, replyInput)).status, 403);
 
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: replyGrant.grantId,

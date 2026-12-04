@@ -160,6 +160,8 @@ assert.equal(record(config.vars).CRM_CI_LOCAL_ONLY,"yes");
 const testHarness=createTestHarness({
  root:cwd,
  workers:[{configPath,vars:{GIT_SHA:sourceSha,
+   // Synthetic local-only message encryption key; no Telegram credentials.
+   TELEGRAM_SESSION_MASTER_KEY:"47".repeat(32),
    CRM_SCHEMA_TABLES_SHA256:crmTableSetDigest(canonicalCrmSchema(join(cwd,"../migrations")))}}]
 });
 let jwksRequests=0;
