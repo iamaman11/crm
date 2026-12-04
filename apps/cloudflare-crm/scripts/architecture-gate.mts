@@ -114,8 +114,19 @@ export function validateWorkerConfig(productionValue: unknown,localValue: unknow
  check(localDatabases[0].database_id==="00000000-0000-4000-8000-000000000001"&&
    record(local.vars).CRM_CI_LOCAL_ONLY==="yes","integration runtime must use isolated test D1");
  const productionAssets=record(production.assets), localAssets=record(local.assets);
- check(local.main==="./build/index.js"&&typeof productionAssets.binding==="string"&&localAssets.binding===productionAssets.binding,
-   "integration runtime must use built Rust Worker and canonical ASSETS binding");
+ check(local.main===(containerAdapterMain?"../worker-entrypoint.mjs":"./build/index.js")&&
+   typeof productionAssets.binding==="string"&&localAssets.binding===productionAssets.binding,
+   "integration runtime must use the deployed entrypoint and canonical ASSETS binding");
+ if(containerAdapterMain){
+   const bindings=records(record(local.durable_objects).bindings);
+   const bucket=records(local.r2_buckets);
+   const runtime=record(record(local.exports).TelegramRuntime);
+   check(bindings.length===1&&bindings[0]?.name==="TELEGRAM_RUNTIME"&&bindings[0]?.class_name==="TelegramRuntime"&&
+     runtime.type==="durable-object"&&runtime.storage==="sqlite"&&
+     bucket.length===1&&bucket[0]?.binding==="TELEGRAM_SESSIONS"&&
+     bucket[0]?.bucket_name==="crm-telegram-ci-local-sessions"&&local.containers===undefined,
+     "workerd must exercise the actual SQLite DO with isolated R2 and no Telegram Container");
+ }
  const routes=["/api/*","/crm.*/*"];
  check(JSON.stringify(productionAssets.run_worker_first)===JSON.stringify(routes),"production Worker-first namespace differs");
  check(JSON.stringify(localAssets.run_worker_first)===JSON.stringify(routes),"local Worker-first namespace differs");
