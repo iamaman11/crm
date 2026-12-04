@@ -99,13 +99,11 @@ fn account(
         expected_telegram_user_id: item
             .expected_user
             .as_deref()
-            .and_then(|v| v.parse().ok())
-            .into(),
+            .and_then(|v| v.parse().ok()),
         telegram_user_id: item
             .telegram_user_id
             .as_deref()
-            .and_then(|v| v.parse().ok())
-            .into(),
+            .and_then(|v| v.parse().ok()),
         mode: mode.into(),
         personal_assignment: personal_assignment.into(),
         status: account_status(&item.status)?.into(),
@@ -260,7 +258,7 @@ fn receipt(value: &telegram_accounts::Confirmation, request_id: &str) -> core_v2
         request_id: request_id.to_owned(),
         resource_version: value.version,
         replayed: value.replayed,
-        original_request_id: Some(value.original_request_id.clone()).into(),
+        original_request_id: Some(value.original_request_id.clone()),
         ..Default::default()
     }
 }
@@ -299,7 +297,7 @@ fn control_receipt(
             .parse()
             .map_err(|_| ConnectError::internal("TELEGRAM_ACCOUNT_VERSION_INVALID"))?,
         replayed,
-        original_request_id: Some(operation_id.to_owned()).into(),
+        original_request_id: Some(operation_id.to_owned()),
         ..Default::default()
     })
 }
@@ -453,7 +451,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             .map_err(owner_error)?;
         RpcResponse::ok(telegram_wire::StartOwnerConnectionResponse {
             account: Some(account(&snapshot)?).into(),
-            login_uri: projection.login_uri.into(),
+            login_uri: projection.login_uri,
             login_uri_expires_at: projection.expires_at.into(),
             connection_phase: projection.phase.into(),
             receipt: Some(control_receipt(
@@ -493,7 +491,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             .map_err(owner_error)?;
         RpcResponse::ok(telegram_wire::PollOwnerConnectionResponse {
             account: Some(account(&snapshot)?).into(),
-            login_uri: projection.login_uri.into(),
+            login_uri: projection.login_uri,
             login_uri_expires_at: projection.expires_at.into(),
             connection_phase: projection.phase.into(),
             receipt: Some(control_receipt(

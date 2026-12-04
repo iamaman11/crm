@@ -603,28 +603,43 @@ pub async fn set_grant(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let receipt = grant_receipt_statement(
         &db,
-        actor,
-        &id,
-        key,
-        &digest,
-        request_id,
-        Mutation::SetGrant,
-        1,
+        GrantReceiptContext {
+            actor,
+            id: &id,
+            key,
+            digest: &digest,
+            request_id,
+            operation: Mutation::SetGrant,
+            version: 1,
+        },
     )?;
     let _write = db.batch(vec![insert, receipt]).await;
     finish_grant(&db, actor, id, key, &digest, request_id, Mutation::SetGrant).await
 }
 
-fn grant_receipt_statement(
-    db: &D1Database,
-    actor: &Actor,
-    id: &GrantId,
-    key: &str,
-    digest: &str,
-    request_id: &str,
+struct GrantReceiptContext<'a> {
+    actor: &'a Actor,
+    id: &'a GrantId,
+    key: &'a str,
+    digest: &'a str,
+    request_id: &'a str,
     operation: Mutation,
     version: i64,
+}
+
+fn grant_receipt_statement(
+    db: &D1Database,
+    context: GrantReceiptContext<'_>,
 ) -> Result<worker::d1::D1PreparedStatement> {
+    let GrantReceiptContext {
+        actor,
+        id,
+        key,
+        digest,
+        request_id,
+        operation,
+        version,
+    } = context;
     let bytes = js_sys::Uint8Array::from(hex_digest_bytes(digest)?.as_slice());
     bind(
         db,
@@ -725,13 +740,15 @@ pub async fn revoke_grant(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let receipt = grant_receipt_statement(
         &db,
-        actor,
-        &id,
-        key,
-        &digest,
-        request_id,
-        Mutation::RevokeGrant,
-        next,
+        GrantReceiptContext {
+            actor,
+            id: &id,
+            key,
+            digest: &digest,
+            request_id,
+            operation: Mutation::RevokeGrant,
+            version: next,
+        },
     )?;
     let _write = db.batch(vec![update, receipt]).await;
     finish_grant(
