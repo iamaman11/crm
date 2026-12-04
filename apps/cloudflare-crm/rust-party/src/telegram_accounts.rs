@@ -465,8 +465,7 @@ struct EffectiveGrant {
     permission: GrantPermission,
 }
 
-pub(crate) const LIVE_GRANT_PREDICATE: &str =
-    "g.status='active' \
+pub(crate) const LIVE_GRANT_PREDICATE: &str = "g.status='active' \
      AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \
      AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \
      (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \

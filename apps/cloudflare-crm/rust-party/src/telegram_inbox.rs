@@ -98,8 +98,7 @@ fn human_db(env: &Env, actor: &Actor) -> Result<D1Database> {
     env.d1("DB").map_err(|_| OwnerConnectionError::Storage)
 }
 
-const CONVERSATION_COLUMNS: &str =
-    "c.conversation_id,c.account_id,CAST(c.peer_user_id AS TEXT) AS peer_user_id,\
+const CONVERSATION_COLUMNS: &str = "c.conversation_id,c.account_id,CAST(c.peer_user_id AS TEXT) AS peer_user_id,\
      c.peer_username,c.peer_display_name,c.party_id,c.contact_point_id,c.party_link_source,\
      c.assigned_kind,c.assigned_id,c.status,CAST(c.unread_count AS TEXT) AS unread_count,\
      CAST(c.last_message_at AS TEXT) AS last_message_at,CAST(c.version AS TEXT) AS version,\
@@ -277,7 +276,9 @@ pub async fn list_messages(
 ) -> Result<Page<TimelineView>> {
     let cursor = Cursor::new(page_token, limit)?;
     if let Some(id) = cursor.id {
-        let (kind, id) = id.split_once(':').ok_or(OwnerConnectionError::InvalidInput)?;
+        let (kind, id) = id
+            .split_once(':')
+            .ok_or(OwnerConnectionError::InvalidInput)?;
         match kind {
             "message" => {
                 crm_communications::MessageId::try_new(id)

@@ -884,7 +884,11 @@ fn conversation(item: ConversationView) -> InboxResult<telegram_wire::TelegramCo
         assigned_to: assignment.into(),
         status: status.into(),
         unread_count: number(&item.unread_count)?,
-        last_message_at: item.last_message_at.as_deref().and_then(timestamp_nanos).into(),
+        last_message_at: item
+            .last_message_at
+            .as_deref()
+            .and_then(timestamp_nanos)
+            .into(),
         version: number(&item.version)?,
         created_at: Some(required(timestamp_nanos(&item.created_at))?).into(),
         updated_at: Some(required(timestamp_nanos(&item.updated_at))?).into(),
@@ -895,7 +899,9 @@ fn conversation(item: ConversationView) -> InboxResult<telegram_wire::TelegramCo
 fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConversationEntry> {
     use telegram_wire::telegram_conversation_entry::Entry;
     let row = item.row;
-    let body_text = item.body_text.map_or_else(String::new, |text| text.to_string());
+    let body_text = item
+        .body_text
+        .map_or_else(String::new, |text| text.to_string());
     let entry = match row.kind {
         EntryKind::Message => {
             use telegram_wire::{
@@ -916,25 +922,33 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                 MessageState::Edited => S::TELEGRAM_MESSAGE_STATUS_EDITED,
                 MessageState::Tombstoned => S::TELEGRAM_MESSAGE_STATUS_TOMBSTONED,
             };
-            Entry::Message(telegram_wire::TelegramMessage {
-                message_id: row.id,
-                conversation_id: row.conversation_id,
-                provider_message_id: number(&required(row.provider_message_id)?)?,
-                sender_user_id: number(&required(row.sender_user_id)?)?,
-                direction: direction.into(),
-                origin: origin.into(),
-                actor_identity: row.actor_identity,
-                actor_membership_version: optional_number(row.actor_membership_version.as_deref())?,
-                reply_permit_id: row.reply_permit_id,
-                body_text,
-                status: status.into(),
-                occurred_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
-                recorded_at: Some(required(row.recorded_at.as_deref().and_then(timestamp_nanos))?).into(),
-                edited_at: row.edited_at.as_deref().and_then(timestamp_nanos).into(),
-                deleted_at: row.deleted_at.as_deref().and_then(timestamp_nanos).into(),
-                version: number(&row.version)?,
-                ..Default::default()
-            }.into())
+            Entry::Message(
+                telegram_wire::TelegramMessage {
+                    message_id: row.id,
+                    conversation_id: row.conversation_id,
+                    provider_message_id: number(&required(row.provider_message_id)?)?,
+                    sender_user_id: number(&required(row.sender_user_id)?)?,
+                    direction: direction.into(),
+                    origin: origin.into(),
+                    actor_identity: row.actor_identity,
+                    actor_membership_version: optional_number(
+                        row.actor_membership_version.as_deref(),
+                    )?,
+                    reply_permit_id: row.reply_permit_id,
+                    body_text,
+                    status: status.into(),
+                    occurred_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
+                    recorded_at: Some(required(
+                        row.recorded_at.as_deref().and_then(timestamp_nanos),
+                    )?)
+                    .into(),
+                    edited_at: row.edited_at.as_deref().and_then(timestamp_nanos).into(),
+                    deleted_at: row.deleted_at.as_deref().and_then(timestamp_nanos).into(),
+                    version: number(&row.version)?,
+                    ..Default::default()
+                }
+                .into(),
+            )
         }
         EntryKind::Outbox => {
             use telegram_wire::TelegramOutboxStatus as S;
@@ -948,22 +962,28 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                 OutboxState::Failed => S::TELEGRAM_OUTBOX_STATUS_FAILED,
                 OutboxState::Cancelled => S::TELEGRAM_OUTBOX_STATUS_CANCELLED,
             };
-            Entry::OutboxItem(telegram_wire::TelegramOutboxItem {
-                outbox_id: row.id,
-                account_id: row.account_id,
-                conversation_id: row.conversation_id,
-                actor_identity: required(row.actor_identity)?,
-                actor_membership_version: number(&required(row.actor_membership_version)?)?,
-                status: status.into(),
-                provider_message_id: optional_number(row.provider_message_id.as_deref())?,
-                error_code: row.error_code,
-                retry_after: row.retry_after.as_deref().and_then(timestamp_nanos).into(),
-                body_text,
-                created_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
-                updated_at: Some(required(row.updated_at.as_deref().and_then(timestamp_nanos))?).into(),
-                version: number(&row.version)?,
-                ..Default::default()
-            }.into())
+            Entry::OutboxItem(
+                telegram_wire::TelegramOutboxItem {
+                    outbox_id: row.id,
+                    account_id: row.account_id,
+                    conversation_id: row.conversation_id,
+                    actor_identity: required(row.actor_identity)?,
+                    actor_membership_version: number(&required(row.actor_membership_version)?)?,
+                    status: status.into(),
+                    provider_message_id: optional_number(row.provider_message_id.as_deref())?,
+                    error_code: row.error_code,
+                    retry_after: row.retry_after.as_deref().and_then(timestamp_nanos).into(),
+                    body_text,
+                    created_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
+                    updated_at: Some(required(
+                        row.updated_at.as_deref().and_then(timestamp_nanos),
+                    )?)
+                    .into(),
+                    version: number(&row.version)?,
+                    ..Default::default()
+                }
+                .into(),
+            )
         }
     };
     Ok(telegram_wire::TelegramConversationEntry {
