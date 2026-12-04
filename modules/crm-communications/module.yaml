@@ -64,6 +64,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramAccountService.DisconnectAccount
+    - id: communications.telegram.account.get-mutation-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.GetAccountMutationReceipt
     - id: communications.telegram.account.list-grants
       version: 1.0.0
       binding:

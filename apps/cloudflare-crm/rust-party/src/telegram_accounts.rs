@@ -1269,6 +1269,62 @@ pub async fn grant_snapshot(env: &Env, actor: &Actor, grant_id: &str) -> Result<
     .ok_or(OwnerConnectionError::NotAuthorized)
 }
 
+/// Recover immutable account/grant mutation receipts without repeating a
+/// command or retaining credentials. Owner confirmation is service-written
+/// but belongs to the immutable human account owner. Other mutations must
+/// match the original human audit actor, not just current administration.
+pub async fn recover_account_mutation(
+    env: &Env,
+    actor: &Actor,
+    account_id: &TelegramAccountId,
+    key: &str,
+) -> Result<Option<Confirmation>, OwnerConnectionError> {
+    if actor.identity.starts_with("service:") || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let rows = bind(
+        &db,
+        "SELECT hex(r.payload_digest) AS digest,r.resource_id,\
+         CAST(r.resource_version AS TEXT) AS resource_version,r.original_request_id \
+         FROM crm_telegram_mutation_receipts r JOIN crm_telegram_accounts a \
+           ON a.tenant=r.tenant AND a.account_id=? \
+         JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \
+         WHERE r.tenant=? AND r.idempotency_key=? AND (\
+           (r.operation='account.confirm_connection' AND r.resource_kind='account' \
+              AND r.resource_id=a.account_id AND a.owner_identity=u.email) \
+           OR (u.role='admin' AND ((r.resource_kind='account' AND r.resource_id=a.account_id \
+                 AND r.operation IN ('account.start_connection','account.disconnect')) \
+              OR (r.resource_kind='grant' AND r.operation IN ('account.grant.set','account.grant.revoke') \
+                 AND EXISTS (SELECT 1 FROM crm_telegram_account_grants g WHERE g.tenant=r.tenant \
+                   AND g.grant_id=r.resource_id AND g.account_id=a.account_id))) \
+              AND EXISTS (SELECT 1 FROM crm_audit au WHERE au.tenant_id=r.tenant \
+                AND au.subject_id=r.resource_id AND au.request_id=r.original_request_id AND au.actor=u.email))\
+         ) LIMIT 2",
+        &[
+            JsValue::from_str(account_id.as_str()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(key),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<ConfirmationReceipt>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [row] => Ok(Some(Confirmation {
+            version: row.resource_version.parse().map_err(|_| OwnerConnectionError::Storage)?,
+            original_request_id: row.original_request_id.clone(),
+            replayed: true,
+        })),
+        _ => Err(OwnerConnectionError::VersionConflict),
+    }
+}
+
 /// Administration sees grants, not message content. Verify current human
 /// membership in the same SQL statement that projects the grant catalog.
 pub async fn list_account_grants(

@@ -319,6 +319,15 @@ message DisconnectAccountResponse {
   bool provider_logout_confirmed = 4;
 }
 
+message GetAccountMutationReceiptRequest {
+  string account_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetAccountMutationReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
 message ListAccountGrantsRequest {
   string account_id = 1;
   crm.core.v2.PageRequest page = 2;
@@ -460,6 +469,9 @@ service TelegramAccountService {
   }
   rpc DisconnectAccount(DisconnectAccountRequest) returns (DisconnectAccountResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetAccountMutationReceipt(GetAccountMutationReceiptRequest) returns (GetAccountMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListAccountGrants(ListAccountGrantsRequest) returns (ListAccountGrantsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

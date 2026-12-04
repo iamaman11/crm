@@ -760,6 +760,32 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
     }
 
     #[worker::send]
+    async fn get_account_mutation_receipt(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetAccountMutationReceiptRequest>,
+    ) -> ServiceResult<telegram_wire::GetAccountMutationReceiptResponse> {
+        let id = account_id(req.account_id)?;
+        let saved = telegram_accounts::recover_account_mutation(
+            &self.env,
+            &self.actor,
+            &id,
+            req.receipt_idempotency_key,
+        )
+        .await
+        .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::GetAccountMutationReceiptResponse {
+            confirmed_mutation: saved.map(|value| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: value.version,
+                original_request_id: value.original_request_id,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn list_account_grants(
         &self,
         _ctx: RequestContext,

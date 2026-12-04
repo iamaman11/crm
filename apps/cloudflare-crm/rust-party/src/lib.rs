@@ -2382,6 +2382,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramAccountService/GetAccountMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramAccountService/ListAccountGrants",
         RpcPolicy {
             permission: RpcPermission::AdminRead,
