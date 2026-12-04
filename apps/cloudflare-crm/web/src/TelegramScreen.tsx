@@ -2,7 +2,7 @@ import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
   TelegramMessageDirection,TelegramMessageStatus,TelegramOutboxStatus,
-  MemberRole,ContactPointKind,ContactPointStatus,
+  MemberRole,ContactPointKind,ContactPointStatus,TelegramAccountGrantStatus,
   type TelegramConversationEntry,type TelegramConversation,
 } from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
@@ -10,6 +10,7 @@ import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} 
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
 import {telegramHref} from "./routes";
+import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
 
@@ -108,6 +109,53 @@ function LinkParty({conversation,refresh}:{conversation:TelegramConversation;ref
     <MutationNotice state={mutation}/>
   </section>;
 }
+function ConversationAssignment({conversation,refresh}:{conversation:TelegramConversation;refresh:()=>Promise<unknown>}){
+  const [editing,setEditing]=useState(false);
+  const [selected,setSelected]=useState("");
+  const [cursor,setCursor]=useState("");
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const admin=me.data?.role===MemberRole.ADMIN&&me.data.active&&!me.stale;
+  const owners=useQuery(useCallback((signal:AbortSignal)=>admin&&editing?allOwners(signal):Promise.resolve(undefined),[admin,editing]));
+  const grants=useQuery(useCallback((signal:AbortSignal)=>admin&&editing?
+    api.telegramAccounts.listAccountGrants({accountId:conversation.accountId,page:{pageSize:100,pageToken:cursor}},{signal}):
+    Promise.resolve(undefined),[admin,editing,conversation.accountId,cursor]));
+  const mutation=useMutation({storageKey:"crm.telegram.assignment.pending.v1:"+conversation.conversationId,
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>(await api.telegramInbox.getConversationMutationReceipt({
+      conversationId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,refresh});
+  const assigned=ownerValue(conversation.assignedTo);
+  const active=new Set(grants.data?.grants.filter(grant=>grant.status===TelegramAccountGrantStatus.ACTIVE).map(grant=>ownerValue(grant.subject)));
+  const choices=owners.data?.choices.filter(owner=>owner.eligible&&active.has(owner.value))??[];
+  const valid=!selected||choices.some(choice=>choice.value===selected);
+  return <section aria-label="Ответственный за диалог">
+    <p>Ответственный: {assigned?(assigned.startsWith("team:")?"Команда "+assigned.slice(5):assigned.slice(6)):"Не назначен"}</p>
+    {admin&&<Button variant="secondary" disabled={mutation.busy} onClick={()=>{setEditing(value=>!value);setSelected(assigned);setCursor("");}}>
+      {editing?"Закрыть":"Назначить ответственного"}
+    </Button>}
+    {admin&&editing&&<form className={styles.settingsForm} onSubmit={event=>{
+      event.preventDefault();if(!valid||mutation.pending)return;
+      const owner=ownerWire(selected);
+      const assignment=owner?{operation:{case:"set" as const,value:owner}}:{operation:{case:"clear" as const,value:true}};
+      void mutation.runIntent(()=>prepareMutation(input=>api.telegramInbox.assignConversation(input),{
+        conversationId:conversation.conversationId,assignment,
+        precondition:{idempotencyKey:mutation.key,expectedVersion:conversation.version}
+      },conversation.conversationId),refresh);
+    }}>
+      <QueryNotice query={owners}/><QueryNotice query={grants}/>
+      <label>Сотрудник или команда<select value={selected} disabled={mutation.pending||grants.busy}
+        onChange={event=>{setSelected(event.target.value);mutation.changed();}}>
+        <option value="">Не назначен</option>
+        {selected&&!choices.some(choice=>choice.value===selected)&&<option value={selected} disabled>Текущее назначение (недоступно на этой странице)</option>}
+        {choices.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}
+      </select></label>
+      {(cursor||grants.data?.pageInfo?.nextPageToken)&&<Paging busy={grants.busy} next={grants.data?.pageInfo?.nextPageToken??""}
+        onFirst={()=>setCursor("")} onNext={()=>setCursor(grants.data?.pageInfo?.nextPageToken??"")}/>}
+      <Button type="submit" disabled={!valid||selected===assigned||mutation.pending||mutation.busy||grants.busy||grants.stale||!!grants.error}>Сохранить</Button>
+    </form>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
 function Chat({conversationId}:{conversationId:string}){
   const [cursor,setCursor]=useState("");
   const [text,setText]=useState("");
@@ -145,7 +193,8 @@ function Chat({conversationId}:{conversationId:string}){
         onClick={()=>void reload().catch(()=>{})}>Обновить</Button>
     </div>
     <QueryNotice query={conversation}/>
-    {current&&<LinkParty key={current.conversationId} conversation={current} refresh={conversation.reload}/>} 
+    {current&&<LinkParty key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
+    {current&&<ConversationAssignment key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
     <QueryNotice query={history}/>
     {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={history.busy}
       onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
@@ -179,14 +228,15 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
+  const [mine,setMine]=useState(false);
   const [search,setSearch]=useState("");
   const [cursor,setCursor]=useState("");
   const accounts=useQuery(useCallback((signal:AbortSignal)=>api.telegramAccounts.listAccessibleAccounts({
     page:{pageSize:50,pageToken:accountCursor}
   },{signal}),[accountCursor]));
   const conversations=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listConversations({
-    page:{pageSize:50,pageToken:cursor},search,...(accountId?{accountId}:{}),...(partyId?{partyId}:{})
-  },{signal}),[accountId,search,cursor,partyId]));
+    page:{pageSize:50,pageToken:cursor},search,assignedToMe:mine,...(accountId?{accountId}:{}),...(partyId?{partyId}:{})
+  },{signal}),[accountId,search,cursor,partyId,mine]));
   return <>
     <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>}/>
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
@@ -207,6 +257,7 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
             onChange={event=>setSearchDraft(event.target.value)}/>
           <Button type="submit" variant="secondary">Найти</Button>
         </form>
+        <label><input type="checkbox" checked={mine} onChange={event=>{setMine(event.target.checked);setCursor("");}}/> Мои диалоги</label>
         <QueryNotice query={conversations}/>
         <ul className={styles.dialogs}>{conversations.data?.conversations.map(item=><li key={item.conversationId}>
           <button type="button" aria-current={initialConversationId===item.conversationId?"page":undefined}
