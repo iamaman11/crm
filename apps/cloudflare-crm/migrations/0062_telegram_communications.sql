@@ -356,6 +356,11 @@ CREATE TABLE crm_telegram_outbox (
 CREATE INDEX crm_telegram_outbox_claim
   ON crm_telegram_outbox(tenant,account_id,state,retry_after,created_at,outbox_id);
 
+-- Exact acceptance must identify one and only one CRM intent within a peer.
+CREATE UNIQUE INDEX crm_telegram_outbox_provider_receipt
+  ON crm_telegram_outbox(tenant,account_id,conversation_id,provider_message_id)
+  WHERE provider_message_id IS NOT NULL;
+
 CREATE TABLE crm_telegram_sync_state (
   tenant TEXT NOT NULL,
   account_id TEXT NOT NULL,
@@ -408,11 +413,11 @@ CREATE TABLE crm_telegram_mutation_receipts (
     'account.start_connection','account.confirm_connection','account.disconnect',
     'account.grant.set','account.grant.revoke',
     'conversation.assign','conversation.link_party','conversation.status',
-    'conversation.mark_read'
+    'conversation.mark_read','outbox.queue_reply'
   )),
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
   payload_digest BLOB NOT NULL CHECK(length(payload_digest)=32),
-  resource_kind TEXT NOT NULL CHECK(resource_kind IN ('account','grant','conversation')),
+  resource_kind TEXT NOT NULL CHECK(resource_kind IN ('account','grant','conversation','outbox')),
   resource_id TEXT NOT NULL CHECK(length(trim(resource_id))>0),
   resource_version INTEGER NOT NULL CHECK(resource_version>0),
   original_request_id TEXT NOT NULL CHECK(length(trim(original_request_id))>0),
@@ -427,6 +432,7 @@ CREATE TABLE crm_telegram_mutation_receipts (
       'conversation.assign','conversation.link_party','conversation.status',
       'conversation.mark_read'
     ) AND resource_kind='conversation')
+    OR (operation='outbox.queue_reply' AND resource_kind='outbox')
   ),
   PRIMARY KEY(tenant,operation,idempotency_key)
 );
@@ -453,6 +459,15 @@ BEFORE INSERT ON crm_telegram_mutation_receipts BEGIN
       SELECT 1 FROM crm_telegram_conversations c
       WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.resource_id
         AND c.version=NEW.resource_version
+    ))
+    OR (NEW.resource_kind='outbox' AND EXISTS (
+      SELECT 1 FROM crm_telegram_outbox o
+      WHERE o.tenant=NEW.tenant AND o.outbox_id=NEW.resource_id
+        AND o.version=1 AND NEW.resource_version=1 AND o.state='queued'
+        AND o.idempotency_key=NEW.idempotency_key
+        AND o.payload_digest=NEW.payload_digest
+        AND o.request_id=NEW.original_request_id
+        AND o.created_at=NEW.created_at
     ))
   ) THEN RAISE(ABORT,'COMMUNICATIONS_MUTATION_RECEIPT_RESOURCE_VERSION_MISMATCH') END;
 END;
@@ -958,8 +973,17 @@ CREATE TRIGGER crm_telegram_outbox_no_delete
 BEFORE DELETE ON crm_telegram_outbox
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_OUTBOX_HISTORY_IMMUTABLE'); END;
 
+-- The tenant/operation key follows the existing CRM mutation receipt scope.
+-- Receipt, immutable send intent and audit either all commit or all roll back.
 CREATE TRIGGER crm_telegram_outbox_audit_insert
 AFTER INSERT ON crm_telegram_outbox BEGIN
+  INSERT INTO crm_telegram_mutation_receipts (
+    tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,
+    resource_version,original_request_id,created_at
+  ) VALUES (
+    NEW.tenant,'outbox.queue_reply',NEW.idempotency_key,NEW.payload_digest,'outbox',
+    NEW.outbox_id,NEW.version,NEW.request_id,NEW.created_at
+  );
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.outbox.create',
     NEW.outbox_id,datetime('now'),NEW.request_id,NEW.actor_identity);

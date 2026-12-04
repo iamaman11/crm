@@ -331,6 +331,39 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "reply-" + accountId, 9001, blob(32), blob(16), blob(12), 1,
     staffIdentity, 1, requestId("outbox-create"),
   );
+  const readQueueReceipt = async () => (await sql(
+    "SELECT resource_kind,resource_id,resource_version,original_request_id,created_at " +
+      "FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' " +
+      "AND operation='outbox.queue_reply' AND idempotency_key=?",
+    "reply-" + accountId,
+  ))[0];
+  const originalQueueReceipt = {
+    resource_kind: "outbox",
+    resource_id: outboxId,
+    resource_version: 1,
+    original_request_id: requestId("outbox-create"),
+    created_at: 150,
+  };
+  assert.deepEqual(await readQueueReceipt(), originalQueueReceipt);
+  // A receipt cannot certify a different key or original operation.
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_mutation_receipts (" +
+      "tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id," +
+      "resource_version,original_request_id,created_at" +
+      ") VALUES (?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "outbox.queue_reply", "wrong-" + accountId, blob(32),
+    "outbox", outboxId, 1, requestId("outbox-create"), 150,
+  ));
+  await assert.rejects(() => sql(
+    "UPDATE crm_telegram_mutation_receipts SET resource_version=2 " +
+      "WHERE tenant='tenant-a' AND operation='outbox.queue_reply' AND idempotency_key=?",
+    "reply-" + accountId,
+  ));
+  await assert.rejects(() => sql(
+    "DELETE FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' " +
+      "AND operation='outbox.queue_reply' AND idempotency_key=?",
+    "reply-" + accountId,
+  ));
   await sql(
     "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
       "lease_expires_at=500,session_lease_owner='adapter-1'," +
@@ -526,6 +559,8 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     session_lease_generation: 2,
     version: 5,
   });
+  assert.deepEqual(await readQueueReceipt(), originalQueueReceipt,
+    "transport transitions never rewrite the initial QueueReply receipt");
 
   await sql(
     "UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
