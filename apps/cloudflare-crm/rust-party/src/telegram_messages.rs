@@ -451,6 +451,10 @@ async fn read_sync_state(
     .ok_or(OwnerConnectionError::Storage)
 }
 
+fn may_initialize_recovery(state: &SyncStateRow) -> bool {
+    state.status == "current"
+}
+
 fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, OwnerConnectionError> {
     match (
         state.message_cursor_sent_at.as_deref(),
@@ -496,10 +500,18 @@ async fn persist_sync_cursor(
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
-    statement
+    let result = statement
         .run()
         .await
         .map_err(|_| OwnerConnectionError::Storage)?;
+    let changes = result
+        .meta()
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .and_then(|meta| meta.changes)
+        .unwrap_or_default();
+    if changes != 1 {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
     Ok(())
 }
 
@@ -513,7 +525,7 @@ async fn set_recovery_state(
 ) -> Result<(), OwnerConnectionError> {
     let next_status = match recovery {
         RecoveryOutcome::SyncGap => Some("gap"),
-        RecoveryOutcome::CaughtUp | RecoveryOutcome::Initialized if state.status == "gap" => {
+        RecoveryOutcome::CaughtUp if state.status == "gap" => {
             Some("current")
         }
         _ => None,
@@ -527,12 +539,20 @@ async fn set_recovery_state(
     } else {
         JsValue::NULL
     };
+    let current_account_status = if next_status == "gap" {
+        "active"
+    } else {
+        "sync_gap"
+    };
     let update_sync = bind(
         db,
         "UPDATE crm_telegram_sync_state SET status=?,gap_detected_at=CAST(? AS INTEGER),\
          version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
-         AND version=CAST(? AS INTEGER)",
+         AND version=CAST(? AS INTEGER) AND EXISTS (\
+           SELECT 1 FROM crm_telegram_accounts a WHERE a.tenant=? AND a.account_id=? \
+           AND a.session_generation=CAST(? AS INTEGER) AND a.version=CAST(? AS INTEGER) \
+           AND a.status=?)",
         &[
             JsValue::from_str(next_status),
             gap,
@@ -541,6 +561,11 @@ async fn set_recovery_state(
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&state.version),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&account.version),
+            JsValue::from_str(current_account_status),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
@@ -554,22 +579,47 @@ async fn set_recovery_state(
         "UPDATE crm_telegram_accounts SET status=?,version=version+1,\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by='service:telegram-runtime',request_id=? \
          WHERE tenant=? AND account_id=? AND status=? AND session_generation=CAST(? AS INTEGER) \
-         AND version=CAST(? AS INTEGER)",
+         AND version=CAST(? AS INTEGER) AND changes()=1 AND EXISTS (\
+           SELECT 1 FROM crm_telegram_sync_state s WHERE s.tenant=? AND s.account_id=? \
+           AND s.session_generation=CAST(? AS INTEGER) AND s.status=? \
+           AND s.version=CAST(? AS INTEGER)+1)",
         &[
             JsValue::from_str(target_account_status),
             JsValue::from_str(&now),
             JsValue::from_str(request_id),
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(&account.account_id),
-            JsValue::from_str(if next_status == "gap" { "active" } else { "sync_gap" }),
+            JsValue::from_str(current_account_status),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&account.version),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(next_status),
+            JsValue::from_str(&state.version),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
-    db.batch(vec![update_sync, update_account])
+    let results = db
+        .batch(vec![update_sync, update_account])
         .await
         .map_err(|_| OwnerConnectionError::Storage)?;
+    if results.len() != 2 {
+        return storage_error();
+    }
+    let sync_changes = results[0]
+        .meta()
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .and_then(|meta| meta.changes)
+        .unwrap_or_default();
+    let account_changes = results[1]
+        .meta()
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .and_then(|meta| meta.changes)
+        .unwrap_or_default();
+    if sync_changes != 1 || account_changes != 1 {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
     Ok(())
 }
 
@@ -773,10 +823,6 @@ async fn upsert_runtime_message(
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            insert
-                .run()
-                .await
-                .map_err(|_| OwnerConnectionError::Storage)?;
             let update_conversation = bind(
                 db,
                 "UPDATE crm_telegram_conversations SET \
@@ -898,7 +944,7 @@ pub async fn sync_account(
         ControlResult::Rejected {
             code: FailureCode::RecoveryCheckpointAbsent,
             ..
-        } => {
+        } if may_initialize_recovery(&state) => {
             let initialize_id = native_request_id()?;
             match runtime
                 .execute(&initialize_id, RuntimeCommand::InitializeRecovery)
@@ -1135,6 +1181,34 @@ mod tests {
             }),
             Ok(()),
         );
+    }
+
+    #[test]
+    fn missing_recovery_checkpoint_never_resets_a_detected_gap() {
+        let current = SyncStateRow {
+            message_cursor_sent_at: None,
+            message_cursor_peer_user_id: None,
+            message_cursor_message_id: None,
+            status: "current".into(),
+            version: "1".into(),
+        };
+        let gap = SyncStateRow {
+            message_cursor_sent_at: None,
+            message_cursor_peer_user_id: None,
+            message_cursor_message_id: None,
+            status: "gap".into(),
+            version: "2".into(),
+        };
+        let unknown = SyncStateRow {
+            message_cursor_sent_at: None,
+            message_cursor_peer_user_id: None,
+            message_cursor_message_id: None,
+            status: "unknown".into(),
+            version: "3".into(),
+        };
+        assert!(may_initialize_recovery(&current));
+        assert!(!may_initialize_recovery(&gap));
+        assert!(!may_initialize_recovery(&unknown));
     }
 
     #[test]
