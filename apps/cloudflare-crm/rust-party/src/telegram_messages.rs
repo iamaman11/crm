@@ -2090,8 +2090,14 @@ pub(crate) async fn dispatch_runtime_wake(
         .strip_prefix("crm-telegram-v1-")
         .ok_or(OwnerConnectionError::InvalidInput)?;
     if hash.len() != 64
-        || !hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        || generation.parse::<u64>().ok().filter(|value| *value > 0).is_none()
+        || !hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || generation
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0)
+            .is_none()
     {
         return Err(OwnerConnectionError::InvalidInput);
     }

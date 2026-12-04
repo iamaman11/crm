@@ -240,6 +240,9 @@ fn connection_projection(
         ),
         ControlResult::Recovery { .. }
         | ControlResult::Messages { .. }
+        | ControlResult::MessagesAcknowledged { .. }
+        | ControlResult::AcceptedReplies { .. }
+        | ControlResult::RepliesAcknowledged { .. }
         | ControlResult::SendOutcome { .. }
         | ControlResult::ReplyOutcome { .. } => {
             return Err(ConnectError::internal("TELEGRAM_CONNECTION_RESULT_INVALID"));
@@ -1108,7 +1111,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
             return Err(ConnectError::internal("TELEGRAM_OUTBOX_PROJECTION_INVALID"));
         };
         RpcResponse::ok(telegram_wire::QueueReplyResponse {
-            outbox_item: Some(item).into(),
+            outbox_item: Some(*item).into(),
             receipt: Some(receipt(&saved.receipt, &self.request_id)).into(),
             ..Default::default()
         })

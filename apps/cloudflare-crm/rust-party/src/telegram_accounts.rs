@@ -1272,7 +1272,7 @@ pub async fn recover_account_mutation(
     actor: &Actor,
     account_id: &TelegramAccountId,
     key: &str,
-) -> Result<Option<Confirmation>, OwnerConnectionError> {
+) -> Result<Option<Confirmation>> {
     if actor.identity.starts_with("service:") || !(8..=120).contains(&key.len()) {
         return Err(OwnerConnectionError::NotAuthorized);
     }

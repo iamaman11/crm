@@ -169,7 +169,12 @@ impl RuntimeClient {
             ControlRequest {
                 command: RuntimeCommand::AcknowledgeMessages,
                 after: Some(through),
-                ..Default::default()
+                limit: None,
+                peer_user_id: None,
+                inbound_message_id: None,
+                random_id: None,
+                text: None,
+                accepted_replies: Vec::new(),
             },
         )
         .await
@@ -180,8 +185,13 @@ impl RuntimeClient {
             request_id,
             ControlRequest {
                 command: RuntimeCommand::ListAcceptedReplies,
+                after: None,
                 limit: Some(100),
-                ..Default::default()
+                peer_user_id: None,
+                inbound_message_id: None,
+                random_id: None,
+                text: None,
+                accepted_replies: Vec::new(),
             },
         )
         .await
@@ -196,8 +206,13 @@ impl RuntimeClient {
             request_id,
             ControlRequest {
                 command: RuntimeCommand::AcknowledgeReplies,
+                after: None,
+                limit: None,
+                peer_user_id: None,
+                inbound_message_id: None,
+                random_id: None,
+                text: None,
                 accepted_replies: receipts,
-                ..Default::default()
             },
         )
         .await

@@ -5,11 +5,12 @@
 The source contains the CRM Connect account and inbox handlers, owner-facing
 QR/2FA UI, encrypted account-scoped R2 sessions, D1 message projection,
 outbox dispatch and reconciliation, revocation and employee attribution.
-Incoming recovery currently runs through the existing five-minute Cron;
-enqueue also wakes outbound dispatch immediately after a proven D1 commit.
-This is not yet a low-latency, continuously receiving Telegram client.
-A native update wakeup must preserve the D1 commit-before-ACK boundary and
-must not hold the shared runtime lock while waiting for an update.
+Incoming recovery now has a source-level native update wake path: the
+Container forwards metadata-only notifications to the account Durable Object,
+whose alarm invokes the existing Communications projection. The five-minute
+Cron remains the catch-up path; enqueue wakes outbound dispatch after a proven
+D1 commit. The new path requires exact-head integration and latency tests.
+Native waiting does not hold the command mutex; D1 still owns commit-before-ACK.
 
 Do not run the physical procedure until the exact source has passed CI,
 the runtime prerequisites are verified and STAGING deployment is approved.
@@ -30,7 +31,7 @@ requirement, WSL requirement or VM requirement.
 - Transport: native Grammers inside a Linux Cloudflare Container.
 - Session/update persistence: encrypted R2 snapshots and RecoveryJournal.
 - Network: Container `enableInternet: false`; only `crm-r2` and internal
-  `crm-tcp` HTTP intercepts. The local SOCKS5 adapter tunnels through the
+  `crm-tcp` and metadata-only `crm-updates` HTTP intercepts. The local SOCKS5 adapter tunnels through the
   internal `TcpGateway`; the account DO opens Workers TCP sockets only to
   exact IPs in the shared `telegram-dc-allowlist.json`, port 443.
 - No separate VM, Bot API fallback, local desktop operator or direct
