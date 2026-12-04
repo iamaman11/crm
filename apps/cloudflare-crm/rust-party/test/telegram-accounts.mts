@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { PartyService } from "../../../../packages/client/gen/crm/party/v2/party_pb.js";
+import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {
   TelegramAccountMode,
