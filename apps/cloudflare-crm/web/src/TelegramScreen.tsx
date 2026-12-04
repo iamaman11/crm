@@ -86,7 +86,7 @@ function LinkParty({conversation,refresh}:{conversation:TelegramConversation;ref
     {open&&<form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();
       if(!partyId||!matches.some(point=>point.contactPointId===contactId)||mutation.pending)return;
-      void mutation.runIntent(()=>prepareMutation(input=>api.telegramInbox.linkConversationToParty(input),{
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramInbox.linkConversationToParty>[0])=>api.telegramInbox.linkConversationToParty(input),{
         conversationId:conversation.conversationId,partyId,contactPointId:contactId,
         precondition:{idempotencyKey:mutation.key,expectedVersion:conversation.version}
       },conversation.conversationId),refresh);
@@ -137,7 +137,7 @@ function ConversationAssignment({conversation,refresh}:{conversation:TelegramCon
       event.preventDefault();if(!valid||mutation.pending)return;
       const owner=ownerWire(selected);
       const assignment=owner?{operation:{case:"set" as const,value:owner}}:{operation:{case:"clear" as const,value:true}};
-      void mutation.runIntent(()=>prepareMutation(input=>api.telegramInbox.assignConversation(input),{
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramInbox.assignConversation>[0])=>api.telegramInbox.assignConversation(input),{
         conversationId:conversation.conversationId,assignment,
         precondition:{idempotencyKey:mutation.key,expectedVersion:conversation.version}
       },conversation.conversationId),refresh);
@@ -155,6 +155,22 @@ function ConversationAssignment({conversation,refresh}:{conversation:TelegramCon
     </form>}
     <MutationNotice state={mutation}/>
   </section>;
+}
+// Foreground read polling only. An unfinished read is not restarted by a
+// timer; writes and provider synchronization remain server-owned.
+function useForegroundRefresh(enabled:boolean,reload:()=>Promise<unknown>){
+  useEffect(()=>{
+    if(!enabled)return;
+    let running=false;
+    const refresh=()=>{
+      if(running||document.visibilityState!=="visible")return;
+      running=true;
+      void reload().catch(()=>{}).finally(()=>{running=false;});
+    };
+    const timer=window.setInterval(refresh,10_000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+  },[enabled,reload]);
 }
 function Chat({conversationId}:{conversationId:string}){
   const [cursor,setCursor]=useState("");
@@ -175,14 +191,7 @@ function Chat({conversationId}:{conversationId:string}){
   const reload=useCallback(async()=>{
     await Promise.all([conversation.reload(),history.reload()]);
   },[conversation.reload,history.reload]);
-  // Foreground read polling only, never automatic mutation replay.
-  useEffect(()=>{
-    if(cursor)return;
-    const refresh=()=>{if(document.visibilityState==="visible")void reload().catch(()=>{});};
-    const timer=window.setInterval(refresh,10_000);
-    document.addEventListener("visibilitychange",refresh);
-    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
-  },[cursor,reload]);
+  useForegroundRefresh(!cursor,reload);
   const current=conversation.data?.conversation;
   const canReply=conversation.data?.canReply===true&&!conversation.stale&&!conversation.error;
   const entries=(history.data?.entries??[]).filter(item=>entryKey(item)).slice().reverse();
@@ -204,7 +213,7 @@ function Chat({conversationId}:{conversationId:string}){
     <form className={styles.composer} onSubmit={event=>{
       event.preventDefault();
       if(!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096)return;
-      void mutation.runIntent(()=>prepareMutation(input=>api.telegramInbox.queueReply(input),{
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramInbox.queueReply>[0])=>api.telegramInbox.queueReply(input),{
         conversationId,text,precondition:{idempotencyKey:mutation.key}
       },conversationId),async()=>{setText("");setCursor("");await history.reload();});
     }}>
@@ -237,6 +246,7 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
   const conversations=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listConversations({
     page:{pageSize:50,pageToken:cursor},search,assignedToMe:mine,...(accountId?{accountId}:{}),...(partyId?{partyId}:{})
   },{signal}),[accountId,search,cursor,partyId,mine]));
+  useForegroundRefresh(!settings&&!cursor,conversations.reload);
   return <>
     <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>}/>
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>

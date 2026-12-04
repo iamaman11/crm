@@ -60,7 +60,7 @@ function CreateAccount({refresh}:{refresh:Refresh}){
     <QueryNotice query={members}/><QueryNotice query={owners}/>
     <form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();const selected=ownerWire(assignment);if(!owner||(personal&&!selected))return;
-      void mutation.runIntent(()=>prepareMutation(input=>api.telegramAccounts.createTelegramAccount(input),{
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.createTelegramAccount>[0])=>api.telegramAccounts.createTelegramAccount(input),{
         accountId:id,ownerIdentity:owner,mode,...(personal&&selected?{personalAssignment:selected}:{}),
         precondition:{idempotencyKey:mutation.key}
       },id),async()=>{setId(newId());setOwner("");setAssignment("");await refresh();});
@@ -137,7 +137,7 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
         </form>}
         <Button variant="secondary" disabled={unavailable} onClick={()=>void command("poll")}>Проверить авторизацию</Button>
         {phase===TelegramConnectionPhase.VERIFIED&&account&&<Button disabled={unavailable} onClick={()=>void mutation.runIntent(
-          ()=>prepareMutation(input=>api.telegramAccounts.confirmAccountConnection(input),{
+          ()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.confirmAccountConnection>[0])=>api.telegramAccounts.confirmAccountConnection(input),{
             accountId,precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
           },accountId),async()=>{setProjection(undefined);await reload();})}>Подтвердить подключение</Button>}
       </div>}
@@ -145,7 +145,7 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
       {!mine&&connecting&&<p>Подключение подтверждает владелец рабочего аккаунта.</p>}
       {isAdmin&&account&&!retired&&account.status!==TelegramAccountStatus.REVOCATION_PENDING&&<Button variant="secondary" disabled={unavailable}
         onClick={()=>{if(window.confirm("Отозвать доступ и отключить рабочий Telegram-аккаунт?"))void mutation.runIntent(
-          ()=>prepareMutation(input=>api.telegramAccounts.disconnectAccount(input),{
+          ()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.disconnectAccount>[0])=>api.telegramAccounts.disconnectAccount(input),{
             accountId,precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
           },accountId),reload);}}>Отключить</Button>}
       <Button variant="secondary" disabled={busy||mutation.busy||status.busy} onClick={()=>{setProjection(undefined);void reload().catch(()=>{});}}>Обновить состояние</Button>
@@ -166,7 +166,7 @@ function GrantCatalog({account}:{account:TelegramAccount}){
     <QueryNotice query={owners}/><QueryNotice query={grants}/>
     <form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();const selected=ownerWire(subject);if(!selected)return;
-      void mutation.runIntent(()=>prepareMutation(input=>api.telegramAccounts.setAccountGrant(input),{
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.setAccountGrant>[0])=>api.telegramAccounts.setAccountGrant(input),{
         accountId,subject:selected,permission,precondition:{idempotencyKey:mutation.key}
       },accountId),grants.reload);
     }}>
@@ -184,7 +184,7 @@ function GrantCatalog({account}:{account:TelegramAccount}){
     <ul className={styles.grants}>{grants.data?.grants.map(item=><li key={item.grantId}>
       <span>{ownerLabel(item.subject,owners.data?.choices??[])} · {item.permission===TelegramAccountPermission.REPLY?"Читать и отвечать":"Читать"} · {item.status===TelegramAccountGrantStatus.ACTIVE?"Действует":"Отозвано"}</span>
       {item.status===TelegramAccountGrantStatus.ACTIVE&&<Button variant="secondary" disabled={mutation.busy||mutation.pending||grants.stale}
-        onClick={()=>void mutation.runIntent(()=>prepareMutation(input=>api.telegramAccounts.revokeAccountGrant(input),{
+        onClick={()=>void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.revokeAccountGrant>[0])=>api.telegramAccounts.revokeAccountGrant(input),{
           grantId:item.grantId,precondition:{idempotencyKey:mutation.key,expectedVersion:item.version}
         },accountId),grants.reload)}>Отозвать</Button>}
     </li>)}</ul>

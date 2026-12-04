@@ -2085,18 +2085,6 @@ fn sync_request_id() -> Result<String, OwnerConnectionError> {
 /// Recover Telegram updates, project one bounded page into D1, and persist the
 /// last journal cursor. Replayed pages are safe because provider message IDs
 /// are unique within each account/conversation.
-pub async fn sync_account(
-    env: &Env,
-    actor: &Actor,
-    account_id: &str,
-    request_id: &str,
-) -> Result<SyncSummary, OwnerConnectionError> {
-    require_message_read(account_access(env, actor, account_id).await?)?;
-    sync_account_inner(env, &actor.tenant, account_id, request_id, None)
-        .await?
-        .ok_or(OwnerConnectionError::VersionConflict)
-}
-
 async fn sync_account_inner(
     env: &Env,
     tenant: &str,
