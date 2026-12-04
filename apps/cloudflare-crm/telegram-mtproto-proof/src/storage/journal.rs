@@ -10,6 +10,7 @@ use zeroize::Zeroize;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct MessageRecord {
+    change_revision: u64,
     peer_user_id: i64,
     message_id: i32,
     outgoing: bool,
@@ -61,7 +62,9 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
         || snapshot.excluded_message_ids.iter().any(|id| *id <= 0)
         || snapshot.replies.len() > MAX_JOURNAL_REPLIES
         || snapshot.messages.iter().any(|(key, message)| {
-            message.peer_user_id <= 0
+            message.change_revision == 0
+                || message.change_revision > snapshot.revision
+                || message.peer_user_id <= 0
                 || message.message_id <= 0
                 || *key != message_key(message.peer_user_id, message.message_id)
                 || message.sent_at <= 0
@@ -209,9 +212,27 @@ impl ProofJournal {
         }
         self.0
             .journal_read(|snapshot| {
-                let mut items = snapshot
-                    .messages
-                    .values()
+                let mut records = snapshot.messages.values().collect::<Vec<_>>();
+                records.sort_by_key(|message| {
+                    (message.change_revision, message.peer_user_id, message.message_id)
+                });
+                if let Some(after) = after {
+                    records.retain(|message| {
+                        (message.change_revision, message.peer_user_id, message.message_id)
+                            > (after.revision, after.peer_user_id, after.message_id)
+                    });
+                }
+                let has_more = records.len() > usize::from(limit);
+                records.truncate(usize::from(limit));
+                let next = records
+                    .last()
+                    .map(|message| crate::runtime_contract::MessageCursor {
+                        revision: message.change_revision,
+                        peer_user_id: message.peer_user_id,
+                        message_id: message.message_id,
+                    });
+                let items = records
+                    .into_iter()
                     .map(|message| crate::runtime_contract::RuntimeMessage {
                         peer_user_id: message.peer_user_id,
                         message_id: message.message_id,
@@ -222,24 +243,6 @@ impl ProofJournal {
                         deleted: message.deleted,
                     })
                     .collect::<Vec<_>>();
-                items.sort_by_key(|message| {
-                    (message.sent_at, message.peer_user_id, message.message_id)
-                });
-                if let Some(after) = after {
-                    items.retain(|message| {
-                        (message.sent_at, message.peer_user_id, message.message_id)
-                            > (after.sent_at, after.peer_user_id, after.message_id)
-                    });
-                }
-                let has_more = items.len() > usize::from(limit);
-                items.truncate(usize::from(limit));
-                let next = items
-                    .last()
-                    .map(|message| crate::runtime_contract::MessageCursor {
-                        sent_at: message.sent_at,
-                        peer_user_id: message.peer_user_id,
-                        message_id: message.message_id,
-                    });
                 Ok((items, next, has_more, snapshot.revision))
             })
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
@@ -456,6 +459,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             *peer_user_id,
             *message_id,
             MessageRecord {
+                change_revision: 0,
                 peer_user_id: *peer_user_id,
                 message_id: *message_id,
                 outgoing: *outgoing,
@@ -476,6 +480,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             *peer_user_id,
             *message_id,
             MessageRecord {
+                change_revision: 0,
                 peer_user_id: *peer_user_id,
                 message_id: *message_id,
                 outgoing: *outgoing,
@@ -496,7 +501,11 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             if let Some(mut text) = message.text.take() {
                 text.zeroize();
             }
-            message.deleted = true;
+            if !message.deleted {
+                message.change_revision =
+                    snapshot.revision.checked_add(1).ok_or(StoreError::Capacity)?;
+                message.deleted = true;
+            }
             Ok(())
         }
         RecoveryEvent::ExcludedMessage { message_id } => {
@@ -537,7 +546,7 @@ fn upsert_message(
     snapshot: &mut Snapshot,
     peer_user_id: i64,
     id: i32,
-    next: MessageRecord,
+    mut next: MessageRecord,
 ) -> Result<(), StoreError> {
     if peer_user_id <= 0
         || id <= 0
@@ -557,6 +566,7 @@ fn upsert_message(
             return Ok(());
         }
         if current.edited_at == next.edited_at {
+            next.change_revision = current.change_revision;
             return if current == &next {
                 Ok(())
             } else {
@@ -564,6 +574,7 @@ fn upsert_message(
             };
         }
     }
+    next.change_revision = snapshot.revision.checked_add(1).ok_or(StoreError::Capacity)?;
     snapshot.messages.insert(key, next);
     Ok(())
 }
@@ -759,6 +770,82 @@ mod tests {
             message_id: 18,
         };
         assert!(journal.mark_sending(10, next_inbound, &next).is_err());
+    }
+
+    #[test]
+    fn projection_cursor_delivers_late_edits_and_deletes_after_restart() {
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (session, journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        for message_id in [17, 18] {
+            journal
+                .0
+                .change(|snapshot| {
+                    apply_event(
+                        snapshot,
+                        &RecoveryEvent::Text {
+                            peer_user_id: 20,
+                            message_id,
+                            outgoing: false,
+                            sent_at: 101,
+                            edited_at: None,
+                            text: Zeroizing::new("original".into()),
+                        },
+                    )
+                })
+                .unwrap();
+        }
+        let (items, cursor, more, _) = journal.messages_after(None, 1).unwrap();
+        assert_eq!(items[0].message_id, 17);
+        assert!(more);
+        let (items, cursor, more, _) = journal.messages_after(cursor, 1).unwrap();
+        assert_eq!(items[0].message_id, 18);
+        assert!(!more);
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 20,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: Some(102),
+                        text: Zeroizing::new("edited".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let (items, cursor, more, _) = journal.messages_after(cursor, 1).unwrap();
+        assert_eq!(items[0].message_id, 17);
+        assert_eq!(items[0].text.as_deref(), Some("edited"));
+        assert!(!more);
+        drop(session);
+        drop(journal);
+        let (_, journal) = ProofStore::restore(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Deleted {
+                        peer_user_id: 20,
+                        message_id: 17,
+                    },
+                )
+            })
+            .unwrap();
+        let (items, _, more, _) = journal.messages_after(cursor, 1).unwrap();
+        assert_eq!(items[0].message_id, 17);
+        assert!(items[0].deleted);
+        assert!(items[0].text.is_none());
+        assert!(!more);
     }
 
     #[test]

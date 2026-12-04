@@ -38,7 +38,7 @@ pub use r2::{R2ProbeStatus, R2Snapshot, R2SnapshotStore};
 pub use session::ProofSession;
 
 // Account-wide journal schema; intentionally incompatible with the single-peer proof.
-const MAGIC: &[u8; 8] = b"CRMTGA03";
+const MAGIC: &[u8; 8] = b"CRMTGA04";
 const MAX_PLAINTEXT: usize = 16 * 1024 * 1024;
 pub(super) const MAX_CACHED_PEERS: usize = 20_000;
 const MAX_FILE: usize = MAX_PLAINTEXT + 8 + 12 + 16;

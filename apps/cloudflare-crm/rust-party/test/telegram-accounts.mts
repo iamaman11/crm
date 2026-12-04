@@ -149,6 +149,16 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const visible = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(visible.status, 200);
   assert.ok(visible.body.accounts.some((item: any) => item.accountId === activeAccountId));
+  const firstPage = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, admin, { page: { pageSize: 1 } });
+  assert.equal(firstPage.status, 200);
+  assert.equal(firstPage.body.accounts.length, 1);
+  assert.equal(firstPage.body.pageInfo?.nextPageToken, firstPage.body.accounts[0].accountId);
+  const secondPage = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, admin, {
+    page: { pageSize: 1, pageToken: firstPage.body.pageInfo?.nextPageToken },
+  });
+  assert.equal(secondPage.status, 200);
+  assert.equal(secondPage.body.accounts.length, 1);
+  assert.notEqual(secondPage.body.accounts[0].accountId, firstPage.body.accounts[0].accountId);
   const status = await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
   assert.equal(status.status, 200);
   assert.equal(status.body.account?.status, 3, "active account is visible through a live grant");

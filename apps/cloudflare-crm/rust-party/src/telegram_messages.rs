@@ -32,7 +32,7 @@ pub struct SyncSummary {
 
 #[derive(Deserialize)]
 struct SyncStateRow {
-    message_cursor_sent_at: Option<String>,
+    message_cursor_revision: Option<String>,
     message_cursor_peer_user_id: Option<String>,
     message_cursor_message_id: Option<String>,
     status: String,
@@ -441,7 +441,7 @@ async fn read_sync_state(
 ) -> Result<SyncStateRow, OwnerConnectionError> {
     bind(
         db,
-        "SELECT CAST(message_cursor_sent_at AS TEXT) AS message_cursor_sent_at,\
+        "SELECT CAST(message_cursor_revision AS TEXT) AS message_cursor_revision,\
          CAST(message_cursor_peer_user_id AS TEXT) AS message_cursor_peer_user_id,\
          CAST(message_cursor_message_id AS TEXT) AS message_cursor_message_id,\
          status,CAST(version AS TEXT) AS version FROM crm_telegram_sync_state \
@@ -465,13 +465,13 @@ fn may_initialize_recovery(state: &SyncStateRow) -> bool {
 
 fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, OwnerConnectionError> {
     match (
-        state.message_cursor_sent_at.as_deref(),
+        state.message_cursor_revision.as_deref(),
         state.message_cursor_peer_user_id.as_deref(),
         state.message_cursor_message_id.as_deref(),
     ) {
         (None, None, None) => Ok(None),
-        (Some(sent_at), Some(peer_user_id), Some(message_id)) => Ok(Some(MessageCursor {
-            sent_at: sent_at.parse().map_err(|_| OwnerConnectionError::Storage)?,
+        (Some(revision), Some(peer_user_id), Some(message_id)) => Ok(Some(MessageCursor {
+            revision: revision.parse().map_err(|_| OwnerConnectionError::Storage)?,
             peer_user_id: peer_user_id
                 .parse()
                 .map_err(|_| OwnerConnectionError::Storage)?,
@@ -492,12 +492,12 @@ async fn persist_sync_cursor(
 ) -> Result<(), OwnerConnectionError> {
     let statement = bind(
         db,
-        "UPDATE crm_telegram_sync_state SET message_cursor_sent_at=?,message_cursor_peer_user_id=?,\
+        "UPDATE crm_telegram_sync_state SET message_cursor_revision=?,message_cursor_peer_user_id=?,\
          message_cursor_message_id=?,version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
          AND version=CAST(? AS INTEGER)",
         &[
-            JsValue::from_f64(f64::from(cursor.sent_at)),
+            JsValue::from_str(&cursor.revision.to_string()),
             JsValue::from_str(&cursor.peer_user_id.to_string()),
             JsValue::from_f64(f64::from(cursor.message_id)),
             JsValue::from_str(&now_nanos().to_string()),
@@ -532,7 +532,7 @@ async fn set_recovery_state(
     request_id: &str,
 ) -> Result<(), OwnerConnectionError> {
     let next_status = match recovery {
-        RecoveryOutcome::SyncGap => Some("gap"),
+        RecoveryOutcome::SyncGap if state.status == "current" => Some("gap"),
         RecoveryOutcome::CaughtUp if state.status == "gap" => Some("current"),
         _ => None,
     };
@@ -651,12 +651,13 @@ async fn upsert_runtime_message(
         "SELECT outbox_id,actor_identity,CAST(actor_membership_version AS TEXT) AS actor_membership_version,\
          reply_permit_id,body_ciphertext,body_nonce,encryption_key_version,request_id \
          FROM crm_telegram_outbox WHERE tenant=? AND account_id=? AND conversation_id=? \
-         AND provider_message_id=? AND state='accepted_by_telegram'",
+         AND provider_message_id=? AND state='accepted_by_telegram' AND ?=1",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&conversation_id),
             JsValue::from_str(&provider_message_id),
+            JsValue::from_f64(if message.outgoing { 1.0 } else { 0.0 }),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
@@ -757,6 +758,17 @@ async fn upsert_runtime_message(
     };
     let (body_ciphertext, body_nonce, key_version) = if message.deleted {
         (None, None, None)
+    } else if origin == "crm_reply" && edited_at.is_some() {
+        let text = text.as_deref().ok_or(OwnerConnectionError::InvalidState)?;
+        let (ciphertext, nonce, version) = encrypt_message(
+            env,
+            &actor.tenant,
+            &account.account_id,
+            &conversation_id,
+            text,
+        )
+        .await?;
+        (Some(ciphertext), Some(nonce), Some(version))
     } else {
         (body_ciphertext, body_nonce, key_version)
     };
@@ -805,12 +817,13 @@ async fn upsert_runtime_message(
             };
             let insert = bind(
                 db,
-                "INSERT OR IGNORE INTO crm_telegram_messages \
+                "INSERT INTO crm_telegram_messages \
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
                   body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id) \
                  VALUES (?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
-                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?)",
+                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?) \
+                 ON CONFLICT(tenant,conversation_id,provider_message_id) DO NOTHING",
                 &[
                     JsValue::from_str(&actor.tenant),
                     JsValue::from_str(&message_id),
@@ -822,7 +835,7 @@ async fn upsert_runtime_message(
                     optional_text(actor_identity),
                     optional_text(actor_membership_version),
                     optional_text(reply_permit_id),
-                    JsValue::from_str(if message.deleted { "tombstoned" } else if origin == "crm_reply" { "accepted_by_telegram" } else { "received" }),
+                    JsValue::from_str(if message.deleted { "tombstoned" } else if edited_at.is_some() { "edited" } else if origin == "crm_reply" { "accepted_by_telegram" } else { "received" }),
                     JsValue::from_str(&occurred_at.to_string()),
                     edited_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
                     deleted_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
@@ -882,13 +895,15 @@ async fn upsert_runtime_message(
                 .map_err(|_| OwnerConnectionError::Storage)?;
         }
         Some(existing)
-            if edited_at.is_some_and(|edited| {
-                existing
-                    .edited_at
-                    .as_deref()
-                    .and_then(|value| value.parse::<i64>().ok())
-                    .is_none_or(|old| edited > old)
-            }) && !message.deleted =>
+            if existing.state != "tombstoned"
+                && edited_at.is_some_and(|edited| {
+                    existing
+                        .edited_at
+                        .as_deref()
+                        .and_then(|value| value.parse::<i64>().ok())
+                        .is_none_or(|old| edited > old)
+                })
+                && !message.deleted =>
         {
             let encrypted = if let Some(text) = text.as_deref() {
                 Some(
@@ -1070,7 +1085,7 @@ async fn load_message_rows(
     };
     let rows = bind(
         db,
-        "SELECT m.message_id,m.provider_message_id,CAST(m.sender_user_id AS TEXT) AS sender_user_id,\
+        "SELECT m.message_id,CAST(m.provider_message_id AS TEXT) AS provider_message_id,CAST(m.sender_user_id AS TEXT) AS sender_user_id,\
          m.direction,m.origin,m.actor_identity,m.state,CAST(m.occurred_at AS TEXT) AS occurred_at,\
          CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
          m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version \
@@ -1099,8 +1114,9 @@ async fn load_message_rows(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let mut items = rows;
     let next = if items.len() > limit as usize {
+        items.truncate(limit as usize);
         items
-            .pop()
+            .last()
             .map(|item| format!("{}:{}", item.occurred_at, item.message_id))
     } else {
         None
@@ -1202,21 +1218,21 @@ mod tests {
     #[test]
     fn missing_recovery_checkpoint_never_resets_a_detected_gap() {
         let current = SyncStateRow {
-            message_cursor_sent_at: None,
+            message_cursor_revision: None,
             message_cursor_peer_user_id: None,
             message_cursor_message_id: None,
             status: "current".into(),
             version: "1".into(),
         };
         let gap = SyncStateRow {
-            message_cursor_sent_at: None,
+            message_cursor_revision: None,
             message_cursor_peer_user_id: None,
             message_cursor_message_id: None,
             status: "gap".into(),
             version: "2".into(),
         };
         let unknown = SyncStateRow {
-            message_cursor_sent_at: None,
+            message_cursor_revision: None,
             message_cursor_peer_user_id: None,
             message_cursor_message_id: None,
             status: "unknown".into(),

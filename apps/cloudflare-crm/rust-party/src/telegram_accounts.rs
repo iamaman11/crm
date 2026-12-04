@@ -1271,7 +1271,8 @@ pub async fn list_accessible_accounts(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let mut items = rows;
     let next = if items.len() > limit as usize {
-        items.pop().map(|item| item.account_id)
+        items.truncate(limit as usize);
+        items.last().map(|item| item.account_id.clone())
     } else {
         None
     };

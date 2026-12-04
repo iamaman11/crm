@@ -113,7 +113,7 @@ impl Drop for ControlRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MessageCursor {
-    pub sent_at: i32,
+    pub revision: u64,
     pub peer_user_id: i64,
     pub message_id: i32,
 }
