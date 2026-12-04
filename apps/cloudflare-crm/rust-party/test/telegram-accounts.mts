@@ -239,13 +239,28 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   // Assignment and linking require admin plus explicit account READ. Test
   // the actual typed handlers, not a direct SQL replacement for the writes.
+  const adminGrantKey = "telegram-admin-read-" + randomUUID();
   const adminGrant = await fixtureRpc(dispatch, rpc.setAccountGrant, admin, {
     accountId: activeAccountId,
     subject: { owner: { case: "assigneeIdentity", value: "native-a@example.test" } },
     permission: TelegramAccountPermission.READ,
-    precondition: { idempotencyKey: "telegram-admin-read-" + randomUUID() },
+    precondition: { idempotencyKey: adminGrantKey },
   });
   assert.equal(adminGrant.status, 200);
+  assert.ok(adminGrant.body.grant);
+  const grantProof = await fixtureRpc(dispatch, rpc.getAccountMutationReceipt, admin, {
+    accountId: activeAccountId, receiptIdempotencyKey: adminGrantKey,
+  });
+  assert.equal(grantProof.status, 200);
+  assert.equal(grantProof.body.confirmedMutation?.originalRequestId, adminGrant.headers.get("x-request-id"));
+  assert.equal(grantProof.body.confirmedMutation?.resourceVersion, 1n);
+  const grantCatalog = await fixtureRpc(dispatch, rpc.listAccountGrants, admin, {
+    accountId: activeAccountId, page: { pageSize: 50 },
+  });
+  assert.equal(grantCatalog.status, 200);
+  assert.ok(grantCatalog.body.grants.some(item => item.grantId === adminGrant.body.grant?.grantId));
+  assert.ok(grantCatalog.body.grants.some(item => item.grantId === readGrant.grantId));
+  assert.ok(grantCatalog.body.grants.some(item => item.grantId === replyGrant.grantId));
   const assignKey = "telegram-assign-" + randomUUID();
   const assignment = await fixtureRpc(dispatch, inbox.assignConversation, admin, {
     conversationId,
