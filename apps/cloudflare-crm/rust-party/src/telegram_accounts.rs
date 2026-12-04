@@ -1269,6 +1269,55 @@ pub async fn grant_snapshot(env: &Env, actor: &Actor, grant_id: &str) -> Result<
     .ok_or(OwnerConnectionError::NotAuthorized)
 }
 
+/// Administration sees grants, not message content. Verify current human
+/// membership in the same SQL statement that projects the grant catalog.
+pub async fn list_account_grants(
+    env: &Env,
+    actor: &Actor,
+    account_id: &TelegramAccountId,
+    after: &str,
+    limit: u32,
+) -> Result<(Vec<GrantSnapshot>, Option<String>)> {
+    require_admin(actor)?;
+    if !(1..=100).contains(&limit) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    if !after.is_empty() {
+        GrantId::try_new(after).map_err(|_| OwnerConnectionError::InvalidInput)?;
+    }
+    account_snapshot(env, actor, account_id.as_str()).await?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let mut items = bind(
+        &db,
+        "SELECT g.grant_id,g.account_id,g.subject_kind,g.subject_id,g.permission,g.status,\
+         CAST(g.version AS TEXT) AS version,g.created_by,CAST(g.created_at AS TEXT) AS created_at,\
+         CAST(g.updated_at AS TEXT) AS updated_at FROM crm_telegram_account_grants g \
+         JOIN crm_users u ON u.tenant_id=g.tenant AND u.email=? AND u.active=1 AND u.role='admin' \
+         WHERE g.tenant=? AND g.account_id=? AND g.grant_id>? AND u.email NOT LIKE 'service:%' \
+         ORDER BY g.grant_id LIMIT ?",
+        &[
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id.as_str()),
+            JsValue::from_str(after),
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<GrantSnapshot>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let next = if items.len() > limit as usize {
+        items.truncate(limit as usize);
+        items.last().map(|item| item.grant_id.clone())
+    } else {
+        None
+    };
+    Ok((items, next))
+}
+
 pub async fn list_accessible_accounts(
     env: &Env,
     actor: &Actor,

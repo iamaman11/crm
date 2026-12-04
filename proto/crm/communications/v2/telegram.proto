@@ -319,6 +319,16 @@ message DisconnectAccountResponse {
   bool provider_logout_confirmed = 4;
 }
 
+message ListAccountGrantsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListAccountGrantsResponse {
+  repeated TelegramAccountGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 message ListAccessibleAccountsRequest {
   crm.core.v2.PageRequest page = 1;
 }
@@ -450,6 +460,9 @@ service TelegramAccountService {
   }
   rpc DisconnectAccount(DisconnectAccountRequest) returns (DisconnectAccountResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListAccountGrants(ListAccountGrantsRequest) returns (ListAccountGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListAccessibleAccounts(ListAccessibleAccountsRequest) returns (ListAccessibleAccountsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

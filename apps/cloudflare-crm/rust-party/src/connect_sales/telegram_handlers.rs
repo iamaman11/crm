@@ -760,6 +760,33 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
     }
 
     #[worker::send]
+    async fn list_account_grants(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListAccountGrantsRequest>,
+    ) -> ServiceResult<telegram_wire::ListAccountGrantsResponse> {
+        let id = account_id(req.account_id)?;
+        let limit = inbox_page_size(req.page.page_size)?;
+        let (items, next) = telegram_accounts::list_account_grants(
+            &self.env,
+            &self.actor,
+            &id,
+            req.page.page_token,
+            limit,
+        )
+        .await
+        .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::ListAccountGrantsResponse {
+            grants: items.iter().map(grant).collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next.unwrap_or_default(),
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn list_accessible_accounts(
         &self,
         _ctx: RequestContext,
