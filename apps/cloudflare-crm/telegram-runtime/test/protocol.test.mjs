@@ -94,23 +94,31 @@ test("durable update wakes preserve newer notifications and fence retired genera
       get: async key => data.get(key),
       put: async (key, value) => data.set(key, value),
       delete: async key => data.delete(key),
+      setAlarm: async time => data.set("alarm", time),
     }),
   };
-  assert.equal(await recordUpdateWake(storage, keys, 3, "stale"), false);
-  assert.equal(await recordUpdateWake(storage, keys, 4, "first"), true);
+  assert.equal(await recordUpdateWake(storage, keys, 3, "stale", 100), false);
+  assert.equal(data.has("alarm"), false);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "first", 101), true);
+  assert.equal(data.get("alarm"), 101);
   const processing = data.get(keys.wake);
-  assert.equal(await recordUpdateWake(storage, keys, 4, "second"), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false), true);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "second", 102), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false, 103), true);
+  assert.equal(data.get("alarm"), 103);
   assert.deepEqual(data.get(keys.wake), { generation: 4, token: "second" });
-  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), true), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), true, 104), true);
   data.set(keys.revocation, true);
-  assert.equal(await recordUpdateWake(storage, keys, 4, "retired"), false);
-  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), false), false);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "retired", 105), false);
+  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), false, 106), false);
   assert.equal(data.has(keys.wake), false);
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "account" }));
-  assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "successor"), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false), true);
+  assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "successor", 107), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false, 108), true);
   assert.deepEqual(data.get(keys.wake), { generation: 5, token: "successor" });
+  assert.equal(data.get("alarm"), 108);
+  data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "smoke" }));
+  assert.equal(await recordUpdateWake(storage, keys, 5, "smoke", 109), false);
+  assert.equal(data.get("alarm"), 108);
 });
 
 test("R2 object key is opaque and generation/key-version isolated", () => {

@@ -927,7 +927,20 @@ pub async fn confirm_connection(
     )
     .await
     {
-        Ok(Some(confirmed)) => Ok(confirmed),
+        Ok(Some(confirmed)) => {
+            if next_status == "active"
+                && let Err(error) = runtime.request_update_wake().await
+            {
+                // The activation is already committed. Do not turn a missed
+                // notification into a failed mutation or repeat authorization.
+                worker::console_error!(
+                    "CRM_TELEGRAM_ACTIVATION_WAKE_FAILED request={} code={:?}",
+                    request_id,
+                    error
+                );
+            }
+            Ok(confirmed)
+        }
         Err(OwnerConnectionError::VersionConflict) => Err(OwnerConnectionError::VersionConflict),
         Ok(None) if write.is_ok() => Err(OwnerConnectionError::VersionConflict),
         _ => Err(OwnerConnectionError::CommitUnconfirmed),

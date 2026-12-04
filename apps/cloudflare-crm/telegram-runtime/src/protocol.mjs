@@ -278,25 +278,30 @@ export function parseRuntimeScope(value) {
 // The wake marker is not a provider receipt. Fence the scope in the same
 // transaction as the marker so a retired generation cannot overwrite a
 // successor's pending work.
-export async function recordUpdateWake(storage, keys, generation, token) {
+export async function recordUpdateWake(storage, keys, generation, token, now) {
   return storage.transaction(async txn => {
     const scope = await txn.get(keys.scope);
-    if (!matchesRuntimeGeneration(scope, generation) ||
+    if (scope?.mode !== "account" || !matchesRuntimeGeneration(scope, generation) ||
         await txn.get(keys.revocation) ||
         typeof await txn.get(keys.name) !== "string") return false;
     await txn.put(keys.wake, { generation, token });
+    await txn.setAlarm(now);
     return true;
   });
 }
 
 // Never erase a wake that arrived while the projection was in flight.
-export async function completeUpdateWake(storage, key, wake, more) {
+export async function completeUpdateWake(storage, key, wake, more, now) {
   return storage.transaction(async txn => {
     const current = await txn.get(key);
     if (current?.token !== wake.token || current?.generation !== wake.generation) {
+      if (current) await txn.setAlarm(now);
       return Boolean(current);
     }
-    if (more) return true;
+    if (more) {
+      await txn.setAlarm(now);
+      return true;
+    }
     await txn.delete(key);
     return false;
   });

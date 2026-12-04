@@ -2152,6 +2152,11 @@ pub(crate) async fn dispatch_runtime_wake(
         summary.journal_revision,
         summary.recovery
     );
+    if summary.recovery == RecoveryOutcome::CaughtUp && !summary.has_more {
+        // A provider receipt may resolve an uncertain send and release the
+        // next queued reply. Use the same fenced dispatcher as enqueue/Cron.
+        dispatch_outbox_account(env, &account.tenant, &account.account_id).await?;
+    }
     Ok(summary.has_more)
 }
 

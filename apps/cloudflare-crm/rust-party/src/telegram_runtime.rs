@@ -113,6 +113,28 @@ impl RuntimeClient {
         Ok(())
     }
 
+    /// Schedule the first projection after D1 has confirmed activation.
+    /// No message data or employee identity crosses this private boundary.
+    pub async fn request_update_wake(&self) -> Result<()> {
+        let headers = Headers::new();
+        headers
+            .set(GENERATION_HEADER, &self.scope.generation.to_string())
+            .map_err(|_| RuntimeClientError::Transport)?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post).with_headers(headers);
+        let request = Request::new_with_init(&format!("{ORIGIN}/internal/updates/wake"), &init)
+            .map_err(|_| RuntimeClientError::Transport)?;
+        let response = self
+            .stub
+            .fetch_with_request(request)
+            .await
+            .map_err(|_| RuntimeClientError::Transport)?;
+        if response.status_code() != 204 {
+            return Err(RuntimeClientError::HttpStatus(response.status_code()));
+        }
+        Ok(())
+    }
+
     pub async fn execute(
         &self,
         request_id: &str,

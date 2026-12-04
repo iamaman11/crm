@@ -290,9 +290,8 @@ export class TelegramRuntime extends DurableObject {
     const recorded = await recordUpdateWake(this.ctx.storage, {
       scope: RUNTIME_SCOPE_KEY, name: RUNTIME_NAME_KEY,
       revocation: revocationKey(generation), wake: UPDATE_WAKE_KEY,
-    }, generation, crypto.randomUUID());
+    }, generation, crypto.randomUUID(), Date.now());
     if (!recorded) return empty(409);
-    await this.ctx.storage.setAlarm(Date.now());
     return empty(204);
   }
 
@@ -308,8 +307,7 @@ export class TelegramRuntime extends DurableObject {
       // the same DO's private control interface to recover and ACK pages.
       more = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
     }
-    const pending = await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, more);
-    if (pending) await this.ctx.storage.setAlarm(Date.now());
+    await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, more, Date.now());
   }
 
   async fetchLifecycle(request, url) {
