@@ -456,12 +456,15 @@ struct SupportScope {
     contact_point_id: Option<String>,
 }
 
-// Use the original Consent owner's immutable record versions and the exact
-// peer links as an optimistic fence. A concurrent suppression or relink
-// invalidates an authorization snapshot instead of allowing a stale send.
+// Fence only Consent records of Parties linked to this provider peer and
+// the peer's conversation versions. Unrelated customers must not invalidate
+// an ordinary reply. The canonical Consent evaluator remains the authority.
 const SUPPORT_POLICY_REVISION: &str = "SELECT json_array(\
     (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM (\
-      SELECT id,version FROM crm_consent_records WHERE tenant=c.tenant ORDER BY id)),\
+      SELECT id,version FROM crm_consent_records WHERE tenant=c.tenant \
+      AND party_id IN (SELECT party_id FROM crm_telegram_conversations \
+        WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) \
+      ORDER BY id)),\
     (SELECT json_group_array(json_array(conversation_id,CAST(version AS TEXT))) FROM (\
       SELECT conversation_id,version FROM crm_telegram_conversations \
       WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id ORDER BY conversation_id)))";
