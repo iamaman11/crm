@@ -94,6 +94,7 @@ mod support_sla;
 pub mod telegram_accounts;
 #[cfg(feature = "native")]
 mod telegram_inbox;
+mod telegram_privacy;
 #[cfg(feature = "native")]
 pub mod telegram_messages;
 #[cfg(feature = "native")]

@@ -159,3 +159,14 @@ service DataQualityPrivacyScopeContributionService {
 service CustomerEnrichmentPrivacyScopeContributionService {
   rpc CustomerEnrichmentPrivacyScopeContribution(CustomerEnrichmentPrivacyScopeContributionRequest) returns (CustomerEnrichmentPrivacyScopeContributionResponse);
 }
+
+// Internal owner contribution contract; not a public Worker route.
+message CommunicationsPrivacyScopeContributionRequest {
+  PrivacyScopeContributionRequestEnvelope contribution = 1;
+}
+message CommunicationsPrivacyScopeContributionResponse {
+  PrivacyScopeContributionResponseEnvelope contribution = 1;
+}
+service CommunicationsPrivacyScopeContributionService {
+  rpc CommunicationsPrivacyScopeContribution(CommunicationsPrivacyScopeContributionRequest) returns (CommunicationsPrivacyScopeContributionResponse);
+}

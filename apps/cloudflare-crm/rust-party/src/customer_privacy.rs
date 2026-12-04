@@ -346,10 +346,9 @@ pub(super) async fn transition_typed(
         original_request_id: Some(trace.to_owned()),
     }))
 }
-// Read-only, **current** scope preview. The original privacy registry has NINE
-// owners. These two linked owners are genuine, terminally scanned contributors;
-// the seven others remain explicitly missing. Do not finalize ScopeSnapshot,
-// mutate a case or authorize an export from this preview.
+// Read-only current scope preview. The historical nine-owner registry is
+// unchanged; the current registry adds Communications. Other missing owners
+// remain explicit. Never finalize a ScopeSnapshot or authorize execution here.
 pub(super) struct ScopePreview {
     pub(super) case: PrivacyCase,
     pub(super) registry_digest: [u8; 32],
@@ -505,14 +504,23 @@ pub(super) async fn preview_own_scope(
             .map_err(as_scope_error)?,
         );
     }
-    let registry = OwnerScopeRegistry::canonical_v1().map_err(as_scope_error)?;
+    let registry = OwnerScopeRegistry::canonical_v2().map_err(as_scope_error)?;
+    let communications = super::telegram_privacy::inventory(db, tenant, id).await?;
     let tenant_id = TenantId::try_new(tenant.to_owned())
         .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_TENANT_INVALID".into()))?;
     let cursor_digest: [u8; 32] = Sha256::digest(b"").into();
-    let mut contributions = Vec::with_capacity(2);
+    let mut contributions = Vec::with_capacity(3);
     let mut missing_owner_module_ids = Vec::new();
     for contract in registry.contracts() {
         let owner = contract.owner_module_id().as_str();
+        if owner == crm_communications::MODULE_ID {
+            contributions.push(OwnerScopeContribution::new(
+                contract.clone(), tenant_id.clone(), subject.canonical_party_id.clone(),
+                subject.identity_resolution_generation, communications.resources.clone(),
+                communications.proof.clone(),
+            ).map_err(as_scope_error)?);
+            continue;
+        }
         let resources = match owner {
             "crm.parties" => Some(party_resources.clone()),
             "crm.contact-points" => Some(contact_resources.clone()),

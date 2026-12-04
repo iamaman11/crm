@@ -19,6 +19,11 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: communications.privacy.scope.contribute
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v1.CommunicationsPrivacyScopeContributionService.CommunicationsPrivacyScopeContribution
     - id: communications.telegram.account.create
       version: 1.0.0
       binding:

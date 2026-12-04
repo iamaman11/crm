@@ -18,3 +18,7 @@ pub const MESSAGE_RECORD_TYPE: &str = "communications.telegram_message";
 pub const OUTBOX_RECORD_TYPE: &str = "communications.telegram_outbox";
 pub const REPLY_PERMIT_RECORD_TYPE: &str = "communications.telegram_reply_permit";
 pub const SYNC_STATE_RECORD_TYPE: &str = "communications.telegram_sync_state";
+
+/// Policy coordinate only; retention durations and approved destruction are
+/// owned by Customer Privacy, not the Telegram transport.
+pub const PRIVACY_RECORD_RETENTION_POLICY_ID: &str = "crm.communications.business_record";

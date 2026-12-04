@@ -12,6 +12,8 @@ use std::fmt;
 
 pub const CANONICAL_SCOPE_REGISTRY_VERSION: &str =
     "crm.customer-privacy.scope-registry/1.0.0";
+pub const COMMUNICATIONS_SCOPE_REGISTRY_VERSION: &str =
+    "crm.customer-privacy.scope-registry/2.0.0";
 pub const SCOPE_SNAPSHOT_STATE_SCHEMA_ID: &str =
     "crm.customer-privacy.scope_snapshot.state";
 pub const SCOPE_SNAPSHOT_STATE_SCHEMA_VERSION: &str = "1.0.0";
@@ -277,6 +279,28 @@ impl OwnerScopeRegistry {
             ));
         }
         Self::new(version, contracts)
+    }
+
+    /// Keep historical v1 snapshots reproducible. New previews include the
+    /// authoritative Communications owner in a new registry generation.
+    pub fn canonical_v2() -> Result<Self, PrivacyScopeError> {
+        let old = Self::canonical_v1()?;
+        let invalid = |field| PrivacyScopeError::InvalidArgument {
+            field,
+            safe_message: "communications registry coordinate is invalid",
+        };
+        let mut contracts = old.contracts;
+        contracts.push(OwnerScopeContract::new(
+            ModuleId::try_new("crm.communications").map_err(|_| invalid("owner_module_id"))?,
+            CapabilityId::try_new("communications.privacy.scope.contribute")
+                .map_err(|_| invalid("capability_id"))?,
+            CapabilityVersion::try_new("1.0.0").map_err(|_| invalid("capability_version"))?,
+        ));
+        Self::new(
+            SchemaVersion::try_new(COMMUNICATIONS_SCOPE_REGISTRY_VERSION)
+                .map_err(|_| invalid("registry_version"))?,
+            contracts,
+        )
     }
 
     pub fn registry_version(&self) -> &SchemaVersion {
@@ -1547,5 +1571,20 @@ mod tests {
             .insert("unexpected".to_owned(), serde_json::Value::Bool(true));
         let unknown = serde_json::to_vec(&value).unwrap();
         assert!(decode_scope_snapshot_state(&unknown).is_err());
+    }
+}
+
+#[cfg(test)]
+mod communications_registry_tests {
+    use super::*;
+    #[test]
+    fn new_registry_adds_only_communications_and_preserves_old_coordinates() {
+        let original = OwnerScopeRegistry::canonical_v1().unwrap();
+        let current = OwnerScopeRegistry::canonical_v2().unwrap();
+        assert_eq!(current.contracts().len(), original.contracts().len()+1);
+        assert!(original.contracts().iter().all(|item| current.contracts().contains(item)));
+        assert_ne!(original.digest(), current.digest());
+        assert_eq!(current.digest(), OwnerScopeRegistry::canonical_v2().unwrap().digest());
+        assert!(current.contracts().iter().any(|item| item.owner_module_id().as_str()=="crm.communications"));
     }
 }
