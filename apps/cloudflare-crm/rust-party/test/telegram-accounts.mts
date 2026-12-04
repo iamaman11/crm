@@ -4,6 +4,9 @@ import {
   TelegramAccountMode,
   TelegramAccountPermission,
   TelegramAccountService,
+  TelegramInboxService,
+  TelegramConversationStatus,
+  TelegramMessageStatus,
 } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import { fixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -168,6 +171,59 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(tenantIsolation.status, 200);
   assert.equal(tenantIsolation.body.accounts.some((item: any) => item.accountId === activeAccountId), false);
 
+  const inbox = TelegramInboxService.method;
+  const conversationId = "telegram-conversation-" + randomUUID();
+  const anotherConversation = "telegram-conversation-" + randomUUID();
+  const deletedId = "telegram-message-" + randomUUID();
+  const runtime = "service:telegram-runtime";
+  for (const [id, peer, name] of [
+    [conversationId, "801", "Inbox fixture primary"],
+    [anotherConversation, "802", "Inbox fixture second"],
+  ]) {
+    const req = randomUUID();
+    await sql("INSERT INTO crm_telegram_conversations " +
+      "(tenant,conversation_id,account_id,peer_user_id,peer_display_name,status,unread_count,version," +
+      "created_at,updated_at,created_by,updated_by,created_request_id,updated_request_id,last_action) " +
+      "VALUES('tenant-a',?,?,?,?,'open',0,1,100,100,?,?,?,?,'create')",
+      id,activeAccountId,peer,name,runtime,runtime,req,req);
+  }
+  await sql("INSERT INTO crm_telegram_messages " +
+    "(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state," +
+    "occurred_at,recorded_at,deleted_at,version,recorded_by,request_id) " +
+    "VALUES('tenant-a',?,?,78,801,'inbound','telegram','tombstoned',130,131,132,1,?,?)",
+    deletedId,conversationId,runtime,randomUUID());
+  const filtered = await fixtureRpc(dispatch,inbox.listConversations,viewer,{
+    accountId:activeAccountId,status:TelegramConversationStatus.OPEN,search:"primary",
+  });
+  assert.equal(filtered.status,200);
+  assert.deepEqual(filtered.body.conversations.map(x=>x.conversationId),[conversationId]);
+  const firstInboxPage = await fixtureRpc(dispatch,inbox.listConversations,viewer,{
+    accountId:activeAccountId,page:{pageSize:1},
+  });
+  assert.equal(firstInboxPage.status,200);
+  const nextInboxPage = await fixtureRpc(dispatch,inbox.listConversations,viewer,{
+    accountId:activeAccountId,page:{pageSize:1,pageToken:firstInboxPage.body.pageInfo?.nextPageToken},
+  });
+  assert.equal(nextInboxPage.status,200);
+  assert.equal(new Set([...firstInboxPage.body.conversations,...nextInboxPage.body.conversations]
+    .map(x=>x.conversationId)).size,2);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.conversation?.conversationId,conversationId);
+  const timeline = await fixtureRpc(dispatch,inbox.listMessages,viewer,{conversationId,page:{pageSize:1}});
+  assert.equal(timeline.status,200);
+  assert.equal(timeline.body.entries.length,1);
+  const tombstone = timeline.body.entries[0].entry;
+  if (tombstone.case !== "message") throw Error("expected tombstone");
+  assert.equal(tombstone.value.messageId,deletedId);
+  assert.equal(tombstone.value.status,TelegramMessageStatus.TOMBSTONED);
+  assert.equal(tombstone.value.bodyText,"");
+  for (const token of [admin,owner,tenantB]) {
+    const hiddenInbox = await fixtureRpc(dispatch,inbox.listConversations,token,{accountId:activeAccountId});
+    assert.equal(hiddenInbox.status,200);
+    assert.deepEqual(hiddenInbox.body.conversations,[]);
+    assert.equal((await fixtureRpc(dispatch,inbox.getConversation,token,{conversationId})).status,403);
+    assert.equal((await fixtureRpc(dispatch,inbox.listMessages,token,{conversationId})).status,403);
+  }
+
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: replyGrant.grantId,
     precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-reply-" + randomUUID() },
@@ -186,6 +242,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(revokeRead.body.grant?.status, 2);
   receipt(revokeRead.body.receipt, revokeRead, 2n);
   assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
+  assert.equal((await fixtureRpc(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
   const hidden = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(hidden.body.accounts.some((item: any) => item.accountId === activeAccountId), false);
 

@@ -434,3 +434,16 @@ service TelegramAccountService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
+
+// Read-only inbox operations are independent of MTProto runner availability.
+service TelegramInboxService {
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetConversation(GetConversationRequest) returns (GetConversationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

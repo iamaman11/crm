@@ -69,6 +69,21 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramAccountService.ListAccessibleAccounts
+    - id: communications.telegram.inbox.list-conversations
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.ListConversations
+    - id: communications.telegram.inbox.get-conversation
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.GetConversation
+    - id: communications.telegram.inbox.list-messages
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.ListMessages
   events: []
   objects:
     - communications.telegram_account

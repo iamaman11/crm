@@ -59,44 +59,6 @@ struct OutboxMessageLink {
     request_id: String,
 }
 
-#[derive(Deserialize)]
-struct MessageRow {
-    message_id: String,
-    provider_message_id: String,
-    sender_user_id: Option<String>,
-    direction: String,
-    origin: String,
-    actor_identity: Option<String>,
-    state: String,
-    occurred_at: String,
-    edited_at: Option<String>,
-    deleted_at: Option<String>,
-    body_ciphertext: Option<Vec<u8>>,
-    body_nonce: Option<Vec<u8>>,
-    encryption_key_version: Option<u32>,
-    version: String,
-}
-
-pub struct MessageView {
-    pub message_id: String,
-    pub provider_message_id: String,
-    pub sender_user_id: Option<String>,
-    pub direction: String,
-    pub origin: String,
-    pub actor_identity: Option<String>,
-    pub state: String,
-    pub occurred_at: String,
-    pub edited_at: Option<String>,
-    pub deleted_at: Option<String>,
-    pub body_text: Option<Zeroizing<String>>,
-    pub version: String,
-}
-
-pub struct MessagePage {
-    pub items: Vec<MessageView>,
-    pub next_page_token: Option<String>,
-}
-
 fn storage_error<T>() -> Result<T, OwnerConnectionError> {
     Err(OwnerConnectionError::Storage)
 }
@@ -383,7 +345,7 @@ async fn encrypt_message(
     Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
 }
 
-async fn decrypt_message(
+pub(crate) async fn decrypt_message(
     env: &Env,
     tenant: &str,
     account_id: &str,
@@ -1055,134 +1017,6 @@ pub async fn sync_account(
         has_more: has_more || recovery_more,
         journal_revision: revision,
         recovery,
-    })
-}
-
-async fn load_message_rows(
-    db: &D1Database,
-    tenant: &str,
-    account_id: &str,
-    conversation_id: &str,
-    page_token: Option<&str>,
-    limit: u32,
-) -> Result<(Vec<MessageRow>, Option<String>), OwnerConnectionError> {
-    if !(1..=100).contains(&limit) {
-        return Err(OwnerConnectionError::InvalidInput);
-    }
-    let (cursor_at, cursor_id) = if let Some(token) = page_token {
-        let (at, id) = token
-            .split_once(':')
-            .ok_or(OwnerConnectionError::InvalidInput)?;
-        (
-            Some(
-                at.parse::<i64>()
-                    .map_err(|_| OwnerConnectionError::InvalidInput)?,
-            ),
-            Some(id),
-        )
-    } else {
-        (None, None)
-    };
-    let rows = bind(
-        db,
-        "SELECT m.message_id,CAST(m.provider_message_id AS TEXT) AS provider_message_id,CAST(m.sender_user_id AS TEXT) AS sender_user_id,\
-         m.direction,m.origin,m.actor_identity,m.state,CAST(m.occurred_at AS TEXT) AS occurred_at,\
-         CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
-         m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version \
-         FROM crm_telegram_messages m JOIN crm_telegram_conversations c \
-         ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
-         WHERE m.tenant=? AND c.account_id=? AND m.conversation_id=? \
-         AND (? IS NULL OR m.occurred_at<CAST(? AS INTEGER) OR \
-           (m.occurred_at=CAST(? AS INTEGER) AND m.message_id<?)) \
-         ORDER BY m.occurred_at DESC,m.message_id DESC LIMIT ?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(account_id),
-            JsValue::from_str(conversation_id),
-            cursor_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
-            cursor_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
-            cursor_at.map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string())),
-            cursor_id.map_or(JsValue::NULL, JsValue::from_str),
-            JsValue::from_f64(f64::from(limit + 1)),
-        ],
-    )
-    .map_err(|_| OwnerConnectionError::Storage)?
-    .all()
-    .await
-    .map_err(|_| OwnerConnectionError::Storage)?
-    .results::<MessageRow>()
-    .map_err(|_| OwnerConnectionError::Storage)?;
-    let mut items = rows;
-    let next = if items.len() > limit as usize {
-        items.truncate(limit as usize);
-        items
-            .last()
-            .map(|item| format!("{}:{}", item.occurred_at, item.message_id))
-    } else {
-        None
-    };
-    Ok((items, next))
-}
-
-pub async fn list_messages(
-    env: &Env,
-    actor: &Actor,
-    account_id: &str,
-    conversation_id: &str,
-    page_token: Option<&str>,
-    limit: u32,
-) -> Result<MessagePage, OwnerConnectionError> {
-    let (account, _, db) = accessible_account(env, actor, account_id).await?;
-    let (rows, next_page_token) = load_message_rows(
-        &db,
-        &actor.tenant,
-        account_id,
-        conversation_id,
-        page_token,
-        limit,
-    )
-    .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let body_text = match (
-            row.body_nonce.as_deref(),
-            row.body_ciphertext.as_deref(),
-            row.encryption_key_version,
-        ) {
-            (Some(nonce), Some(ciphertext), Some(version)) => Some(
-                decrypt_message(
-                    env,
-                    &actor.tenant,
-                    account_id,
-                    conversation_id,
-                    version,
-                    nonce,
-                    ciphertext,
-                )
-                .await?,
-            ),
-            (None, None, None) => None,
-            _ => return storage_error(),
-        };
-        items.push(MessageView {
-            message_id: row.message_id,
-            provider_message_id: row.provider_message_id,
-            sender_user_id: row.sender_user_id,
-            direction: row.direction,
-            origin: row.origin,
-            actor_identity: row.actor_identity,
-            state: row.state,
-            occurred_at: row.occurred_at,
-            edited_at: row.edited_at,
-            deleted_at: row.deleted_at,
-            body_text,
-            version: row.version,
-        });
-    }
-    let _ = account;
-    Ok(MessagePage {
-        items,
-        next_page_token,
     })
 }
 

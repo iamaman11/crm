@@ -14,7 +14,7 @@ import { DataQualityDefinitionService, DataQualityEvaluationService, DataQuality
 import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb";
-import { TelegramAccountService } from "../gen/crm/communications/v2/telegram_pb";
+import { TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb";
 
@@ -133,6 +133,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     identityResolution: createClient(IdentityResolutionService, transport),
     consents: createClient(ConsentAuthorizationService, transport),
     telegramAccounts: createClient(TelegramAccountService, transport),
+    telegramInbox: createClient(TelegramInboxService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     privacy: createClient(PrivacyCaseService, transport),

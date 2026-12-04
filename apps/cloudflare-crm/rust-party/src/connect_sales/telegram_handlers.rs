@@ -3,12 +3,14 @@
 //! The domain owner remains crm-communications; Runtime is a private transport.
 use super::*;
 use crate::telegram_accounts;
+use crate::telegram_inbox::{self, ConversationFilter, ConversationView, EntryKind, TimelineView};
 use crate::telegram_runtime_contract::{
     AuthPhase, AuthProgress, ControlMetadata, ControlResult, FailureCode,
 };
 use crm_communications::{
-    AccountAssignment, AccountMode, ActorIdentity, GrantId, GrantPermission, GrantSubject,
-    TeamReference, TelegramAccountId, TelegramUserId,
+    AccountAssignment, AccountMode, ActorIdentity, ConversationId, ConversationStatus, GrantId,
+    GrantPermission, GrantSubject, MessageDirection, MessageOrigin, MessageState, OutboxState,
+    PartyLinkSource, TeamReference, TelegramAccountId, TelegramUserId,
 };
 
 fn owner_error(error: telegram_accounts::OwnerConnectionError) -> ConnectError {
@@ -786,6 +788,273 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
             accounts,
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+}
+
+type InboxResult<T> = std::result::Result<T, ConnectError>;
+
+fn invalid_inbox_record() -> ConnectError {
+    ConnectError::internal("TELEGRAM_INBOX_RECORD_INVALID")
+}
+
+fn required<T>(value: Option<T>) -> InboxResult<T> {
+    value.ok_or_else(invalid_inbox_record)
+}
+
+fn number<T: std::str::FromStr>(value: &str) -> InboxResult<T> {
+    value.parse().map_err(|_| invalid_inbox_record())
+}
+
+fn optional_number<T: std::str::FromStr>(value: Option<&str>) -> InboxResult<Option<T>> {
+    value.map(number).transpose()
+}
+
+fn conversation_id(raw: &str) -> InboxResult<ConversationId> {
+    ConversationId::try_new(raw)
+        .map_err(|_| ConnectError::invalid_argument("TELEGRAM_CONVERSATION_ID_INVALID"))
+}
+
+fn inbox_page_size(size: u32) -> InboxResult<u32> {
+    match size {
+        0 => Ok(25),
+        1..=100 => Ok(size),
+        _ => Err(ConnectError::invalid_argument("TELEGRAM_PAGE_SIZE_INVALID")),
+    }
+}
+
+fn status_filter(
+    value: Option<buffa::EnumValue<telegram_wire::TelegramConversationStatus>>,
+) -> InboxResult<Option<ConversationStatus>> {
+    use telegram_wire::TelegramConversationStatus as S;
+    match value {
+        None => Ok(None),
+        Some(value) if value == S::TELEGRAM_CONVERSATION_STATUS_OPEN => {
+            Ok(Some(ConversationStatus::Open))
+        }
+        Some(value) if value == S::TELEGRAM_CONVERSATION_STATUS_CLOSED => {
+            Ok(Some(ConversationStatus::Closed))
+        }
+        Some(value) if value == S::TELEGRAM_CONVERSATION_STATUS_SUPPRESSED => {
+            Ok(Some(ConversationStatus::Suppressed))
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "TELEGRAM_CONVERSATION_STATUS_INVALID",
+        )),
+    }
+}
+
+fn conversation(item: ConversationView) -> InboxResult<telegram_wire::TelegramConversation> {
+    use core_v2::actor_or_team_owner::Owner;
+    use telegram_wire::TelegramConversationLinkSource as L;
+    use telegram_wire::TelegramConversationStatus as S;
+    let status = match item.status {
+        ConversationStatus::Open => S::TELEGRAM_CONVERSATION_STATUS_OPEN,
+        ConversationStatus::Closed => S::TELEGRAM_CONVERSATION_STATUS_CLOSED,
+        ConversationStatus::Suppressed => S::TELEGRAM_CONVERSATION_STATUS_SUPPRESSED,
+    };
+    let party_link_source = match item.party_link_source {
+        None => L::TELEGRAM_CONVERSATION_LINK_SOURCE_UNSPECIFIED,
+        Some(PartyLinkSource::VerifiedIdentity) => {
+            L::TELEGRAM_CONVERSATION_LINK_SOURCE_VERIFIED_IDENTITY
+        }
+        Some(PartyLinkSource::ManualReview) => L::TELEGRAM_CONVERSATION_LINK_SOURCE_MANUAL_REVIEW,
+        Some(PartyLinkSource::Imported) => L::TELEGRAM_CONVERSATION_LINK_SOURCE_IMPORTED,
+    };
+    let assignment = match (item.assigned_kind.as_deref(), item.assigned_id) {
+        (None, None) => None,
+        (Some("employee"), Some(id)) => Some(wire_owner(Owner::AssigneeIdentity(id))),
+        (Some("team"), Some(id)) => Some(wire_owner(Owner::TeamId(id))),
+        _ => return Err(invalid_inbox_record()),
+    };
+    Ok(telegram_wire::TelegramConversation {
+        conversation_id: item.conversation_id,
+        account_id: item.account_id,
+        peer_user_id: number(&item.peer_user_id)?,
+        peer_username: item.peer_username,
+        peer_display_name: item.peer_display_name.unwrap_or_default(),
+        party_id: item.party_id,
+        contact_point_id: item.contact_point_id,
+        party_link_source: party_link_source.into(),
+        assigned_to: assignment.into(),
+        status: status.into(),
+        unread_count: number(&item.unread_count)?,
+        last_message_at: item.last_message_at.as_deref().and_then(timestamp_nanos).into(),
+        version: number(&item.version)?,
+        created_at: Some(required(timestamp_nanos(&item.created_at))?).into(),
+        updated_at: Some(required(timestamp_nanos(&item.updated_at))?).into(),
+        ..Default::default()
+    })
+}
+
+fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConversationEntry> {
+    use telegram_wire::telegram_conversation_entry::Entry;
+    let row = item.row;
+    let body_text = item.body_text.map_or_else(String::new, |text| text.to_string());
+    let entry = match row.kind {
+        EntryKind::Message => {
+            use telegram_wire::{
+                TelegramMessageDirection as D, TelegramMessageOrigin as O,
+                TelegramMessageStatus as S,
+            };
+            let direction = match required(row.direction)? {
+                MessageDirection::Inbound => D::TELEGRAM_MESSAGE_DIRECTION_INBOUND,
+                MessageDirection::Outbound => D::TELEGRAM_MESSAGE_DIRECTION_OUTBOUND,
+            };
+            let origin = match required(row.origin)? {
+                MessageOrigin::Telegram => O::TELEGRAM_MESSAGE_ORIGIN_TELEGRAM,
+                MessageOrigin::CrmReply => O::TELEGRAM_MESSAGE_ORIGIN_CRM_REPLY,
+            };
+            let status = match required(row.message_state)? {
+                MessageState::Received => S::TELEGRAM_MESSAGE_STATUS_RECEIVED,
+                MessageState::AcceptedByTelegram => S::TELEGRAM_MESSAGE_STATUS_ACCEPTED_BY_TELEGRAM,
+                MessageState::Edited => S::TELEGRAM_MESSAGE_STATUS_EDITED,
+                MessageState::Tombstoned => S::TELEGRAM_MESSAGE_STATUS_TOMBSTONED,
+            };
+            Entry::Message(telegram_wire::TelegramMessage {
+                message_id: row.id,
+                conversation_id: row.conversation_id,
+                provider_message_id: number(&required(row.provider_message_id)?)?,
+                sender_user_id: number(&required(row.sender_user_id)?)?,
+                direction: direction.into(),
+                origin: origin.into(),
+                actor_identity: row.actor_identity,
+                actor_membership_version: optional_number(row.actor_membership_version.as_deref())?,
+                reply_permit_id: row.reply_permit_id,
+                body_text,
+                status: status.into(),
+                occurred_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
+                recorded_at: Some(required(row.recorded_at.as_deref().and_then(timestamp_nanos))?).into(),
+                edited_at: row.edited_at.as_deref().and_then(timestamp_nanos).into(),
+                deleted_at: row.deleted_at.as_deref().and_then(timestamp_nanos).into(),
+                version: number(&row.version)?,
+                ..Default::default()
+            }.into())
+        }
+        EntryKind::Outbox => {
+            use telegram_wire::TelegramOutboxStatus as S;
+            let status = match required(row.outbox_state)? {
+                OutboxState::Queued => S::TELEGRAM_OUTBOX_STATUS_QUEUED,
+                OutboxState::Claimed => S::TELEGRAM_OUTBOX_STATUS_CLAIMED,
+                OutboxState::Sending => S::TELEGRAM_OUTBOX_STATUS_SENDING,
+                OutboxState::RetryScheduled => S::TELEGRAM_OUTBOX_STATUS_RETRY_SCHEDULED,
+                OutboxState::AcceptedByTelegram => S::TELEGRAM_OUTBOX_STATUS_ACCEPTED_BY_TELEGRAM,
+                OutboxState::Unknown => S::TELEGRAM_OUTBOX_STATUS_UNKNOWN,
+                OutboxState::Failed => S::TELEGRAM_OUTBOX_STATUS_FAILED,
+                OutboxState::Cancelled => S::TELEGRAM_OUTBOX_STATUS_CANCELLED,
+            };
+            Entry::OutboxItem(telegram_wire::TelegramOutboxItem {
+                outbox_id: row.id,
+                account_id: row.account_id,
+                conversation_id: row.conversation_id,
+                actor_identity: required(row.actor_identity)?,
+                actor_membership_version: number(&required(row.actor_membership_version)?)?,
+                status: status.into(),
+                provider_message_id: optional_number(row.provider_message_id.as_deref())?,
+                error_code: row.error_code,
+                retry_after: row.retry_after.as_deref().and_then(timestamp_nanos).into(),
+                body_text,
+                created_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
+                updated_at: Some(required(row.updated_at.as_deref().and_then(timestamp_nanos))?).into(),
+                version: number(&row.version)?,
+                ..Default::default()
+            }.into())
+        }
+    };
+    Ok(telegram_wire::TelegramConversationEntry {
+        entry: Some(entry),
+        ..Default::default()
+    })
+}
+
+impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
+    #[worker::send]
+    async fn list_conversations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListConversationsRequest>,
+    ) -> ServiceResult<telegram_wire::ListConversationsResponse> {
+        let limit = inbox_page_size(req.page.page_size)?;
+        let token = req.page.page_token.to_owned();
+        let input = req.to_owned_message();
+        let account_id = input
+            .account_id
+            .map(TelegramAccountId::try_new)
+            .transpose()
+            .map_err(|_| ConnectError::invalid_argument("TELEGRAM_ACCOUNT_ID_INVALID"))?;
+        let page = telegram_inbox::list_conversations(
+            &self.env,
+            &self.actor,
+            ConversationFilter {
+                account_id,
+                status: status_filter(input.status)?,
+                search: input.search,
+                assigned_to_me: input.assigned_to_me,
+            },
+            &token,
+            limit,
+        )
+        .await
+        .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::ListConversationsResponse {
+            conversations: page
+                .items
+                .into_iter()
+                .map(conversation)
+                .collect::<InboxResult<Vec<_>>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_conversation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetConversationRequest>,
+    ) -> ServiceResult<telegram_wire::GetConversationResponse> {
+        let id = conversation_id(req.conversation_id)?;
+        let item = telegram_inbox::get_conversation(&self.env, &self.actor, &id)
+            .await
+            .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::GetConversationResponse {
+            conversation: Some(conversation(item)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_messages(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListMessagesRequest>,
+    ) -> ServiceResult<telegram_wire::ListMessagesResponse> {
+        let id = conversation_id(req.conversation_id)?;
+        let page = telegram_inbox::list_messages(
+            &self.env,
+            &self.actor,
+            &id,
+            req.page.page_token,
+            inbox_page_size(req.page.page_size)?,
+        )
+        .await
+        .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::ListMessagesResponse {
+            entries: page
+                .items
+                .into_iter()
+                .map(timeline_entry)
+                .collect::<InboxResult<Vec<_>>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
                 ..Default::default()
             })
             .into(),

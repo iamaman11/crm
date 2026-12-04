@@ -465,6 +465,25 @@ struct EffectiveGrant {
     permission: GrantPermission,
 }
 
+pub(crate) const LIVE_GRANT_PREDICATE: &str =
+    "g.status='active' \
+     AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \
+     AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \
+     (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \
+     JOIN json_each(tm.state,'$.member_emails') m WHERE tm.tenant=a.tenant \
+     AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email)))";
+
+/// SQL fragment for reads with account alias a and the verified human
+/// identity at the single placeholder. Administration is not a read grant.
+pub(crate) fn read_grant_exists() -> String {
+    format!(
+        "a.status IN ('active','sync_gap') AND EXISTS (\
+         SELECT 1 FROM crm_telegram_account_grants g \
+         JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \
+         WHERE g.tenant=a.tenant AND g.account_id=a.account_id AND {LIVE_GRANT_PREDICATE})"
+    )
+}
+
 /// This check is for reads and UI projection. A queued send must still
 /// recheck current membership and grants atomically in its D1 write.
 pub async fn account_access(env: &Env, actor: &Actor, account_id: &str) -> Result<AccountAccess> {
@@ -474,18 +493,16 @@ pub async fn account_access(env: &Env, actor: &Actor, account_id: &str) -> Resul
         return Err(OwnerConnectionError::NotAuthorized);
     }
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
-    let grant = bind(
-        &db,
+    let sql = format!(
         "SELECT a.status,g.permission FROM crm_telegram_accounts a \
          JOIN crm_telegram_account_grants g ON g.tenant=a.tenant AND g.account_id=a.account_id \
          JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \
-         WHERE a.tenant=? AND a.account_id=? AND g.status='active' \
-         AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id)) \
-         AND ((g.subject_kind='employee' AND g.subject_id=u.email) OR \
-         (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm \
-         JOIN json_each(tm.state,'$.member_emails') m WHERE tm.tenant=a.tenant \
-         AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email))) \
-         ORDER BY CASE g.permission WHEN 'reply' THEN 0 ELSE 1 END LIMIT 1",
+         WHERE a.tenant=? AND a.account_id=? AND {LIVE_GRANT_PREDICATE} \
+         ORDER BY CASE g.permission WHEN 'reply' THEN 0 ELSE 1 END LIMIT 1"
+    );
+    let grant = bind(
+        &db,
+        &sql,
         &[
             JsValue::from_str(&actor.identity),
             JsValue::from_str(&actor.tenant),

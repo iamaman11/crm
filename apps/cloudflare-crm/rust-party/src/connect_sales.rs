@@ -863,6 +863,15 @@ struct TelegramV2Service {
 impl OwnedService for TelegramV2Service {
     const OWNER: &'static str = crm_communications::MODULE_ID;
 }
+
+struct TelegramInboxV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+}
+
+impl OwnedService for TelegramInboxV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
+}
 impl ConsentV2Service {
     fn d1(&self) -> std::result::Result<D1Database, ConnectError> {
         self.env
@@ -1901,6 +1910,10 @@ pub(super) fn router(
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(TelegramInboxV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
     }))
     .add_service(Arc::new(Customer360V2Service {
         env: Arc::clone(&env),

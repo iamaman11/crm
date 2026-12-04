@@ -95,6 +95,8 @@ pub mod telegram_accounts;
 #[cfg(feature = "native")]
 pub mod telegram_messages;
 #[cfg(feature = "native")]
+mod telegram_inbox;
+#[cfg(feature = "native")]
 pub mod telegram_runtime;
 #[path = "../../telegram-runtime/contract.rs"]
 pub mod telegram_runtime_contract;
@@ -2381,6 +2383,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.communications.v2.TelegramAccountService/ListAccessibleAccounts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/ListConversations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/GetConversation",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/ListMessages",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
