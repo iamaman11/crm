@@ -7,6 +7,7 @@ import {
   controlAttemptKey,
   controlCompletion,
   replayControlResult,
+  revocationMayRetry,
   CONTROL_PATH,
   MAX_CONTROL_BODY_BYTES,
   MAX_PASSWORD_BYTES,
