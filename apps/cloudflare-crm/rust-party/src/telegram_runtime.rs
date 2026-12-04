@@ -113,13 +113,27 @@ impl RuntimeClient {
         Ok(())
     }
 
-    /// Schedule account work after activation, enqueue or recovery Cron.
+    /// Schedule immediate account work after activation or enqueue.
     /// No message data or employee identity crosses this private boundary.
     pub async fn request_update_wake(&self) -> Result<()> {
+        self.wake(false).await
+    }
+
+    /// Cron only restores a missing/due alarm, never a future provider wait.
+    pub async fn request_recovery_wake(&self) -> Result<()> {
+        self.wake(true).await
+    }
+
+    async fn wake(&self, recovery: bool) -> Result<()> {
         let headers = Headers::new();
         headers
             .set(GENERATION_HEADER, &self.scope.generation.to_string())
             .map_err(|_| RuntimeClientError::Transport)?;
+        if recovery {
+            headers
+                .set("x-crm-telegram-wake", "recovery")
+                .map_err(|_| RuntimeClientError::Transport)?;
+        }
         let mut init = RequestInit::new();
         init.with_method(Method::Post).with_headers(headers);
         let request = Request::new_with_init(&format!("{ORIGIN}/internal/updates/wake"), &init)

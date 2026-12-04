@@ -287,12 +287,16 @@ const CONTAINER_TRANSITIONS = Object.freeze({
   failed: Object.freeze(["starting", "restoring", "draining", "stopped"]),
 });
 
+/** @typedef {"stopped"|"starting"|"restoring"|"ready"|"draining"|"failed"} ContainerPhase */
 export class ContainerLifecycle {
+  /** @param {number} now */
   constructor(now) {
+    /** @type {ContainerPhase} */
     this.phase = "stopped";
     this.enteredAt = now;
   }
 
+  /** @param {ContainerPhase} next @param {number} now */
   transition(next, now) {
     if (!Number.isSafeInteger(now) || now < 0 ||
         !Object.hasOwn(CONTAINER_TRANSITIONS, next)) throw new TypeError("invalid lifecycle transition");

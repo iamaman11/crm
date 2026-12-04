@@ -2128,8 +2128,12 @@ pub(crate) async fn dispatch_scheduled(
          AND s.account_id=a.account_id AND s.session_generation=a.session_generation \
          WHERE a.status='active' AND a.session_ref IS NOT NULL \
          AND COALESCE(s.last_attempted_at,0)<CAST(? AS INTEGER) \
+         AND COALESCE(s.recovery_retry_at,0)<=CAST(? AS INTEGER) \
          ORDER BY COALESCE(s.last_attempted_at,0),a.tenant,a.account_id LIMIT 10",
-        &[JsValue::from_str(&scheduled_at.to_string())],
+        &[
+            JsValue::from_str(&scheduled_at.to_string()),
+            JsValue::from_str(&scheduled_at.to_string()),
+        ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
     .all()
@@ -2144,7 +2148,7 @@ pub(crate) async fn dispatch_scheduled(
             if snapshot.status != "active" {
                 return Ok::<(), OwnerConnectionError>(());
             }
-            if let Err(error) = runtime.request_update_wake().await {
+            if let Err(error) = runtime.request_recovery_wake().await {
                 // A failed wake must not monopolize the bounded Cron scan.
                 let request_id = sync_request_id()?;
                 ensure_sync_state(&db, &account.tenant, &snapshot, &request_id).await?;
@@ -2167,7 +2171,7 @@ struct RetryDeadline {
     retry_at: Option<String>,
 }
 
-/// The only delayed alarm is a real provider deadline (or a live lease).
+/// The outbox holds exact provider deadlines and live leases.
 /// A nanosecond D1 deadline is rounded up to the next whole millisecond.
 async fn next_outbox_deadline(
     db: &D1Database,
@@ -2206,6 +2210,17 @@ async fn next_outbox_deadline(
                 .map_err(|_| OwnerConnectionError::Storage)
         })
         .transpose()
+}
+
+// Initial bounded receive-latency policy: after observed message traffic
+// check sooner; quiet accounts sleep between catch-up windows.
+fn next_account_poll(now: i64, synced_messages: usize) -> i64 {
+    let interval = if synced_messages > 0 {
+        60_000_000_000
+    } else {
+        300_000_000_000
+    };
+    now.saturating_add(interval)
 }
 
 fn alarm_millis(nanos: i64) -> f64 {
@@ -2311,6 +2326,7 @@ pub(crate) async fn dispatch_runtime_wake(
         return Err(OwnerConnectionError::InvalidState);
     }
     let request_id = sync_request_id()?;
+    let started_at = now_nanos();
     let summary = match sync_account_inner(
         env,
         &account.tenant,
@@ -2338,12 +2354,13 @@ pub(crate) async fn dispatch_runtime_wake(
         result => result?.ok_or(OwnerConnectionError::VersionConflict)?,
     };
     worker::console_log!(
-        "CRM_TELEGRAM_UPDATE_WAKE request={} count={} more={} revision={} recovery={:?}",
+        "CRM_TELEGRAM_UPDATE_WAKE request={} count={} more={} revision={} recovery={:?} elapsed_ms={}",
         request_id,
         summary.synced_messages,
         summary.has_more,
         summary.journal_revision,
-        summary.recovery
+        summary.recovery,
+        now_nanos().saturating_sub(started_at) / 1_000_000
     );
     if summary.recovery == RecoveryOutcome::CaughtUp && !summary.has_more {
         // Continue through the existing durable alarm after each committed
@@ -2369,7 +2386,8 @@ pub(crate) async fn dispatch_runtime_wake(
         }
         let deadline =
             next_outbox_deadline(&db, &account.tenant, &account.account_id, generation).await?;
-        return Ok(deadline.map_or(0.0, alarm_millis));
+        let poll_at = next_account_poll(now_nanos(), summary.synced_messages);
+        return Ok(alarm_millis(deadline.map_or(poll_at, |at| at.min(poll_at))));
     }
     Ok(if summary.has_more {
         alarm_millis(now_nanos())
@@ -2604,6 +2622,13 @@ mod tests {
         assert!(!dispatch_should_continue(DispatchResult::Held(
             FailureCode::PeerFlood
         )));
+    }
+
+    #[test]
+    fn active_account_polls_sooner_after_message_traffic() {
+        assert_eq!(next_account_poll(100, 1), 60_000_000_100);
+        assert_eq!(next_account_poll(100, 0), 300_000_000_100);
+        assert_eq!(next_account_poll(i64::MAX, 1), i64::MAX);
     }
 
     #[test]

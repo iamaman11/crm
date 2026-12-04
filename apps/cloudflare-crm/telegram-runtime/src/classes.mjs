@@ -263,6 +263,7 @@ export class TelegramRuntime extends DurableObject {
     this.readyPort = null;
     this.monitoring = null;
     this.stoppingContainer = null;
+    this.idleOperation = null;
     this.lifecycleBusy = false;
     this.revokingGeneration = null;
 
@@ -273,7 +274,11 @@ export class TelegramRuntime extends DurableObject {
       void ctx.blockConcurrencyWhile(async () => {
         const scope = await ctx.storage.get(RUNTIME_SCOPE_KEY);
         if (!scope || await ctx.storage.get(revocationKey(scope.generation))) {
-          await this.drainContainer("retired_scope");
+          // No valid generation remains. Startup's concurrency barrier
+          // cannot service callbacks from a retiring process.
+          this.transition("draining", "retired_scope");
+          await container.destroy("telegram_retired_scope");
+          this.transition("stopped", "retired_scope");
           return;
         }
         this.transition("restoring", "do_restart");
@@ -296,6 +301,7 @@ export class TelegramRuntime extends DurableObject {
     if (url.pathname === "/internal/r2/authorize") return this.authorizeR2(request);
     if (url.pathname === "/internal/r2/mark-session") return this.markSessionStored(request);
     if (url.pathname === "/internal/updates/wake") return this.wakeUpdates(request);
+    if (this.idleOperation) await this.idleOperation;
     if (this.stoppingContainer) await this.stoppingContainer;
     if (this.lifecycleBusy) return empty(429);
     this.lifecycleBusy = true;
@@ -306,7 +312,13 @@ export class TelegramRuntime extends DurableObject {
         // Only actual CRM control/probe traffic extends the idle window.
         // TCP reads, R2 callbacks and provider pings never extend it.
         if (this.readyPort && this.ctx.container?.running) {
-          await this.armIdle(this.readyPort.scope, this.readyPort.ownerLogin);
+          try {
+            await this.armIdle(this.readyPort.scope, this.readyPort.ownerLogin);
+          } catch {
+            // A scheduling failure must not invalidate a committed control
+            // result. Native inactivity and recovery Cron remain available.
+            console.error("CRM_TELEGRAM_IDLE_SCHEDULE_FAILED");
+          }
         }
       } finally {
         this.lifecycleBusy = false;
@@ -349,25 +361,43 @@ export class TelegramRuntime extends DurableObject {
       // Active operations own the process until they finish. Their finally
       // block renews the deadline; alarm retries are the native failure path.
       if (this.lifecycleBusy) throw new Error("telegram control in progress");
-      this.lifecycleBusy = true;
+      const operation = this.finishIdle(scope, keys, idle);
+      this.idleOperation = operation;
       try {
-        // Re-read after acquiring the lock: a newer activity may supersede
-        // the idle decision. Work arriving during SIGTERM stays durably queued.
-        const current = await this.ctx.storage.get(IDLE_DEADLINE_KEY);
-        const pending = await this.ctx.storage.get(UPDATE_WAKE_KEY);
-        if (current?.token === idle.token &&
-            (!pending || markerDeadline(pending, Date.now()) > Date.now())) {
-          await this.drainContainer("idle");
-          await completeIdleDeadline(this.ctx.storage, keys, idle, Date.now());
-        } else {
-          await scheduleRuntimeAlarm(this.ctx.storage, keys, Date.now());
-        }
+        await operation;
       } finally {
-        this.lifecycleBusy = false;
+        if (this.idleOperation === operation) this.idleOperation = null;
       }
       return;
     }
     await scheduleRuntimeAlarm(this.ctx.storage, keys, now);
+  }
+
+  async finishIdle(scope, keys, idle) {
+    this.lifecycleBusy = true;
+    try {
+      // Re-read after acquiring the lock: a newer activity may supersede
+      // the idle decision. Work arriving during SIGTERM stays durably queued.
+      const current = await this.ctx.storage.get(IDLE_DEADLINE_KEY);
+      const pending = await this.ctx.storage.get(UPDATE_WAKE_KEY);
+      if (current?.token !== idle.token) {
+        await scheduleRuntimeAlarm(this.ctx.storage, keys, Date.now());
+        return;
+      }
+      // A stale timer must never stop the successor generation.
+      if (!matchesRuntimeGeneration(scope, idle.generation)) {
+        await completeIdleDeadline(this.ctx.storage, keys, idle, Date.now());
+        return;
+      }
+      if (!pending || markerDeadline(pending, Date.now()) > Date.now()) {
+        await this.drainContainer("idle");
+        await completeIdleDeadline(this.ctx.storage, keys, idle, Date.now());
+      } else {
+        await scheduleRuntimeAlarm(this.ctx.storage, keys, Date.now());
+      }
+    } finally {
+      this.lifecycleBusy = false;
+    }
   }
 
   async fetchLifecycle(request, url) {
@@ -465,7 +495,11 @@ export class TelegramRuntime extends DurableObject {
       // Keep QR/2FA alive during owner interaction, but do not keep an
       // authorized account alive just because a transport read is pending.
       if (this.readyPort) {
-        this.readyPort.ownerLogin = ["start_qr", "poll_qr", "complete_owner_password"].includes(command);
+        if (["start_qr", "poll_qr", "complete_owner_password"].includes(command)) {
+          this.readyPort.ownerLogin = true;
+        } else if (command === "initialize_recovery" || command === "recover_once") {
+          this.readyPort.ownerLogin = false;
+        }
       }
       if (command === "revoke") {
         await this.ctx.storage.put(revocationKey(scope.generation), {
@@ -664,7 +698,9 @@ export class TelegramRuntime extends DurableObject {
       await this.drainContainer("network_policy_changed");
     }
     if (!container.running && this.monitoring) await this.monitoring;
-    this.transition(container.running ? "restoring" : "starting", "demand");
+    const cold = !container.running;
+    const startedAt = Date.now();
+    this.transition(cold ? "starting" : "restoring", "demand");
     await this.ctx.storage.put(NETWORK_POLICY_KEY, NETWORK_POLICY_VERSION);
 
     const scopeId = this.ctx.id.toString();
@@ -712,10 +748,13 @@ export class TelegramRuntime extends DurableObject {
         });
         const health = response.ok ? await response.json() : null;
         if (!response.ok) await response.body?.cancel();
-        if (health?.status === "ready" &&
+        if (container.running && this.lifecycle.phase === "restoring" &&
+            health?.status === "ready" &&
             (scope.mode === "smoke" || ["ready", "busy"].includes(health.mtproto_runtime))) {
           this.transition("ready", "health_verified");
           this.readyPort = { scope, port, ownerLogin: false };
+          console.log(JSON.stringify({ event: "crm.telegram.container.ready",
+            mode: scope.mode, cold, duration_ms: Math.max(0, Date.now() - startedAt) }));
           return port;
         }
         if (health?.mtproto_runtime === "failed") {
@@ -789,6 +828,7 @@ export class TelegramRuntime extends DurableObject {
     ) return empty(404);
 
     if (action === "open") {
+      if (this.lifecycle.phase === "draining") return empty(409);
       if (request.method !== "POST") return empty(405);
       if (this.sockets.size >= 16) return empty(429);
       const bytes = new Uint8Array(await request.arrayBuffer());
@@ -808,6 +848,7 @@ export class TelegramRuntime extends DurableObject {
         const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
         const retired = await this.ctx.storage.get(revocationKey(generation));
         if (!matchesRuntimeGeneration(current, generation) ||
+            this.lifecycle.phase === "draining" ||
             (retired && this.revokingGeneration !== generation)) {
           await socket.close();
           return empty(409);

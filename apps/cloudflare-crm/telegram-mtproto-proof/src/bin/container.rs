@@ -158,6 +158,7 @@ fn validate_session_presence(required: bool, exists: bool) -> Result<(), ()> {
 }
 
 async fn start_account_runtime() -> Result<ProofRuntime, ()> {
+    let started_at = std::time::Instant::now();
     let session_required = match std::env::var("CRM_TELEGRAM_SESSION_REQUIRED").as_deref() {
         Ok("true") => true,
         Ok("false") => false,
@@ -186,6 +187,7 @@ async fn start_account_runtime() -> Result<ProofRuntime, ()> {
     let scope = ProofScope::for_crm_scope(scope_id, generation, key_version).map_err(|_| ())?;
     let key = decode_hex::<32>("CRM_TELEGRAM_SESSION_KEY")?;
     let remote = R2SnapshotStore::session().map_err(|_| ())?;
+    let storage_started = std::time::Instant::now();
     let exists = remote.load().await.map_err(|_| ())?.is_some();
     validate_session_presence(session_required, exists)?;
     let store = if exists {
@@ -197,6 +199,8 @@ async fn start_account_runtime() -> Result<ProofRuntime, ()> {
             .await
             .map_err(|_| ())?
     };
+    let storage_ms = storage_started.elapsed().as_millis();
+    let mtproto_started = std::time::Instant::now();
     let mut runtime = ProofRuntime::start(store, api_id, api_hash).map_err(|_| ())?;
     if exists {
         match runtime.resume_existing().await {
@@ -204,6 +208,13 @@ async fn start_account_runtime() -> Result<ProofRuntime, ()> {
             Err(_) => return Err(()),
         }
     }
+    eprintln!(
+        "CRM_TELEGRAM_RUNTIME_READY restored={} storage_ms={} mtproto_ms={} total_ms={}",
+        exists,
+        storage_ms,
+        mtproto_started.elapsed().as_millis(),
+        started_at.elapsed().as_millis()
+    );
     Ok(runtime)
 }
 
