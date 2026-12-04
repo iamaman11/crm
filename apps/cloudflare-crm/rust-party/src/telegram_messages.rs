@@ -233,16 +233,16 @@ async fn subtle_key(
     let key_data = Uint8Array::from(key.as_slice());
     let usages = Array::new();
     usages.push(&JsValue::from_str(usage));
-    let promise = import
-        .call5(
-            &subtle,
-            &JsValue::from_str("raw"),
-            &key_data.into(),
-            &JsValue::from_str("AES-GCM"),
-            &JsValue::FALSE,
-            usages.as_ref(),
-        )
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    let promise = import.call5(
+        &subtle,
+        &JsValue::from_str("raw"),
+        key_data.as_ref(),
+        &JsValue::from_str("AES-GCM"),
+        &JsValue::FALSE,
+        usages.as_ref(),
+    );
+    key_data.fill(0);
+    let promise = promise.map_err(|_| OwnerConnectionError::Storage)?;
     let crypto_key = JsFuture::from(Promise::from(promise))
         .await
         .map_err(|_| OwnerConnectionError::Storage)?;
@@ -302,9 +302,9 @@ async fn aes_gcm_encrypt(
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
     let data = Uint8Array::from(plaintext);
-    let promise = encrypt
-        .call3(&subtle, &params, &crypto_key, &data.into())
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    let promise = encrypt.call3(&subtle, &params, &crypto_key, data.as_ref());
+    data.fill(0);
+    let promise = promise.map_err(|_| OwnerConnectionError::Storage)?;
     let result = JsFuture::from(Promise::from(promise))
         .await
         .map_err(|_| OwnerConnectionError::Storage)?;
@@ -349,15 +349,23 @@ async fn aes_gcm_decrypt(
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
     let data = Uint8Array::from(ciphertext);
-    let promise = decrypt
-        .call3(&subtle, &params, &crypto_key, &data.into())
-        .map_err(|_| OwnerConnectionError::Storage)?;
+    let promise = decrypt.call3(&subtle, &params, &crypto_key, data.as_ref());
+    data.fill(0);
+    let promise = promise.map_err(|_| OwnerConnectionError::Storage)?;
     let result = JsFuture::from(Promise::from(promise))
         .await
         .map_err(|_| OwnerConnectionError::Storage)?;
-    let mut plaintext = Uint8Array::new(&result).to_vec();
-    let text = String::from_utf8(plaintext.clone()).map_err(|_| OwnerConnectionError::Storage)?;
-    plaintext.zeroize();
+    let plaintext_bytes = Uint8Array::new(&result);
+    let plaintext = plaintext_bytes.to_vec();
+    plaintext_bytes.fill(0);
+    let text = match String::from_utf8(plaintext) {
+        Ok(text) => text,
+        Err(error) => {
+            let mut invalid = error.into_bytes();
+            invalid.zeroize();
+            return Err(OwnerConnectionError::Storage);
+        }
+    };
     Ok(Zeroizing::new(text))
 }
 
@@ -746,6 +754,11 @@ async fn upsert_runtime_message(
             "service:telegram-runtime".to_string(),
             request_id.to_string(),
         )
+    };
+    let (body_ciphertext, body_nonce, key_version) = if message.deleted {
+        (None, None, None)
+    } else {
+        (body_ciphertext, body_nonce, key_version)
     };
     let existing = bind(
         db,
