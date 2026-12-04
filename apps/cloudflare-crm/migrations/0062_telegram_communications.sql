@@ -169,7 +169,16 @@ BEFORE UPDATE ON crm_telegram_conversations BEGIN
     ) THEN RAISE(ABORT,'COMMUNICATIONS_CONVERSATION_ASSIGNMENT_INVALID') END;
 
   SELECT CASE WHEN NEW.last_action='link_party' AND NOT (
-      NEW.updated_by NOT LIKE 'service:%'
+      OLD.party_id IS NULL AND NEW.party_id IS NOT NULL AND NEW.party_link_source='manual_review'
+      AND EXISTS (SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
+      AND EXISTS (SELECT 1 FROM crm_contact_point_records cp WHERE cp.tenant=NEW.tenant
+        AND cp.id=NEW.contact_point_id AND cp.party_id=NEW.party_id
+        AND json_extract(cp.state,'$.kind')='messaging' AND json_extract(cp.state,'$.status')='active'
+        AND json_extract(cp.state,'$.normalized_value')='telegram:'||CAST(NEW.peer_user_id AS TEXT))
+      AND NOT EXISTS (SELECT 1 FROM crm_telegram_conversations c WHERE c.tenant=NEW.tenant
+        AND c.peer_user_id=NEW.peer_user_id AND c.party_id IS NOT NULL AND c.party_id<>NEW.party_id)
+      AND EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.updated_by AND u.active=1 AND u.role='admin')
+      AND NEW.updated_by NOT LIKE 'service:%'
       AND NEW.status IS OLD.status
       AND NEW.assigned_kind IS OLD.assigned_kind
       AND NEW.assigned_id IS OLD.assigned_id
@@ -464,7 +473,7 @@ BEFORE INSERT ON crm_telegram_mutation_receipts BEGIN
     OR (NEW.resource_kind='conversation' AND EXISTS (
       SELECT 1 FROM crm_telegram_conversations c
       WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.resource_id
-        AND c.version=NEW.resource_version
+        AND c.version=NEW.resource_version AND c.updated_request_id=NEW.original_request_id
     ))
     OR (NEW.resource_kind='outbox' AND EXISTS (
       SELECT 1 FROM crm_telegram_outbox o

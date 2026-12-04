@@ -355,6 +355,7 @@ message ListConversationsRequest {
   // Search and account ACL are applied by the owner before pagination.
   string search = 4;
   bool assigned_to_me = 5;
+  optional string party_id = 6;
 }
 
 message ListConversationsResponse {
@@ -392,6 +393,15 @@ message AssignConversationRequest {
 message AssignConversationResponse {
   TelegramConversation conversation = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetConversationMutationReceiptRequest {
+  string conversation_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetConversationMutationReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
 }
 
 message LinkConversationToPartyRequest {
@@ -494,6 +504,12 @@ message SyncTelegramAccountResponse {
 }
 
 service TelegramInboxService {
+  rpc LinkConversationToParty(LinkConversationToPartyRequest) returns (LinkConversationToPartyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetConversationMutationReceipt(GetConversationMutationReceiptRequest) returns (GetConversationMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetReplyReceipt(GetReplyReceiptRequest) returns (GetReplyReceiptResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

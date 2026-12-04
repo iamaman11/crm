@@ -1173,6 +1173,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                 status: status_filter(input.status)?,
                 search: input.search,
                 assigned_to_me: input.assigned_to_me,
+                party_id: input.party_id,
             },
             &token,
             limit,
@@ -1190,6 +1191,45 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                 ..Default::default()
             })
             .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn link_conversation_to_party(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::LinkConversationToPartyRequest>,
+    ) -> ServiceResult<telegram_wire::LinkConversationToPartyResponse> {
+        let input = req.to_owned_message();
+        let id = conversation_id(&input.conversation_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = telegram_inbox::link_party(&self.env,&self.actor,&id,
+            &input.party_id,&input.contact_point_id,version.unwrap_or_default(),&key,&self.request_id)
+            .await.map_err(owner_error)?;
+        let item = telegram_inbox::get_conversation(&self.env,&self.actor,&id).await.map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::LinkConversationToPartyResponse {
+            conversation: Some(conversation(item)?).into(),
+            receipt: Some(receipt(&saved,&self.request_id)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_conversation_mutation_receipt(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetConversationMutationReceiptRequest>,
+    ) -> ServiceResult<telegram_wire::GetConversationMutationReceiptResponse> {
+        let id = conversation_id(req.conversation_id)?;
+        let saved = telegram_inbox::recover_conversation_mutation(
+            &self.env,&self.actor,&id,req.receipt_idempotency_key,&self.request_id
+        ).await.map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::GetConversationMutationReceiptResponse {
+            confirmed_mutation: saved.map(|value| core_v2::MutationCommitEvidence {
+                request_id:self.request_id.clone(),resource_version:value.version,
+                original_request_id:value.original_request_id,..Default::default()
+            }).into(),
             ..Default::default()
         })
     }

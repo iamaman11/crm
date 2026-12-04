@@ -2400,6 +2400,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramInboxService/LinkConversationToParty",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/GetConversationMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramInboxService/GetReplyReceipt",
         RpcPolicy {
             permission: RpcPermission::Read,

@@ -41,6 +41,7 @@ pub struct ConversationFilter {
     pub status: Option<ConversationStatus>,
     pub search: String,
     pub assigned_to_me: bool,
+    pub party_id: Option<String>,
 }
 
 pub struct Page<T> {
@@ -133,6 +134,7 @@ pub async fn list_conversations(
          JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
          WHERE c.tenant=? AND {access} \
          AND (? IS NULL OR c.account_id=?) AND (? IS NULL OR c.status=?) \
+         AND (? IS NULL OR c.party_id=?) \
          AND (?='' OR instr(lower(COALESCE(c.peer_display_name,'')),lower(?))>0 \
            OR instr(lower(COALESCE(c.peer_username,'')),lower(?))>0 \
            OR instr(lower(c.conversation_id),lower(?))>0) \
@@ -147,6 +149,7 @@ pub async fn list_conversations(
     );
     let account_id = optional(filter.account_id.as_ref().map(TelegramAccountId::as_str));
     let status = optional(filter.status.map(status_name));
+    let party = optional(filter.party_id.as_deref());
     let search = JsValue::from_str(filter.search.trim());
     let identity = JsValue::from_str(&actor.identity);
     let [time_present, time_before, time_equal, cursor_id] = cursor.bindings();
@@ -160,6 +163,8 @@ pub async fn list_conversations(
             account_id,
             status.clone(),
             status,
+            party.clone(),
+            party,
             search.clone(),
             search.clone(),
             search.clone(),
@@ -444,4 +449,140 @@ pub async fn get_outbox(
         row,
         body_text: Some(body_text),
     })
+}
+
+#[derive(Deserialize)]
+struct LinkReceipt {
+    digest: String,
+    resource_version: String,
+    original_request_id: String,
+}
+
+async fn link_receipt(
+    db: &D1Database,
+    actor: &Actor,
+    conversation_id: &ConversationId,
+    key: &str,
+) -> Result<Option<LinkReceipt>> {
+    bind(
+        db,
+        "SELECT hex(r.payload_digest) AS digest,CAST(r.resource_version AS TEXT) AS resource_version,\
+         r.original_request_id FROM crm_telegram_mutation_receipts r \
+         JOIN crm_audit au ON au.tenant_id=r.tenant AND au.subject_id=r.resource_id \
+           AND au.request_id=r.original_request_id AND au.action='communications.telegram.conversation.link_party' \
+         WHERE r.tenant=? AND r.operation='conversation.link_party' AND r.resource_id=? \
+           AND r.idempotency_key=? AND au.actor=? LIMIT 1",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(conversation_id.as_str()),
+            JsValue::from_str(key),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<LinkReceipt>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)
+}
+
+fn link_confirmation(
+    row: LinkReceipt,
+    request_id: &str,
+) -> Result<super::telegram_accounts::Confirmation> {
+    Ok(super::telegram_accounts::Confirmation {
+        version: row.resource_version.parse().map_err(|_| OwnerConnectionError::Storage)?,
+        replayed: row.original_request_id != request_id,
+        original_request_id: row.original_request_id,
+    })
+}
+
+pub async fn recover_conversation_mutation(
+    env: &Env,
+    actor: &Actor,
+    id: &ConversationId,
+    key: &str,
+    request_id: &str,
+) -> Result<Option<super::telegram_accounts::Confirmation>> {
+    get_conversation(env, actor, id).await?;
+    if !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let db = human_db(env, actor)?;
+    link_receipt(&db, actor, id, key).await?
+        .map(|row| link_confirmation(row, request_id)).transpose()
+}
+
+/// Explicit administrative manual review, plus the same resource READ grant
+/// required by Inbox. A stable messaging ContactPoint must match the peer ID.
+/// A username, display name or arbitrary contact is not identity evidence.
+pub async fn link_party(
+    env: &Env,
+    actor: &Actor,
+    id: &ConversationId,
+    party_id: &str,
+    contact_id: &str,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
+) -> Result<super::telegram_accounts::Confirmation> {
+    use crm_contact_points::{ContactPointKind, ContactPointStatus};
+    use sha2::{Digest, Sha256};
+    if actor.role != "admin" || expected_version <= 0 || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let current = get_conversation(env, actor, id).await?;
+    let db = human_db(env, actor)?;
+    let digest = Sha256::digest(serde_json::to_vec(&(
+        "conversation.link_party", &actor.identity, id.as_str(), party_id, contact_id, expected_version
+    )).map_err(|_| OwnerConnectionError::Storage)?);
+    let digest_hex = format!("{digest:X}");
+    if let Some(row) = link_receipt(&db, actor, id, key).await? {
+        if row.digest != digest_hex { return Err(OwnerConnectionError::VersionConflict); }
+        return link_confirmation(row, request_id);
+    }
+    let point = super::contact_points::load(&db, &actor.tenant, contact_id).await
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .ok_or(OwnerConnectionError::InvalidInput)?;
+    let now = super::now_nanos();
+    if point.party_ref().as_str() != party_id
+        || point.kind() != ContactPointKind::Messaging
+        || point.status() != ContactPointStatus::Active
+        || point.normalized_value() != format!("telegram:{}", current.peer_user_id)
+        || point.valid_from_unix_nanos().is_some_and(|value| value > now)
+        || point.valid_until_unix_nanos().is_some_and(|value| value <= now)
+    {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let next = expected_version.checked_add(1).ok_or(OwnerConnectionError::VersionConflict)?;
+    let access = read_grant_exists();
+    let sql = format!(
+        "UPDATE crm_telegram_conversations AS c SET party_id=?,contact_point_id=?,\
+         party_link_source='manual_review',version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+         updated_by=?,updated_request_id=?,last_action='link_party' \
+         WHERE c.tenant=? AND c.conversation_id=? AND c.version=CAST(? AS INTEGER) \
+         AND c.party_id IS NULL AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+           WHERE a.tenant=c.tenant AND a.account_id=c.account_id AND {access}) \
+         AND EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=c.tenant AND u.email=? AND u.active=1 AND u.role='admin') \
+         AND EXISTS (SELECT 1 FROM crm_contact_point_records cp WHERE cp.tenant=c.tenant AND cp.id=? AND cp.version=CAST(? AS INTEGER))"
+    );
+    let update = bind(&db,&sql,&[
+        JsValue::from_str(party_id),JsValue::from_str(contact_id),JsValue::from_str(&now.to_string()),
+        JsValue::from_str(&actor.identity),JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),
+        JsValue::from_str(id.as_str()),JsValue::from_str(&expected_version.to_string()),
+        JsValue::from_str(&actor.identity),JsValue::from_str(&actor.identity),
+        JsValue::from_str(contact_id),JsValue::from_str(&point.version().to_string()),
+    ]).map_err(|_| OwnerConnectionError::Storage)?;
+    let receipt = bind(&db,
+        "INSERT INTO crm_telegram_mutation_receipts (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,resource_version,original_request_id,created_at) \
+         SELECT tenant,'conversation.link_party',?,?,'conversation',conversation_id,version,updated_request_id,updated_at \
+         FROM crm_telegram_conversations WHERE tenant=? AND conversation_id=? AND updated_request_id=? AND version=CAST(? AS INTEGER) AND changes()=1",
+        &[JsValue::from_str(key),js_sys::Uint8Array::from(digest.as_slice()).into(),JsValue::from_str(&actor.tenant),
+          JsValue::from_str(id.as_str()),JsValue::from_str(request_id),JsValue::from_str(&next.to_string())]
+    ).map_err(|_| OwnerConnectionError::Storage)?;
+    let _write = db.batch(vec![update,receipt]).await;
+    match link_receipt(&db,actor,id,key).await? {
+        Some(row) if row.digest == digest_hex => link_confirmation(row, request_id),
+        Some(_) => Err(OwnerConnectionError::VersionConflict),
+        None => Err(OwnerConnectionError::CommitUnconfirmed),
+    }
 }
