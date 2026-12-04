@@ -311,6 +311,21 @@ export class ContainerLifecycle {
   }
 }
 
+// Control and idle shutdown share one in-memory execution queue. A failed
+// command never poisons its successor; durable outbox/wakes remain the
+// source of work across a DO restart. No native callback enters this queue.
+export class ContainerCommandQueue {
+  constructor() {
+    this.tail = Promise.resolve();
+  }
+
+  run(operation) {
+    const result = this.tail.then(operation);
+    this.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+}
+
 // One idle resource deadline for every working account, including login.
 // Infrastructure smoke probes retain their short independent lifetime.
 export const ACCOUNT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;

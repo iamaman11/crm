@@ -38,6 +38,14 @@ test("idempotent no-change RPC outcomes are explicit and need no fake mutation r
  input.evidence.no_change_rpc_calls.push(path);
  assert.doesNotThrow(()=>verify(input));
 });
+test("one idempotent method can prove both committed and unchanged outcomes",()=>{
+ const input=fixture();
+ const method=input.evidence.committed_rpc_calls[0];
+ input.evidence.no_change_rpc_calls.push(method);
+ assert.doesNotThrow(()=>verify(input));
+ input.evidence.no_change_rpc_calls.push(method);
+ assert.throws(()=>verify(input),/duplicate /);
+});
 test("synthetic evidence fixture exercises the validator, not the Worker",()=>{
  assert.deepEqual(verify(fixture()).registered,targetMethods(available));
 });

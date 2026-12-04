@@ -11,6 +11,7 @@ import {
   recordUpdateWake,
   completeUpdateWake,
   ContainerLifecycle,
+  ContainerCommandQueue,
   containerIdleDeadline,
   recordIdleDeadline,
   completeIdleDeadline,
@@ -165,6 +166,29 @@ test("container lifecycle enforces observed transitions and measures each phase"
   assert.equal(lifecycle.transition("starting", 160).from, "failed");
   assert.equal(containerIdleDeadline(100, "account"), 300_100);
   assert.equal(containerIdleDeadline(100, "smoke"), 60_100);
+});
+
+test("one command queue orders control and idle without poisoning later work", async () => {
+  const commands = new ContainerCommandQueue();
+  const events = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const first = commands.run(async () => {
+    events.push("control-start");
+    await gate;
+    events.push("control-end");
+    throw new Error("transport failure");
+  });
+  const rejected = assert.rejects(first, /transport failure/);
+  const idle = commands.run(async () => { events.push("idle"); return "stopped"; });
+  const next = commands.run(async () => { events.push("next-control"); return "ready"; });
+  await Promise.resolve();
+  assert.deepEqual(events, ["control-start"]);
+  release();
+  await rejected;
+  assert.equal(await idle, "stopped");
+  assert.equal(await next, "ready");
+  assert.deepEqual(events, ["control-start", "control-end", "idle", "next-control"]);
 });
 
 test("one alarm preserves provider work and generation-scoped idle deadlines", async () => {

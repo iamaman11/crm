@@ -54,14 +54,20 @@ export function targetMethods(available){
   .map(([path])=>path).sort();
 }
 
-function requireMatchingPaths(label,actual,expected,bound){
- if(!Array.isArray(actual))fail(label+": expected an array of RPC paths");
+function requireMatchingPaths(label,actual,expected,bound,additional=[]){
  const seen=new Set();
  const duplicates=new Set();
- for(const path of actual){
-  if(typeof path!=="string")fail(label+": expected a string RPC path");
-  if(seen.has(path))duplicates.add(path);
-  seen.add(path);
+ // Separate outcome categories may legitimately cover the same method.
+ // Duplicates within any category are still invalid evidence.
+ for(const group of [actual,additional]){
+  if(!Array.isArray(group))fail(label+": expected an array of RPC paths");
+  const category=new Set();
+  for(const path of group){
+   if(typeof path!=="string")fail(label+": expected a string RPC path");
+   if(category.has(path))duplicates.add(path);
+   category.add(path);
+   seen.add(path);
+  }
  }
  const required=new Set(expected);
  const differences=[];
@@ -119,8 +125,8 @@ export function validateRuntime(sourceSha,available,bound,evidence){
  if(!Array.isArray(committed))fail("typed write outcome coverage vs idempotent Buf methods: expected an array of RPC paths");
  if(!Array.isArray(unchanged))fail("typed no-change coverage vs idempotent Buf methods: expected an array of RPC paths");
  requireMatchingPaths("typed write outcome coverage vs idempotent Buf methods",
-  [...committed,...unchanged],expected.filter(path=>
-   available.get(path).idempotency===MethodOptions_IdempotencyLevel.IDEMPOTENT),bound);
+  committed,expected.filter(path=>
+   available.get(path).idempotency===MethodOptions_IdempotencyLevel.IDEMPOTENT),bound,unchanged);
  requireMatchingPaths("authentication denial coverage vs registered methods",
   evidence.unauthenticated_denials,registered,bound);
  requireMatchingPaths("permission denial coverage vs compiled Write/AdminRead policy",
