@@ -19,6 +19,7 @@ import {
   parseControlCommand,
   isRuntimeWorkCommand,
   canAdvanceRuntimeScope,
+  commitRuntimeScope,
   claimControlAttempt,
   canonicalRandomId,
   sendFingerprint,
@@ -503,4 +504,39 @@ test("only correlated terminal native failures invalidate the current process", 
   assert.equal(runtimeRestartReason(metadata, { ...old, generation: 3 }), null);
   assert.equal(runtimeRestartReason(metadata, { ...old, request_id: "old" }), null);
   assert.equal(runtimeRestartReason(metadata, null), null);
+});
+
+
+test("runtime configure is atomic, rejects stale scopes without writes and preserves restore fencing", async () => {
+  const keys = { scope: "scope", name: "name", previousRevocation: "revoked:1", sessionStored: "stored:1" };
+  const data = new Map();
+  let writes = 0;
+  const storage = {
+    transaction: fn => fn({
+      get: async key => data.get(key),
+      put: async (key, value) => { writes++; data.set(key, value); },
+    }),
+  };
+  const name = "crm-telegram-v1-" + "a".repeat(64);
+  const first = parseRuntimeScope({ generation: 1, key_version: 1, mode: "account" });
+  const next = parseRuntimeScope({ generation: 2, key_version: 1, mode: "account" });
+  assert.equal(await commitRuntimeScope(storage, keys, null, first, name, false), true);
+  assert.equal(writes, 2);
+  assert.equal(await commitRuntimeScope(storage, keys, first, first, name, false), true);
+  assert.equal(writes, 2);
+  assert.equal(await commitRuntimeScope(storage, keys, first, first, name, true), true);
+  assert.equal(data.get(keys.sessionStored), true);
+  assert.equal(await commitRuntimeScope(storage, keys, first, first, name, false), true);
+  assert.equal(writes, 3);
+  const successorKeys = { ...keys, sessionStored: "stored:2" };
+  assert.equal(await commitRuntimeScope(storage, successorKeys, first, next, name, true), false);
+  assert.equal(data.has("stored:2"), false);
+  assert.equal(writes, 3);
+  data.set(keys.previousRevocation, { confirmed: true });
+  assert.equal(await commitRuntimeScope(storage, successorKeys, first, next, name, true), true);
+  assert.deepEqual(data.get(keys.scope), next);
+  assert.equal(data.get("stored:2"), true);
+  assert.equal(await commitRuntimeScope(storage, keys, first, first, name, true), false);
+  assert.equal(await commitRuntimeScope(storage, keys, next, first, name, true), false);
+  assert.equal(writes, 5);
 });

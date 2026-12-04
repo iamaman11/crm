@@ -472,6 +472,29 @@ export function canAdvanceRuntimeScope(current, next, locallyRetired) {
     next.keyVersion >= current.keyVersion;
 }
 
+// Publish the account scope, name and restore requirement together, only
+// after the previous generation has been confirmed stopped by the caller.
+// Repeated configuration of an unchanged scope performs no storage writes.
+export async function commitRuntimeScope(storage, keys, expected, next, name, requireExisting) {
+  return storage.transaction(async txn => {
+    const current = await txn.get(keys.scope) ?? null;
+    if (expected === null ? current !== null : !sameRuntimeScope(current, expected)) return false;
+    const changed = !sameRuntimeScope(current, next);
+    if (current !== null && changed &&
+        !canAdvanceRuntimeScope(current, next, Boolean(await txn.get(keys.previousRevocation)))) {
+      return false;
+    }
+    const storedName = await txn.get(keys.name);
+    if (storedName !== undefined && storedName !== name) return false;
+    if (name !== undefined && storedName === undefined) await txn.put(keys.name, name);
+    if (requireExisting && next.mode === "account" && await txn.get(keys.sessionStored) !== true) {
+      await txn.put(keys.sessionStored, true);
+    }
+    if (changed) await txn.put(keys.scope, next);
+    return true;
+  });
+}
+
 export function matchesRuntimeGeneration(scope, generation) {
   return (
     scope !== null &&

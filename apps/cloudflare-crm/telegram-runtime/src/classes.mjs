@@ -3,6 +3,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   accountRuntimeName,
   canAdvanceRuntimeScope,
+  commitRuntimeScope,
   claimControlAttempt,
   sendFingerprint,
   controlAttemptKey,
@@ -802,24 +803,21 @@ export class TelegramRuntime extends DurableObject {
     if (next.mode === "account") {
       if (typeof name !== "string" || !/^crm-telegram-v1-[0-9a-f]{64}$/.test(name) ||
           this.env.TELEGRAM_RUNTIME.idFromName(name).toString() !== this.ctx.id.toString()) return empty(400);
-      const storedName = await this.ctx.storage.get(RUNTIME_NAME_KEY);
-      if (storedName !== undefined && storedName !== name) return empty(409);
-      await this.ctx.storage.put(RUNTIME_NAME_KEY, name);
     } else if (name !== undefined) return empty(400);
-    if (body.require_existing_session === true && next.mode === "account") {
-      await this.ctx.storage.put(sessionStoredKey(next.generation), true);
-    }
-    const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY) ?? null;
     if (current && !sameRuntimeScope(current, next)) {
       const retired = await this.ctx.storage.get(revocationKey(current.generation));
       if (!canAdvanceRuntimeScope(current, next, Boolean(retired))) return empty(409);
       // The old generation is already durably fenced. Do not publish the
       // successor until its predecessor has been stopped.
       await this.stopRetiredContainer();
-      await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
-    } else if (!current) {
-      await this.ctx.storage.put(RUNTIME_SCOPE_KEY, next);
     }
+    const configured = await commitRuntimeScope(this.ctx.storage, {
+      scope: RUNTIME_SCOPE_KEY, name: RUNTIME_NAME_KEY,
+      previousRevocation: revocationKey(current?.generation ?? 0),
+      sessionStored: sessionStoredKey(next.generation),
+    }, current, next, name, body.require_existing_session === true);
+    if (!configured) return empty(409);
     return json({
       configured: true,
       generation: next.generation,
