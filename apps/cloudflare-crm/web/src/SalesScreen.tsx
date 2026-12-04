@@ -9,7 +9,7 @@ import {AccountPicker,AccountPageName} from "./Pickers";
 import {SearchField} from "./SearchField";
 import {DealActions,DealContactPicker,DealDetails,dealStatusText,forecastCategoryText,probabilitySourceText} from "./DealRecord";
 import {inputDate,parseDate} from "./calendarInput";
-import {dealHref,salesViewHref,salesPipelineHref} from "./routes";
+import {dealHref,salesViewHref,salesPipelineHref,documentsHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {minorUnits,decimalUnits,moneyText,basisPoints,percent,weightedMoneyText} from "./money";
 import {allPipelines} from "./salesPipelineCatalog";
@@ -1076,6 +1076,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   const currencies=new Map([[c.currencyCode,c.currencyPrecision]]);
   return <div>
     <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}</p>
+    <p><a href={documentsHref(c.lines[0]?.customerAccountId??"",{kind:"quote",id:quote.quoteId})}>Документы предложения</a></p>
     <p>Автор: {quote.author} · Действует до: {dateText(quote.expiresAt)}</p>
     <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
     <p>Налог: {moneyText(c.taxAmount,currencies)} · Сборы: {moneyText(c.feeAmount,currencies)}</p>

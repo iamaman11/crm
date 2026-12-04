@@ -1,6 +1,7 @@
 import {useCallback,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,MemberRole} from "@ultimate-crm/client/cloudflare";
-import type {AutomationRule} from "@ultimate-crm/client/cloudflare";
+import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,MemberRole,
+  AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus} from "@ultimate-crm/client/cloudflare";
+import type {AutomationRule,AutomationRun} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -28,6 +29,8 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Лимит попыток исчерпан",detail:"Новые попытки запрещены; подтверждение уже выполненной задачи может быть восстановлено.",retry:false};
     case AutomationRunDisposition.CANCELLED:
       return {title:"Запуск отменён",detail:"Новая задача по этому запуску запрещена.",retry:false};
+    case AutomationRunDisposition.APPROVAL_BLOCKED:
+      return {title:"Согласование и ожидание",detail:"Задача ещё не создана. Решение и срок проверяет сервер.",retry:false};
     case AutomationRunDisposition.SOURCE_STALE:
       return {title:"Источник изменился",detail:"Исходная задача была завершена или перенесена до создания результата. Повтор запрещён.",retry:false};
     default:
@@ -35,6 +38,36 @@ function runDisposition(value:AutomationRunDisposition) {
   }
 }
 
+function approvalModeLabel(value:AutomationApprovalMode) {
+  switch(value) {
+    case AutomationApprovalMode.SINGLE:return "Один согласующий";
+    case AutomationApprovalMode.SERIAL:return "Последовательное согласование";
+    case AutomationApprovalMode.PARALLEL:return "Параллельное согласование";
+    default:return "Без согласования";
+  }
+}
+function approvalStatusLabel(value:AutomationApprovalGateStatus) {
+  switch(value) {
+    case AutomationApprovalGateStatus.WAITING_APPROVAL:return "Ожидает решения";
+    case AutomationApprovalGateStatus.WAITING_TIME:return "Ожидает срока";
+    case AutomationApprovalGateStatus.READY:return "Готово к исполнению";
+    case AutomationApprovalGateStatus.REJECTED:return "Отклонено";
+    case AutomationApprovalGateStatus.EXPIRED:return "Срок истёк";
+    case AutomationApprovalGateStatus.AUTHORITY_MISSING:return "Полномочия согласующего изменены";
+    case AutomationApprovalGateStatus.SUPERSEDED:return "Версия правила заменена";
+    case AutomationApprovalGateStatus.CANCELLED:return "Отменено";
+    case AutomationApprovalGateStatus.COMMITTED:return "Задача подтверждена";
+    case AutomationApprovalGateStatus.RECONCILING:return "Проверяется подтверждение задачи";
+    default:return "Неизвестное состояние";
+  }
+}
+function decisionLabel(value:AutomationApprovalDecision) {
+  switch(value) {
+    case AutomationApprovalDecision.APPROVE:return "Одобрено";
+    case AutomationApprovalDecision.REJECT:return "Отклонено";
+    default:return "Нет решения";
+  }
+}
 function triggerLabel(trigger:AutomationTrigger) {
   switch(trigger) {
     case AutomationTrigger.INTERACTION_CREATED: return "Взаимодействие создано";
@@ -89,6 +122,11 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
   const [enabled,setEnabled]=useState(false);
+  const [approvalMode,setApprovalMode]=useState(AutomationApprovalMode.UNSPECIFIED);
+  const [firstApprover,setFirstApprover]=useState("");
+  const [secondApprover,setSecondApprover]=useState("");
+  const [approvalDelay,setApprovalDelay]=useState("0");
+  const [approvalExpiry,setApprovalExpiry]=useState("86400");
   const [trigger,setTrigger]=useState<AutomationTrigger>(AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
   const [runFilter,setRunFilter]=useState("");
@@ -97,6 +135,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const isAdmin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const members=useQuery(useCallback(allMembers,[]));
   const eligible=members.data?.filter(m=>m.active&&humanMember(m.email))??[];
+  const approvers=eligible.filter(m=>m.role===MemberRole.ADMIN);
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>
     api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal}),
   [ruleCursor]));
@@ -139,17 +178,45 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     },
     refresh:async()=>{await runs.reload();}
   });
+  const approvalMutation=useMutation({
+    storageKey:"crm.automation.approval.pending.v1",
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>{
+      const source=parseRunResource(resourceId);
+      return (await api.automations.getAutomationRun({
+        ...source,receiptIdempotencyKey:key
+      },{signal})).confirmedMutation;
+    },
+    refresh:async()=>{await runs.reload();}
+  });
+  const resetApproval=()=>{
+    setApprovalMode(AutomationApprovalMode.UNSPECIFIED);setFirstApprover("");
+    setSecondApprover("");setApprovalDelay("0");setApprovalExpiry("86400");
+  };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
-    setDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);ruleMutation.changed();
+    setDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
+    resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
     setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
-    setEnabled(rule.enabled);setTrigger(rule.trigger);ruleMutation.changed();
+    setEnabled(rule.enabled);setTrigger(rule.trigger);
+    setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
+    setFirstApprover(rule.approvalPolicy?.firstApprover??"");
+    setSecondApprover(rule.approvalPolicy?.secondApprover??"");
+    setApprovalDelay(String(rule.approvalPolicy?.delaySeconds??0n));
+    setApprovalExpiry(String(rule.approvalPolicy?.expirySeconds??86400n));
+    ruleMutation.changed();
   };
   const pending=ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
-    cancelMutation.busy||cancelMutation.pending;
+    cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
+  const decide=(run:AutomationRun,decision:AutomationApprovalDecision)=>{
+    void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
+      ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,
+      expectedTaskId:run.taskId,decision,precondition:{idempotencyKey:approvalMutation.key}
+    },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)),async()=>{await runs.reload();});
+  };
   const executeRun=(ruleId:string,sourceId:string,version:bigint)=>
     runMutation.runIntent(()=>prepareMutation(api.automations.runInteractionAutomation,{
       ruleId,interactionId:sourceId,expectedRuleVersion:version,
@@ -171,6 +238,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
+        {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
+          {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
+          {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.;
+          срок согласования {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
         {isAdmin&&<>
           <Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>Редактировать</Button>{" "}
@@ -196,11 +267,22 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Срок должен быть от 0 до 31536000 секунд"));
             return;
           }
+          const gated=trigger===AutomationTrigger.DEAL_CREATED&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
+          const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
+          if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
+            expiry<=wait||expiry>2_592_000||!firstApprover||
+            (approvalMode!==AutomationApprovalMode.SINGLE&&(!secondApprover||firstApprover===secondApprover)))){
+            void ruleMutation.reportError(new Error("Выберите разных согласующих и допустимые сроки ожидания и истечения."));
+            return;
+          }
           const id=editing?.ruleId??draftId;
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
             dueAfterSeconds:BigInt(seconds),
+            ...(gated?{approvalPolicy:{mode:approvalMode,firstApprover,
+              secondApprover:approvalMode===AutomationApprovalMode.SINGLE?"":secondApprover,
+              delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry)}}:{}),
             precondition:{idempotencyKey:ruleMutation.key,
               ...(editing?{expectedVersion:editing.version}:{})}
           },id),async()=>{
@@ -213,7 +295,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <p>Выберите источник и сотрудника. Действие всегда создаётся исходным Rust Task owner.
             Деактивация правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
-            onChange={e=>{setTrigger(Number(e.target.value) as AutomationTrigger);ruleMutation.changed();}}>
+            onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
+              if(next!==AutomationTrigger.DEAL_CREATED)resetApproval();ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
@@ -229,6 +312,35 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <TextField label="Срок после выполнения (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
+          {trigger===AutomationTrigger.DEAL_CREATED&&<fieldset>
+            <legend>Согласование новой сделки</legend>
+            <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
+            <SelectField label="Режим согласования" value={String(approvalMode)}
+              onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
+                if(next===AutomationApprovalMode.SINGLE)setSecondApprover("");ruleMutation.changed();}}>
+              <option value={AutomationApprovalMode.UNSPECIFIED}>Без согласования</option>
+              <option value={AutomationApprovalMode.SINGLE}>Один согласующий</option>
+              <option value={AutomationApprovalMode.SERIAL}>Последовательно, два согласующих</option>
+              <option value={AutomationApprovalMode.PARALLEL}>Параллельно, два согласующих</option>
+            </SelectField>
+            {approvalMode!==AutomationApprovalMode.UNSPECIFIED&&<>
+              <SelectField label="Первый согласующий" value={firstApprover}
+                onChange={e=>{setFirstApprover(e.target.value);ruleMutation.changed();}}>
+                <option value="">Выберите администратора</option>
+                {approvers.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+              </SelectField>
+              {approvalMode!==AutomationApprovalMode.SINGLE&&
+                <SelectField label="Второй согласующий" value={secondApprover}
+                  onChange={e=>{setSecondApprover(e.target.value);ruleMutation.changed();}}>
+                  <option value="">Выберите администратора</option>
+                  {approvers.filter(m=>m.email!==firstApprover).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                </SelectField>}
+              <TextField label="Минимальное ожидание от запуска (секунды)" type="number" value={approvalDelay}
+                onChange={e=>{setApprovalDelay(e.target.value);ruleMutation.changed();}}/>
+              <TextField label="Истечение от запуска (секунды)" type="number" value={approvalExpiry}
+                onChange={e=>{setApprovalExpiry(e.target.value);ruleMutation.changed();}}/>
+            </>}
+          </fieldset>}
           <p><label><input type="checkbox" checked={enabled} onChange={e=>{
             setEnabled(e.target.checked);ruleMutation.changed();
           }}/> Активировать правило</label></p>
@@ -259,10 +371,29 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         onClick={()=>void runs.reload().catch(()=>{})}>Обновить историю</Button>
       {runs.data?.runs.map(run=>{
         const state=runDisposition(run.disposition);
+        const gate=run.approvalGate;
+        const email=me.data?.email??"";
+        const canDecide=isAdmin&&humanMember(email)&&gate?.status===AutomationApprovalGateStatus.WAITING_APPROVAL&&(
+          (email===gate.firstApprover&&gate.firstDecision===AutomationApprovalDecision.UNSPECIFIED)||
+          (email===gate.secondApprover&&gate.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
+           (gate.mode===AutomationApprovalMode.PARALLEL||gate.firstDecision===AutomationApprovalDecision.APPROVE)));
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={state.title}>
         <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
         <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
         <p>Оригинальный запрос: {run.originalRequestId}</p>
+        {gate&&<section aria-label="Согласование запуска">
+          <h3>{approvalStatusLabel(gate.status)}</h3>
+          <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail}</p>
+          {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {new Date(Number(gate.pinnedDueAtUnixNanos/1_000_000n)).toLocaleString("ru-RU")}</p>}
+          <p>{gate.firstApprover}: {decisionLabel(gate.firstDecision)}</p>
+          {gate.secondApprover&&<p>{gate.secondApprover}: {decisionLabel(gate.secondDecision)}</p>}
+          <p>Не ранее: {new Date(Number(gate.notBeforeUnixMillis)).toLocaleString("ru-RU")} ·
+            Истекает: {new Date(Number(gate.expiresAtUnixMillis)).toLocaleString("ru-RU")}</p>
+          {canDecide&&<>
+            <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE)}>Одобрить запуск</Button>{" "}
+            <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT)}>Отклонить запуск</Button>
+          </>}
+        </section>}
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
         {run.lastErrorCode&&<p>Причина последней попытки: {automationErrorLabel(run.lastErrorCode)}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
@@ -292,6 +423,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             </Button>}</>}
       </Card>})}
       <MutationNotice state={cancelMutation}/>
+      <MutationNotice state={approvalMutation}/>
       {!runs.busy&&runs.data?.runs.length===0&&<p>Запусков пока нет.</p>}
       <Paging next={runs.data?.pageInfo?.nextPageToken??""} busy={runs.busy}
         onFirst={()=>setRunCursor("")}

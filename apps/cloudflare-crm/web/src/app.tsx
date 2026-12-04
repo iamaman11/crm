@@ -18,6 +18,7 @@ import {SalesScreen} from "./SalesScreen";
 import {CatalogScreen} from "./CatalogScreen";
 import {OrdersScreen} from "./OrdersScreen";
 import {ContractsScreen} from "./ContractsScreen";
+import {DocumentsScreen} from "./DocumentsScreen";
 import {ConsentScreen} from "./ConsentScreen";
 import {TelegramScreen} from "./TelegramScreen";
 import {ReviewScreen} from "./ReviewScreen";
@@ -70,6 +71,7 @@ function App() {
     route.screen==="catalog"?<CatalogScreen/>:
     route.screen==="orders"?<OrdersScreen/>:
     route.screen==="contracts"?<ContractsScreen/>:
+    route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")} initialAccountId={route.accountId} initialSource={route.documentSource}/>:
     route.screen==="leads"?<LeadScreen/>:
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}

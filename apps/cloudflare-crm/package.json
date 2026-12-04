@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "pdfmake": "0.3.15",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -19,6 +20,8 @@
     "vite": "8.3.8",
     "wrangler": "4.165.0",
     "playwright": "1.65.1",
+    "pdfjs-dist": "6.5.438",
+    "@types/pdfmake": "0.3.5",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0"
   }

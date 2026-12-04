@@ -3817,7 +3817,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
 
    await verifyBrowserMobile({page,directory,newPipelineId,navigate,reloadDocument,checkpoint});
 
-   const automationScenario={page,sql,tenantA,dealId,laterCall,runId,navigate,
+   const automationScenario={page,sql,tenantA,dealId,laterCall,runId,navigate,adminIdentity,nativeCi:features.includes("native-ci"),
      reloadDocument,checkpoint,assertMutation,runScheduled};
    await verifyBrowserAutomation(automationScenario);
 

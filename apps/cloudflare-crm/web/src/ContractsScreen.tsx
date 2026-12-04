@@ -5,7 +5,7 @@ import {ContractState,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Contract} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {moneyText} from "./money";
-import {accountHref,dealHref} from "./routes";
+import {accountHref,dealHref,documentsHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
 function stateLabel(state:ContractState):string{
@@ -111,6 +111,7 @@ export function ContractsScreen(){
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница договоров</Button>}
     {list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница договоров</Button>}
     {visible&&<Card title={"Договор "+visible.contractId}>
+      {visible.source&&<p><a href={documentsHref(visible.source.accountId,{kind:"contract",id:visible.contractId})}>Документы договора</a></p>}
       <p>{stateLabel(visible.effectiveState)} · версия {visible.version.toString()}</p>
       <p>На дату: {dateText(visible.asOf)} · действующая редакция: {visible.effectiveRevision?.toString()??"—"}</p>
       {visible.source&&<>

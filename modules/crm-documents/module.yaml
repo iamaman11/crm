@@ -1,0 +1,97 @@
+schema_version: crm.module/v1
+module_id: crm.documents
+version: 0.1.0
+display_name: CRM Documents
+description: Commercial document templates, immutable issuance and document register.
+owner:
+  team: commercial-operations
+  contact: crm-owner@example.com
+  codeowners:
+    - '@iamaman11'
+runtime:
+  kind: in_process
+  entrypoint: modules/crm-documents
+platform:
+  minimum_version: 0.1.0
+dependencies:
+  required:
+    - module_id: crm.sales
+      version_range: '>=0.2.0, <1.0.0'
+    - module_id: crm.orders
+      version_range: '>=0.1.0, <1.0.0'
+    - module_id: crm.customer-accounts
+      version_range: '>=0.3.0, <1.0.0'
+    - module_id: crm.contracts
+      version_range: '>=0.1.0, <1.0.0'
+  optional: []
+  conflicts: []
+provides:
+  capabilities:
+    - id: documents.template.publish
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.PublishDocumentTemplate }
+    - id: documents.template.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.GetDocumentTemplate }
+    - id: documents.template.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.ListDocumentTemplates }
+    - id: documents.document.create
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.CreateDocument }
+    - id: documents.document.edit
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.EditDocumentDraft }
+    - id: documents.document.issue
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.IssueDocument }
+    - id: documents.document.void
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.VoidDocument }
+    - id: documents.document.cancel-draft
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.CancelDocumentDraft }
+    - id: documents.document.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.GetDocument }
+    - id: documents.document.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.ListDocuments }
+    - id: documents.document.history
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.ListDocumentHistory }
+    - id: documents.document.download
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.DownloadDocument }
+  events: []
+  objects: [documents.template, documents.document]
+  ui_extensions:
+    - id: documents.navigation
+      type: navigation.item
+      version: 1.0.0
+      permission: documents.document.get
+      fallback: hide
+consumes:
+  capabilities:
+    - id: sales.quote.get
+      version: 2.0.0
+    - id: orders.order.get
+      version: 1.0.0
+    - id: contracts.contract.get
+      version: 1.0.0
+    - id: accounts.account.get
+      version: 2.0.0
+  events: []
+storage:
+  record_types: [documents.template, documents.document]
+  private_state_namespaces: [crm.documents]
+security:
+  data_classes: [internal, confidential, financial]
+  network_egress: []
+  secret_handles: []
+lifecycle:
+  upgrade_policy: manual
+  rollback_policy: supported
+  uninstall_policy: retain_business_records
+  migrations_path: apps/cloudflare-crm/migrations
+  retained_record_types: [documents.template, documents.document]

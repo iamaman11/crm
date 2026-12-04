@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {verifySubscriptions} from "./subscriptions.mts";
+import {verifyDocuments,verifyDocumentAddendum,verifyDocumentSourceChange} from "./documents.mts";
+import {DocumentService} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {chromium} from "playwright";
 import {ContractService,ContractState} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -16,7 +18,7 @@ const key=()=>({idempotencyKey:"contracts-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
 const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
 
-export async function verifyContracts(f:Fixture){
+export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const rpc=ContractService.method;
   const orders=await collectFixturePages(async pageToken=>{
@@ -72,11 +74,13 @@ export async function verifyContracts(f:Fixture){
   assert.equal(after.body.contract?.effectiveRevision,3n);
   assert.equal(after.body.contract?.revisions[0]?.terms?.terms,"Initial terms");
   assert.equal(after.body.contract?.revisions[1]?.terms?.terms,winner.terms.terms);
+  const addendum=await verifyDocumentAddendum(f,contractId);
   const terminate={contractId,effectiveAt:ts(stop),reason:"Contract ending",precondition:pre(3n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,viewer,terminate)).status,403);
   assert.equal((await fixtureRpc(dispatch,rpc.terminateContract,admin,terminate)).body.contract?.version,4n);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop-1)})).body.contract?.effectiveState,ContractState.ACTIVE);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop)})).body.contract?.effectiveState,ContractState.TERMINATED);
+  assert.equal((await fixtureRpc(dispatch,DocumentService.method.downloadDocument,viewer,{documentId:addendum.documentId,version:addendum.version})).body.sha256,addendum.sha256);
   const replay=await fixtureRpc(dispatch,rpc.amendContract,admin,winner);
   assert.equal(replay.body.receipt?.replayed,true);
   assert.equal(replay.body.contract?.version,3n,"replay must return own snapshot, not mutable latest");
@@ -96,7 +100,9 @@ export async function verifyContracts(f:Fixture){
   await assert.rejects(sql("UPDATE crm_contract_events SET action='create' WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   await assert.rejects(sql("DELETE FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   const subscriptionContractId=await verifyBrowser(f,browserSource.orderId,browserSource.version);
+  const documentProof=await verifyDocuments(f,subscriptionContractId,browserSource,proposalQuoteId);
   await verifySubscriptions(f,subscriptionContractId);
+  await verifyDocumentSourceChange(f,documentProof);
   console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:4,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true}));
   return contractId;
 }
