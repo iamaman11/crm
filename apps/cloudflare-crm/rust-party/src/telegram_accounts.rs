@@ -66,18 +66,19 @@ impl AccountRow {
             OwnerOperation::Start => {
                 matches!(
                     self.status,
-                    AccountStatus::PendingQr | AccountStatus::Active
+                    AccountStatus::PendingQr | AccountStatus::Active | AccountStatus::ReauthRequired
                 )
             }
             OwnerOperation::Poll | OwnerOperation::Password => {
                 self.status == AccountStatus::PendingQr
+                    || (self.status == AccountStatus::ReauthRequired && self.session_ref.is_none())
             }
             OwnerOperation::Confirm => matches!(
                 self.status,
                 AccountStatus::PendingQr
                     | AccountStatus::PendingIdentityReview
                     | AccountStatus::Active
-            ),
+            ) || (self.status == AccountStatus::ReauthRequired && self.session_ref.is_none()),
             OwnerOperation::Status => !matches!(
                 self.status,
                 AccountStatus::Revoked | AccountStatus::Disabled | AccountStatus::RevocationPending
@@ -129,8 +130,63 @@ async fn load_owner(
         return Err(OwnerConnectionError::NotAuthorized);
     }
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
-    let row = account_row(&db, actor, account_id).await?;
+    let mut row = account_row(&db, actor, account_id).await?;
     row.authorize(actor, operation)?;
+    if operation == OwnerOperation::Start
+        && row.status == AccountStatus::ReauthRequired
+        && let Some(reference) = row.session_ref.as_deref()
+    {
+        // The provider already invalidated this generation. Require the old
+        // runtime's durable credential retirement before starting its successor.
+        let scope = runtime_name(&actor.tenant, account_id.as_str())?;
+        let generation = retired_generation(&scope, reference, &row.generation)?;
+        let retired = RuntimeClient::new(
+            env,
+            &actor.tenant,
+            account_id.as_str(),
+            generation,
+            row.key_version.ok_or(OwnerConnectionError::InvalidState)?,
+            true,
+        )?;
+        let request_id =
+            super::native_request_id().map_err(|_| OwnerConnectionError::Storage)?;
+        match retired.execute(&request_id, RuntimeCommand::Revoke).await? {
+            ControlResult::Auth {
+                progress: AuthProgress::Revoked,
+            } => {}
+            ControlResult::Rejected { code, .. } => {
+                return Err(OwnerConnectionError::RuntimeRejected(code));
+            }
+            _ => return Err(OwnerConnectionError::InvalidState),
+        }
+        let result = bind(
+            &db,
+            "UPDATE crm_telegram_accounts SET session_ref=NULL,session_key_version=NULL,\
+             version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+             updated_by='service:telegram-runtime',request_id=? \
+             WHERE tenant=? AND account_id=? AND status='reauth_required' \
+             AND session_generation=CAST(? AS INTEGER) AND session_ref=? \
+             AND version=CAST(? AS INTEGER)",
+            &[
+                JsValue::from_str(&now_nanos().to_string()),
+                JsValue::from_str(&request_id),
+                JsValue::from_str(&actor.tenant),
+                JsValue::from_str(account_id.as_str()),
+                JsValue::from_str(&row.generation),
+                JsValue::from_str(reference),
+                JsValue::from_str(&row.version),
+            ],
+        )
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .run()
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?;
+        if result.meta().ok().flatten().and_then(|meta| meta.changes) != Some(1) {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        row = account_row(&db, actor, account_id).await?;
+        row.authorize(actor, operation)?;
+    }
     let generation = row
         .generation
         .parse::<u64>()
@@ -143,7 +199,8 @@ async fn load_owner(
         account_id.as_str(),
         generation,
         key_version,
-        row.session_ref.is_some() || row.status != AccountStatus::PendingQr,
+        row.session_ref.is_some()
+            || !matches!(row.status, AccountStatus::PendingQr | AccountStatus::ReauthRequired),
     )?;
     Ok((row, runtime))
 }
@@ -199,6 +256,14 @@ pub async fn connection(
         OwnerRead::Status => (OwnerOperation::Status, RuntimeCommand::Status),
     };
     let (row, runtime) = load_owner(env, actor, &account_id, operation).await?;
+    if operation == OwnerOperation::Status
+        && row.status == AccountStatus::ReauthRequired
+        && row.session_ref.is_some()
+    {
+        return Ok(ControlResult::Auth {
+            progress: AuthProgress::ReauthRequired,
+        });
+    }
     let result = runtime.execute(request_id, command).await?;
     row.verify_result(&result)?;
     Ok(result)
@@ -782,6 +847,9 @@ fn confirmed_status(row: &AccountRow, user_id: i64) -> Result<&'static str> {
         AccountStatus::PendingQr if row.expected_user.is_some() => Ok("active"),
         AccountStatus::PendingQr => Ok("pending_identity_review"),
         AccountStatus::PendingIdentityReview if row.bound_user.is_some() => Ok("active"),
+        AccountStatus::ReauthRequired if row.bound_user.is_some() && row.session_ref.is_none() => {
+            Ok("active")
+        }
         _ => Err(OwnerConnectionError::InvalidState),
     }
 }
@@ -856,6 +924,7 @@ pub async fn confirm_connection(
     let status = match row.status {
         AccountStatus::PendingQr => "pending_qr",
         AccountStatus::PendingIdentityReview => "pending_identity_review",
+        AccountStatus::ReauthRequired => "reauth_required",
         _ => return Err(OwnerConnectionError::InvalidState),
     };
     let timestamp = now_nanos().to_string();
@@ -1586,6 +1655,30 @@ mod tests {
         account.status = AccountStatus::PendingIdentityReview;
         account.bound_user = Some(id.to_string());
         assert_eq!(confirmed_status(&account, id), Ok("active"));
+        assert_eq!(
+            confirmed_status(&account, 42),
+            Err(OwnerConnectionError::IdentityMismatch)
+        );
+    }
+
+    #[test]
+    fn reauth_requires_the_same_bound_identity_and_retired_session() {
+        let owner = actor("owner@example.test");
+        let mut account = row(AccountStatus::ReauthRequired);
+        account.bound_user = account.expected_user.clone();
+        account.session_ref = Some("old:1".into());
+        assert_eq!(account.authorize(&owner, OwnerOperation::Start), Ok(()));
+        assert_eq!(
+            account.authorize(&owner, OwnerOperation::Password),
+            Err(OwnerConnectionError::InvalidState)
+        );
+        assert_eq!(
+            confirmed_status(&account, 9_007_199_254_740_993),
+            Err(OwnerConnectionError::InvalidState)
+        );
+        account.session_ref = None;
+        assert_eq!(account.authorize(&owner, OwnerOperation::Poll), Ok(()));
+        assert_eq!(confirmed_status(&account, 9_007_199_254_740_993), Ok("active"));
         assert_eq!(
             confirmed_status(&account, 42),
             Err(OwnerConnectionError::IdentityMismatch)

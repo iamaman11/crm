@@ -632,6 +632,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let projection = if snapshot.owner_identity == self.actor.identity
             && snapshot.status != "revoked"
             && snapshot.status != "disabled"
+            && snapshot.status != "revocation_pending"
         {
             connection_projection(
                 telegram_accounts::connection(

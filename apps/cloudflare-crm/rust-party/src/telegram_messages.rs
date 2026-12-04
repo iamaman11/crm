@@ -9,7 +9,8 @@ use super::{
     telegram_runtime::RuntimeClient,
 };
 use crate::telegram_runtime_contract::{
-    AcceptedReply, ControlResult, FailureCode, MessageCursor, RecoveryOutcome, RuntimeCommand,
+    AcceptedReply, AuthPhase, ControlResult, FailureCode, MessageCursor, RecoveryOutcome,
+    RuntimeCommand,
     RuntimeMessage, RuntimeSendOutcome,
 };
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
@@ -1411,10 +1412,10 @@ async fn claim_sync(
 ) -> Result<bool, OwnerConnectionError> {
     let result = bind(
         db,
-        "UPDATE crm_telegram_sync_state SET last_attempted_at=CAST(? AS INTEGER),\
+        "UPDATE crm_telegram_sync_state SET last_attempted_at=MAX(last_attempted_at,CAST(? AS INTEGER)),\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),version=version+1 \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
-         AND version=CAST(? AS INTEGER) AND last_attempted_at<CAST(? AS INTEGER)",
+         AND version=CAST(? AS INTEGER)",
         &[
             JsValue::from_str(&scheduled_at.to_string()),
             JsValue::from_str(&now_nanos().to_string()),
@@ -1422,7 +1423,6 @@ async fn claim_sync(
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&state.version),
-            JsValue::from_str(&scheduled_at.to_string()),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
@@ -1888,6 +1888,19 @@ async fn dispatch_claimed_intent(
         outcome,
     )
     .await?;
+    if outcome == DispatchResult::Held(FailureCode::ReauthRequired)
+        || matches!(
+            response,
+            Ok(ControlResult::Rejected {
+                code: FailureCode::ReauthRequired,
+                ..
+            })
+        )
+    {
+        return Err(OwnerConnectionError::RuntimeRejected(
+            FailureCode::ReauthRequired,
+        ));
+    }
     Ok(dispatch_should_continue(outcome))
 }
 
@@ -1912,6 +1925,11 @@ async fn dispatch_outbox_account(
     }
     reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
     if let Some(outcome) = reconcile_dispatch(&db, &runtime, tenant, &account).await? {
+        if outcome == DispatchResult::Held(FailureCode::ReauthRequired) {
+            return Err(OwnerConnectionError::RuntimeRejected(
+                FailureCode::ReauthRequired,
+            ));
+        }
         return Ok(dispatch_should_continue(outcome));
     }
     let now = now_nanos();
@@ -1956,6 +1974,11 @@ async fn dispatch_outbox_account(
         .await?
     {
         ControlResult::Status { status } if status.send_ready => {}
+        ControlResult::Status { status } if status.auth_phase == AuthPhase::ReauthRequired => {
+            return Err(OwnerConnectionError::RuntimeRejected(
+                FailureCode::ReauthRequired,
+            ));
+        }
         ControlResult::Status { .. } => return Ok(false),
         ControlResult::Rejected { code, .. } => {
             return Err(OwnerConnectionError::RuntimeRejected(code));
@@ -2167,7 +2190,61 @@ async fn next_outbox_deadline(
 }
 
 fn alarm_millis(nanos: i64) -> f64 {
-    nanos.div_euclid(1_000_000) as f64 + f64::from(nanos.rem_euclid(1_000_000) != 0)
+    (nanos.div_euclid(1_000_000) + i64::from(nanos.rem_euclid(1_000_000) != 0)) as f64
+}
+
+/// Fence the old generation before an owner can start another QR login.
+async fn mark_reauth_required(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    generation: &str,
+    request_id: &str,
+) -> Result<(), OwnerConnectionError> {
+    let now = now_nanos().to_string();
+    let account = bind(
+        db,
+        "UPDATE crm_telegram_accounts SET status='reauth_required',\
+         session_generation=session_generation+1,version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+         updated_by='service:telegram-runtime',request_id=? \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
+         AND status IN ('active','sync_gap')",
+        &[
+            JsValue::from_str(&now),
+            JsValue::from_str(request_id),
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(generation),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    // Unstarted work may be cancelled; a possibly-issued write remains
+    // UNKNOWN. No old command is silently moved to the new generation.
+    let intents = bind(
+        db,
+        "UPDATE crm_telegram_outbox SET \
+         state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled' END,\
+         error_code=CASE WHEN state='sending' THEN 'provider_outcome_unknown' ELSE 'reauth_required' END,\
+         lease_expires_at=NULL,retry_after=NULL,version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
+         AND state IN ('queued','claimed','retry_scheduled','sending') \
+         AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+           WHERE a.tenant=crm_telegram_outbox.tenant AND a.account_id=crm_telegram_outbox.account_id \
+           AND a.status='reauth_required' AND a.session_generation=crm_telegram_outbox.session_generation+1)",
+        &[
+            JsValue::from_str(&now),
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(generation),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    db.batch(vec![account, intents])
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?;
+    Ok(())
 }
 
 /// Internal DO wakeup: return the next absolute alarm time in milliseconds,
@@ -2215,7 +2292,7 @@ pub(crate) async fn dispatch_runtime_wake(
         return Err(OwnerConnectionError::InvalidState);
     }
     let request_id = sync_request_id()?;
-    let summary = sync_account_inner(
+    let summary = match sync_account_inner(
         env,
         &account.tenant,
         &account.account_id,
@@ -2223,8 +2300,21 @@ pub(crate) async fn dispatch_runtime_wake(
         Some(now_nanos()),
         Some(generation),
     )
-    .await?
-    .ok_or(OwnerConnectionError::VersionConflict)?;
+    .await
+    {
+        Err(OwnerConnectionError::RuntimeRejected(FailureCode::ReauthRequired)) => {
+            mark_reauth_required(
+                &db,
+                &account.tenant,
+                &account.account_id,
+                generation,
+                &request_id,
+            )
+            .await?;
+            return Ok(0.0);
+        }
+        result => result?.ok_or(OwnerConnectionError::VersionConflict)?,
+    };
     worker::console_log!(
         "CRM_TELEGRAM_UPDATE_WAKE request={} count={} more={} revision={} recovery={:?}",
         request_id,
@@ -2236,8 +2326,21 @@ pub(crate) async fn dispatch_runtime_wake(
     if summary.recovery == RecoveryOutcome::CaughtUp && !summary.has_more {
         // Continue through the existing durable alarm after each committed
         // send/cancellation, even if no new Telegram update arrives.
-        if dispatch_outbox_account(env, &account.tenant, &account.account_id, generation).await? {
-            return Ok(alarm_millis(now_nanos()));
+        match dispatch_outbox_account(env, &account.tenant, &account.account_id, generation).await {
+            Ok(true) => return Ok(alarm_millis(now_nanos())),
+            Ok(false) => {}
+            Err(OwnerConnectionError::RuntimeRejected(FailureCode::ReauthRequired)) => {
+                mark_reauth_required(
+                    &db,
+                    &account.tenant,
+                    &account.account_id,
+                    generation,
+                    &request_id,
+                )
+                .await?;
+                return Ok(0.0);
+            }
+            Err(error) => return Err(error),
         }
         let deadline = next_outbox_deadline(
             &db,
@@ -2273,6 +2376,23 @@ async fn sync_account_inner(
     let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
     if expected_generation.is_some_and(|generation| generation != account.generation) {
         return Err(OwnerConnectionError::VersionConflict);
+    }
+    // A cold restore of an invalid provider session can report the phase
+    // before recovery or journal acknowledgement is possible.
+    match runtime
+        .execute(&sync_request_id()?, RuntimeCommand::Status)
+        .await?
+    {
+        ControlResult::Status { status } if status.auth_phase == AuthPhase::ReauthRequired => {
+            return Err(OwnerConnectionError::RuntimeRejected(
+                FailureCode::ReauthRequired,
+            ));
+        }
+        ControlResult::Status { .. } => {}
+        ControlResult::Rejected { code, .. } => {
+            return Err(OwnerConnectionError::RuntimeRejected(code));
+        }
+        _ => return Err(OwnerConnectionError::InvalidState),
     }
     ensure_sync_state(&db, tenant, &account, request_id).await?;
     let state = read_sync_state(&db, tenant, &account).await?;

@@ -1,4 +1,4 @@
-import {useCallback,useMemo,useRef,useState} from "react";
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import qrcode from "qrcode-generator";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
 import {MemberRole,TelegramAccountMode,TelegramAccountStatus,TelegramConnectionPhase,
@@ -99,7 +99,8 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
     if(running.current||!mine||mutation.pending)return;
     const secret=action==="password"?new TextEncoder().encode(password.current?.value??""):undefined;
     if(action==="password"&&(!secret?.length||secret.length>4096)){secret?.fill(0);setError("Введите пароль 2FA.");return;}
-    running.current=true;setBusy(true);setError("");setProjection(undefined);
+    running.current=true;setBusy(true);setError("");
+    if(action!=="poll")setProjection(undefined);
     if(password.current)password.current.value="";
     const input={accountId,precondition:{idempotencyKey:newId()}};
     try {
@@ -112,6 +113,19 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
     finally{secret?.fill(0);running.current=false;setBusy(false);}
   };
   const phase=projection?.connectionPhase??status.data?.connectionPhase;
+  // A single foreground status observation at a time; QR and 2FA are not
+  // retried as writes. Keep the current QR visible while checking progress.
+  const pollRef=useRef(command);
+  useEffect(()=>{pollRef.current=command;},[command]);
+  useEffect(()=>{
+    if(!mine||phase!==TelegramConnectionPhase.WAITING_FOR_QR||!!error)return;
+    const poll=()=>{
+      if(document.visibilityState==="visible"&&!running.current)void pollRef.current("poll");
+    };
+    const timer=window.setInterval(poll,2_000);
+    document.addEventListener("visibilitychange",poll);
+    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",poll);};
+  },[mine,phase,error]);
   const unavailable=busy||mutation.busy||mutation.pending||status.busy||status.stale||!!status.error;
   const connected=account?.status===TelegramAccountStatus.ACTIVE||account?.status===TelegramAccountStatus.SYNC_GAP;
   const retired=account?.status===TelegramAccountStatus.REVOKED||account?.status===TelegramAccountStatus.DISABLED;
@@ -130,6 +144,7 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
         {projection?.loginUri&&phase===TelegramConnectionPhase.WAITING_FOR_QR&&<>
           <LoginQr uri={projection.loginUri}/>
           <p>Telegram → Настройки → Устройства → Подключить устройство. QR действует до {dateText(projection.loginUriExpiresAt)}.</p>
+          <p>На телефоне откройте QR на другом доверенном экране и подтвердите в официальном Telegram. Состояние обновляется автоматически.</p>
         </>}
         {phase===TelegramConnectionPhase.PASSWORD_REQUIRED&&<form className={styles.settingsForm} onSubmit={event=>{event.preventDefault();void command("password");}}>
           <label>Пароль Telegram 2FA<input ref={password} type="password" autoComplete="off" required disabled={unavailable}/></label>

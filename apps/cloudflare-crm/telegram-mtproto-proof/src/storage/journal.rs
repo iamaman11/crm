@@ -1146,7 +1146,8 @@ mod tests {
         assert!(journal.mark_sending(10, inbound, &intent).is_err());
         // A distinct intention can proceed after restart while the first
         // remains uncertain. Neither random ID can be replayed blindly.
-        let independent = ReplyIntent::new(21, 17, 94, Zeroizing::new("independent".into())).unwrap();
+        let independent =
+            ReplyIntent::new(21, 17, 94, Zeroizing::new("independent".into())).unwrap();
         let other_inbound = InboundIdentity {
             peer_user_id: 21,
             message_id: 17,

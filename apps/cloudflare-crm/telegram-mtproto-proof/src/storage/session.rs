@@ -77,6 +77,16 @@ impl NativeTransport<ProofSession> {
     /// A possibly accepted logout must not leave the local session usable.
     /// Preserve the provider error, and separately require durable invalidation.
     pub(crate) async fn revoke(&mut self) -> Result<(), ProviderError> {
+        if self.phase == crate::auth::Phase::ReauthRequired {
+            // Telegram has already invalidated authorization. No additional
+            // logout RPC is necessary; retire the encrypted local credentials.
+            self.disconnect();
+            self.session
+                .invalidate()
+                .map_err(|_| ProviderError::SessionStorage)?;
+            self.phase = crate::auth::Phase::Revoked;
+            return Ok(());
+        }
         if self.phase != crate::auth::Phase::Verified {
             return Err(ProviderError::InvalidTransition);
         }
