@@ -8,7 +8,7 @@ import {
   TelegramConversationStatus,
   TelegramMessageStatus,
 } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
-import { fixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
@@ -87,12 +87,12 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   receipt(password.body.receipt, password, 1n);
   assert.equal(JSON.stringify(password.body, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value).includes("native-fixture-not-a-real-password"), false);
 
-  const notOwnerStart = await fixtureRpc(dispatch, rpc.startOwnerConnection, viewer, {
+  const notOwnerStart = await fixtureRpcError(dispatch, rpc.startOwnerConnection, viewer, {
     accountId,
     precondition: { idempotencyKey: randomUUID() },
   });
   assert.equal(notOwnerStart.status, 403, "only the account owner can obtain QR");
-  const notOwnerPassword = await fixtureRpc(dispatch, rpc.completeAccountPassword, viewer, {
+  const notOwnerPassword = await fixtureRpcError(dispatch, rpc.completeAccountPassword, viewer, {
     accountId,
     precondition: { idempotencyKey: randomUUID() },
     password: new TextEncoder().encode("must-not-be-forwarded"),
@@ -230,8 +230,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     const hiddenInbox = await fixtureRpc(dispatch,inbox.listConversations,token,{accountId:activeAccountId});
     assert.equal(hiddenInbox.status,200);
     assert.deepEqual(hiddenInbox.body.conversations,[]);
-    assert.equal((await fixtureRpc(dispatch,inbox.getConversation,token,{conversationId})).status,403);
-    assert.equal((await fixtureRpc(dispatch,inbox.listMessages,token,{conversationId})).status,403);
+    assert.equal((await fixtureRpcError(dispatch,inbox.getConversation,token,{conversationId})).status,403);
+    assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,token,{conversationId})).status,403);
   }
 
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
@@ -251,8 +251,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(revokeRead.status, 200);
   assert.equal(revokeRead.body.grant?.status, 2);
   receipt(revokeRead.body.receipt, revokeRead, 2n);
-  assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
-  assert.equal((await fixtureRpc(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
+  assert.equal((await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
+  assert.equal((await fixtureRpcError(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
   const hidden = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(hidden.body.accounts.some(item => item.accountId === activeAccountId), false);
 
@@ -267,7 +267,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     "CI must not claim Telegram logout without a running provider");
   receipt(disconnect.body.receipt, disconnect, 3n);
 
-  const finalStatus = await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
+  const finalStatus = await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
   assert.equal(finalStatus.status, 403);
   console.log(JSON.stringify({
     event: "crm.native-g3-telegram-account-rpc",
