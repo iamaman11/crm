@@ -16,7 +16,10 @@ const ROOT_KEYS = [
   "two_factor_account",
   "accounts",
   "recipient",
+  "rights",
+  "workflow",
   "runtime",
+  "measurements_ms",
   "safety",
   "result",
 ];
@@ -41,7 +44,7 @@ const ACCOUNT_FLAGS = [
 
 const RECIPIENT_FLAGS = [
   "owner_consent",
-  "distinct_from_both_accounts",
+  "distinct_from_all_working_accounts",
   "existing_private_chat",
   "verified_account_a_sender",
   "verified_account_b_sender",
@@ -49,7 +52,34 @@ const RECIPIENT_FLAGS = [
   "verified_account_a_desktop",
   "verified_account_b_mobile",
   "verified_account_b_desktop",
+  "verified_account_c_sender",
+  "verified_account_c_mobile",
+  "verified_account_c_desktop",
 ];
+
+const RIGHTS_FLAGS = [
+  "shared_two_employees",
+  "personal_employee_assignment",
+  "personal_team_assignment",
+  "read_only_reply_denied",
+  "unauthorized_admin_denied",
+  "tenant_isolation",
+  "grant_revocation_before_send",
+  "independent_conversations",
+];
+
+const WORKFLOW_FLAGS = [
+  "employee_browser_only",
+  "direct_url_after_reload",
+  "party_link_and_interaction",
+  "exact_employee_attribution",
+  "duplicate_intent_single_effect",
+  "reply_after_24_hours",
+  "customer_opt_out_blocks_reply",
+  "lost_crm_response_receipt_recovered",
+];
+
+const MEASUREMENT_KEYS = ["incoming", "outgoing", "cold_restart"];
 
 const RUNTIME_FLAGS = [
   "account_scoped_do",
@@ -61,6 +91,10 @@ const RUNTIME_FLAGS = [
   "unknown_send_not_retried",
   "outbox_reconciliation_verified",
   "runner_stopped_on_shutdown",
+  "idle_shutdown_five_minutes",
+  "receive_check_ten_minutes",
+  "outgoing_wake_immediate",
+  "missed_alarm_recovered",
 ];
 
 const SAFETY_FLAGS = [
@@ -130,7 +164,7 @@ export function validatePhysicalAcceptance(
     return { ok: false, errors };
   }
 
-  if (evidence.schema_version !== 1) errors.push("schema_version: unsupported");
+  if (evidence.schema_version !== 2) errors.push("schema_version: unsupported");
   if (typeof evidence.source_sha !== "string" || !/^[0-9a-f]{40}$/.test(evidence.source_sha)) {
     errors.push("source_sha: expected a full Git commit SHA");
   } else if (expectedSourceSha !== undefined && evidence.source_sha !== expectedSourceSha) {
@@ -172,15 +206,16 @@ export function validatePhysicalAcceptance(
   } else if (Date.parse(evidence.run_completed_at) < Date.parse(evidence.run_started_at)) {
     errors.push("run timestamps: completion precedes start");
   }
-  if (!["A", "B"].includes(evidence.two_factor_account)) {
-    errors.push("two_factor_account: must identify test account A or B");
+  if (!["A", "B", "C"].includes(evidence.two_factor_account)) {
+    errors.push("two_factor_account: must identify test account A, B or C");
   }
 
-  if (exactKeys(evidence.accounts, ["A", "B"], "accounts", errors)) {
+  if (exactKeys(evidence.accounts, ["A", "B", "C"], "accounts", errors)) {
     requireAccount(evidence.accounts.A, "accounts.A", errors);
     requireAccount(evidence.accounts.B, "accounts.B", errors);
+    requireAccount(evidence.accounts.C, "accounts.C", errors);
     if (
-      ["A", "B"].includes(evidence.two_factor_account) &&
+      ["A", "B", "C"].includes(evidence.two_factor_account) &&
       evidence.accounts[evidence.two_factor_account]?.two_factor_verified !== true
     ) {
       errors.push("two_factor_account: selected account did not complete 2FA");
@@ -188,7 +223,16 @@ export function validatePhysicalAcceptance(
   }
 
   requireTrueFlags(evidence.recipient, RECIPIENT_FLAGS, "recipient", errors);
+  requireTrueFlags(evidence.rights, RIGHTS_FLAGS, "rights", errors);
+  requireTrueFlags(evidence.workflow, WORKFLOW_FLAGS, "workflow", errors);
   requireTrueFlags(evidence.runtime, RUNTIME_FLAGS, "runtime", errors);
+  if (exactKeys(evidence.measurements_ms, MEASUREMENT_KEYS, "measurements_ms", errors)) {
+    for (const key of MEASUREMENT_KEYS) {
+      if (!Number.isSafeInteger(evidence.measurements_ms[key]) || evidence.measurements_ms[key] <= 0) {
+        errors.push(`measurements_ms.${key}: must be a positive measured duration`);
+      }
+    }
+  }
   requireTrueFlags(evidence.safety, SAFETY_FLAGS, "safety", errors);
 
   if (evidence.result !== "PASS") errors.push("result: physical acceptance is not PASS");

@@ -25,7 +25,7 @@ const allTrue = (keys) => Object.fromEntries(keys.map((key) => [key, true]));
 
 function completeEvidence() {
   return {
-    schema_version: 1,
+    schema_version: 2,
     source_sha: "805514c1a85136003200da3846484be4bb93304b",
     worker_version_id: "crm-worker-version-123",
     container_image_digest: `sha256:${"a".repeat(64)}`,
@@ -38,10 +38,11 @@ function completeEvidence() {
     accounts: {
       A: account(true),
       B: account(false),
+      C: account(false),
     },
     recipient: allTrue([
       "owner_consent",
-      "distinct_from_both_accounts",
+      "distinct_from_all_working_accounts",
       "existing_private_chat",
       "verified_account_a_sender",
       "verified_account_b_sender",
@@ -49,6 +50,29 @@ function completeEvidence() {
       "verified_account_a_desktop",
       "verified_account_b_mobile",
       "verified_account_b_desktop",
+      "verified_account_c_sender",
+      "verified_account_c_mobile",
+      "verified_account_c_desktop",
+    ]),
+    rights: allTrue([
+      "shared_two_employees",
+      "personal_employee_assignment",
+      "personal_team_assignment",
+      "read_only_reply_denied",
+      "unauthorized_admin_denied",
+      "tenant_isolation",
+      "grant_revocation_before_send",
+      "independent_conversations",
+    ]),
+    workflow: allTrue([
+      "employee_browser_only",
+      "direct_url_after_reload",
+      "party_link_and_interaction",
+      "exact_employee_attribution",
+      "duplicate_intent_single_effect",
+      "reply_after_24_hours",
+      "customer_opt_out_blocks_reply",
+      "lost_crm_response_receipt_recovered",
     ]),
     runtime: allTrue([
       "account_scoped_do",
@@ -60,7 +84,12 @@ function completeEvidence() {
       "unknown_send_not_retried",
       "outbox_reconciliation_verified",
       "runner_stopped_on_shutdown",
+      "idle_shutdown_five_minutes",
+      "receive_check_ten_minutes",
+      "outgoing_wake_immediate",
+      "missed_alarm_recovered",
     ]),
+    measurements_ms: { incoming: 1200, outgoing: 900, cold_restart: 3000 },
     safety: allTrue([
       "disposable_accounts_only",
       "no_employee_or_customer_accounts",
@@ -74,7 +103,7 @@ function completeEvidence() {
   };
 }
 
-test("accepts complete sanitized Cloudflare evidence for two accounts and an independent recipient", () => {
+test("accepts complete sanitized Cloudflare evidence for three working accounts and an independent recipient", () => {
   const result = validatePhysicalAcceptance(completeEvidence());
   assert.deepEqual(result, { ok: true, errors: [] });
 });
@@ -95,7 +124,7 @@ test("requires 2FA on the explicitly selected test account", () => {
   assert.ok(result.errors.includes("two_factor_account: selected account did not complete 2FA"));
 });
 
-test("does not require 2FA on both accounts", () => {
+test("does not require 2FA on every account", () => {
   const evidence = completeEvidence();
   evidence.accounts.B.two_factor_verified = false;
   assert.equal(validatePhysicalAcceptance(evidence).ok, true);
@@ -178,4 +207,29 @@ test("binds evidence to the exact checked-out source SHA", () => {
   );
   assert.equal(result.ok, false);
   assert.ok(result.errors.includes("source_sha: does not match the checked-out source"));
+});
+
+
+test("rejects a two-account result or missing team access proof", () => {
+  const evidence = completeEvidence();
+  delete evidence.accounts.C;
+  assert.equal(validatePhysicalAcceptance(evidence).ok, false);
+  const old = completeEvidence();
+  old.schema_version = 1;
+  assert.equal(validatePhysicalAcceptance(old).ok, false);
+  const team = completeEvidence();
+  team.rights.personal_team_assignment = false;
+  assert.equal(validatePhysicalAcceptance(team).ok, false);
+});
+
+test("requires measured durations and actual lifecycle checks", () => {
+  const evidence = completeEvidence();
+  evidence.measurements_ms.cold_restart = 0;
+  evidence.runtime.missed_alarm_recovered = false;
+  evidence.workflow.reply_after_24_hours = false;
+  const result = validatePhysicalAcceptance(evidence);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.includes("measurements_ms.cold_restart: must be a positive measured duration"));
+  assert.ok(result.errors.includes("runtime.missed_alarm_recovered: must be true"));
+  assert.ok(result.errors.includes("workflow.reply_after_24_hours: must be true"));
 });

@@ -7,9 +7,11 @@ QR/2FA UI, encrypted account-scoped R2 sessions, D1 message projection,
 outbox dispatch and reconciliation, revocation and employee attribution.
 Incoming recovery now has a source-level native update wake path: the
 Container forwards metadata-only notifications to the account Durable Object,
-whose alarm invokes the existing Communications projection. The five-minute
-Cron remains the catch-up path; enqueue wakes outbound dispatch after a proven
-D1 commit. The new path requires exact-head integration and latency tests.
+whose alarm invokes the existing Communications projection. An idle account
+checks Telegram every ten minutes; the Container stops after five minutes
+without useful work. The five-minute Cron repairs missed alarms only.
+Enqueue wakes outbound dispatch immediately after a proven D1 commit.
+The new path requires exact-head integration and latency tests.
 Native waiting does not hold the command mutex; D1 still owns commit-before-ACK.
 
 Do not run the physical procedure until the exact source has passed CI,
@@ -39,8 +41,10 @@ requirement, WSL requirement or VM requirement.
 
 ## Prerequisites before physical execution
 
-1. Configure the Worker secret `TELEGRAM_SESSION_MASTER_KEY` as 32 random
-   bytes encoded in hex, plus the Telegram application API ID and API hash.
+1. Configure the STAGING Worker secrets `TELEGRAM_SESSION_MASTER_KEY` as 32 random
+   bytes encoded in hex, `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
+   Confirm the isolated D1 database, R2 bucket, DO namespace, Container image
+   and approved data jurisdiction before deployment. Never configure Production.
    Account-mode startup fails closed if any are absent. The DO derives a
    per-account HKDF-SHA256 key; no root key is stored in R2 or DO storage.
 2. The Container starts the real `ProofRuntime` using
@@ -58,9 +62,12 @@ requirement, WSL requirement or VM requirement.
    sends, UNKNOWN reconciliation, generation fencing and shutdown/restart
    recovery. Verify durable D1 projection before journal acknowledgement and
    measure the actual inbound latency.
-7. Three consenting disposable Telegram accounts are available: two owners
-   (A and B) and one independent recipient (C). Never use employee, customer,
-   personal production or shared business accounts.
+7. Four consenting test-only Telegram accounts are available: three working
+   accounts A (Shared), B (Personal employee), C (Personal team), and one
+   independent recipient D. A has two distinct CRM employees with reply grants;
+   B and C have the corresponding employee/team grants. Include a read-only
+   employee and a second tenant in the CRM test fixtures. Never use employee,
+   customer, personal production or shared business accounts.
 
 ## Physical procedure once prerequisites are complete
 
@@ -69,7 +76,7 @@ use the official Telegram clients to scan QR and enter any 2FA challenge.
 No API hash, password, QR URI, session key or message content is copied into
 logs, evidence files or this chat.
 
-For each owner account A and B:
+For each working account A, B and C:
 
 1. Create a separate CRM Telegram connection and obtain explicit owner consent.
 2. Display the short-lived QR challenge in the authenticated owner UI.
@@ -78,12 +85,12 @@ For each owner account A and B:
    challenge UI. The secret is transient and never persisted to D1.
 4. Verify `get_me` identity against the owner-confirmed account. Stop on any
    mismatch. Close the owner's official Telegram client.
-5. Have recipient C send a new harmless message in the existing private chat.
+5. Have recipient D send a new harmless message in the existing private chat.
    Verify it is received exactly once in the CRM Inbox and associated with
    the correct Telegram account and CRM Party.
 6. Send one harmless reply from CRM. If the result is UNKNOWN or ambiguous,
    do not retry. Reconcile by the exact MTProto random ID.
-7. C verifies the reply in the same private chat and confirms the sender in
+7. D verifies the reply in the same private chat and confirms the sender in
    both official Telegram mobile and Desktop clients.
 8. Stop and restart the Container without revoking the account. Verify R2
    restore, update catch-up from the durable cursor and exactly-once CRM
@@ -91,15 +98,23 @@ For each owner account A and B:
 9. Revoke the CRM connection. Verify the Telegram authorization is revoked
    and that restore of the old generation fails closed.
 
-After both accounts, verify tenant isolation, independent account fencing,
-shared/personal grants, ReplyPermit, outbox idempotency, unknown-send
-reconciliation, and audit attribution to the CRM employee who replied.
+Before revoking the three accounts, verify the same recipient D produces
+three independent conversations, Shared account A supports two CRM employees,
+and Personal accounts B and C enforce the distinct employee/team assignments.
+Verify tenant isolation, read-only denial of reply, unauthorized administration
+denial, direct URL after reload, assignment/Party/Interaction, grant removal
+before send, outbox idempotency, UNKNOWN reconciliation, and exact author audit.
+The employee device must use only the CRM browser; the owner's Telegram
+client remains closed. After idle shutdown, verify the scheduled ten-minute
+catch-up without QR, immediate outgoing wake, and five-minute idle shutdown.
+Exercise failed alarm recovery without changing those normal deadlines.
 Verify an existing working conversation accepts a reply more than 24 hours
 after the last inbound message without requiring a new incoming message.
 The deterministic suite must also cover a 30-day-old conversation. Current
 rights, explicit revocation, customer opt-out and Telegram limits still apply.
-Measure incoming and outgoing latency; a five-minute Cron recovery path is
-not evidence of immediate incoming delivery.
+Measure incoming and outgoing latency and cold restart duration in milliseconds;
+record the three observed measurements without imposing an unapproved SLA.
+An offline MTProto connection does not receive messages until recovery.
 
 Any identity mismatch, unexpected peer, stale generation, cursor regression,
 unconfirmed send, secret exposure or cross-tenant result is an immediate STOP.
@@ -114,9 +129,10 @@ session material, passwords, tokens, message contents, screenshots and
 free-form notes.
 
 Evidence includes the exact source SHA, Cloudflare Worker version ID,
-Container image digest, both account lifecycle results, independent recipient
-verification, runtime recovery/fencing, network allowlist and safety
-assertions. A local Node invocation validates only the evidence structure; it
+Container image digest, three account lifecycle results, independent recipient
+verification, rights and CRM workflow assertions, runtime recovery/fencing,
+network allowlist, measured latencies and safety assertions. Schema version 2
+does not accept the previous two-account evidence. A local Node invocation validates only the evidence structure; it
 does not authenticate Telegram or make the physical result true.
 
 ```text
@@ -129,8 +145,9 @@ metadata, not guessed.
 
 ## Acceptance boundary
 
-A PASS proves only the bounded two-account STAGING scenario and exact tested
-artifacts. It does not approve employee/customer accounts or Production.
+A PASS proves only the bounded three-working-account STAGING scenario and exact
+tested artifacts; it is not the independent Production Gate B or the optional
+ten-account scaling test. It does not approve employee/customer accounts or Production.
 Cloudflare Container scheduling policy remains public beta as of 2026-12-03;
 Production requires a separate deployment, cost, residency, security and
 availability review.
