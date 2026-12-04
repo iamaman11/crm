@@ -7,7 +7,7 @@ import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {SearchField} from "./SearchField";
 import {openAccountFromParty,openQualityFromParty,savedPartyListScroll} from "./navigation";
-import {partyHref,reviewHref,serviceHref} from "./routes";
+import {partyHref,reviewHref,serviceHref,telegramHref} from "./routes";
 
 export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [cursor,setCursor]=useState("");
@@ -62,7 +62,8 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
       <p><small>ID: {p.partyId}</small></p>
       <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void edit(p.partyId)}>Редактировать</Button>{" "}
       <Button variant="secondary" onClick={()=>openAccountFromParty(p.partyId)}>Создать клиента</Button>{" "}
-      <a href={serviceHref({partyId:p.partyId})}>Обращения</a>
+      <a href={serviceHref({partyId:p.partyId})}>Обращения</a>{" · "}
+      <a href={telegramHref({partyId:p.partyId})}>Telegram</a>
     </Card>)}</div>
     {!initialPartyId&&!query.busy&&!query.error&&query.data?.parties.length===0&&<p>{search?"Участники не найдены.":"Записей пока нет."}</p>}
     {initialPartyId&&!focused.busy&&!focused.error&&!focused.data&&<p>Участник не найден.</p>}

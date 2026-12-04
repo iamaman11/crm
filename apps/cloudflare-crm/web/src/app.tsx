@@ -74,7 +74,7 @@ function App() {
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
-    route.screen==="telegram"?<TelegramScreen initialConversationId={route.conversationId??""}/>:
+    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} partyId={route.partyId}/>:
     route.screen==="consents"?<ConsentScreen/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen/>:

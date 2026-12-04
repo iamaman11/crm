@@ -187,9 +187,11 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="telegram"){
     const ids=params.getAll("conversationId"),id=ids[0]??"";
-    if([...params.keys()].some(key=>key!=="conversationId")||ids.length>1||(ids.length>0&&(!id||!validTeamId(id))))
+    const parties=params.getAll("partyId"),partyId=parties[0]??"";
+    if([...params.keys()].some(key=>key!=="conversationId"&&key!=="partyId")||ids.length>1||parties.length>1||
+      (ids.length>0&&!validTeamId(id))||(parties.length>0&&!validTeamId(partyId)))
       return {kind:"not-found",path:source};
-    return {kind:"section",screen:"telegram",partyId:"",accountId:"",...(id?{conversationId:id}:{})};
+    return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{})};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -398,4 +400,11 @@ export function dealHref(dealId:string):string {
 export function searchHref(query:string):string {
   const term=query.trim();
   return "#search"+(term?"?"+new URLSearchParams({query:term}).toString():"");
+}
+
+export function telegramHref({conversationId,partyId}:{conversationId?:string;partyId?:string}):string {
+  const params=new URLSearchParams();
+  if(conversationId)params.set("conversationId",conversationId);
+  if(partyId)params.set("partyId",partyId);
+  return "#telegram"+(params.size?"?"+params.toString():"");
 }

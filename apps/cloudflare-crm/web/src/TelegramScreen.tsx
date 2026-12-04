@@ -2,11 +2,14 @@ import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
   TelegramMessageDirection,TelegramMessageStatus,TelegramOutboxStatus,
+  MemberRole,ContactPointKind,ContactPointStatus,
   type TelegramConversationEntry,type TelegramConversation,
 } from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
+import {PartyPicker,PartyName} from "./Pickers";
+import {telegramHref} from "./routes";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
 
@@ -52,6 +55,59 @@ function Message({item}:{item:TelegramConversationEntry}){
   }
   return null;
 }
+function LinkParty({conversation,refresh}:{conversation:TelegramConversation;refresh:()=>Promise<unknown>}){
+  const [partyId,setPartyId]=useState("");
+  const [contactId,setContactId]=useState("");
+  const [cursor,setCursor]=useState("");
+  const [open,setOpen]=useState(false);
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const contacts=useQuery(useCallback((signal:AbortSignal)=>partyId&&open?
+    api.contactPoints.listContactPoints({partyId,kind:ContactPointKind.MESSAGING,
+      status:ContactPointStatus.ACTIVE,page:{pageSize:100,pageToken:cursor}},{signal}):Promise.resolve(undefined),
+    [partyId,open,cursor]));
+  const mutation=useMutation({
+    storageKey:"crm.telegram.link.pending.v1:"+conversation.conversationId,
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>(await api.telegramInbox.getConversationMutationReceipt({
+      conversationId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh
+  });
+  const stableValue="telegram:"+conversation.peerUserId.toString();
+  const matches=contacts.data?.contactPoints.filter(point=>point.normalizedValue===stableValue)??[];
+  if(conversation.partyId)return <p>Клиент: <PartyName partyId={conversation.partyId}/>{" · "}
+    <a href={telegramHref({partyId:conversation.partyId})}>Все диалоги клиента</a></p>;
+  if(me.data?.role!==MemberRole.ADMIN||!me.data.active||me.stale)return null;
+  return <section aria-label="Привязка клиента">
+    <Button variant="secondary" disabled={mutation.busy} onClick={()=>setOpen(value=>!value)}>
+      {open?"Закрыть":"Привязать клиента"}
+    </Button>
+    {open&&<form className={styles.settingsForm} onSubmit={event=>{
+      event.preventDefault();
+      if(!partyId||!matches.some(point=>point.contactPointId===contactId)||mutation.pending)return;
+      void mutation.runIntent(()=>prepareMutation(input=>api.telegramInbox.linkConversationToParty(input),{
+        conversationId:conversation.conversationId,partyId,contactPointId:contactId,
+        precondition:{idempotencyKey:mutation.key,expectedVersion:conversation.version}
+      },conversation.conversationId),refresh);
+    }}>
+      <p>Подтвердите личность собеседника по надёжному доказательству. Контакт в CRM должен иметь значение {stableValue}.</p>
+      <PartyPicker value={partyId} onSelect={id=>{setPartyId(id);setContactId("");setCursor("");mutation.changed();}}/>
+      <QueryNotice query={contacts}/>
+      <label>Контакт Telegram<select value={contactId} required disabled={mutation.pending||contacts.busy}
+        onChange={event=>{setContactId(event.target.value);mutation.changed();}}>
+        <option value="">Выберите контакт</option>
+        {matches.map(point=><option key={point.contactPointId} value={point.contactPointId}>{point.displayValue}</option>)}
+      </select></label>
+      {partyId&&!contacts.busy&&!contacts.error&&matches.length===0&&<p>На этой странице нет контакта с совпадающим Telegram ID.
+        {" "}<a href={"#contacts?partyId="+encodeURIComponent(partyId)}>Управление контактами</a></p>}
+      {partyId&&(cursor||contacts.data?.pageInfo?.nextPageToken)&&<Paging busy={contacts.busy}
+        next={contacts.data?.pageInfo?.nextPageToken??""} onFirst={()=>{setCursor("");setContactId("");}}
+        onNext={()=>{setCursor(contacts.data?.pageInfo?.nextPageToken??"");setContactId("");}}/>}
+      <Button type="submit" disabled={!partyId||!contactId||mutation.pending||mutation.busy||contacts.stale}>Подтвердить привязку</Button>
+    </form>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
 function Chat({conversationId}:{conversationId:string}){
   const [cursor,setCursor]=useState("");
   const [text,setText]=useState("");
@@ -89,7 +145,7 @@ function Chat({conversationId}:{conversationId:string}){
         onClick={()=>void reload().catch(()=>{})}>Обновить</Button>
     </div>
     <QueryNotice query={conversation}/>
-    {current?.partyId&&<a href={"#parties?partyId="+encodeURIComponent(current.partyId)}>Карточка участника</a>}
+    {current&&<LinkParty key={current.conversationId} conversation={current} refresh={conversation.reload}/>} 
     <QueryNotice query={history}/>
     {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={history.busy}
       onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
@@ -118,7 +174,7 @@ function Chat({conversationId}:{conversationId:string}){
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId}:{initialConversationId:string}){
+export function TelegramScreen({initialConversationId,partyId=""}:{initialConversationId:string;partyId?:string}){
   const [settings,setSettings]=useState(false);
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
@@ -129,12 +185,13 @@ export function TelegramScreen({initialConversationId}:{initialConversationId:st
     page:{pageSize:50,pageToken:accountCursor}
   },{signal}),[accountCursor]));
   const conversations=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listConversations({
-    page:{pageSize:50,pageToken:cursor},search,...(accountId?{accountId}:{})
-  },{signal}),[accountId,search,cursor]));
+    page:{pageSize:50,pageToken:cursor},search,...(accountId?{accountId}:{}),...(partyId?{partyId}:{})
+  },{signal}),[accountId,search,cursor,partyId]));
   return <>
     <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>}/>
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
       <Card title="Диалоги">
+        {partyId&&<p>Клиент: <PartyName partyId={partyId}/>{" · "}<a href={telegramHref({})}>Все диалоги</a></p>}
         <label htmlFor="telegram-account">Аккаунт</label>
         <select id="telegram-account" value={accountId} onChange={event=>{setAccountId(event.target.value);setCursor("");}}>
           <option value="">Все доступные аккаунты</option>
@@ -146,14 +203,14 @@ export function TelegramScreen({initialConversationId}:{initialConversationId:st
           next={accounts.data?.pageInfo?.nextPageToken??""} busy={accounts.busy}
           onNext={()=>setAccountCursor(accounts.data?.pageInfo?.nextPageToken??"")} onFirst={()=>setAccountCursor("")}/>}
         <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(searchDraft.trim());setCursor("");}}>
-          <input aria-label="Поиск диалогов" placeholder="Поиск" maxLength={200} value={searchDraft}
+          <input aria-label="Поиск диалогов" placeholder="Поиск" maxLength={120} value={searchDraft}
             onChange={event=>setSearchDraft(event.target.value)}/>
           <Button type="submit" variant="secondary">Найти</Button>
         </form>
         <QueryNotice query={conversations}/>
         <ul className={styles.dialogs}>{conversations.data?.conversations.map(item=><li key={item.conversationId}>
           <button type="button" aria-current={initialConversationId===item.conversationId?"page":undefined}
-            onClick={()=>navigateTo("#telegram?conversationId="+encodeURIComponent(item.conversationId))}>
+            onClick={()=>navigateTo(telegramHref({conversationId:item.conversationId,...(partyId?{partyId}:{})}))}>
             <strong>{peerName(item)}</strong>
             <small>{dateText(item.lastMessageAt)}{item.unreadCount>0n?" · "+item.unreadCount.toString():""}</small>
           </button>
