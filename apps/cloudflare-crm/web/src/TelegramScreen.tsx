@@ -8,6 +8,7 @@ import {api,dateText} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
+import {TelegramAccounts} from "./TelegramAccounts";
 
 const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.QUEUED]:"В очереди",
@@ -118,6 +119,7 @@ function Chat({conversationId}:{conversationId:string}){
   </section>;
 }
 export function TelegramScreen({initialConversationId}:{initialConversationId:string}){
+  const [settings,setSettings]=useState(false);
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
@@ -130,8 +132,8 @@ export function TelegramScreen({initialConversationId}:{initialConversationId:st
     page:{pageSize:50,pageToken:cursor},search,...(accountId?{accountId}:{})
   },{signal}),[accountId,search,cursor]));
   return <>
-    <PageHeader title="Telegram" description="Рабочие личные диалоги"/>
-    <div className={styles.layout}>
+    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>}/>
+    {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
       <Card title="Диалоги">
         <label htmlFor="telegram-account">Аккаунт</label>
         <select id="telegram-account" value={accountId} onChange={event=>{setAccountId(event.target.value);setCursor("");}}>
@@ -162,6 +164,6 @@ export function TelegramScreen({initialConversationId}:{initialConversationId:st
       </Card>
       {initialConversationId?<Chat key={initialConversationId} conversationId={initialConversationId}/>:
         <FeedbackPanel tone="warning" title="Выберите диалог"/>}
-    </div>
+    </div>}
   </>;
 }

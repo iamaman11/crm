@@ -18,3 +18,10 @@
 .composer{display:grid;gap:.5rem;margin-top:1rem}
 .composer textarea{font:inherit;color:inherit;background:var(--crm-surface);border:1px solid var(--crm-border);border-radius:var(--crm-radius);padding:.65rem;resize:vertical;width:100%;box-sizing:border-box}
 @media(max-width:720px){.layout{grid-template-columns:minmax(0,1fr)}.timeline{max-height:55vh}}
+
+.settingsForm{display:grid;gap:.65rem;max-width:36rem;margin:.75rem 0}
+.settingsForm label{display:grid;gap:.3rem}
+.settingsForm input,.settingsForm select{font:inherit;color:inherit;background:var(--crm-surface);border:1px solid var(--crm-border);border-radius:var(--crm-radius);padding:.5rem;min-width:0}
+.loginQr{width:min(100%,16rem);height:auto;display:block;background:white}
+.grants{list-style:none;padding:0;display:grid;gap:.5rem}
+.grants li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;border-bottom:1px solid var(--crm-border);padding:.5rem 0}
