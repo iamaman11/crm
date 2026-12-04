@@ -819,7 +819,9 @@ BEFORE INSERT ON crm_telegram_outbox BEGIN
         AND g.account_id=NEW.account_id
     WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
-      AND p.expires_at>NEW.created_at AND m.state<>'tombstoned'
+      AND p.issued_at<=NEW.created_at AND p.expires_at>NEW.created_at
+      AND m.conversation_id=p.conversation_id AND m.direction='inbound'
+      AND m.origin='telegram' AND m.state<>'tombstoned'
       AND c.account_id=NEW.account_id AND c.status='open' AND a.status='active'
       AND a.session_generation=NEW.session_generation
       AND g.permission='reply' AND g.status='active'
@@ -930,7 +932,9 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
       ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id
     WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
-      AND p.expires_at>NEW.updated_at AND m.state<>'tombstoned'
+      AND p.issued_at<=NEW.updated_at AND p.expires_at>NEW.updated_at
+      AND m.conversation_id=p.conversation_id AND m.direction='inbound'
+      AND m.origin='telegram' AND m.state<>'tombstoned'
       AND c.account_id=NEW.account_id AND c.status='open'
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_STALE') END;
 
@@ -1010,6 +1014,7 @@ BEFORE INSERT ON crm_telegram_reply_permits BEGIN
       AND m.conversation_id=NEW.conversation_id
       AND m.direction='inbound' AND m.origin='telegram'
       AND m.state<>'tombstoned' AND c.status='open'
+      AND m.occurred_at<=NEW.issued_at
   ) THEN RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_SOURCE_INVALID') END;
 END;
 

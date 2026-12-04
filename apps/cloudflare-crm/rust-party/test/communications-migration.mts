@@ -262,6 +262,15 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     1,
     "Telegram message edits are audited as provider updates",
   );
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_reply_permits (" +
+      "tenant,permit_id,conversation_id,source_inbound_message_id,purpose," +
+      "status,issued_at,expires_at,version,issuer_kind,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "premature-" + permitId, conversationId, inboundMessageId,
+    "customer_support", "active", 129, 1_000, 1, "inbound_message",
+    requestId("premature-permit"),
+  ));
   await sql(
     "INSERT INTO crm_telegram_reply_permits (" +
       "tenant,permit_id,conversation_id,source_inbound_message_id,purpose," +
@@ -318,6 +327,22 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     teamMemberIdentity, 1, createdAt, createdAt, requestId(operation),
   );
 
+  await assert.rejects(() => sql(
+    "INSERT INTO crm_telegram_outbox (" +
+      "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
+      "reply_grant_version,reply_team_version,session_generation,idempotency_key," +
+      "random_id,payload_digest,body_ciphertext,body_nonce,encryption_key_version," +
+      "actor_identity,actor_membership_version,state,created_at,updated_at,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,'queued',139,139,?)",
+    "tenant-a", "premature-" + outboxId, accountId, conversationId, permitId,
+    grantId, 1, 1, "premature-reply-" + accountId, 9000, blob(32), blob(16),
+    blob(12), 1, staffIdentity, 1, requestId("premature-reply"),
+  ));
+  assert.equal((await sql(
+    "SELECT COUNT(*) AS n FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' " +
+      "AND operation='outbox.queue_reply' AND idempotency_key=?",
+    "premature-reply-" + accountId,
+  ))[0]?.n, 0, "a rejected enqueue cannot create a receipt");
   await sql(
     "INSERT INTO crm_telegram_outbox (" +
       "tenant,outbox_id,account_id,conversation_id,reply_permit_id,reply_grant_id," +
