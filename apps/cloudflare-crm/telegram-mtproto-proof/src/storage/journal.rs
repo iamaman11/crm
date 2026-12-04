@@ -1158,9 +1158,17 @@ mod tests {
             peer_user_id: 21,
             message_id: 17,
         };
-        journal.mark_sending(10, other_inbound, &independent).unwrap();
-        journal.record_outcome(10, 94, SendOutcome::Unknown).unwrap();
-        assert!(journal.mark_sending(10, other_inbound, &independent).is_err());
+        journal
+            .mark_sending(10, other_inbound, &independent)
+            .unwrap();
+        journal
+            .record_outcome(10, 94, SendOutcome::Unknown)
+            .unwrap();
+        assert!(
+            journal
+                .mark_sending(10, other_inbound, &independent)
+                .is_err()
+        );
         assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
         assert_eq!(journal.outcome(94).unwrap(), Some(SendOutcome::Unknown));
         assert_eq!(journal.status().unwrap().uncertain, 2);

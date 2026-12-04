@@ -275,38 +275,112 @@ export function parseRuntimeScope(value) {
   return Object.freeze({ generation, keyVersion, mode });
 }
 
-// The wake marker is not a provider receipt. Fence the scope in the same
-// transaction as the marker so a retired generation cannot overwrite a
-// successor's pending work.
-export async function recordUpdateWake(storage, keys, generation, token, now) {
+// One account-scoped alarm schedules both useful work and idle shutdown.
+// The native running bit and health response remain authoritative for
+// process presence/readiness. Never restore a cached READY after DO restart.
+const CONTAINER_TRANSITIONS = Object.freeze({
+  stopped: Object.freeze(["starting", "restoring", "draining", "failed"]),
+  starting: Object.freeze(["restoring", "draining", "stopped", "failed"]),
+  restoring: Object.freeze(["ready", "draining", "stopped", "failed"]),
+  ready: Object.freeze(["restoring", "draining", "stopped", "failed"]),
+  draining: Object.freeze(["stopped", "failed"]),
+  failed: Object.freeze(["starting", "restoring", "draining", "stopped"]),
+});
+
+export class ContainerLifecycle {
+  constructor(now) {
+    this.phase = "stopped";
+    this.enteredAt = now;
+  }
+
+  transition(next, now) {
+    if (!Number.isSafeInteger(now) || now < 0 ||
+        !Object.hasOwn(CONTAINER_TRANSITIONS, next)) throw new TypeError("invalid lifecycle transition");
+    if (this.phase === next) return null;
+    if (!CONTAINER_TRANSITIONS[this.phase].includes(next)) {
+      throw new Error("invalid container transition: " + this.phase + " -> " + next);
+    }
+    const event = { from: this.phase, to: next, duration_ms: Math.max(0, now - this.enteredAt) };
+    this.phase = next;
+    this.enteredAt = now;
+    return event;
+  }
+}
+
+// Initial policy, to be tuned against physical cold-start and latency data.
+// These are idle resource deadlines, not delays imposed on live operations.
+export function containerIdleDeadline(now, mode, ownerLogin) {
+  return now + (mode === "smoke" || ownerLogin ? 60_000 : 15_000);
+}
+
+export function markerDeadline(marker, now) {
+  if (!marker) return null;
+  // Preexisting wake markers were immediately due.
+  return Number.isSafeInteger(marker.at) && marker.at > 0 ? marker.at : now;
+}
+
+async function scheduleAccountAlarm(txn, wakeKey, idleKey, now) {
+  const wake = markerDeadline(await txn.get(wakeKey), now);
+  const idle = idleKey ? markerDeadline(await txn.get(idleKey), now) : null;
+  const next = Math.min(wake ?? Infinity, idle ?? Infinity);
+  if (Number.isFinite(next)) await txn.setAlarm(Math.max(now, next));
+}
+
+export async function scheduleRuntimeAlarm(storage, keys, now) {
+  return storage.transaction(txn => scheduleAccountAlarm(txn, keys.wake, keys.idle, now));
+}
+
+// Fence the generation and coalesce notifications transactionally.
+export async function recordUpdateWake(storage, keys, generation, token, now, recovery = false) {
   return storage.transaction(async txn => {
     const scope = await txn.get(keys.scope);
     if (scope?.mode !== "account" || !matchesRuntimeGeneration(scope, generation) ||
         await txn.get(keys.revocation) ||
         typeof await txn.get(keys.name) !== "string") return false;
-    await txn.put(keys.wake, { generation, token });
-    await txn.setAlarm(now);
+    const existing = await txn.get(keys.wake);
+    // Cron repairs a missing schedule, never overrides a provider deadline.
+    if (!recovery || existing?.generation !== generation) {
+      await txn.put(keys.wake, { generation, token, at: now });
+    }
+    await scheduleAccountAlarm(txn, keys.wake, keys.idle, now);
     return true;
   });
 }
 
-// Never erase a wake that arrived while the projection was in flight.
-export async function completeUpdateWake(storage, key, wake, nextAt, now) {
+// Never erase a wake that arrived while projection was in flight.
+export async function completeUpdateWake(storage, key, wake, nextAt, now, idleKey) {
   if (!Number.isSafeInteger(nextAt) || nextAt < 0) {
     throw new TypeError("invalid account alarm deadline");
   }
   return storage.transaction(async txn => {
     const current = await txn.get(key);
-    if (current?.token !== wake.token || current?.generation !== wake.generation) {
-      if (current) await txn.setAlarm(now);
-      return Boolean(current);
+    if (current?.token === wake.token && current?.generation === wake.generation) {
+      if (nextAt > 0) await txn.put(key, { ...wake, at: Math.max(now, nextAt) });
+      else await txn.delete(key);
     }
-    if (nextAt > 0) {
-      await txn.setAlarm(Math.max(now, nextAt));
-      return true;
+    await scheduleAccountAlarm(txn, key, idleKey, now);
+    return Boolean(await txn.get(key));
+  });
+}
+
+export async function recordIdleDeadline(storage, keys, scope, token, at, now) {
+  if (!Number.isSafeInteger(at) || at <= now) throw new TypeError("invalid idle deadline");
+  return storage.transaction(async txn => {
+    if (!sameRuntimeScope(await txn.get(keys.scope) ?? null, scope) ||
+        await txn.get(keys.revocation)) return false;
+    await txn.put(keys.idle, { generation: scope.generation, token, at });
+    await scheduleAccountAlarm(txn, keys.wake, keys.idle, now);
+    return true;
+  });
+}
+
+export async function completeIdleDeadline(storage, keys, marker, now) {
+  return storage.transaction(async txn => {
+    const current = await txn.get(keys.idle);
+    if (current?.token === marker?.token && current?.generation === marker?.generation) {
+      await txn.delete(keys.idle);
     }
-    await txn.delete(key);
-    return false;
+    await scheduleAccountAlarm(txn, keys.wake, keys.idle, now);
   });
 }
 

@@ -10,6 +10,11 @@ import {
   revocationMayRetry,
   recordUpdateWake,
   completeUpdateWake,
+  ContainerLifecycle,
+  containerIdleDeadline,
+  recordIdleDeadline,
+  completeIdleDeadline,
+  markerDeadline,
   parseControlCommand,
   canAdvanceRuntimeScope,
   claimControlAttempt,
@@ -105,7 +110,7 @@ test("durable update wakes preserve newer notifications and fence retired genera
   assert.equal(await recordUpdateWake(storage, keys, 4, "second", 102), true);
   assert.equal(await completeUpdateWake(storage, keys.wake, processing, 0, 103), true);
   assert.equal(data.get("alarm"), 103);
-  assert.deepEqual(data.get(keys.wake), { generation: 4, token: "second" });
+  assert.deepEqual(data.get(keys.wake), { generation: 4, token: "second", at: 102 });
   assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), 104, 104), true);
   data.set(keys.revocation, true);
   assert.equal(await recordUpdateWake(storage, keys, 4, "retired", 105), false);
@@ -114,7 +119,7 @@ test("durable update wakes preserve newer notifications and fence retired genera
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "account" }));
   assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "successor", 107), true);
   assert.equal(await completeUpdateWake(storage, keys.wake, processing, 0, 108), true);
-  assert.deepEqual(data.get(keys.wake), { generation: 5, token: "successor" });
+  assert.deepEqual(data.get(keys.wake), { generation: 5, token: "successor", at: 107 });
   assert.equal(data.get("alarm"), 108);
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "smoke" }));
   assert.equal(await recordUpdateWake(storage, keys, 5, "smoke", 109), false);
@@ -144,6 +149,56 @@ test("account alarm drains successive committed work without a new external wake
   assert.deepEqual(alarms, [100, 101, 102, 500]);
   assert.equal(await completeUpdateWake(storage, keys.wake, marker, 0, 500), false);
   assert.equal(data.has(keys.wake), false);
+});
+
+test("container lifecycle enforces observed transitions and measures each phase", () => {
+  const lifecycle = new ContainerLifecycle(100);
+  assert.throws(() => lifecycle.transition("ready", 101), /invalid container transition/);
+  assert.deepEqual(lifecycle.transition("starting", 110), { from: "stopped", to: "starting", duration_ms: 10 });
+  assert.equal(lifecycle.transition("restoring", 112).duration_ms, 2);
+  assert.equal(lifecycle.transition("ready", 130).duration_ms, 18);
+  assert.equal(lifecycle.transition("draining", 145).duration_ms, 15);
+  assert.throws(() => lifecycle.transition("ready", 146), /invalid container transition/);
+  assert.equal(lifecycle.transition("stopped", 150).duration_ms, 5);
+  assert.equal(lifecycle.transition("restoring", 151).from, "stopped");
+  assert.equal(lifecycle.transition("failed", 155).duration_ms, 4);
+  assert.equal(lifecycle.transition("starting", 160).from, "failed");
+  assert.equal(containerIdleDeadline(100, "account", false), 15_100);
+  assert.equal(containerIdleDeadline(100, "account", true), 60_100);
+  assert.equal(containerIdleDeadline(100, "smoke", false), 60_100);
+});
+
+test("one alarm preserves provider work and generation-scoped idle deadlines", async () => {
+  const keys = { scope: "scope", name: "name", revocation: "revoked:4", wake: "wake", idle: "idle" };
+  const scope = parseRuntimeScope({ generation: 4, key_version: 1, mode: "account" });
+  const data = new Map([[keys.scope, scope], [keys.name, "crm-telegram-v1-" + "a".repeat(64)]]);
+  const storage = {
+    transaction: fn => fn({
+      get: async key => data.get(key),
+      put: async (key, value) => data.set(key, value),
+      delete: async key => data.delete(key),
+      setAlarm: async time => data.set("alarm", time),
+    }),
+  };
+  assert.equal(await recordUpdateWake(storage, keys, 4, "work", 100), true);
+  const wake = data.get(keys.wake);
+  assert.equal(await completeUpdateWake(storage, keys.wake, wake, 500, 101, keys.idle), true);
+  assert.equal(await recordIdleDeadline(storage, keys, scope, "idle1", 150, 102), true);
+  assert.equal(data.get("alarm"), 150);
+  const idle = data.get(keys.idle);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "cron", 120, true), true);
+  assert.equal(data.get(keys.wake).at, 500);
+  assert.equal(await recordIdleDeadline(storage, keys, scope, "idle2", 170, 130), true);
+  await completeIdleDeadline(storage, keys, idle, 150);
+  assert.equal(data.get(keys.idle).token, "idle2");
+  assert.equal(data.get("alarm"), 170);
+  await completeIdleDeadline(storage, keys, data.get(keys.idle), 170);
+  assert.equal(data.get("alarm"), 500);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "enqueue", 180), true);
+  assert.equal(data.get("alarm"), 180);
+  assert.equal(markerDeadline({ generation: 4, token: "legacy" }, 190), 190);
+  data.set(keys.revocation, true);
+  assert.equal(await recordIdleDeadline(storage, keys, scope, "retired", 200, 190), false);
 });
 
 test("R2 object key is opaque and generation/key-version isolated", () => {

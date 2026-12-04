@@ -11,6 +11,12 @@ import {
   revocationMayRetry,
   recordUpdateWake,
   completeUpdateWake,
+  ContainerLifecycle,
+  containerIdleDeadline,
+  markerDeadline,
+  recordIdleDeadline,
+  completeIdleDeadline,
+  scheduleRuntimeAlarm,
   CONTROL_PATH,
   MAX_CONTROL_BODY_BYTES,
   MAX_PASSWORD_BYTES,
@@ -43,6 +49,12 @@ const sessionStoredKey = (generation) => `telegram-session-object-stored:${gener
 const NETWORK_POLICY_VERSION = 6;
 const RUNTIME_NAME_KEY = "telegram-runtime-name-v1";
 const UPDATE_WAKE_KEY = "telegram-update-wake-v1";
+const IDLE_DEADLINE_KEY = "telegram-idle-deadline-v1";
+const DRAIN_TIMEOUT_MS = 10_000;
+const runtimeAlarmKeys = (generation) => ({
+  scope: RUNTIME_SCOPE_KEY, name: RUNTIME_NAME_KEY,
+  revocation: revocationKey(generation), wake: UPDATE_WAKE_KEY, idle: IDLE_DEADLINE_KEY,
+});
 
 async function accountContainerEnv(env, scopeId, scope, sessionRequired) {
   const apiId = String(env.TELEGRAM_API_ID ?? "");
@@ -246,9 +258,11 @@ export class TelegramRuntime extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sockets = new Map();
+    this.lifecycle = new ContainerLifecycle(Date.now());
     this.startingContainer = null;
     this.readyPort = null;
     this.monitoring = null;
+    this.stoppingContainer = null;
     this.lifecycleBusy = false;
     this.revokingGeneration = null;
 
@@ -259,13 +273,19 @@ export class TelegramRuntime extends DurableObject {
       void ctx.blockConcurrencyWhile(async () => {
         const scope = await ctx.storage.get(RUNTIME_SCOPE_KEY);
         if (!scope || await ctx.storage.get(revocationKey(scope.generation))) {
-          await container.destroy();
+          await this.drainContainer("retired_scope");
           return;
         }
+        this.transition("restoring", "do_restart");
         await container.setInactivityTimeout(
           scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
         );
         this.observeContainerExit(container);
+        // Keep a surviving process on the durable idle deadline. If this
+        // is the first deployment of the state machine, create that deadline.
+        const idle = await ctx.storage.get(IDLE_DEADLINE_KEY);
+        if (idle?.generation !== scope.generation) await this.armIdle(scope);
+        else await scheduleRuntimeAlarm(ctx.storage, runtimeAlarmKeys(scope.generation), Date.now());
       });
     }
   }
@@ -276,12 +296,21 @@ export class TelegramRuntime extends DurableObject {
     if (url.pathname === "/internal/r2/authorize") return this.authorizeR2(request);
     if (url.pathname === "/internal/r2/mark-session") return this.markSessionStored(request);
     if (url.pathname === "/internal/updates/wake") return this.wakeUpdates(request);
+    if (this.stoppingContainer) await this.stoppingContainer;
     if (this.lifecycleBusy) return empty(429);
     this.lifecycleBusy = true;
     try {
       return await this.fetchLifecycle(request, url);
     } finally {
-      this.lifecycleBusy = false;
+      try {
+        // Only actual CRM control/probe traffic extends the idle window.
+        // TCP reads, R2 callbacks and provider pings never extend it.
+        if (this.readyPort && this.ctx.container?.running) {
+          await this.armIdle(this.readyPort.scope, this.readyPort.ownerLogin);
+        }
+      } finally {
+        this.lifecycleBusy = false;
+      }
     }
   }
 
@@ -290,27 +319,55 @@ export class TelegramRuntime extends DurableObject {
     const generation = Number(request.headers.get("x-crm-telegram-generation"));
     if (!Number.isSafeInteger(generation) || generation <= 0 ||
         request.headers.get("x-crm-telegram-generation") !== String(generation)) return empty(400);
-    const recorded = await recordUpdateWake(this.ctx.storage, {
-      scope: RUNTIME_SCOPE_KEY, name: RUNTIME_NAME_KEY,
-      revocation: revocationKey(generation), wake: UPDATE_WAKE_KEY,
-    }, generation, crypto.randomUUID(), Date.now());
+    const recovery = request.headers.get("x-crm-telegram-wake") === "recovery";
+    const recorded = await recordUpdateWake(this.ctx.storage, runtimeAlarmKeys(generation),
+      generation, crypto.randomUUID(), Date.now(), recovery);
     if (!recorded) return empty(409);
     return empty(204);
   }
 
   async alarm() {
     const wake = await this.ctx.storage.get(UPDATE_WAKE_KEY);
-    if (!wake) return;
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    const idle = await this.ctx.storage.get(IDLE_DEADLINE_KEY);
     const name = await this.ctx.storage.get(RUNTIME_NAME_KEY);
-    let nextAt = 0;
-    if (scope?.mode === "account" && matchesRuntimeGeneration(scope, wake.generation) &&
-        typeof name === "string" && !await this.ctx.storage.get(revocationKey(wake.generation))) {
-      // No lifecycle mutex is held here: the Communications owner calls
-      // the same DO's private control interface to recover and ACK pages.
-      nextAt = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
+    const now = Date.now();
+    const keys = runtimeAlarmKeys(scope?.generation ?? 0);
+    // Useful work has priority over idle shutdown. The projection uses
+    // this same DO's control interface, so no lifecycle lock is held over it.
+    if (wake && markerDeadline(wake, now) <= now) {
+      if (this.lifecycleBusy) throw new Error("telegram control in progress");
+      let nextAt = 0;
+      if (scope?.mode === "account" && matchesRuntimeGeneration(scope, wake.generation) &&
+          typeof name === "string" && !await this.ctx.storage.get(revocationKey(wake.generation))) {
+        nextAt = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
+      }
+      await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, nextAt, Date.now(), IDLE_DEADLINE_KEY);
+      return;
     }
-    await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, nextAt, Date.now());
+    if (idle && markerDeadline(idle, now) <= now) {
+      // Active operations own the process until they finish. Their finally
+      // block renews the deadline; alarm retries are the native failure path.
+      if (this.lifecycleBusy) throw new Error("telegram control in progress");
+      this.lifecycleBusy = true;
+      try {
+        // Re-read after acquiring the lock: a newer activity may supersede
+        // the idle decision. Work arriving during SIGTERM stays durably queued.
+        const current = await this.ctx.storage.get(IDLE_DEADLINE_KEY);
+        const pending = await this.ctx.storage.get(UPDATE_WAKE_KEY);
+        if (current?.token === idle.token &&
+            (!pending || markerDeadline(pending, Date.now()) > Date.now())) {
+          await this.drainContainer("idle");
+          await completeIdleDeadline(this.ctx.storage, keys, idle, Date.now());
+        } else {
+          await scheduleRuntimeAlarm(this.ctx.storage, keys, Date.now());
+        }
+      } finally {
+        this.lifecycleBusy = false;
+      }
+      return;
+    }
+    await scheduleRuntimeAlarm(this.ctx.storage, keys, now);
   }
 
   async fetchLifecycle(request, url) {
@@ -405,6 +462,11 @@ export class TelegramRuntime extends DurableObject {
         }
         return this.controlResponse(metadata, unavailable);
       }
+      // Keep QR/2FA alive during owner interaction, but do not keep an
+      // authorized account alive just because a transport read is pending.
+      if (this.readyPort) {
+        this.readyPort.ownerLogin = ["start_qr", "poll_qr", "complete_owner_password"].includes(command);
+      }
       if (command === "revoke") {
         await this.ctx.storage.put(revocationKey(scope.generation), {
           requestId: metadata.requestId, confirmed: false, attempted: true,
@@ -449,6 +511,7 @@ export class TelegramRuntime extends DurableObject {
       });
     } catch {
       this.readyPort = null;
+      if (this.lifecycle.phase === "ready") this.transition("restoring", "control_transport_failed");
       return empty(502);
     } finally {
       if (sensitiveBody) bytes?.fill(0);
@@ -459,11 +522,52 @@ export class TelegramRuntime extends DurableObject {
     }
   }
 
-  async stopRetiredContainer() {
+  transition(next, reason) {
+    const event = this.lifecycle.transition(next, Date.now());
+    if (event) console.log(JSON.stringify({ event: "crm.telegram.container.transition", ...event, reason }));
+  }
+
+  async armIdle(scope, ownerLogin = false) {
+    const now = Date.now();
+    await recordIdleDeadline(this.ctx.storage, runtimeAlarmKeys(scope.generation), scope,
+      crypto.randomUUID(), containerIdleDeadline(now, scope.mode, ownerLogin), now);
+  }
+
+  async drainContainer(reason) {
+    if (this.stoppingContainer) return this.stoppingContainer;
+    const stopping = this.stopContainer(reason);
+    this.stoppingContainer = stopping;
+    try {
+      await stopping;
+    } finally {
+      if (this.stoppingContainer === stopping) this.stoppingContainer = null;
+    }
+  }
+
+  async stopContainer(reason) {
     this.readyPort = null;
-    await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
     const container = this.ctx.container;
-    if (container?.running) await container.destroy();
+    if (container?.running) {
+      this.transition("draining", reason);
+      this.observeContainerExit(container);
+      // The Rust process handles SIGTERM, and every journal mutation is
+      // already committed to R2 before acknowledgement. No logout here.
+      try {
+        container.signal(15);
+        await Promise.race([this.monitoring, scheduler.wait(DRAIN_TIMEOUT_MS)]);
+      } catch {
+        // Native destroy is only a bounded shutdown failure escalation.
+      }
+      if (container.running) await container.destroy("telegram_shutdown_deadline");
+      if (container.running) throw new Error("telegram container stop unconfirmed");
+    }
+    if (this.monitoring) await this.monitoring;
+    await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
+    this.transition("stopped", reason);
+  }
+
+  async stopRetiredContainer() {
+    await this.drainContainer("retired_generation");
   }
 
   retiredResponse(metadata, retired, statusOnly) {
@@ -513,10 +617,11 @@ export class TelegramRuntime extends DurableObject {
   observeContainerExit(container) {
     if (this.monitoring) return;
     this.monitoring = container.monitor()
-      .then(() => console.log("CRM_TELEGRAM_CONTAINER_EXIT"))
-      .catch(() => console.error("CRM_TELEGRAM_CONTAINER_FAILED"))
-      .finally(() => {
+      .then(() => this.transition("stopped", "native_exit"))
+      .catch(() => this.transition("failed", "native_error"))
+      .finally(async () => {
         this.readyPort = null;
+        await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
         this.monitoring = null;
       });
     this.ctx.waitUntil(this.monitoring);
@@ -532,7 +637,16 @@ export class TelegramRuntime extends DurableObject {
     const starting = this.startContainer(scope);
     this.startingContainer = starting;
     try {
-      return await starting;
+      const port = await starting;
+      if (!port) {
+        if (this.ctx.container?.running) await this.drainContainer("startup_unavailable");
+        else this.transition("failed", "startup_unavailable");
+      }
+      return port;
+    } catch (error) {
+      if (this.ctx.container?.running) await this.drainContainer("startup_failed");
+      else this.transition("failed", "startup_failed");
+      throw error;
     } finally {
       if (this.startingContainer === starting) this.startingContainer = null;
     }
@@ -547,8 +661,10 @@ export class TelegramRuntime extends DurableObject {
     // network policy or the account-runtime startup contract changes.
     const policyVersion = await this.ctx.storage.get(NETWORK_POLICY_KEY);
     if (container.running && policyVersion !== NETWORK_POLICY_VERSION) {
-      await container.destroy();
+      await this.drainContainer("network_policy_changed");
     }
+    if (!container.running && this.monitoring) await this.monitoring;
+    this.transition(container.running ? "restoring" : "starting", "demand");
     await this.ctx.storage.put(NETWORK_POLICY_KEY, NETWORK_POLICY_VERSION);
 
     const scopeId = this.ctx.id.toString();
@@ -579,6 +695,7 @@ export class TelegramRuntime extends DurableObject {
         env: runtimeEnv,
       });
     }
+    this.transition("restoring", "native_start_accepted");
     await container.setInactivityTimeout(
       scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
     );
@@ -597,11 +714,12 @@ export class TelegramRuntime extends DurableObject {
         if (!response.ok) await response.body?.cancel();
         if (health?.status === "ready" &&
             (scope.mode === "smoke" || ["ready", "busy"].includes(health.mtproto_runtime))) {
-          this.readyPort = { scope, port };
+          this.transition("ready", "health_verified");
+          this.readyPort = { scope, port, ownerLogin: false };
           return port;
         }
         if (health?.mtproto_runtime === "failed") {
-          await container.destroy();
+          await this.drainContainer("runner_failed");
           return null;
         }
       } catch {
