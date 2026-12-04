@@ -2156,12 +2156,10 @@ impl OutboxItem {
             || source_message.conversation_id != permit.conversation_id
             || source_message.direction != MessageDirection::Inbound
             || source_message.origin != MessageOrigin::Telegram
-            || source_message.state == MessageState::Tombstoned
-            || source_message.body.is_none()
         {
             return Err(conflict(
                 "COMMUNICATIONS_REPLY_PERMIT_SOURCE_STALE",
-                "the source inbound message is missing, deleted, or no longer matches the reply permit",
+                "the immutable source identity no longer matches the reply permit",
             ));
         }
         Ok(())
@@ -3309,7 +3307,7 @@ mod tests {
     }
 
     #[test]
-    fn outbox_cannot_be_claimed_after_its_source_message_is_tombstoned() {
+    fn established_reply_permit_survives_source_message_deletion() {
         let account = active_account();
         let conversation = active_conversation(&account);
         let inbound = inbound_message(&conversation);
@@ -3339,7 +3337,15 @@ mod tests {
         let mut deleted_source = inbound.clone();
         deleted_source.tombstone_inbound(750).unwrap();
 
-        let error = outbox
+        assert!(deleted_source.body().is_none());
+        assert!(ReplyPermit::create(
+            ReplyPermitId::try_new("new-permit-deleted-source").unwrap(),
+            &conversation,
+            &deleted_source,
+            760,
+        )
+        .is_err());
+        outbox
             .claim(
                 1,
                 &account,
@@ -3355,9 +3361,8 @@ mod tests {
                 1_000,
                 800,
             )
-            .unwrap_err();
-        assert_eq!(error.code, "COMMUNICATIONS_REPLY_PERMIT_SOURCE_STALE");
-        assert_eq!(outbox.state(), OutboxState::Queued);
+            .unwrap();
+        assert_eq!(outbox.state(), OutboxState::Claimed);
     }
 
     #[test]

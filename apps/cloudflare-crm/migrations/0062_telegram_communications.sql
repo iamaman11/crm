@@ -820,7 +820,7 @@ BEFORE INSERT ON crm_telegram_outbox BEGIN
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
       AND p.issued_at<=NEW.created_at
       AND m.conversation_id=p.conversation_id AND m.direction='inbound'
-      AND m.origin='telegram' AND m.state<>'tombstoned'
+      AND m.origin='telegram'
       AND c.account_id=NEW.account_id AND c.status='open' AND a.status='active'
       AND a.session_generation=NEW.session_generation
       AND g.permission='reply' AND g.status='active'
@@ -933,7 +933,7 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
       AND p.issued_at<=NEW.updated_at
       AND m.conversation_id=p.conversation_id AND m.direction='inbound'
-      AND m.origin='telegram' AND m.state<>'tombstoned'
+      AND m.origin='telegram'
       AND c.account_id=NEW.account_id AND c.status='open'
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_REPLY_PERMIT_STALE') END;
 

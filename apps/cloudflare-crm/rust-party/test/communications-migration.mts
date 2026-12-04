@@ -451,6 +451,14 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     outboxId,
   );
 
+  // A deleted historical message loses its body, not the already established
+  // support relationship. Explicit revocation is tested below.
+  await sql(
+    "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL," +
+      "body_nonce=NULL,encryption_key_version=NULL,deleted_at=525,version=3," +
+      "updated_by=?,update_request_id=? WHERE tenant='tenant-a' AND message_id=?",
+    runtime, requestId("delete-inbound-source"), inboundMessageId,
+  );
   // The same old inbound authorization remains valid a month later.
   const monthLater = 30 * 24 * 60 * 60 * 1_000_000_000 + 140;
   const lateOutboxId = "telegram-outbox-late-" + accountId;

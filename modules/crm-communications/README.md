@@ -21,7 +21,10 @@ Important invariants:
   24-hour reply window; an established support conversation can continue after
   days or months, subject to explicit revocation, current grants, conversation
   state and provider restrictions. Session and delivery leases are independent
-  technical fences, not conversation time limits.
+  technical fences, not conversation time limits. Deleting the source message
+  removes its content but does not revoke a previously established permit;
+  the immutable source identity remains evidence. A deleted message cannot
+  establish a new permit.
 - A CRM reply is attributed to the authenticated human Access actor and the
   membership version captured when the outbox item is created. Telegram-origin
   outbound messages have no CRM author.
