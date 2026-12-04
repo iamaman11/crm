@@ -748,11 +748,15 @@ async fn upsert_runtime_message(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let created = bind(
         db,
-        "INSERT OR IGNORE INTO crm_telegram_conversations \
+        "INSERT INTO crm_telegram_conversations \
          (tenant,conversation_id,account_id,peer_user_id,status,unread_count,last_action,version,\
           created_at,updated_at,created_by,updated_by,created_request_id,updated_request_id) \
-         VALUES (?,?,?,CAST(? AS INTEGER),'open',0,'create',1,CAST(? AS INTEGER),CAST(? AS INTEGER),\
-          'service:telegram-runtime','service:telegram-runtime',?,?)",
+         SELECT ?,?,?,CAST(? AS INTEGER),'open',0,'create',1,CAST(? AS INTEGER),CAST(? AS INTEGER),\
+          'service:telegram-runtime','service:telegram-runtime',?,? \
+         WHERE EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+          WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
+          AND a.status IN ('active','sync_gap')) \
+         ON CONFLICT(tenant,conversation_id) DO NOTHING",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(&conversation_id),
@@ -762,6 +766,9 @@ async fn upsert_runtime_message(
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(request_id),
             JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?;
@@ -781,9 +788,11 @@ async fn upsert_runtime_message(
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
                   body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id) \
-                 VALUES (?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
-                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?) \
-                 ON CONFLICT(tenant,conversation_id,provider_message_id) DO NOTHING",
+                 SELECT ?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
+                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,? \
+                 WHERE EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+                   WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
+                   AND a.status IN ('active','sync_gap'))",
                 &[
                     JsValue::from_str(&actor.tenant),
                     JsValue::from_str(&message_id),
@@ -805,6 +814,9 @@ async fn upsert_runtime_message(
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(&recorded_by),
                     JsValue::from_str(&stored_request_id),
+                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(&account.account_id),
+                    JsValue::from_str(&account.generation),
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
@@ -829,9 +841,15 @@ async fn upsert_runtime_message(
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            db.batch(vec![created, insert, update_conversation])
+            let results = db
+                .batch(vec![created, insert, update_conversation])
                 .await
                 .map_err(|_| OwnerConnectionError::Storage)?;
+            if results.len() != 3 {
+                return storage_error();
+            }
+            require_one_change(&results[1])?;
+            require_one_change(&results[2])?;
         }
         Some(existing) if message.deleted && existing.state != "tombstoned" => {
             let update = bind(
@@ -839,20 +857,27 @@ async fn upsert_runtime_message(
                 "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL,\
                  encryption_key_version=NULL,deleted_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
-                 WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned'",
+                 WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
+                 AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+                   WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
+                   AND a.status IN ('active','sync_gap'))",
                 &[
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(request_id),
                     JsValue::from_str(&actor.tenant),
                     JsValue::from_str(&existing.message_id),
                     JsValue::from_str(&existing.version),
+                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(&account.account_id),
+                    JsValue::from_str(&account.generation),
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            update
+            let result = update
                 .run()
                 .await
                 .map_err(|_| OwnerConnectionError::Storage)?;
+            require_one_change(&result)?;
         }
         Some(existing)
             if existing.state != "tombstoned"
@@ -887,7 +912,10 @@ async fn upsert_runtime_message(
                 "UPDATE crm_telegram_messages SET state='edited',body_ciphertext=?,body_nonce=?,\
                  encryption_key_version=CAST(? AS INTEGER),edited_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
-                 WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned'",
+                 WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
+                 AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+                   WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
+                   AND a.status IN ('active','sync_gap'))",
                 &[
                     ciphertext.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
                     nonce.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
@@ -897,15 +925,32 @@ async fn upsert_runtime_message(
                     JsValue::from_str(&actor.tenant),
                     JsValue::from_str(&existing.message_id),
                     JsValue::from_str(&existing.version),
+                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(&account.account_id),
+                    JsValue::from_str(&account.generation),
                 ],
             )
             .map_err(|_| OwnerConnectionError::Storage)?;
-            update
+            let result = update
                 .run()
                 .await
                 .map_err(|_| OwnerConnectionError::Storage)?;
+            require_one_change(&result)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn require_one_change(result: &worker::D1Result) -> Result<(), OwnerConnectionError> {
+    if result
+        .meta()
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .and_then(|meta| meta.changes)
+        .unwrap_or_default()
+        != 1
+    {
+        return Err(OwnerConnectionError::VersionConflict);
     }
     Ok(())
 }
