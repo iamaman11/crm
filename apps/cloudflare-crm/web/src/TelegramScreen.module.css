@@ -1,0 +1,27 @@
+.layout{display:grid;grid-template-columns:minmax(15rem,21rem) minmax(0,1fr);gap:1rem;align-items:start}
+.layout>*{min-width:0}
+.search,.heading{display:flex;align-items:center;gap:.5rem;justify-content:space-between}
+.search{margin-top:.75rem}
+.search input{min-width:0;flex:1}
+.dialogs,.timeline{list-style:none;padding:0;margin:.75rem 0}
+.dialogs button{width:100%;text-align:left;background:transparent;color:inherit;border:0;border-bottom:1px solid var(--crm-border);padding:.75rem;cursor:pointer}
+.dialogs button[aria-current]{background:var(--crm-surface);outline:2px solid var(--crm-accent);outline-offset:-2px;border-radius:var(--crm-radius)}
+.dialogs small,.bubble small{display:block;color:var(--crm-text-muted);font-size:.8rem;margin-top:.25rem}
+.chat{border:1px solid var(--crm-border);border-radius:var(--crm-radius);padding:1rem;min-width:0}
+.heading h2{margin:0;overflow-wrap:anywhere}
+.timeline{display:flex;flex-direction:column;gap:.75rem;max-height:62vh;overflow:auto;overscroll-behavior:contain}
+.incoming,.outgoing{display:flex}
+.outgoing{justify-content:flex-end}
+.bubble{max-width:min(85%,42rem);border:1px solid var(--crm-border);border-radius:var(--crm-radius);padding:.55rem .8rem;background:var(--crm-surface);min-width:0;overflow-wrap:anywhere}
+.outgoing .bubble{border-color:var(--crm-accent)}
+.bubble p{margin:0;white-space:pre-wrap}
+.composer{display:grid;gap:.5rem;margin-top:1rem}
+.composer textarea{font:inherit;color:inherit;background:var(--crm-surface);border:1px solid var(--crm-border);border-radius:var(--crm-radius);padding:.65rem;resize:vertical;width:100%;box-sizing:border-box}
+@media(max-width:720px){.layout{grid-template-columns:minmax(0,1fr)}.timeline{max-height:55vh}}
+
+.settingsForm{display:grid;gap:.65rem;max-width:36rem;margin:.75rem 0}
+.settingsForm label{display:grid;gap:.3rem}
+.settingsForm input,.settingsForm select{font:inherit;color:inherit;background:var(--crm-surface);border:1px solid var(--crm-border);border-radius:var(--crm-radius);padding:.5rem;min-width:0}
+.loginQr{width:min(100%,16rem);height:auto;display:block;background:white}
+.grants{list-style:none;padding:0;display:grid;gap:.5rem}
+.grants li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;border-bottom:1px solid var(--crm-border);padding:.5rem 0}

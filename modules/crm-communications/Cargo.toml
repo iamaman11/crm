@@ -1,0 +1,15 @@
+[package]
+name = "crm-communications"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+crm-module-sdk = { path = "../../crates/crm-module-sdk" }
+serde = { workspace = true }
+zeroize = { version = "1.8.2", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

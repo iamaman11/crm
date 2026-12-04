@@ -9,6 +9,7 @@ import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref,servi
 import {PartyPicker,PartyName} from "./Pickers";
 import {allPipelines,stageName} from "./salesPipelineCatalog";
 import {InteractionTimeline} from "./InteractionTimeline";
+import {telegramHref} from "./routes";
 import {allOwners,ownerLabel} from "./ownerCatalog";
 import {AccountSalesAssignment} from "./SalesCoverage";
 
@@ -72,6 +73,7 @@ export function AccountDetails({accountId}:{accountId:string}) {
     {card.truncated?.tasks&&<p>Показаны первые {card.perCollectionLimit} задач.</p>}
     <a href={scopeHref("tasks",accountId)}>Все задачи клиента</a>
     <a href={documentsHref(accountId)}>Документы клиента</a>
+    {card.primaryParty&&<p><a href={telegramHref({partyId:card.primaryParty.partyId})}>Переписка Telegram</a></p>}
     <InteractionTimeline accountId={accountId}/>
   </>}</div>;
 }

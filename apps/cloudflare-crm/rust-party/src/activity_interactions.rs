@@ -56,18 +56,6 @@ pub(super) async fn receipt(db: &D1Database, tenant: &str, key: &str) -> Result<
         .first::<Receipt>(None).await
 }
 
-pub(super) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Interaction>> {
-    bind(
-        db,
-        "SELECT state FROM crm_activity_interactions WHERE tenant=? AND id=?",
-        &[JsValue::from_str(tenant), JsValue::from_str(id)],
-    )?
-    .first::<Row>(None)
-    .await?
-    .map(|row| decode(&row.state))
-    .transpose()
-}
-
 fn replay(row: Receipt, digest: &str, id: &str) -> WriteResult<Saved> {
     if row.digest != digest {
         return Err(rejected("IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
@@ -202,9 +190,40 @@ pub(super) async fn create(
     }
 }
 
+// The same account-scoped grant is evaluated before pagination and decoding.
+pub(super) fn interaction_access() -> &'static str {
+    "(json_extract(i.state,'$.telegram_source') IS NULL OR EXISTS (\
+       SELECT 1 FROM crm_activity_telegram_interaction_readers reader \
+       WHERE reader.tenant=i.tenant AND reader.interaction_id=i.id AND reader.identity=?))"
+}
+
+pub(super) async fn get_visible(
+    db: &D1Database,
+    actor: &access::Actor,
+    id: &str,
+) -> Result<Option<Interaction>> {
+    let access = interaction_access();
+    let sql = format!(
+        "SELECT i.state FROM crm_activity_interactions i WHERE i.tenant=? AND i.id=? AND {access}"
+    );
+    bind(
+        db,
+        &sql,
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .first::<Row>(None)
+    .await?
+    .map(|row| decode(&row.state))
+    .transpose()
+}
+
 pub(super) async fn list(
     db: &D1Database,
-    tenant: &str,
+    actor: &access::Actor,
     account_id: &str,
     deal_id: &str,
     cursor: &str,
@@ -226,19 +245,25 @@ pub(super) async fn list(
         }
         (timestamp.to_owned(), id.to_owned())
     };
-    let rows = bind(
-        db,
+    let access = interaction_access();
+    let sql = format!(
         concat!(
             "SELECT i.id,i.occurred_at_key,i.state,i.account_id, ",
             "(SELECT a.search_name FROM crm_account_records AS a ",
             "WHERE a.tenant=i.tenant AND a.id=i.account_id) AS account_name ",
             "FROM crm_activity_interactions AS i ",
-            "WHERE i.tenant=? AND (?='' OR i.account_id=?) AND (?='' OR i.deal_id=?) ",
+            "WHERE i.tenant=? AND {} AND (?='' OR i.account_id=?) AND (?='' OR i.deal_id=?) ",
             "AND (?='' OR i.occurred_at_key<? OR (i.occurred_at_key=? AND i.id<?)) ",
             "ORDER BY i.occurred_at_key DESC,i.id DESC LIMIT ?"
         ),
+        access
+    );
+    let rows = bind(
+        db,
+        &sql,
         &[
-            JsValue::from_str(tenant),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&actor.identity),
             JsValue::from_str(account_id),
             JsValue::from_str(account_id),
             JsValue::from_str(deal_id),
@@ -265,4 +290,77 @@ pub(super) async fn list(
         interactions.push(decode(&row.state)?);
     }
     Ok((interactions, next, account_names))
+}
+
+#[derive(Deserialize)]
+struct TelegramFact {
+    message_id: String,
+    conversation_id: String,
+    client_id: String,
+    sender: String,
+    direction: String,
+    actor_identity: Option<String>,
+    occurred_at: String,
+    recorded_at: String,
+}
+
+/// Materialize exact immutable facts from existing Communications storage.
+/// If the Party has zero or multiple CRM customer Accounts, do not guess.
+/// A later link or account creation is naturally picked up by scheduled sync.
+pub(super) async fn project_telegram(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    request_id: &str,
+) -> Result<()> {
+    use crm_activities::interactions::TelegramInteractionSource;
+    let rows=bind(db,
+        "SELECT m.message_id,m.conversation_id,client.id AS client_id,CAST(m.sender_user_id AS TEXT) AS sender,\
+         m.direction,COALESCE(receipt.actor_identity,m.actor_identity) AS actor_identity,\
+         CAST(m.occurred_at AS TEXT) AS occurred_at,CAST(m.recorded_at AS TEXT) AS recorded_at \
+         FROM crm_telegram_messages m JOIN crm_telegram_conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
+         LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant AND receipt.account_id=c.account_id \
+           AND receipt.conversation_id=m.conversation_id AND receipt.provider_message_id=m.provider_message_id \
+           AND receipt.state='accepted_by_telegram' AND m.direction='outbound' \
+         JOIN crm_account_records client ON client.tenant=c.tenant AND client.primary_party=c.party_id \
+         WHERE m.tenant=? AND c.account_id=? AND m.state<>'tombstoned' \
+         AND (m.direction='inbound' OR m.origin='crm_reply' OR receipt.outbox_id IS NOT NULL) \
+         AND NOT EXISTS (SELECT 1 FROM crm_account_records other WHERE other.tenant=client.tenant AND other.primary_party=client.primary_party AND other.id<>client.id) \
+         AND NOT EXISTS (SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=m.tenant AND json_extract(i.state,'$.telegram_source.message_id')=m.message_id) \
+         ORDER BY m.recorded_at,m.message_id LIMIT 100",
+        &[JsValue::from_str(tenant),JsValue::from_str(account_id)])?.all().await?.results::<TelegramFact>()?;
+    let invalid = || worker::Error::RustError("ACTIVITIES_TELEGRAM_FACT_INVALID".into());
+    for row in rows {
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&("telegram-interaction-v1", tenant, &row.message_id))
+                    .map_err(|_| invalid())?
+            )
+        );
+        let id = format!("telegram-interaction-{digest}");
+        let source = TelegramInteractionSource {
+            conversation_id: row.conversation_id,
+            message_id: row.message_id,
+            provider_sender_id: row.sender.parse().map_err(|_| invalid())?,
+            inbound: row.direction == "inbound",
+        };
+        let item = Interaction::telegram(
+            id.clone(),
+            row.client_id,
+            source,
+            row.actor_identity.as_deref(),
+            row.occurred_at.parse().map_err(|_| invalid())?,
+            row.recorded_at.parse().map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())?;
+        let state = serde_json::to_string(&item).map_err(|_| invalid())?;
+        bind(db,"INSERT INTO crm_activity_interactions(tenant,id,account_id,deal_id,state,occurred_at_key,idem_key,idem_digest,request_id,actor) \
+            VALUES(?,?,?,NULL,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+            &[JsValue::from_str(tenant),JsValue::from_str(&id),JsValue::from_str(&item.account_id),
+              JsValue::from_str(&state),JsValue::from_str(&format!("{:020}",item.occurred_at_nanos)),
+              JsValue::from_str(&id),JsValue::from_str(&digest),JsValue::from_str(request_id),JsValue::from_str(&item.author)])?
+            .run().await?;
+    }
+    Ok(())
 }

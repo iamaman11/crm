@@ -28,6 +28,7 @@ members = [
   "modules/crm-orders",
   "modules/crm-contracts",
   "modules/crm-catalog",
+  "modules/crm-communications",
   "modules/crm-support",
 ]
 [workspace.package]

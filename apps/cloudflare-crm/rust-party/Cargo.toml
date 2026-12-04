@@ -62,6 +62,7 @@ native-ci = ["native"]
 crm-connect-contracts = { path = "connect-contracts" }
 crm-customer-360-query-adapter = { path = "../../../crates/crm-customer-360-query-adapter" }
 crm-catalog = { path = "../../../modules/crm-catalog" }
+crm-communications = { path = "../../../modules/crm-communications" }
 worker = { version = "=0.9.0", features = ["d1", "http"] }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "axum"] }
 axum = { version = "0.8", default-features = false }
@@ -95,6 +96,7 @@ crm-core-contracts = { path = "../../../crates/crm-core-contracts" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+zeroize = "1.8"
 thiserror = "2"
 wasm-bindgen = "0.2"
 js-sys = "0.3"

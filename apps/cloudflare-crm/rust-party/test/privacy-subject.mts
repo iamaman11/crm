@@ -116,8 +116,10 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(preview.body.canonicalPartyId,pagingPersonId);
  assert.equal(preview.body.registryDigest?.length,32);
  assert.deepEqual(preview.body.owners.map(o=>o.ownerModuleId),
-   ["crm.contact-points","crm.parties"],"Use the canonical owner registry order");
- assert.equal(preview.body.owners.length,2);
+   ["crm.communications","crm.contact-points","crm.parties"],"Use the current canonical owner registry order");
+ assert.equal(preview.body.owners.length,3);
+ assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.communications")?.resourceCount,0,
+   "A verified subject with no linked Telegram identity has an empty Communications inventory");
  assert.equal(preview.body.missingOwnerModuleIds.length,7);
  assert.ok(preview.body.missingOwnerModuleIds.includes("crm.consents"));
  assert.ok(preview.body.missingOwnerModuleIds.includes("crm.identity-resolution"));
@@ -176,8 +178,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
-   scope_complete:false,covered_owners:2,missing_owners:7,
-   original_owner_registry:true,owner_digests:true,tenant_isolation:true,
+   scope_complete:false,covered_owners:3,missing_owners:7,
+   versioned_owner_registry:true,owner_digests:true,tenant_isolation:true,
    unauthorized_denied:true,read_only_no_audit:true,not_export_eligible:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-signed-subject",result:"PASS",
    owner:"crm.customer-privacy",trusted_contact:"access-email",human_self_only:true,

@@ -47,6 +47,7 @@ use proto::crm::activities::v2 as auto_wire;
 use proto::crm::activities::v2 as task_wire;
 use proto::crm::activities::v2 as interaction_wire;
 use proto::crm::catalog::v2 as catalog_wire;
+use proto::crm::communications::v2 as telegram_wire;
 use proto::crm::consents::v2 as consent_wire;
 use proto::crm::contact_points::v2 as contact_wire;
 use proto::crm::core::v2 as core_v2;
@@ -78,6 +79,7 @@ mod sales_handlers;
 mod sales_quote_handlers;
 mod subscription_handlers;
 mod task_handlers;
+mod telegram_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
 mod data_operations_handlers;
@@ -851,6 +853,26 @@ struct ConsentV2Service {
 
 impl OwnedService for ConsentV2Service {
     const OWNER: &'static str = crm_consents::MODULE_ID;
+}
+
+struct TelegramV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+
+impl OwnedService for TelegramV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
+}
+
+struct TelegramInboxV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+
+impl OwnedService for TelegramInboxV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
 }
 impl ConsentV2Service {
     fn d1(&self) -> std::result::Result<D1Database, ConnectError> {
@@ -1631,12 +1653,26 @@ impl InteractionV2Service {
             crm_activities::interactions::InteractionKind::Note => {
                 interaction_wire::InteractionKind::INTERACTION_KIND_NOTE
             }
+            crm_activities::interactions::InteractionKind::Telegram => {
+                interaction_wire::InteractionKind::INTERACTION_KIND_TELEGRAM
+            }
         };
         interaction_wire::Interaction {
             interaction_id: item.interaction_id.clone(),
             account_id: item.account_id.clone(),
             deal_id: item.deal_id.clone().unwrap_or_default(),
             kind: kind.into(),
+            telegram_source: item
+                .telegram_source
+                .as_ref()
+                .map(|source| interaction_wire::TelegramInteractionSource {
+                    conversation_id: source.conversation_id.clone(),
+                    message_id: source.message_id.clone(),
+                    provider_sender_id: source.provider_sender_id,
+                    inbound: source.inbound,
+                    ..Default::default()
+                })
+                .into(),
             text: item.text.clone(),
             author: item.author.clone(),
             occurred_at: Some(ContactPointV2Service::timestamp(item.occurred_at_nanos)).into(),
@@ -1891,6 +1927,16 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(ConsentV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(TelegramV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(TelegramInboxV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

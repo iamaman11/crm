@@ -577,18 +577,22 @@ async fn read_run(
 }
 pub(super) async fn list_runs(
     db: &D1Database,
-    tenant: &str,
+    principal: &access::Actor,
     rule_id: &str,
     after: i64,
     limit: u32,
 ) -> Result<Vec<RunRow>, ConnectError> {
+    let access = activity_interactions::interaction_access();
     bind(
         db,
         &format!(
-            "{RUN_SELECT} WHERE a.tenant=? AND (?='' OR a.rule_id=?) AND a.seq>? ORDER BY a.seq LIMIT ?"
+            "{RUN_SELECT} WHERE a.tenant=? AND (a.source_type<>'interaction_created' OR EXISTS (\
+             SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=a.tenant AND i.id=a.source_id AND {access})) \
+             AND (?='' OR a.rule_id=?) AND a.seq>? ORDER BY a.seq LIMIT ?"
         ),
         &[
-            JsValue::from_str(tenant),
+            JsValue::from_str(&principal.tenant),
+            JsValue::from_str(&principal.identity),
             JsValue::from_str(rule_id),
             JsValue::from_str(rule_id),
             JsValue::from_f64(after as f64),
@@ -661,6 +665,10 @@ pub(super) async fn execute_interaction(
     let rule_id = rule_id(rule_name)?;
     crm_activities::interactions::validate_identifier(interaction_id)
         .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+    let original = activity_interactions::get_visible(db, principal, interaction_id)
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
     let source = source(db, tenant, interaction_id).await?;
     let request_digest = format!(
         "{:x}",
@@ -694,10 +702,6 @@ pub(super) async fn execute_interaction(
             ));
         }
         let domain = check(&wire_input(&rule), rule.version)?;
-        let original = activity_interactions::get(db, tenant, interaction_id)
-            .await
-            .map_err(|_| storage())?
-            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
         let plan = domain
             .plan(AutomationSource::InteractionCreated(&original), now_nanos())
             .map_err(|error| ConnectError::invalid_argument(error.code))?
@@ -707,10 +711,11 @@ pub(super) async fn execute_interaction(
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,
-            description: Some(format!(
-                "Автоматически создано из взаимодействия {}",
-                interaction_id
-            )),
+            description: Some(if original.telegram_source.is_some() {
+                "Автоматически создано из взаимодействия".to_owned()
+            } else {
+                format!("Автоматически создано из взаимодействия {}", interaction_id)
+            }),
             account_id: plan.account_id,
             deal_id: plan.deal_id,
             assignee_email: Some(rule.assignee_email.clone()),
@@ -1698,9 +1703,16 @@ pub(super) async fn cancel(
         rule_version: expected_version,
     } = identity;
     let tenant = &principal.tenant;
-    let row = get_run(db, tenant, rule, source_type, source_id, expected_version)
-        .await?
-        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
+    let row = get_run(
+        db,
+        principal,
+        rule,
+        source_type,
+        source_id,
+        expected_version,
+    )
+    .await?
+    .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RUN_NOT_FOUND"))?;
     // Preserve the historical Interaction idempotency digest exactly;
     // new autonomous source kinds bind both their type and source id.
     let identity = if source_type == "interaction_created" {
@@ -1845,7 +1857,7 @@ pub(super) async fn decide_approval(
     }
     let run = get_run(
         db,
-        tenant,
+        principal,
         input.rule_id,
         "deal_created",
         input.source_id,
@@ -1975,7 +1987,7 @@ pub(super) async fn decide_approval(
 // receipt are both required. A pending run is not a committed action.
 pub(super) async fn get_run(
     db: &D1Database,
-    tenant: &str,
+    principal: &access::Actor,
     rule: &str,
     source_type: &str,
     source_id: &str,
@@ -1990,6 +2002,15 @@ pub(super) async fn get_run(
     }
     RecordId::try_new(source_id.to_owned())
         .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+    let tenant = &principal.tenant;
+    if source_type == "interaction_created"
+        && activity_interactions::get_visible(db, principal, source_id)
+            .await
+            .map_err(|_| storage())?
+            .is_none()
+    {
+        return Ok(None);
+    }
     let Some(event) = bind(
         db,
         "SELECT source_event_id AS event_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type=? AND source_id=? AND (?=0 OR rule_version=?) ORDER BY rule_version DESC LIMIT 1",

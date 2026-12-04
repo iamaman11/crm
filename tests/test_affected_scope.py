@@ -251,6 +251,29 @@ class AffectedScopeTests(unittest.TestCase):
                                       metadata=empty, head_sha="source-change")
                 self.assertIn(expected, [w["name"] for w in report["selected_workflows"]])
 
+    def test_native_telegram_provider_uses_existing_crm_ci(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        empty = {"packages": [], "workspace_members": []}
+        for path in (
+            "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml",
+            "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.lock",
+            "apps/cloudflare-crm/telegram-mtproto-proof/src/auth.rs",
+            "apps/cloudflare-crm/telegram-mtproto-proof/src/reply.rs",
+        ):
+            with self.subTest(path=path):
+                report = build_report(
+                    root, "origin/dev", paths=[path], metadata=empty,
+                    head_sha="native-provider",
+                )
+                self.assertIn(
+                    "cloudflare_product_plane",
+                    [scope["id"] for scope in report["selected_scopes"]],
+                )
+                self.assertEqual(
+                    [workflow["name"] for workflow in report["selected_workflows"]],
+                    ["Cloudflare CRM Spike CI"],
+                )
+
     def test_docs_only_change_selects_no_rust_or_non_rust_scope(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

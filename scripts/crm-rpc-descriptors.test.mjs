@@ -17,7 +17,7 @@ function fixture(){
  const methods=targetMethods(available);
  const writes=methods.filter(p=>available.get(p).idempotency===MethodOptions_IdempotencyLevel.IDEMPOTENT);
  const evidence={source_sha:report.source_sha,result:"PASS",features:["native-ci"],
-  committed_rpc_calls:[...writes],unauthenticated_denials:[...methods],viewer_denials:[...writes],
+  committed_rpc_calls:[...writes],no_change_rpc_calls:[],unauthenticated_denials:[...methods],viewer_denials:[...writes],
   successful_rpc_calls:[...methods],rpc:{compiled_policy_check:true,
    method_owners:Object.fromEntries(methods.map(p=>[p,bindings.get(p).module_id])),
    registered_methods:[...methods],
@@ -32,6 +32,20 @@ function reject(name,mutate,pattern){
   assert.throws(()=>verify(input),pattern);
  });
 }
+test("idempotent no-change RPC outcomes are explicit and need no fake mutation receipt",()=>{
+ const input=fixture();
+ const path=input.evidence.committed_rpc_calls.pop();
+ input.evidence.no_change_rpc_calls.push(path);
+ assert.doesNotThrow(()=>verify(input));
+});
+test("one idempotent method can prove both committed and unchanged outcomes",()=>{
+ const input=fixture();
+ const method=input.evidence.committed_rpc_calls[0];
+ input.evidence.no_change_rpc_calls.push(method);
+ assert.doesNotThrow(()=>verify(input));
+ input.evidence.no_change_rpc_calls.push(method);
+ assert.throws(()=>verify(input),/duplicate /);
+});
 test("synthetic evidence fixture exercises the validator, not the Worker",()=>{
  assert.deepEqual(verify(fixture()).registered,targetMethods(available));
 });
@@ -58,14 +72,14 @@ test("receipt coverage identifies missing, unexpected and duplicate calls with t
  receipts.push(path,duplicate,duplicate);
  const owners=input.evidence.rpc.method_owners;
  assert.throws(()=>verify(input),{message:"CRM_RPC_DESCRIPTOR_VIOLATION: "+
-  "typed write receipt coverage vs idempotent Buf methods: "+
+  "typed write outcome coverage vs idempotent Buf methods: "+
   "missing "+missing+" (owner: "+owners[missing]+"); "+
   "unexpected "+path+" (owner: crm.parties); "+
   "duplicate "+duplicate+" (owner: "+owners[duplicate]+")"});
 });
 reject("absent receipt evidence identifies the evidence category",r=>{
  delete r.evidence.committed_rpc_calls;
-},/typed write receipt coverage vs idempotent Buf methods: expected an array of RPC paths/);
+},/typed write outcome coverage vs idempotent Buf methods: expected an array of RPC paths/);
 reject("missing successful call fails",r=>{r.evidence.successful_rpc_calls=[];},/missing successful executed call/);
 reject("manual request type cannot override Buf",r=>{
  r.report.modules.find(m=>m.module_id==="crm.parties").rpc_bindings.find(b=>b.path===path).request="wrong";

@@ -218,9 +218,38 @@ async function waitForPublicSha(expected: string,stage: string){
 async function deploy(){
   const startedAt=Date.now();
   const config=jsonRecord(loadJson("apps/cloudflare-crm/wrangler.jsonc"));
-  if(config.main!=="./rust-party/build/index.js"||config.workers_dev!==false||config.preview_urls!==false||
+  const nativeMain=config.main==="./rust-party/build/index.js";
+  const containerAdapterMain=config.main==="./worker-entrypoint.mjs";
+  const adapter=containerAdapterMain?readFileSync("apps/cloudflare-crm/worker-entrypoint.mjs","utf8"):"";
+  const adapterValid=containerAdapterMain&&
+    adapter.includes('import crmWorker from "./rust-party/build/index.js";')&&
+    adapter.includes("export default class extends crmWorker")&&
+    adapter.includes("await super.scheduled(controller)")&&
+    adapter.includes("await runStagingProbeIfRequested(controller, this.env)")&&
+    adapter.includes("export class TelegramProjection extends crmWorker")&&
+    adapter.includes("super.telegram_sync_wake(this.env, name, generation)")&&
+    !/\bfetch\s*\(/.test(adapter);
+  const containers=Array.isArray(config.containers)?config.containers:[];
+  const container=containers[0];
+  const doBindings=isRecord(config.durable_objects)&&Array.isArray(config.durable_objects.bindings)
+    ?config.durable_objects.bindings:[];
+  const r2Bindings=Array.isArray(config.r2_buckets)?config.r2_buckets:[];
+  const exports=isRecord(config.exports)?config.exports:{};
+  const runtimeExport=isRecord(exports.TelegramRuntime)?exports.TelegramRuntime:{};
+  const containerValid=containers.length===1&&container!==undefined&&
+    container.class_name==="TelegramRuntime"&&container.scheduling_policy==="durable_object"&&
+    isRecord(container.images)&&isRecord(container.images.base)&&
+    container.images.base.dockerfile==="./telegram-runtime/Dockerfile"&&
+    container.images.base.build_context==="."&&
+    isRecord(container.observability)&&container.observability.enabled===true&&
+    doBindings.length===1&&doBindings[0]?.name==="TELEGRAM_RUNTIME"&&
+    doBindings[0]?.class_name==="TelegramRuntime"&&
+    r2Bindings.length===1&&r2Bindings[0]?.binding==="TELEGRAM_SESSIONS"&&
+    r2Bindings[0]?.bucket_name==="crm-telegram-staging-sessions"&&
+    runtimeExport.type==="durable-object"&&runtimeExport.storage==="sqlite";
+  if((!nativeMain&&!(adapterValid&&containerValid))||config.workers_dev!==false||config.preview_urls!==false||
       (config.routes!==undefined&&(!Array.isArray(config.routes)||config.routes.length!==0)))
-    throw Error("Refusing release: public Worker is not native workers-rs");
+    throw Error("Refusing release: Worker must remain native workers-rs with only the verified internal Container adapter");
   // Prevent a privacy regression BEFORE changing any live deployment or D1.
   verifyTracePrivacySettings(config.observability);
   const rust=builtRust(), oldVersion=await version(), before=await bindings(oldVersion);

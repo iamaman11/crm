@@ -125,9 +125,29 @@ function main(): void {
   const production = metadata("native");
   const owners = ownerPlan(report, production, root, worker);
   cargo(["test", "--locked", "--workspace", "--all-targets"]);
+  // Isolated native provider graph: never a WASM dependency or a second pipeline.
+  const proofManifest = resolve(root, "apps/cloudflare-crm/telegram-mtproto-proof/Cargo.toml");
+  const proofLock = resolve(dirname(proofManifest), "Cargo.lock");
+  const committedProofLock = readFileSync(proofLock, "utf8");
+  // CI must consume the reviewed lockfile, never rewrite or auto-commit it.
+  cargo(["metadata", "--locked", "--format-version", "1", "--manifest-path", proofManifest], true);
+  assert.equal(
+    readFileSync(proofLock, "utf8"),
+    committedProofLock,
+    "Telegram proof Cargo.lock must remain byte-for-byte unchanged in CI",
+  );
+  cargo(["fmt", "--manifest-path", proofManifest, "--all", "--", "--check"]);
+  cargo(["test", "--locked", "--manifest-path", proofManifest,
+    "--target-dir", resolve(root, "target"), "--all-targets"]);
+  cargo(["build", "--locked", "--manifest-path", proofManifest, "--no-default-features",
+    "--features", "container", "--bin", "crm-telegram-container",
+    "--target-dir", resolve(root, "target")]);
+
   const diagnosticsStarted=performance.now();
   cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),
     "--target-dir", resolve(root, "target"), "--features", "native", "--lib", "diagnostics::tests"]);
+  cargo(["test", "--locked", "--manifest-path", resolve(worker, "Cargo.toml"),
+    "--target-dir", resolve(root, "target"), "--features", "native", "--lib", "telegram_"]);
   console.log(JSON.stringify({event:"crm.worker-diagnostics-tests",
     elapsed_ms:Math.round(performance.now()-diagnosticsStarted)}));
   cargo(["test", "--locked", "-p", "crm-proto-contracts", "--no-default-features",

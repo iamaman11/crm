@@ -50,6 +50,7 @@ let base: string,fixtureDb: FixtureDb | undefined;
 const successfulCalls=new Set<string>();
 const mutationPaths=new Set<string>();
 const writesWithReceipt=new Set<string>();
+const noChangeCalls=new Set<string>();
 // Wrangler owns the Worker, local D1 migrations and fixture binding. Every
 // live fixture read/write and the actual Rust Worker use that same D1 binding.
 const statement=(query: string,...params: BindingValue[])=>{
@@ -97,6 +98,7 @@ const rpcFetch=async(path: string,options?: Parameters<TestHarness["fetch"]>[1])
      const {receipt,changed}=record(decodeRpcOutput(path,new Uint8Array(await response.clone().arrayBuffer())));
      if(changed===false){
        assert.equal(receipt,undefined,path+" unchanged command claimed a write");
+       noChangeCalls.add(path);
      }else{
        const {requestId,resourceVersion}=record(receipt);
        assert.ok(typeof requestId==="string"&&requestId===response.headers.get("x-request-id"),path);
@@ -158,6 +160,8 @@ assert.equal(record(config.vars).CRM_CI_LOCAL_ONLY,"yes");
 const testHarness=createTestHarness({
  root:cwd,
  workers:[{configPath,vars:{GIT_SHA:sourceSha,
+   // Synthetic local-only message encryption key; no Telegram credentials.
+   TELEGRAM_SESSION_MASTER_KEY:"47".repeat(32),
    CRM_SCHEMA_TABLES_SHA256:crmTableSetDigest(canonicalCrmSchema(join(cwd,"../migrations")))}}]
 });
 let jwksRequests=0;
@@ -332,13 +336,14 @@ try{
  const tenantB=jwt("native-b@example.test");
  await scenarios({cwd,base,worker,testHarness,sql,statement,batch,partySnapshot,rpcFetch,call,
    sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt,signedJwt,privateKey});
- assert.deepEqual([...writesWithReceipt].sort(),[...mutationPaths].sort(),
-   "every write method must exercise a committed response with a typed receipt");
+ assert.deepEqual([...new Set([...writesWithReceipt,...noChangeCalls])].sort(),[...mutationPaths].sort(),
+   "every write method must return either a committed receipt or an explicit no-change result");
  assert.deepEqual([...successfulCalls].sort(),[...rpc.registered_methods].sort(),
    "every compiled RPC must have a successful executed binary call");
  writeFileSync(runtimeProof,JSON.stringify({
    source_sha:sourceSha,result:"PASS",features:["native-ci"],rpc:inventory,
    committed_rpc_calls:[...writesWithReceipt].sort(),
+   no_change_rpc_calls:[...noChangeCalls].sort(),
    successful_rpc_calls:[...successfulCalls].sort(),
    unauthenticated_denials:unauthenticatedDenials.sort(),
    viewer_denials:viewerDenials.sort(),

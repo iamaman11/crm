@@ -66,7 +66,7 @@ mock.method(globalThis,"fetch",async(...args: Parameters<typeof fetch>)=>{
 });
 assert.equal(config.d1_databases.length,1);
 assert.equal(config.d1_databases[0].database_id,"00000000-0000-4000-8000-000000000001");
-assert.equal(config.main,"./build/index.js");
+assert.equal(config.main,"../worker-entrypoint.mjs");
 const harness=createTestHarness({
   root,
   workers:[{configPath,vars:{GIT_SHA:sha,CRM_CI_LOCAL_ONLY:"no",

@@ -15,6 +15,7 @@ export const sectionLabels={
   tasks:"Задачи",
   automation:"Автоматизация",
   team:"Команда",
+  telegram:"Telegram",
   consents:"Коммуникации",
   review:"Качество и совпадения",
   privacy:"Запросы о данных",
@@ -41,7 +42,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string}}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string}}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -196,6 +197,14 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"documents",partyId:"",accountId,
       ...(id&&kind?{documentSource:{id,kind}}:{})};
+  }
+  if(path==="telegram"){
+    const ids=params.getAll("conversationId"),id=ids[0]??"";
+    const parties=params.getAll("partyId"),partyId=parties[0]??"";
+    if([...params.keys()].some(key=>key!=="conversationId"&&key!=="partyId")||ids.length>1||parties.length>1||
+      (ids.length>0&&!validTeamId(id))||(parties.length>0&&!validTeamId(partyId)))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{})};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -411,4 +420,11 @@ export function documentsHref(accountId:string,source?:{kind:CommercialSourceKin
   if(accountId)params.set("accountId",accountId);
   if(source){params.set("sourceKind",source.kind);params.set("sourceId",source.id);}
   return "#documents"+(params.size?"?"+params.toString():"");
+}
+
+export function telegramHref({conversationId,partyId}:{conversationId?:string;partyId?:string}):string {
+  const params=new URLSearchParams();
+  if(conversationId)params.set("conversationId",conversationId);
+  if(partyId)params.set("partyId",partyId);
+  return "#telegram"+(params.size?"?"+params.toString():"");
 }

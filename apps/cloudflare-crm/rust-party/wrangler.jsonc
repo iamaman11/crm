@@ -1,6 +1,6 @@
 {
   "name": "crm-rust-party-ci-local",
-  "main": "./build/index.js",
+  "main": "../worker-entrypoint.mjs",
   "compatibility_date": "2026-11-07",
   "workers_dev": false,
   "preview_urls": false,
@@ -8,6 +8,16 @@
     "CRM_CI_LOCAL_ONLY": "yes",
     "CRM_ACCESS_AUDIENCE": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
+  "durable_objects": {
+    "bindings": [{ "name": "TELEGRAM_RUNTIME", "class_name": "TelegramRuntime" }]
+  },
+  "exports": {
+    "TelegramRuntime": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "r2_buckets": [{
+    "binding": "TELEGRAM_SESSIONS",
+    "bucket_name": "crm-telegram-ci-local-sessions"
+  }],
   "assets": {
     "directory": "../dist",
     "binding": "ASSETS",

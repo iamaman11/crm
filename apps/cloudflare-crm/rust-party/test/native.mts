@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
 import {verifyKnowledge} from "./knowledge.mts";
-import {verifyConsent} from "./consent.mts";
+import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
+import {verifyTelegramAccountStorage} from "./communications-migration.mts";
+import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
 import {verifyOverdueTasks} from "./task-overdue.mts";
@@ -101,6 +103,8 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
  await verifyIdentityResolution(rpcFetch,sql,id,pagingPersonId,admin,viewer,tenantB);
 
  const {r3Contact}=await verifyConsent({dispatch:rpcFetch,sql,id,contactId,pagingPersonId,admin,viewer,tenantB,knownService});
+ await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin});
+ await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.
@@ -337,5 +341,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
+ // The scale fixture must run after all tests that assume smaller datasets.
+ await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
 
 });

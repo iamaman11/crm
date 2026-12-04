@@ -170,21 +170,21 @@ async fn contact_belongs(
     .await?
     .is_some())
 }
-async fn all(db: &D1Database, tenant: &str) -> Result<Vec<ConsentAuthorization>> {
-    // Evaluator never silently drops records: an incomplete view must not grant.
+async fn party_authorizations(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<Vec<ConsentAuthorization>> {
+    // The domain evaluator only considers the exact Party. Use the existing
+    // tenant/party index and one complete query, without a tenant-wide cap.
     let rows = bind(
         db,
-        "SELECT state FROM crm_consent_records WHERE tenant=? ORDER BY id LIMIT 501",
-        &[JsValue::from_str(tenant)],
+        "SELECT state FROM crm_consent_records WHERE tenant=? AND party_id=? ORDER BY id",
+        &[JsValue::from_str(tenant), JsValue::from_str(party_id)],
     )?
     .all()
     .await?
     .results::<Row>()?;
-    if rows.len() > 500 {
-        return Err(worker::Error::RustError(
-            "CONSENTS_EVALUATION_CAP_REACHED".into(),
-        ));
-    }
     rows.iter().map(|row| decode(&row.state)).collect()
 }
 /// Single consent mutation owner shared by legacy isolated native tests and
@@ -716,7 +716,7 @@ pub(super) async fn evaluate_typed(
     } else {
         None
     };
-    let rows = all(db, tenant).await?;
+    let rows = party_authorizations(db, tenant, scope.party_ref.as_str()).await?;
     let applicable: Vec<&ConsentAuthorization> = rows
         .iter()
         .filter(|item| {

@@ -1,0 +1,102 @@
+# CRM Communications owner
+
+This module is the only business owner for Telegram account bindings, per-account
+CRM grants, private conversations, encrypted message records, scoped reply
+permits, outbox state and durable MTProto update checkpoints.
+
+It deliberately does not depend on Grammers or Telegram TL types. The MTProto
+adapter is a separate provider-edge process and must call the CRM through the
+versioned internal Connect boundary. It has no raw D1 access and no business
+database of its own.
+
+Important invariants:
+
+- A Telegram account is globally bound to at most one live CRM tenant.
+- Shared accounts use explicit employee/team grants. Personal accounts have one
+  employee/team assignment; grants cannot escape that assignment.
+- Admin connection management is not an implicit READ or REPLY grant.
+- REPLY implies READ, but a reply also requires an active conversation-scoped
+  ReplyPermit and a successful Consent suppression check in application
+  composition. A permit is not marketing consent. It has no time limit or
+  24-hour reply window; an established support conversation can continue after
+  days or months, subject to explicit revocation, current grants, conversation
+  state and provider restrictions. Session and delivery leases are independent
+  technical fences, not conversation time limits. Deleting the source message
+  removes its content but does not revoke a previously established permit;
+  the immutable source identity remains evidence. A deleted message cannot
+  establish a new permit. The initial inbound projection establishes one
+  durable support permit atomically in D1; subsequent inbound updates do not
+  automatically restore revoked authorization. This is separate from the
+  Consent owner and is not sufficient by itself to send.
+- A CRM reply is attributed to the authenticated human Access actor and the
+  membership version captured when the outbox item is created. Telegram-origin
+  outbound messages have no CRM author.
+- Message bodies and MTProto session blobs are encrypted outside this domain
+  model. Session references and key versions are metadata only.
+- Every outbox claim captures the account session lease owner and fencing
+  generation. D1 rechecks that exact lease at claim and immediately before the
+  MTProto write; a stale runtime cannot start a send after takeover.
+- Provider acceptance is recorded even if the session lease expires after the
+  write began. UNKNOWN outbox results are reconciled, never blindly resent with
+  a new Telegram random_id.
+- Update checkpoints advance only after all represented events are committed.
+  differenceTooLong is a visible sync gap, not a successful cursor advance.
+
+## Owner QR login presentation
+
+`login_uri` is the canonical, one-time Telegram login URI produced by the MTProto
+adapter. The CRM client must use it unchanged; it must never construct, persist
+or log the token itself.
+
+- Desktop CRM renders a QR code from the exact URI so the account owner can scan
+  it with an already-authorized Telegram client on another device.
+- Mobile CRM, when Telegram is installed on the same phone, presents an **Open
+  Telegram** action that navigates to the same `tg://login?token=...` URI. It
+  must not require the owner to scan a QR code displayed on that phone.
+- If the OS/browser does not hand the URI to Telegram, offer retry and a
+  second-device QR fallback. Do not collect Telegram OTP or 2FA credentials in
+  the ordinary CRM form.
+- The adapter follows Telegram's `updateLoginToken`, DC migration and token
+  expiry flow. It does not refresh login tokens by polling
+  `auth.exportLoginToken` in a loop. The account becomes active only after
+  server-side `get_me` verifies the exact expected Telegram user ID.
+- The URI and token are ephemeral credentials: never include them in logs,
+  traces, audit records or persistent business data.
+
+## Provider runtime boundary
+
+The current runtime candidate is a narrow Rust/Tokio provider-edge process
+in one Cloudflare Container per Telegram account, coordinated by one
+account-scoped Durable Object. This is a deployment spike decision, not yet
+production approval: the Containers `durable_object` scheduling policy is
+currently public beta, and real account-count, placement, privacy and billing
+limits must be verified before rollout. This is not a second CRM backend:
+
+- The existing CRM Worker and D1 remain the only business-data owners. The
+  adapter has no D1 binding and calls only the internal versioned Connect API
+  through a narrowly scoped service principal.
+- The Durable Object stores coordination/lease metadata and recovery alarms;
+  encrypted MTProto session state is stored in R2. Container disk and process
+  memory are disposable and must never be treated as durable session storage.
+- Container restarts are normal. Disk and process memory are disposable;
+  the adapter restores the encrypted session from R2, verifies its Telegram
+  identity, reconciles the D1 update cursor, and resumes only under the current
+  fenced account lease. Never depend on a shutdown hook to persist state.
+- Outbound Internet is enabled only for the MTProto provider process. The
+  account-scoped Durable Object stores coordination metadata and durable
+  alarms; it does not own messages, grants, consent, or CRM business state.
+- Use the `durable_object` scheduling policy, not the deprecated default
+  policy. A Container has no fixed maximum runtime, but it can stop after its
+  inactivity timeout (up to six hours), host maintenance, rollout, OOM or
+  process exit. Reapply the timeout when the Durable Object restarts, observe
+  process exit, and use durable alarms for bounded recovery—not a synthetic
+  ping loop. A Telegram connection must reconnect from durable state.
+- A running Container bills provisioned memory and disk for elapsed runtime;
+  CPU is billed by active usage and network egress separately. A `lite`
+  instance (1/16 vCPU, 256 MiB, 2 GB) running continuously for 30 days uses
+  about 180 GiB-hours of memory and 1,440 GB-hours of disk before shared plan
+  allowances. Measure actual instance sizing, active CPU, egress and logs with
+  one, three and ten test accounts before production approval.
+- Durable Object and Container placement are not guaranteed to be colocated.
+  Select and verify the Durable Object jurisdiction for the tenant's data
+  residency requirements; do not infer it from the operator's location.

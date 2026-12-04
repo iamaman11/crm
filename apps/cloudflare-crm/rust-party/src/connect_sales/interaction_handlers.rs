@@ -75,7 +75,7 @@ impl interaction_wire::InteractionService for InteractionV2Service {
         crm_activities::interactions::validate_identifier(&input.interaction_id)
             .map_err(|_| ConnectError::invalid_argument("ACTIVITIES_INTERACTION_ID_INVALID"))?;
         let db = self.d1()?;
-        let item = interactions::get(&db, &self.actor.tenant, &input.interaction_id)
+        let item = interactions::get_visible(&db, &self.actor, &input.interaction_id)
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .ok_or_else(|| ConnectError::not_found("ACTIVITIES_INTERACTION_NOT_FOUND"))?;
@@ -149,7 +149,7 @@ impl interaction_wire::InteractionService for InteractionV2Service {
         }
         let (items, next, account_names) = interactions::list(
             &self.d1()?,
-            &self.actor.tenant,
+            &self.actor,
             &input.account_id,
             &input.deal_id,
             &input.page.page_token,

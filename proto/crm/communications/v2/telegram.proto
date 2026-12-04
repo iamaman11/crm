@@ -1,0 +1,520 @@
+syntax = "proto3";
+
+package crm.communications.v2;
+
+import "crm/core/v2/operation.proto";
+import "google/protobuf/timestamp.proto";
+
+// Typed Telegram DTOs and Connect operations owned by crm-communications.
+
+// Telegram user accounts are connected through MTProto QR login. Bot API
+// credentials and caller-supplied tenant identifiers are never accepted.
+enum TelegramAccountMode {
+  TELEGRAM_ACCOUNT_MODE_UNSPECIFIED = 0;
+  TELEGRAM_ACCOUNT_MODE_SHARED = 1;
+  TELEGRAM_ACCOUNT_MODE_PERSONAL = 2;
+}
+
+enum TelegramAccountStatus {
+  TELEGRAM_ACCOUNT_STATUS_UNSPECIFIED = 0;
+  TELEGRAM_ACCOUNT_STATUS_PENDING_QR = 1;
+  TELEGRAM_ACCOUNT_STATUS_PENDING_IDENTITY_REVIEW = 2;
+  TELEGRAM_ACCOUNT_STATUS_ACTIVE = 3;
+  TELEGRAM_ACCOUNT_STATUS_SYNC_GAP = 4;
+  TELEGRAM_ACCOUNT_STATUS_REAUTH_REQUIRED = 5;
+  TELEGRAM_ACCOUNT_STATUS_REVOCATION_PENDING = 6;
+  TELEGRAM_ACCOUNT_STATUS_REVOKED = 7;
+  TELEGRAM_ACCOUNT_STATUS_DISABLED = 8;
+}
+
+enum TelegramConnectionPhase {
+  TELEGRAM_CONNECTION_PHASE_UNSPECIFIED = 0;
+  TELEGRAM_CONNECTION_PHASE_NEW = 1;
+  TELEGRAM_CONNECTION_PHASE_WAITING_FOR_QR = 2;
+  TELEGRAM_CONNECTION_PHASE_PASSWORD_REQUIRED = 3;
+  TELEGRAM_CONNECTION_PHASE_VERIFIED = 4;
+  TELEGRAM_CONNECTION_PHASE_FAILED = 5;
+  TELEGRAM_CONNECTION_PHASE_REAUTH_REQUIRED = 6;
+  TELEGRAM_CONNECTION_PHASE_REVOKED = 7;
+}
+
+enum TelegramAccountPermission {
+  TELEGRAM_ACCOUNT_PERMISSION_UNSPECIFIED = 0;
+  TELEGRAM_ACCOUNT_PERMISSION_READ = 1;
+  TELEGRAM_ACCOUNT_PERMISSION_REPLY = 2;
+}
+
+enum TelegramAccountGrantStatus {
+  TELEGRAM_ACCOUNT_GRANT_STATUS_UNSPECIFIED = 0;
+  TELEGRAM_ACCOUNT_GRANT_STATUS_ACTIVE = 1;
+  TELEGRAM_ACCOUNT_GRANT_STATUS_REVOKED = 2;
+}
+
+enum TelegramSyncRecoveryOutcome {
+  TELEGRAM_SYNC_RECOVERY_OUTCOME_UNSPECIFIED = 0;
+  TELEGRAM_SYNC_RECOVERY_OUTCOME_INITIALIZED = 1;
+  TELEGRAM_SYNC_RECOVERY_OUTCOME_MORE = 2;
+  TELEGRAM_SYNC_RECOVERY_OUTCOME_CAUGHT_UP = 3;
+  TELEGRAM_SYNC_RECOVERY_OUTCOME_SYNC_GAP = 4;
+}
+
+enum TelegramConversationStatus {
+  TELEGRAM_CONVERSATION_STATUS_UNSPECIFIED = 0;
+  TELEGRAM_CONVERSATION_STATUS_OPEN = 1;
+  TELEGRAM_CONVERSATION_STATUS_CLOSED = 2;
+  TELEGRAM_CONVERSATION_STATUS_SUPPRESSED = 3;
+}
+
+enum TelegramConversationLinkSource {
+  TELEGRAM_CONVERSATION_LINK_SOURCE_UNSPECIFIED = 0;
+  TELEGRAM_CONVERSATION_LINK_SOURCE_VERIFIED_IDENTITY = 1;
+  TELEGRAM_CONVERSATION_LINK_SOURCE_MANUAL_REVIEW = 2;
+  TELEGRAM_CONVERSATION_LINK_SOURCE_IMPORTED = 3;
+}
+
+enum TelegramMessageDirection {
+  TELEGRAM_MESSAGE_DIRECTION_UNSPECIFIED = 0;
+  TELEGRAM_MESSAGE_DIRECTION_INBOUND = 1;
+  TELEGRAM_MESSAGE_DIRECTION_OUTBOUND = 2;
+}
+
+enum TelegramMessageOrigin {
+  TELEGRAM_MESSAGE_ORIGIN_UNSPECIFIED = 0;
+  TELEGRAM_MESSAGE_ORIGIN_TELEGRAM = 1;
+  TELEGRAM_MESSAGE_ORIGIN_CRM_REPLY = 2;
+}
+
+enum TelegramMessageStatus {
+  TELEGRAM_MESSAGE_STATUS_UNSPECIFIED = 0;
+  TELEGRAM_MESSAGE_STATUS_RECEIVED = 1;
+  TELEGRAM_MESSAGE_STATUS_ACCEPTED_BY_TELEGRAM = 2;
+  TELEGRAM_MESSAGE_STATUS_EDITED = 3;
+  TELEGRAM_MESSAGE_STATUS_TOMBSTONED = 4;
+}
+
+enum TelegramOutboxStatus {
+  TELEGRAM_OUTBOX_STATUS_UNSPECIFIED = 0;
+  TELEGRAM_OUTBOX_STATUS_QUEUED = 1;
+  TELEGRAM_OUTBOX_STATUS_CLAIMED = 2;
+  TELEGRAM_OUTBOX_STATUS_SENDING = 3;
+  TELEGRAM_OUTBOX_STATUS_RETRY_SCHEDULED = 4;
+  TELEGRAM_OUTBOX_STATUS_ACCEPTED_BY_TELEGRAM = 5;
+  TELEGRAM_OUTBOX_STATUS_UNKNOWN = 6;
+  TELEGRAM_OUTBOX_STATUS_FAILED = 7;
+  TELEGRAM_OUTBOX_STATUS_CANCELLED = 8;
+}
+
+// An absent patch means Keep. A present patch must select Set or Clear.
+message TelegramAssignmentPatch {
+  oneof operation {
+    crm.core.v2.ActorOrTeamOwner set = 1;
+    bool clear = 2;
+  }
+}
+
+message TelegramAccount {
+  string account_id = 1;
+  string owner_identity = 2;
+  optional int64 expected_telegram_user_id = 3;
+  optional int64 telegram_user_id = 4;
+  TelegramAccountMode mode = 5;
+  crm.core.v2.ActorOrTeamOwner personal_assignment = 6;
+  TelegramAccountStatus status = 7;
+  int64 version = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message TelegramAccountGrant {
+  string grant_id = 1;
+  string account_id = 2;
+  crm.core.v2.ActorOrTeamOwner subject = 3;
+  TelegramAccountPermission permission = 4;
+  TelegramAccountGrantStatus status = 5;
+  int64 version = 6;
+  string created_by = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message TelegramConversation {
+  string conversation_id = 1;
+  string account_id = 2;
+  int64 peer_user_id = 3;
+  optional string peer_username = 4;
+  string peer_display_name = 5;
+  optional string party_id = 6;
+  optional string contact_point_id = 7;
+  TelegramConversationLinkSource party_link_source = 8;
+  crm.core.v2.ActorOrTeamOwner assigned_to = 9;
+  TelegramConversationStatus status = 10;
+  uint64 unread_count = 11;
+  google.protobuf.Timestamp last_message_at = 12;
+  int64 version = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message TelegramMessage {
+  string message_id = 1;
+  string conversation_id = 2;
+  int64 provider_message_id = 3;
+  int64 sender_user_id = 4;
+  TelegramMessageDirection direction = 5;
+  TelegramMessageOrigin origin = 6;
+  optional string actor_identity = 7;
+  optional int64 actor_membership_version = 8;
+  optional string reply_permit_id = 9;
+  // Plaintext is returned only to an authorized CRM reader. Storage is
+  // application-encrypted; this value must never be written to logs or traces.
+  string body_text = 10;
+  TelegramMessageStatus status = 11;
+  google.protobuf.Timestamp occurred_at = 12;
+  google.protobuf.Timestamp recorded_at = 13;
+  google.protobuf.Timestamp edited_at = 14;
+  google.protobuf.Timestamp deleted_at = 15;
+  int64 version = 16;
+}
+
+message TelegramOutboxItem {
+  string outbox_id = 1;
+  string account_id = 2;
+  string conversation_id = 3;
+  string actor_identity = 4;
+  int64 actor_membership_version = 5;
+  TelegramOutboxStatus status = 6;
+  optional int64 provider_message_id = 7;
+  optional string error_code = 8;
+  google.protobuf.Timestamp retry_after = 9;
+  // Visible only to a caller with READ access to this conversation.
+  string body_text = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+  int64 version = 13;
+}
+
+// A conversation timeline contains either a persisted Telegram message or a
+// pending/ambiguous CRM outbox item. The owner orders and pages this union.
+message TelegramConversationEntry {
+  oneof entry {
+    TelegramMessage message = 1;
+    TelegramOutboxItem outbox_item = 2;
+  }
+}
+
+message CreateTelegramAccountRequest {
+  string account_id = 1;
+  TelegramAccountMode mode = 2;
+  optional int64 expected_telegram_user_id = 3;
+  crm.core.v2.ActorOrTeamOwner personal_assignment = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+  // CRM identity of the human owner who will confirm the Telegram login.
+  string owner_identity = 6;
+}
+
+message CreateTelegramAccountResponse {
+  TelegramAccount account = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message StartOwnerConnectionRequest {
+  string account_id = 1;
+  // Stable canonical UUID. Reuse only to reconcile an unknown result.
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message StartOwnerConnectionResponse {
+  TelegramAccount account = 1;
+  optional string login_uri = 2;
+  google.protobuf.Timestamp login_uri_expires_at = 3;
+  TelegramConnectionPhase connection_phase = 4;
+  crm.core.v2.MutationReceipt receipt = 5;
+  uint64 generation = 6;
+  string failure_code = 7;
+}
+
+message PollOwnerConnectionRequest {
+  string account_id = 1;
+  // A fresh canonical UUID for each intentional poll operation.
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PollOwnerConnectionResponse {
+  TelegramAccount account = 1;
+  optional string login_uri = 2;
+  google.protobuf.Timestamp login_uri_expires_at = 3;
+  TelegramConnectionPhase connection_phase = 4;
+  crm.core.v2.MutationReceipt receipt = 5;
+  uint64 generation = 6;
+  string failure_code = 7;
+}
+
+message CompleteAccountPasswordRequest {
+  string account_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+  // Binary avoids implicit UTF-8 copies in generated client bindings.
+  // Never log, trace, or persist this field.
+  bytes password = 3;
+}
+message CompleteAccountPasswordResponse {
+  TelegramAccount account = 1;
+  TelegramConnectionPhase connection_phase = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+  uint64 generation = 4;
+  string failure_code = 5;
+}
+
+message ConfirmAccountConnectionRequest {
+  string account_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message ConfirmAccountConnectionResponse {
+  TelegramAccount account = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+  bool changed = 3;
+  TelegramConnectionPhase connection_phase = 4;
+  string failure_code = 5;
+}
+
+message GetAccountConnectionStatusRequest {
+  string account_id = 1;
+}
+
+message GetAccountConnectionStatusResponse {
+  TelegramAccount account = 1;
+  TelegramConnectionPhase connection_phase = 2;
+  string failure_code = 3;
+}
+
+message SetAccountGrantRequest {
+  string account_id = 1;
+  crm.core.v2.ActorOrTeamOwner subject = 2;
+  TelegramAccountPermission permission = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message SetAccountGrantResponse {
+  TelegramAccountGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RevokeAccountGrantRequest {
+  string grant_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message RevokeAccountGrantResponse {
+  TelegramAccountGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message DisconnectAccountRequest {
+  string account_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message DisconnectAccountResponse {
+  TelegramAccount account = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+  bool local_access_revoked = 3;
+  bool provider_logout_confirmed = 4;
+}
+
+message GetAccountMutationReceiptRequest {
+  string account_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetAccountMutationReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
+message ListAccountGrantsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListAccountGrantsResponse {
+  repeated TelegramAccountGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ListAccessibleAccountsRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+
+message ListAccessibleAccountsResponse {
+  repeated TelegramAccount accounts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ListConversationsRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string account_id = 2;
+  optional TelegramConversationStatus status = 3;
+  // Bounded search over peer display name, username and stable conversation ID.
+  // Search and account ACL are applied by the owner before pagination.
+  string search = 4;
+  bool assigned_to_me = 5;
+  optional string party_id = 6;
+}
+
+message ListConversationsResponse {
+  repeated TelegramConversation conversations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetConversationRequest {
+  string conversation_id = 1;
+}
+
+message GetConversationResponse {
+  TelegramConversation conversation = 1;
+  // Current account grant, open conversation and support policy projection.
+  // The write owner still rechecks all conditions at enqueue and send.
+  bool can_reply = 2;
+}
+
+message ListMessagesRequest {
+  string conversation_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListMessagesResponse {
+  repeated TelegramConversationEntry entries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message AssignConversationRequest {
+  string conversation_id = 1;
+  TelegramAssignmentPatch assignment = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message AssignConversationResponse {
+  TelegramConversation conversation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetConversationMutationReceiptRequest {
+  string conversation_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetConversationMutationReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
+message LinkConversationToPartyRequest {
+  string conversation_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message LinkConversationToPartyResponse {
+  TelegramConversation conversation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message QueueReplyRequest {
+  string conversation_id = 1;
+  string text = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message QueueReplyResponse {
+  TelegramOutboxItem outbox_item = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+// Read-only recovery of this human actor's original reply mutation.
+message GetReplyReceiptRequest {
+  string conversation_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetReplyReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+
+message GetMessageRequest {
+  oneof target {
+    string message_id = 1;
+    string outbox_id = 2;
+  }
+  // Optional original key: read-only, tenant-bound receipt reconciliation.
+  optional string receipt_idempotency_key = 3;
+}
+
+message GetMessageResponse {
+  TelegramConversationEntry entry = 1;
+  // Present only when the original outbox mutation is proven committed.
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+service TelegramAccountService {
+  rpc CreateTelegramAccount(CreateTelegramAccountRequest) returns (CreateTelegramAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc StartOwnerConnection(StartOwnerConnectionRequest) returns (StartOwnerConnectionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc PollOwnerConnection(PollOwnerConnectionRequest) returns (PollOwnerConnectionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CompleteAccountPassword(CompleteAccountPasswordRequest) returns (CompleteAccountPasswordResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ConfirmAccountConnection(ConfirmAccountConnectionRequest) returns (ConfirmAccountConnectionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetAccountConnectionStatus(GetAccountConnectionStatusRequest) returns (GetAccountConnectionStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetAccountGrant(SetAccountGrantRequest) returns (SetAccountGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeAccountGrant(RevokeAccountGrantRequest) returns (RevokeAccountGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DisconnectAccount(DisconnectAccountRequest) returns (DisconnectAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetAccountMutationReceipt(GetAccountMutationReceiptRequest) returns (GetAccountMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListAccountGrants(ListAccountGrantsRequest) returns (ListAccountGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListAccessibleAccounts(ListAccessibleAccountsRequest) returns (ListAccessibleAccountsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+// Read-only inbox operations are independent of MTProto runner availability.
+service TelegramInboxService {
+  rpc AssignConversation(AssignConversationRequest) returns (AssignConversationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc LinkConversationToParty(LinkConversationToPartyRequest) returns (LinkConversationToPartyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetConversationMutationReceipt(GetConversationMutationReceiptRequest) returns (GetConversationMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetReplyReceipt(GetReplyReceiptRequest) returns (GetReplyReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetConversation(GetConversationRequest) returns (GetConversationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

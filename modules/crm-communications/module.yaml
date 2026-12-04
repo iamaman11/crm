@@ -1,0 +1,171 @@
+schema_version: crm.module/v1
+module_id: crm.communications
+version: 0.1.0
+display_name: CRM Communications
+description: Authoritative Telegram account bindings, resource grants, private conversations, encrypted messages, scoped reply permits, outbox and update checkpoints.
+owner:
+  team: customer-platform
+  contact: crm-owner@example.com
+  codeowners:
+    - '@iamaman11'
+runtime:
+  kind: in_process
+  entrypoint: modules/crm-communications
+platform:
+  minimum_version: 0.1.0
+dependencies:
+  required: []
+  optional: []
+  conflicts: []
+provides:
+  capabilities:
+    - id: communications.privacy.scope.contribute
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v1.CommunicationsPrivacyScopeContributionService.CommunicationsPrivacyScopeContribution
+    - id: communications.telegram.account.create
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.CreateTelegramAccount
+    - id: communications.telegram.account.start-owner-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.StartOwnerConnection
+    - id: communications.telegram.account.poll-owner-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.PollOwnerConnection
+    - id: communications.telegram.account.complete-password
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.CompleteAccountPassword
+    - id: communications.telegram.account.confirm-connection
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.ConfirmAccountConnection
+    - id: communications.telegram.account.connection-status
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.GetAccountConnectionStatus
+    - id: communications.telegram.account.set-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.SetAccountGrant
+    - id: communications.telegram.account.revoke-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.RevokeAccountGrant
+    - id: communications.telegram.account.disconnect
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.DisconnectAccount
+    - id: communications.telegram.account.get-mutation-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.GetAccountMutationReceipt
+    - id: communications.telegram.account.list-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.ListAccountGrants
+    - id: communications.telegram.account.list-accessible
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramAccountService.ListAccessibleAccounts
+    - id: communications.telegram.inbox.get-reply-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.GetReplyReceipt
+    - id: communications.telegram.inbox.assign
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.AssignConversation
+    - id: communications.telegram.inbox.link-party
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.LinkConversationToParty
+    - id: communications.telegram.inbox.get-conversation-mutation-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.GetConversationMutationReceipt
+    - id: communications.telegram.inbox.queue-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.QueueReply
+    - id: communications.telegram.inbox.list-conversations
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.ListConversations
+    - id: communications.telegram.inbox.get-conversation
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.GetConversation
+    - id: communications.telegram.inbox.list-messages
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.ListMessages
+  events: []
+  objects:
+    - communications.telegram_account
+    - communications.telegram_account_grant
+    - communications.telegram_conversation
+    - communications.telegram_message
+    - communications.telegram_outbox
+    - communications.telegram_reply_permit
+    - communications.telegram_sync_state
+  ui_extensions: []
+consumes:
+  capabilities: []
+  events: []
+storage:
+  record_types:
+    - communications.telegram_account
+    - communications.telegram_account_grant
+    - communications.telegram_conversation
+    - communications.telegram_message
+    - communications.telegram_outbox
+    - communications.telegram_reply_permit
+    - communications.telegram_sync_state
+  private_state_namespaces:
+    - crm.communications.telegram.session
+security:
+  data_classes:
+    - internal
+    - confidential
+    - personal
+    - sensitive_personal
+  network_egress: []
+  secret_handles: []
+lifecycle:
+  upgrade_policy: manual
+  rollback_policy: supported
+  uninstall_policy: retain_business_records
+  migrations_path: modules/crm-communications/migrations
+  retained_record_types:
+    - communications.telegram_account
+    - communications.telegram_account_grant
+    - communications.telegram_conversation
+    - communications.telegram_message
+    - communications.telegram_outbox
+    - communications.telegram_reply_permit
+    - communications.telegram_sync_state

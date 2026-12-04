@@ -11,9 +11,17 @@ enum InteractionKind {
   INTERACTION_KIND_CALL = 1;
   INTERACTION_KIND_MEETING = 2;
   INTERACTION_KIND_NOTE = 3;
+  INTERACTION_KIND_TELEGRAM = 4;
 }
 
 // Server supplies author, recorded_at and tenant; none are client inputs.
+message TelegramInteractionSource {
+  string conversation_id = 1;
+  string message_id = 2;
+  int64 provider_sender_id = 3;
+  bool inbound = 4;
+}
+
 message Interaction {
   string interaction_id = 1;
   string account_id = 2;
@@ -24,6 +32,7 @@ message Interaction {
   google.protobuf.Timestamp occurred_at = 7;
   google.protobuf.Timestamp recorded_at = 8;
   int64 version = 9;
+  TelegramInteractionSource telegram_source = 10;
 }
 
 message CreateInteractionRequest {

@@ -49,6 +49,12 @@ jobs:
           node --check apps/cloudflare-crm/e2e/live.mts
           node --check apps/cloudflare-crm/e2e/published-smoke.mts
           node --check apps/cloudflare-crm/scripts/deploy.mts
+          node --check apps/cloudflare-crm/worker-entrypoint.mjs
+          node --check apps/cloudflare-crm/telegram-runtime/src/classes.mjs
+          node --check apps/cloudflare-crm/telegram-runtime/src/protocol.mjs
+          node --test apps/cloudflare-crm/telegram-runtime/test/protocol.test.mjs
+          node --check apps/cloudflare-crm/telegram-mtproto-proof/scripts/validate-physical-acceptance.mjs
+          node --test apps/cloudflare-crm/telegram-mtproto-proof/test/physical-acceptance.test.mjs
       - name: Verify Python governance and affected-scope tests using declared dependencies
         env:
           PUSH_BEFORE: ${{ github.event.before }}
@@ -66,11 +72,16 @@ jobs:
           TIMEFORMAT='crm.governance unit-tests elapsed_seconds=%3R'
           time python -m unittest tests.test_affected_scope tests.test_crm_module_coverage tests.test_module_manifest_validation
           TIMEFORMAT='crm.governance packet-check elapsed_seconds=%3R'
-          if [[ "$GITHUB_REF" == refs/heads/integration/parallel/* || "$GITHUB_REF" == refs/heads/feat/parallel/* ]]; then
-            # Check the complete writer/candidate branch against the frozen dev base,
-            # not merely the last push. Feature refs run Gate A but never deploy.
+          if [[ "$GITHUB_REF" == refs/heads/integration/parallel/* ]]; then
+            # An integration candidate must include the current dev base.
             git merge-base --is-ancestor origin/dev HEAD
             time python scripts/repo.py packet-check --base origin/dev
+          elif [[ "$GITHUB_REF" == refs/heads/feat/parallel/* ]]; then
+            # Feature branches remain independent until accepted. Validate their
+            # complete delta from the common ancestor without merging moving dev.
+            FEATURE_BASE="$(git merge-base origin/dev HEAD)"
+            test -n "$FEATURE_BASE"
+            time python scripts/repo.py packet-check --base origin/dev --before "$FEATURE_BASE"
           else
             time python scripts/repo.py packet-check --base origin/dev --before "$PUSH_BEFORE"
           fi
@@ -264,6 +275,7 @@ jobs:
           fi
           worker-build --version
       - name: Build the test Worker, run Rust owner tests and prepare Chromium
+        id: crm_owner_tests
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           RUST_LOG: worker_build::build=info
@@ -283,6 +295,21 @@ jobs:
           wait "$owners_pid" || status=$?
           wait "$worker_pid" || status=$?
           exit "$status"
+      - name: Preserve committed Telegram proof Cargo.lock for diagnosis
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crm-telegram-proof-cargo-lock-${{ github.sha }}-${{ github.run_attempt }}
+          path: apps/cloudflare-crm/telegram-mtproto-proof/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify locked native MTProto proof dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          deny="$RUNNER_TEMP/crm-cargo-deny/bin/cargo-deny"
+          (cd apps/cloudflare-crm/telegram-mtproto-proof && "$deny" --locked --config "$GITHUB_WORKSPACE/deny.toml" --target x86_64-unknown-linux-gnu check --show-stats)
+          echo "CRM_TELEGRAM_PROOF_DEPENDENCY_SECURITY=PASS"
       - name: Build the release Worker and test signed workerd/D1/Chromium
         id: crm_native_workerd
         working-directory: apps/cloudflare-crm
@@ -364,7 +391,7 @@ jobs:
           set -euo pipefail
           # Explicit root config is essential: without it Wrangler walks to
           # rust-party/wrangler.jsonc and selects the nonexistent test D1.
-          npx wrangler versions upload rust-party/build/index.js \
+          npx wrangler versions upload ./worker-entrypoint.mjs \
             --config wrangler.jsonc --name crm-dev --var "GIT_SHA:$CRM_HEAD_SHA" \
             --dry-run --outdir /tmp/crm-native-party-version-proof 2>&1 | \
             tee /tmp/crm-native-party-wrangler-bindings.log

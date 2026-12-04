@@ -92,6 +92,17 @@ mod support_depth;
 mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
+#[cfg(feature = "native")]
+pub mod telegram_accounts;
+#[cfg(feature = "native")]
+mod telegram_inbox;
+#[cfg(feature = "native")]
+pub mod telegram_messages;
+mod telegram_privacy;
+#[cfg(feature = "native")]
+pub mod telegram_runtime;
+#[path = "../../telegram-runtime/contract.rs"]
+pub mod telegram_runtime_contract;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -2397,6 +2408,126 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
             permission: RpcPermission::Read,
         },
     ),
+    (
+        "/crm.communications.v2.TelegramAccountService/CreateTelegramAccount",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/StartOwnerConnection",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/PollOwnerConnection",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/CompleteAccountPassword",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/ConfirmAccountConnection",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/GetAccountConnectionStatus",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/SetAccountGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/RevokeAccountGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/DisconnectAccount",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/GetAccountMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/ListAccountGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramAccountService/ListAccessibleAccounts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/AssignConversation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/LinkConversationToParty",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/GetConversationMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/GetReplyReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/QueueReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/ListConversations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/GetConversation",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/ListMessages",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
 ];
 
 #[cfg(feature = "native")]
@@ -2587,10 +2718,34 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                     diagnostics::Phase::Diagnostics,
                 )
             }
-            Ok(Some(actor)) => (
-                dispatch(req, env, &actor.tenant, &request_id, &actor, technical).await,
-                diagnostics::Phase::DomainD1,
-            ),
+            Ok(Some(actor)) => {
+                let enqueue = path == "/crm.communications.v2.TelegramInboxService/QueueReply"
+                    && method == Method::Post;
+                let dispatch_env = enqueue.then(|| env.clone());
+                let result =
+                    dispatch(req, env, &actor.tenant, &request_id, &actor, technical).await;
+                if let Some(dispatch_env) = dispatch_env {
+                    let tenant = actor.tenant.clone();
+                    let identity = actor.identity.clone();
+                    let committed_request = request_id.clone();
+                    // Register work on the account DO after the durable D1
+                    // receipt. Only the alarm invokes the provider; Cron
+                    // recovers any notification lost after commitment.
+                    _ctx.wait_until(async move {
+                        if let Err(error) = telegram_messages::wake_after_enqueue(
+                            &dispatch_env,
+                            &tenant,
+                            &identity,
+                            &committed_request,
+                        )
+                        .await
+                        {
+                            console_error!("CRM_TELEGRAM_OUTBOX_WAKE_FAILED: {:?}", error);
+                        }
+                    });
+                }
+                (result, diagnostics::Phase::DomainD1)
+            }
             Ok(None) if path.starts_with("/crm.") => (
                 rpc_failure(
                     connectrpc::ConnectError::unauthenticated("AUTH_REQUIRED"),
@@ -2666,11 +2821,34 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     }
 }
 
+/// Private WorkerEntrypoint method, never a public Connect or HTTP route.
+#[cfg(feature = "native")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn telegram_sync_wake(
+    env: Env,
+    name: String,
+    generation: String,
+) -> std::result::Result<f64, JsValue> {
+    telegram_messages::dispatch_runtime_wake(&env, &name, &generation)
+        .await
+        .map_err(|error| JsValue::from_str(&format!("{error:?}")))
+}
+
 // One native workers-rs entrypoint accepts future Cron Triggers; no cron is
 // configured until rule/run/receipt execution has passed both acceptance gates.
 // Do not read cross-tenant business events without an authorized tenant/claim.
 // This metadata-only compatibility probe cannot create tasks or impersonate Access.
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-    activity_scheduled::scheduled(event, env, ctx).await;
+    #[cfg(feature = "native")]
+    let scheduled_at = event.schedule();
+    activity_scheduled::scheduled(event, &env, ctx).await;
+    #[cfg(feature = "native")]
+    if scheduled_at.is_finite()
+        && scheduled_at > 0.0
+        && let Some(nanos) = (scheduled_at as i64).checked_mul(1_000_000)
+        && let Err(error) = telegram_messages::dispatch_scheduled(&env, nanos).await
+    {
+        console_error!("CRM_TELEGRAM_SCHEDULED_FAILED: {:?}", error);
+    }
 }

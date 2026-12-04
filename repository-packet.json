@@ -3,14 +3,15 @@
   "packet_id": "cloudflare-crm-development",
   "title": "Cloudflare CRM: typed application development",
   "status": "active",
-  "objective": "Maintain one Protobuf contract, generated Rust/TS, original owners and one Worker/D1. Issue #484 sets product scope and links to the current acceptance issue. #471 records the accepted typed architecture. The former PostgreSQL process runtime and its CI are retired and must not be reintroduced as a second backend.",
+  "objective": "Maintain one Protobuf contract, generated Rust/TS, original owners and one Worker/D1. Issue #484 sets product scope and links to the current acceptance issue. #471 records the accepted typed architecture. The former PostgreSQL process runtime and its CI are retired and must not be reintroduced as a second backend. Telegram MTProto is a native Cloudflare Container attached to the existing CRM Worker through one SQLite Durable Object; no second Worker, D1 or public runtime endpoint is introduced.",
   "baseline": {
     "ref": "dev"
   },
   "tracking_issues": [
     338,
+    471,
     484,
-    471
+    550
   ],
   "allowed_paths": [
     ".github/workflows/affected-scope.yml",
@@ -151,7 +152,7 @@
     "No active PostgreSQL process CI, Docker-backed local database lifecycle or crm-api compatibility build remains."
   ],
   "non_goals": [
-    "Partial deploy, weakened type/auth/owner/behavior checks, new Worker/D1/Environment/workflow",
+    "Partial deploy, weakened type/auth/owner/behavior checks, second Worker, second D1, new Environment or workflow",
     "Mandatory PR, duplicate PR/push builds or preservation of obsolete test CRM API/UI/data",
     "Fake feature implementations or deleting Access infrastructure as part of test-data reset",
     "Restore or extend the retired PostgreSQL process runtime or its CI; preserve shared Rust domain owners, Protobuf contracts and other consumers."
