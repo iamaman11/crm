@@ -1677,7 +1677,7 @@ async fn reconcile_dispatch(
         db,
         "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id FROM crm_telegram_outbox \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
-         AND state='unknown' ORDER BY created_at,outbox_id LIMIT 1",
+         AND state='unknown' ORDER BY created_at DESC,outbox_id DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
@@ -1708,8 +1708,10 @@ async fn reconcile_dispatch(
             )
             .await?;
         }
-        // Only confirmed acceptance warrants immediate continuation.
-        return Ok(Some(outcome));
+        // Exact acceptances are transferred in bulk by the native journal.
+        // Inspect the newest uncertain call for an account-wide provider hold;
+        // an older unknown must not prevent a new independent intention.
+        return Ok((outcome != DispatchResult::Unknown).then_some(outcome));
     }
     Ok(None)
 }
@@ -1889,9 +1891,10 @@ async fn dispatch_claimed_intent(
     Ok(dispatch_should_continue(outcome))
 }
 
-// Unknown outcomes and provider holds must not create an immediate alarm loop.
+// A new uncertain outcome is durable and never retried blindly. Continue
+// with independent queued work; a provider hold remains account-wide.
 fn dispatch_should_continue(outcome: DispatchResult) -> bool {
-    matches!(outcome, DispatchResult::Accepted(_))
+    matches!(outcome, DispatchResult::Accepted(_) | DispatchResult::Unknown)
 }
 
 /// One bounded account-scoped outbox step, called only by the DO alarm.
@@ -1927,7 +1930,7 @@ async fn dispatch_outbox_account(
            OR (o.state='retry_scheduled' AND o.retry_after<=CAST(? AS INTEGER))) \
          AND NOT EXISTS (SELECT 1 FROM crm_telegram_outbox pending WHERE pending.tenant=o.tenant \
            AND pending.account_id=o.account_id AND pending.session_generation=o.session_generation \
-           AND (pending.state IN ('sending','unknown') \
+           AND (pending.state='sending' \
              OR (pending.state='retry_scheduled' AND pending.retry_after>CAST(? AS INTEGER)))) \
          ORDER BY o.created_at,o.outbox_id LIMIT 1",
         &[
@@ -1946,6 +1949,19 @@ async fn dispatch_outbox_account(
     let Some(intent) = candidate else {
         return Ok(false);
     };
+    // Do not turn a provider hold or an unavailable journal into a series
+    // of new uncertain outbox items.
+    match runtime
+        .execute(&sync_request_id()?, RuntimeCommand::Status)
+        .await?
+    {
+        ControlResult::Status { status } if status.send_ready => {}
+        ControlResult::Status { .. } => return Ok(false),
+        ControlResult::Rejected { code, .. } => {
+            return Err(OwnerConnectionError::RuntimeRejected(code));
+        }
+        _ => return Err(OwnerConnectionError::InvalidState),
+    }
     let lease_owner = sync_request_id()?;
     let expiry = now
         .checked_add(OUTBOX_LEASE_NANOS)
@@ -2380,9 +2396,9 @@ mod tests {
     }
 
     #[test]
-    fn outbox_alarm_continues_only_after_confirmed_acceptance() {
+    fn outbox_alarm_continues_after_durable_independent_intent() {
         assert!(dispatch_should_continue(DispatchResult::Accepted(7)));
-        assert!(!dispatch_should_continue(DispatchResult::Unknown));
+        assert!(dispatch_should_continue(DispatchResult::Unknown));
         assert!(!dispatch_should_continue(DispatchResult::FloodWait(30)));
         assert!(!dispatch_should_continue(DispatchResult::Held(
             FailureCode::PeerFlood

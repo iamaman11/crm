@@ -63,13 +63,10 @@ fn send_readiness(
     let Ok(journal) = journal else {
         return SendReadiness::JournalUnavailable;
     };
-    if let Some(pending) = journal.pending {
-        return match pending.state {
-            PendingState::Held(hold) => SendReadiness::ProviderHeld(hold),
-            PendingState::Unknown => SendReadiness::AwaitingReceipt {
-                random_id: pending.random_id,
-            },
-        };
+    if let Some(pending) = journal.pending
+        && let PendingState::Held(hold) = pending.state
+    {
+        return SendReadiness::ProviderHeld(hold);
     }
     if phase != Phase::Verified {
         return SendReadiness::IdentityUnverified;
@@ -410,18 +407,18 @@ impl ProofRuntime {
 
     /// One explicitly supplied reply. Catch up before every send, then
     /// independently read back the inbound from the configured account.
-    /// An unresolved page, sync gap, lost receipt or stale account fails closed.
+    /// An unresolved page, sync gap or stale account fails closed. An old
+    /// uncertain intent remains fenced by its own random ID.
     pub async fn send_reply(&mut self, intent: ReplyIntent) -> Result<SendOutcome, ProviderError> {
         match self.recover_once().await? {
             RecoveryOutcome::CaughtUp => {}
             RecoveryOutcome::More => return Err(ProviderError::InvalidTransition),
             RecoveryOutcome::SyncGap => return Err(ProviderError::RecoveryGapActive),
         }
-        if let Some(pending) = self.journal.status()?.pending {
-            return Err(match pending.state {
-                PendingState::Unknown => ProviderError::UnresolvedSend,
-                PendingState::Held(hold) => ProviderError::ProviderHeld(hold),
-            });
+        if let Some(pending) = self.journal.status()?.pending
+            && let PendingState::Held(hold) = pending.state
+        {
+            return Err(ProviderError::ProviderHeld(hold));
         }
         self.transport.send_reply(&mut self.journal, intent).await
     }
@@ -527,18 +524,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_durable_acceptance_releases_uncertain_send() {
+    fn durable_outcome_releases_only_the_process_gate() {
         let mut gate = SendGate::AwaitingReceipt(44);
         gate.reconcile(None);
-        gate.reconcile(Some(SendOutcome::Unknown));
         assert_eq!(gate, SendGate::AwaitingReceipt(44));
+        gate.reconcile(Some(SendOutcome::Unknown));
+        assert_eq!(gate, SendGate::Ready);
         gate.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
         assert_eq!(gate, SendGate::Ready);
         let mut timed = SendGate::AwaitingReceipt(44);
         timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait {
             seconds: None,
         })));
-        assert_eq!(timed, SendGate::AwaitingReceipt(44));
+        assert_eq!(timed, SendGate::Ready);
         timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait {
             seconds: Some(31),
         })));
@@ -562,6 +560,14 @@ mod tests {
             |journal, ready| send_readiness(true, Phase::Verified, journal, SendGate::Ready, ready);
         assert_eq!(status(Ok(current), false), SendReadiness::RecoveryRequired);
         assert_eq!(status(Ok(current), true), SendReadiness::Ready);
+        let uncertain = JournalStatus {
+            pending: Some(crate::PendingReply {
+                random_id: 8,
+                state: PendingState::Unknown,
+            }),
+            ..current
+        };
+        assert_eq!(status(Ok(uncertain), true), SendReadiness::Ready);
         let hold = ProviderHold::PeerFlood;
         let held = JournalStatus {
             pending: Some(crate::PendingReply {

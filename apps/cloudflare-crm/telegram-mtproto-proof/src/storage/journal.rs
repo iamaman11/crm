@@ -292,7 +292,6 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
         return Err(StoreError::InvalidState);
     }
     let mut accepted = BTreeSet::new();
-    let mut pending = 0;
     for (random_id, reply) in &snapshot.replies {
         let inbound_key = message_key(reply.peer_user_id, reply.inbound_message_id);
         if *random_id == 0
@@ -324,11 +323,6 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
         } = reply.state
         {
             if seconds == 0 || unix_seconds <= 0 {
-                return Err(StoreError::InvalidState);
-            }
-        } else {
-            pending += 1;
-            if pending > 1 {
                 return Err(StoreError::InvalidState);
             }
         }
@@ -393,8 +387,10 @@ impl ProofJournal {
                             })
                         }
                     };
-                    if pending.replace(PendingReply { random_id, state }).is_some() {
-                        return Err(StoreError::InvalidState);
+                    // Report a provider hold before any uncertain intent.
+                    // Multiple unknown random IDs are valid durable history.
+                    if pending.is_none() || matches!(state, PendingState::Held(_)) {
+                        pending = Some(PendingReply { random_id, state });
                     }
                 }
                 Ok(JournalStatus {
@@ -823,9 +819,9 @@ impl ProofJournal {
                             !message.outgoing && (message.deleted || message.text.is_some() || message.archived_text_hash.is_some())
                         })
                     || snapshot.replies.values().any(|reply| match reply.state {
-                        ReplyState::Accepted { .. } => false,
+                        ReplyState::Accepted { .. } | ReplyState::Sending | ReplyState::Unknown => false,
                         ReplyState::FloodWaitUntil { unix_seconds, .. } => now < unix_seconds,
-                        _ => true,
+                        ReplyState::Held(_) => true,
                     })
                 {
                     return Err(StoreError::InvalidState);
@@ -1148,6 +1144,18 @@ mod tests {
             .into_parts();
         assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
         assert!(journal.mark_sending(10, inbound, &intent).is_err());
+        // A distinct intention can proceed after restart while the first
+        // remains uncertain. Neither random ID can be replayed blindly.
+        let independent = ReplyIntent::new(21, 17, 94, Zeroizing::new("independent".into())).unwrap();
+        let other_inbound = InboundIdentity {
+            peer_user_id: 21,
+            message_id: 17,
+        };
+        journal.mark_sending(10, other_inbound, &independent).unwrap();
+        journal.record_outcome(10, 94, SendOutcome::Unknown).unwrap();
+        assert!(journal.mark_sending(10, other_inbound, &independent).is_err());
+        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
+        assert_eq!(journal.outcome(94).unwrap(), Some(SendOutcome::Unknown));
         journal.observe_mapping(999, 19).unwrap();
         assert_eq!(journal.outcome(999).unwrap(), None);
         journal.observe_mapping(91, 18).unwrap();
@@ -1219,6 +1227,7 @@ mod tests {
         assert!(journal.checkpoint(11).is_err());
         let receipts = journal.accepted_replies(100).unwrap();
         assert_eq!(receipts.len(), 3);
+        assert_eq!(journal.outcome(94).unwrap(), Some(SendOutcome::Unknown));
         assert!(
             journal
                 .acknowledge_replies(&[
@@ -1242,6 +1251,7 @@ mod tests {
             .unwrap()
             .into_parts();
         assert!(journal.accepted_replies(100).unwrap().is_empty());
+        assert_eq!(journal.outcome(94).unwrap(), Some(SendOutcome::Unknown));
         assert_eq!(journal.checkpoint(10).unwrap(), RecoveryCheckpoint::Gap);
     }
 

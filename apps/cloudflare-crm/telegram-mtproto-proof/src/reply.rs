@@ -96,8 +96,8 @@ pub enum SendOutcome {
 }
 
 /// A failed prewrite remains fail-closed until a deliberate restart.
-/// Only exact durable acceptance or an explicit timed provider rejection
-/// releases the in-flight write. The journal enforces the provider deadline.
+/// A durable per-intent outcome releases the process-local write gate.
+/// The journal retains uncertain random IDs and enforces provider holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendGate {
     Ready,
@@ -107,23 +107,15 @@ pub(crate) enum SendGate {
 
 impl SendGate {
     pub(crate) fn reconcile(&mut self, receipt: Option<SendOutcome>) {
-        if matches!(self, Self::AwaitingReceipt(_))
-            && matches!(
-                receipt,
-                Some(SendOutcome::Accepted { .. })
-                    | Some(SendOutcome::Held(ProviderHold::FloodWait {
-                        seconds: Some(1..)
-                    }))
-            )
-        {
+        if matches!(self, Self::AwaitingReceipt(_)) && receipt.is_some() {
             *self = Self::Ready;
         }
     }
 }
 
 /// Not a storage implementation. The physical proof must supply a durable,
-/// account-scoped implementation that refuses duplicate intents, unresolved
-/// writes and stale leases. The provider does not own those rules.
+/// account-scoped implementation that refuses replay of unresolved intents
+/// and respects provider holds. The provider does not own those rules.
 pub trait ReplyJournal {
     fn mark_sending(
         &mut self,
