@@ -1917,7 +1917,10 @@ async fn dispatch_claimed_intent(
 // A new uncertain outcome is durable and never retried blindly. Continue
 // with independent queued work; a provider hold remains account-wide.
 fn dispatch_should_continue(outcome: DispatchResult) -> bool {
-    matches!(outcome, DispatchResult::Accepted(_) | DispatchResult::Unknown)
+    matches!(
+        outcome,
+        DispatchResult::Accepted(_) | DispatchResult::Unknown
+    )
 }
 
 /// One bounded account-scoped outbox step, called only by the DO alarm.
@@ -2197,7 +2200,11 @@ async fn next_outbox_deadline(
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
     row.and_then(|row| row.retry_at)
-        .map(|value| value.parse::<i64>().map_err(|_| OwnerConnectionError::Storage))
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| OwnerConnectionError::Storage)
+        })
         .transpose()
 }
 
@@ -2360,13 +2367,8 @@ pub(crate) async fn dispatch_runtime_wake(
             }
             Err(error) => return Err(error),
         }
-        let deadline = next_outbox_deadline(
-            &db,
-            &account.tenant,
-            &account.account_id,
-            generation,
-        )
-        .await?;
+        let deadline =
+            next_outbox_deadline(&db, &account.tenant, &account.account_id, generation).await?;
         return Ok(deadline.map_or(0.0, alarm_millis));
     }
     Ok(if summary.has_more {

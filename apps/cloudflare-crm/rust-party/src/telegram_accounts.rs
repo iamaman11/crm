@@ -76,12 +76,14 @@ impl AccountRow {
                 self.status == AccountStatus::PendingQr
                     || (self.status == AccountStatus::ReauthRequired && self.session_ref.is_none())
             }
-            OwnerOperation::Confirm => matches!(
-                self.status,
-                AccountStatus::PendingQr
-                    | AccountStatus::PendingIdentityReview
-                    | AccountStatus::Active
-            ) || (self.status == AccountStatus::ReauthRequired && self.session_ref.is_none()),
+            OwnerOperation::Confirm => {
+                matches!(
+                    self.status,
+                    AccountStatus::PendingQr
+                        | AccountStatus::PendingIdentityReview
+                        | AccountStatus::Active
+                ) || (self.status == AccountStatus::ReauthRequired && self.session_ref.is_none())
+            }
             OwnerOperation::Status => !matches!(
                 self.status,
                 AccountStatus::Revoked | AccountStatus::Disabled | AccountStatus::RevocationPending
@@ -151,8 +153,7 @@ async fn load_owner(
             row.key_version.ok_or(OwnerConnectionError::InvalidState)?,
             true,
         )?;
-        let request_id =
-            super::native_request_id().map_err(|_| OwnerConnectionError::Storage)?;
+        let request_id = super::native_request_id().map_err(|_| OwnerConnectionError::Storage)?;
         match retired.execute(&request_id, RuntimeCommand::Revoke).await? {
             ControlResult::Auth {
                 progress: AuthProgress::Revoked,
@@ -203,7 +204,10 @@ async fn load_owner(
         generation,
         key_version,
         row.session_ref.is_some()
-            || !matches!(row.status, AccountStatus::PendingQr | AccountStatus::ReauthRequired),
+            || !matches!(
+                row.status,
+                AccountStatus::PendingQr | AccountStatus::ReauthRequired
+            ),
     )?;
     Ok((row, runtime))
 }
@@ -1681,7 +1685,10 @@ mod tests {
         );
         account.session_ref = None;
         assert_eq!(account.authorize(&owner, OwnerOperation::Poll), Ok(()));
-        assert_eq!(confirmed_status(&account, 9_007_199_254_740_993), Ok("active"));
+        assert_eq!(
+            confirmed_status(&account, 9_007_199_254_740_993),
+            Ok("active")
+        );
         assert_eq!(
             confirmed_status(&account, 42),
             Err(OwnerConnectionError::IdentityMismatch)
