@@ -113,7 +113,7 @@ impl RuntimeClient {
         Ok(())
     }
 
-    /// Schedule the first projection after D1 has confirmed activation.
+    /// Schedule account work after activation, enqueue or recovery Cron.
     /// No message data or employee identity crosses this private boundary.
     pub async fn request_update_wake(&self) -> Result<()> {
         let headers = Headers::new();

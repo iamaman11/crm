@@ -121,6 +121,30 @@ test("durable update wakes preserve newer notifications and fence retired genera
   assert.equal(data.get("alarm"), 108);
 });
 
+test("account alarm drains successive committed work without a new external wake", async () => {
+  const keys = { scope: "scope", name: "name", revocation: "revoked:4", wake: "wake" };
+  const data = new Map([
+    [keys.scope, parseRuntimeScope({ generation: 4, key_version: 1, mode: "account" })],
+    [keys.name, "crm-telegram-v1-" + "a".repeat(64)],
+  ]);
+  const alarms = [];
+  const storage = {
+    transaction: fn => fn({
+      get: async key => data.get(key),
+      put: async (key, value) => data.set(key, value),
+      delete: async key => data.delete(key),
+      setAlarm: async time => { alarms.push(time); },
+    }),
+  };
+  assert.equal(await recordUpdateWake(storage, keys, 4, "enqueue", 100), true);
+  const marker = data.get(keys.wake);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, true, 101), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, true, 102), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, false, 103), false);
+  assert.deepEqual(alarms, [100, 101, 102]);
+  assert.equal(data.has(keys.wake), false);
+});
+
 test("R2 object key is opaque and generation/key-version isolated", () => {
   const scope = "a".repeat(64);
   assert.equal(sessionObjectKey(scope, 2, 1), `sessions/${scope}/2/1/state.enc`);

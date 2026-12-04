@@ -2648,11 +2648,11 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                     let tenant = actor.tenant.clone();
                     let identity = actor.identity.clone();
                     let committed_request = request_id.clone();
-                    // The fetch event owns the lifetime of this immediate
-                    // wakeup. D1, not the HTTP response, proves commitment.
-                    // Cron remains the durable recovery path after interruption.
+                    // Register work on the account DO after the durable D1
+                    // receipt. Only the alarm invokes the provider; Cron
+                    // recovers any notification lost after commitment.
                     _ctx.wait_until(async move {
-                        if let Err(error) = telegram_messages::dispatch_after_enqueue(
+                        if let Err(error) = telegram_messages::wake_after_enqueue(
                             &dispatch_env,
                             &tenant,
                             &identity,
