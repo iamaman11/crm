@@ -24,6 +24,12 @@ export function parseControlMetadata(headers, scope) {
   return Object.freeze({ requestId, generation: scope.generation });
 }
 
+export function canonicalRandomId(value) {
+  if (typeof value !== "string" || !/^-?[1-9][0-9]{0,18}$/.test(value)) return false;
+  const number = BigInt(value);
+  return number >= -(1n << 63n) && number <= (1n << 63n) - 1n;
+}
+
 export function parseControlCommand(bytes) {
   try {
     const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -34,6 +40,8 @@ export function parseControlCommand(bytes) {
         "command", "after", "limit", "peer_user_id", "inbound_message_id", "random_id", "text",
       ]).has(key))
     ) return null;
+    if (["send_reply", "get_reply_outcome"].includes(value.command) &&
+        !canonicalRandomId(value.random_id)) return null;
     return value.command;
   } catch {
     return null;
@@ -46,14 +54,38 @@ export function controlAttemptKey(metadata) {
   return `telegram-control-attempt:${metadata.generation}:${metadata.requestId}`;
 }
 
-export async function claimControlAttempt(storage, scopeKey, scope, metadata, command) {
+export async function sendFingerprint(masterKey, scopeId, metadata, bytes) {
+  if (typeof masterKey !== "string" || !/^[0-9a-f]{64}$/i.test(masterKey)) return null;
+  const keyBytes = Uint8Array.from(masterKey.match(/../g), (pair) => Number.parseInt(pair, 16));
+  const prefix = new TextEncoder().encode(
+    `crm-telegram-send-v1\0${scopeId}\0${metadata.generation}\0${metadata.requestId}\0`,
+  );
+  const data = new Uint8Array(prefix.length + bytes.length);
+  try {
+    data.set(prefix);
+    data.set(bytes, prefix.length);
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, data));
+    return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } finally {
+    data.fill(0);
+    keyBytes.fill(0);
+  }
+}
+
+export async function claimControlAttempt(storage, scopeKey, scope, metadata, command, fingerprint) {
+  if (command === "send_reply" && !/^[0-9a-f]{64}$/.test(fingerprint ?? "")) {
+    return { state: "conflict" };
+  }
   return storage.transaction(async (txn) => {
     const current = await txn.get(scopeKey);
     if (!sameRuntimeScope(current ?? null, scope)) return { state: "conflict" };
     const key = controlAttemptKey(metadata);
     const previous = await txn.get(key);
     if (previous !== undefined) {
-      return previous.command === command ? previous : { state: "conflict" };
+      return previous.command === command &&
+        (command !== "send_reply" || previous.fingerprint === fingerprint)
+        ? previous : { state: "conflict" };
     }
     // Preserve the password fence committed by the preceding implementation.
     if (await txn.get(`telegram-2fa-attempt:${metadata.generation}:${metadata.requestId}`) !== undefined) {
@@ -61,7 +93,10 @@ export async function claimControlAttempt(storage, scopeKey, scope, metadata, co
         ? { state: "started", command }
         : { state: "conflict" };
     }
-    await txn.put(key, { state: "started", command });
+    await txn.put(key, {
+      state: "started", command,
+      ...(command === "send_reply" ? { fingerprint } : {}),
+    });
     return { state: "claimed" };
   });
 }
@@ -79,12 +114,20 @@ export function controlCompletion(command, metadata, response) {
       ["initialized", "caught_up", "more", "sync_gap"].includes(result.outcome)) {
     return { state: "completed", command, outcome: result.outcome };
   }
-  if (result.kind === "send_outcome" && result.outcome &&
+  if (command === "send_reply" && result.kind === "send_outcome" &&
+      canonicalRandomId(result.random_id) && result.outcome &&
       ["accepted", "unknown", "held"].includes(result.outcome.state)) {
-    return { state: "completed", command, resultKind: "send_outcome", outcome: result.outcome };
+    return {
+      state: "completed", command, resultKind: "send_outcome",
+      randomId: result.random_id, outcome: result.outcome,
+    };
   }
   if (result.kind === "rejected" && typeof result.code === "string") {
-    return { state: "completed", command, code: result.code };
+    return {
+      state: "completed", command, code: result.code,
+      ...(Number.isInteger(result.retry_after_seconds) && result.retry_after_seconds > 0
+        ? { retryAfterSeconds: result.retry_after_seconds } : {}),
+    };
   }
   if (result.kind === "auth") return { state: "completed", command };
   return null;
@@ -92,13 +135,16 @@ export function controlCompletion(command, metadata, response) {
 
 export function replayControlResult(attempt) {
   if (attempt.state === "completed" && attempt.resultKind === "send_outcome") {
-    return { kind: "send_outcome", outcome: attempt.outcome };
+    if (!canonicalRandomId(attempt.randomId)) {
+      return { kind: "rejected", code: "control_replay_requires_status", retry_after_seconds: null };
+    }
+    return { kind: "send_outcome", random_id: attempt.randomId, outcome: attempt.outcome };
   }
   if (attempt.state === "completed" && attempt.outcome !== undefined) {
     return { kind: "recovery", outcome: attempt.outcome };
   }
   if (attempt.state === "completed" && typeof attempt.code === "string") {
-    return { kind: "rejected", code: attempt.code, retry_after_seconds: null };
+    return { kind: "rejected", code: attempt.code, retry_after_seconds: attempt.retryAfterSeconds ?? null };
   }
   const code = attempt.state === "conflict" ? "control_request_conflict"
     : attempt.state === "completed" ? "control_replay_requires_status"

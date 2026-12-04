@@ -4,6 +4,7 @@ import {
   accountRuntimeName,
   canAdvanceRuntimeScope,
   claimControlAttempt,
+  sendFingerprint,
   controlAttemptKey,
   controlCompletion,
   replayControlResult,
@@ -280,6 +281,11 @@ export class TelegramRuntime extends DurableObject {
       const command = secret ? "complete_owner_password" : parseControlCommand(bytes);
       if (command === null) return empty(400);
       if (command === "send_reply") sensitiveBody = true;
+      const fingerprint = command === "send_reply"
+        ? await sendFingerprint(String(this.env.TELEGRAM_SESSION_MASTER_KEY ?? ""),
+          this.ctx.id.toString(), metadata, bytes)
+        : undefined;
+      if (command === "send_reply" && fingerprint === null) return empty(503);
       const retired = await this.ctx.storage.get(revocationKey(scope.generation));
       if (retired) {
         if (command === "status") return this.retiredResponse(metadata, retired, true);
@@ -296,7 +302,7 @@ export class TelegramRuntime extends DurableObject {
       const readOnly = ["status", "list_messages", "get_reply_outcome"].includes(command);
       if (!readOnly) {
         const attempt = await claimControlAttempt(
-          this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command,
+          this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command, fingerprint,
         );
         if (attempt.state !== "claimed") {
           return this.controlResponse(metadata, replayControlResult(attempt));
@@ -327,6 +333,7 @@ export class TelegramRuntime extends DurableObject {
         if (!readOnly) {
           await this.ctx.storage.put(controlAttemptKey(metadata), {
             state: "completed", command, code: unavailable.code,
+            ...(command === "send_reply" ? { fingerprint } : {}),
           });
         }
         return this.controlResponse(metadata, unavailable);
@@ -364,7 +371,10 @@ export class TelegramRuntime extends DurableObject {
         const outcome = await response.clone().json();
         const completed = controlCompletion(command, metadata, outcome);
         if (!completed) return empty(502);
-        await this.ctx.storage.put(controlAttemptKey(metadata), completed);
+        await this.ctx.storage.put(controlAttemptKey(metadata), {
+          ...completed,
+          ...(command === "send_reply" ? { fingerprint } : {}),
+        });
       }
       return new Response(response.body, {
         status: response.status,

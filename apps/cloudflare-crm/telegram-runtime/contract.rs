@@ -2,7 +2,7 @@
 //! compile this same source; the Durable Object only validates and forwards.
 //! No CRM authorization, business records or reusable secrets belong here.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;
 
 pub const VERSION: u32 = 1;
@@ -16,6 +16,56 @@ pub const MAX_PASSWORD_BYTES: usize = 4096;
 pub const MAX_REPLY_TEXT_CHARS: usize = 4096;
 pub const MAX_CONTROL_BODY_BYTES: usize = 20_000;
 const MAX_SAFE_GENERATION: u64 = 9_007_199_254_740_991;
+
+// MTProto random_id uses the full signed 64-bit range. JSON crosses a
+// JavaScript Durable Object: a JSON number would corrupt large identifiers.
+fn parse_random_id<E: serde::de::Error>(text: &str) -> Result<i64, E> {
+    let value = text.parse::<i64>().map_err(E::custom)?;
+    if value == 0 || value.to_string() != text {
+        return Err(E::custom("invalid canonical random_id"));
+    }
+    Ok(value)
+}
+
+mod decimal_random_id {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+        if *value == 0 {
+            return Err(serde::ser::Error::custom("random_id must be nonzero"));
+        }
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        parse_random_id(&value)
+    }
+}
+
+mod optional_random_id {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<i64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(0) => Err(serde::ser::Error::custom("random_id must be nonzero")),
+            Some(value) => serializer.serialize_some(&value.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<i64>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .as_deref()
+            .map(parse_random_id)
+            .transpose()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,7 +132,7 @@ pub struct ControlRequest {
     pub peer_user_id: Option<i64>,
     #[serde(default)]
     pub inbound_message_id: Option<i32>,
-    #[serde(default)]
+    #[serde(default, with = "optional_random_id")]
     pub random_id: Option<i64>,
     #[serde(default)]
     pub text: Option<String>,
@@ -288,10 +338,12 @@ pub enum ControlResult {
         revision: u64,
     },
     SendOutcome {
+        #[serde(with = "decimal_random_id")]
         random_id: i64,
         outcome: RuntimeSendOutcome,
     },
     ReplyOutcome {
+        #[serde(with = "decimal_random_id")]
         random_id: i64,
         outcome: Option<RuntimeSendOutcome>,
     },
@@ -352,6 +404,36 @@ mod tests {
             serde_json::from_str::<ControlRequest>(r#"{"command":"status","password":"x"}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn full_width_random_id_survives_the_json_boundary() {
+        for random_id in [i64::MIN, i64::MAX, -9_007_199_254_740_993] {
+            let request = ControlRequest {
+                command: RuntimeCommand::GetReplyOutcome,
+                random_id: Some(random_id),
+                ..Default::default()
+            };
+            let encoded = serde_json::to_value(&request).unwrap();
+            assert_eq!(encoded["random_id"], random_id.to_string());
+            let decoded: ControlRequest = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded.random_id, Some(random_id));
+            let result = ControlResult::SendOutcome {
+                random_id,
+                outcome: RuntimeSendOutcome::Unknown,
+            };
+            let encoded = serde_json::to_value(result).unwrap();
+            assert_eq!(encoded["random_id"], random_id.to_string());
+            let decoded: ControlResult = serde_json::from_value(encoded).unwrap();
+            assert!(matches!(
+                decoded,
+                ControlResult::SendOutcome { random_id: id, .. } if id == random_id
+            ));
+        }
+        for invalid in ["0", "01", "-0", "9223372036854775808"] {
+            let value = serde_json::json!({"command":"get_reply_outcome","random_id":invalid});
+            assert!(serde_json::from_value::<ControlRequest>(value).is_err());
+        }
     }
 
     #[test]

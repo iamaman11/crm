@@ -11,6 +11,8 @@ import {
   parseControlCommand,
   canAdvanceRuntimeScope,
   claimControlAttempt,
+  canonicalRandomId,
+  sendFingerprint,
   controlAttemptKey,
   controlCompletion,
   replayControlResult,
@@ -215,4 +217,43 @@ test("legacy password claims still fence another command with the same identity"
   assert.equal((await claimControlAttempt(storage, "scope", scope, metadata, "complete_owner_password")).state, "started");
   assert.equal((await claimControlAttempt(storage, "scope", scope, metadata, "revoke")).state, "conflict");
   assert.equal(data.has(controlAttemptKey(metadata)), false);
+});
+
+test("send command identity and receipt preserve the exact signed 64-bit random_id", async () => {
+  const scope = parseRuntimeScope({ generation: 7, key_version: 1, mode: "account" });
+  const metadata = { generation: 7, requestId: "123e4567-e89b-12d3-a456-426614174000" };
+  const id = "-9223372036854775808";
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    command: "send_reply", random_id: id, text: "synthetic fixture",
+  }));
+  assert.equal(parseControlCommand(bytes), "send_reply");
+  assert.equal(canonicalRandomId(id), true);
+  assert.equal(canonicalRandomId("9223372036854775808"), false);
+  assert.equal(canonicalRandomId(9007199254740992), false);
+  const fingerprint = await sendFingerprint("42".repeat(32), "scope-fixture", metadata, bytes);
+  const data = new Map([["scope", scope]]);
+  const storage = {
+    transaction: (fn) => fn({
+      get: async (key) => data.get(key),
+      put: async (key, value) => data.set(key, value),
+    }),
+  };
+  assert.deepEqual(await claimControlAttempt(storage, "scope", scope, metadata, "send_reply", fingerprint), { state: "claimed" });
+  const other = await sendFingerprint("42".repeat(32), "scope-fixture", metadata,
+    new TextEncoder().encode('{"command":"send_reply","random_id":"-9223372036854775808","text":"different fixture"}'));
+  assert.notEqual(fingerprint, other);
+  assert.equal((await claimControlAttempt(storage, "scope", scope, metadata, "send_reply", other)).state, "conflict");
+  assert.equal((await claimControlAttempt(storage, "scope", scope, metadata, "send_reply", fingerprint)).state, "started");
+  const response = {
+    protocol_version: 1, request_id: metadata.requestId, generation: 7,
+    result: { kind: "send_outcome", random_id: id, outcome: { state: "accepted", message_id: 19 } },
+  };
+  const completed = controlCompletion("send_reply", metadata, response);
+  assert.deepEqual(replayControlResult(completed), response.result);
+  data.set(controlAttemptKey(metadata), { ...completed, fingerprint });
+  assert.deepEqual(replayControlResult(await claimControlAttempt(storage, "scope", scope, metadata, "send_reply", fingerprint)), response.result);
+  assert.equal(JSON.stringify([...data]).includes("synthetic fixture"), false);
+  assert.equal(controlCompletion("send_reply", metadata, {
+    ...response, result: { ...response.result, random_id: Number(id) },
+  }), null);
 });
