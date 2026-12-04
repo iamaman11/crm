@@ -311,35 +311,50 @@ struct Store {
 }
 
 impl Store {
-    fn has_remote_index(&self)->bool {
-        #[cfg(feature="container")]
-        { self.remote.is_some() }
-        #[cfg(not(feature="container"))]
-        { false }
+    fn has_remote_index(&self) -> bool {
+        #[cfg(feature = "container")]
+        {
+            self.remote.is_some()
+        }
+        #[cfg(not(feature = "container"))]
+        {
+            false
+        }
     }
 
-    fn load_index(&self,partition:u32)->Result<Option<(journal::IndexPartition,String)>,StoreError> {
-        #[cfg(feature="container")]
-        if let Some(remote)=&self.remote {
-            return remote.read_index(partition)?.map(|object| {
-                let clear=unseal(self.scope,&self.key,object.bytes())?;
-                let page:journal::IndexPartition=serde_json::from_slice(&clear).map_err(|_|StoreError::Corrupt)?;
-                page.validate(partition)?;
-                Ok((page,object.etag().to_owned()))
-            }).transpose();
+    fn load_index(
+        &self,
+        partition: u32,
+    ) -> Result<Option<(journal::IndexPartition, String)>, StoreError> {
+        #[cfg(feature = "container")]
+        if let Some(remote) = &self.remote {
+            return remote
+                .read_index(partition)?
+                .map(|object| {
+                    let clear = unseal(self.scope, &self.key, object.bytes())?;
+                    let page: journal::IndexPartition =
+                        serde_json::from_slice(&clear).map_err(|_| StoreError::Corrupt)?;
+                    page.validate(partition)?;
+                    Ok((page, object.etag().to_owned()))
+                })
+                .transpose();
         }
-        let _=partition;
+        let _ = partition;
         Err(StoreError::Unavailable)
     }
 
-    fn save_index(&self,page:&journal::IndexPartition,etag:Option<String>)->Result<(),StoreError> {
-        #[cfg(feature="container")]
-        if let Some(remote)=&self.remote {
+    fn save_index(
+        &self,
+        page: &journal::IndexPartition,
+        etag: Option<String>,
+    ) -> Result<(), StoreError> {
+        #[cfg(feature = "container")]
+        if let Some(remote) = &self.remote {
             page.validate(page.partition)?;
-            let clear=Zeroizing::new(serde_json::to_vec(page).map_err(|_|StoreError::Corrupt)?);
-            return remote.write_index(page.partition,seal(self.scope,&self.key,&clear)?,etag);
+            let clear = Zeroizing::new(serde_json::to_vec(page).map_err(|_| StoreError::Corrupt)?);
+            return remote.write_index(page.partition, seal(self.scope, &self.key, &clear)?, etag);
         }
-        let _=(page,etag);
+        let _ = (page, etag);
         Err(StoreError::Unavailable)
     }
 

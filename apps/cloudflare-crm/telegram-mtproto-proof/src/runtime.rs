@@ -359,27 +359,47 @@ impl ProofRuntime {
         self.journal.messages_after(after, limit)
     }
 
-    pub fn acknowledge_messages(&self,through:crate::runtime_contract::MessageCursor)->Result<(),ProviderError> {
+    pub fn acknowledge_messages(
+        &self,
+        through: crate::runtime_contract::MessageCursor,
+    ) -> Result<(), ProviderError> {
         self.ensure_runner()?;
-        if self.transport.phase!=Phase::Verified {
+        if self.transport.phase != Phase::Verified {
             return Err(ProviderError::InvalidTransition);
         }
         self.journal.acknowledge_messages(through)
     }
 
-    pub fn accepted_replies(&self,limit:u16)->Result<Vec<crate::runtime_contract::AcceptedReply>,ProviderError> {
+    pub fn accepted_replies(
+        &self,
+        limit: u16,
+    ) -> Result<Vec<crate::runtime_contract::AcceptedReply>, ProviderError> {
         self.ensure_runner()?;
-        if self.transport.phase!=Phase::Verified {return Err(ProviderError::InvalidTransition);}
+        if self.transport.phase != Phase::Verified {
+            return Err(ProviderError::InvalidTransition);
+        }
         self.journal.accepted_replies(limit)
     }
 
-    pub fn acknowledge_replies(&mut self,receipts:&[crate::runtime_contract::AcceptedReply])->Result<(),ProviderError> {
+    pub fn acknowledge_replies(
+        &mut self,
+        receipts: &[crate::runtime_contract::AcceptedReply],
+    ) -> Result<(), ProviderError> {
         self.ensure_runner()?;
-        if self.transport.phase!=Phase::Verified {return Err(ProviderError::InvalidTransition);}
+        if self.transport.phase != Phase::Verified {
+            return Err(ProviderError::InvalidTransition);
+        }
         self.journal.acknowledge_replies(receipts)?;
-        if let SendGate::AwaitingReceipt(random_id)=self.transport.send_gate
-            && let Some(receipt)=receipts.iter().find(|receipt|receipt.random_id==random_id) {
-            self.transport.send_gate.reconcile(Some(SendOutcome::Accepted {message_id:receipt.message_id}));
+        if let SendGate::AwaitingReceipt(random_id) = self.transport.send_gate
+            && let Some(receipt) = receipts
+                .iter()
+                .find(|receipt| receipt.random_id == random_id)
+        {
+            self.transport
+                .send_gate
+                .reconcile(Some(SendOutcome::Accepted {
+                    message_id: receipt.message_id,
+                }));
         }
         Ok(())
     }
@@ -515,9 +535,13 @@ mod tests {
         gate.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
         assert_eq!(gate, SendGate::Ready);
         let mut timed = SendGate::AwaitingReceipt(44);
-        timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait { seconds: None })));
+        timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait {
+            seconds: None,
+        })));
         assert_eq!(timed, SendGate::AwaitingReceipt(44));
-        timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(31) })));
+        timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait {
+            seconds: Some(31),
+        })));
         assert_eq!(timed, SendGate::Ready);
         let mut prewrite = SendGate::JournalUnconfirmed;
         prewrite.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));

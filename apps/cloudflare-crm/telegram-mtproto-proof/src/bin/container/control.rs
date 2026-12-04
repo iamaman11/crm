@@ -186,22 +186,26 @@ async fn run(runtime: &mut ProofRuntime, mut request: ControlRequest) -> Control
             }
         }
         RuntimeCommand::AcknowledgeMessages => {
-            let Some(through)=request.after else {return rejected(ProviderError::InvalidReply);};
+            let Some(through) = request.after else {
+                return rejected(ProviderError::InvalidReply);
+            };
             match runtime.acknowledge_messages(through) {
-                Ok(())=>ControlResult::MessagesAcknowledged {through},
-                Err(error)=>rejected(error),
+                Ok(()) => ControlResult::MessagesAcknowledged { through },
+                Err(error) => rejected(error),
             }
         }
         RuntimeCommand::ListAcceptedReplies => {
             match runtime.accepted_replies(request.limit.unwrap_or(100)) {
-                Ok(receipts)=>ControlResult::AcceptedReplies {receipts},
-                Err(error)=>rejected(error),
+                Ok(receipts) => ControlResult::AcceptedReplies { receipts },
+                Err(error) => rejected(error),
             }
         }
         RuntimeCommand::AcknowledgeReplies => {
             match runtime.acknowledge_replies(&request.accepted_replies) {
-                Ok(())=>ControlResult::RepliesAcknowledged {receipts:std::mem::take(&mut request.accepted_replies)},
-                Err(error)=>rejected(error),
+                Ok(()) => ControlResult::RepliesAcknowledged {
+                    receipts: std::mem::take(&mut request.accepted_replies),
+                },
+                Err(error) => rejected(error),
             }
         }
         RuntimeCommand::SendReply => {

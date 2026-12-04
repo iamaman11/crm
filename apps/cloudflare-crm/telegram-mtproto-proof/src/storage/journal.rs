@@ -1,4 +1,5 @@
 use super::{Checkpoint, CursorRecord, Snapshot, Store, StoreError};
+use crate::runtime_contract::{AcceptedReply, MessageCursor};
 use crate::{
     InboundIdentity, MessagePeerResolution, ProviderError, ProviderHold, RecoveryCheckpoint,
     RecoveryCursor, RecoveryEvent, RecoveryJournal, RecoveryPage, ReplyIntent, ReplyJournal,
@@ -6,8 +7,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use crate::runtime_contract::{AcceptedReply, MessageCursor};
-use std::{collections::{BTreeMap,BTreeSet}, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use zeroize::Zeroize;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,74 +60,110 @@ impl Drop for ReplyRecord {
 
 const MAX_JOURNAL_MESSAGES: usize = 10_000;
 const INDEX_PARTITIONS_PER_PASS: usize = 8;
-fn partition_for(id:i32)->Result<u32,StoreError> {
-    if id<=0 {return Err(StoreError::InvalidState);}
-    Ok((id as u32)>>12)
+fn partition_for(id: i32) -> Result<u32, StoreError> {
+    if id <= 0 {
+        return Err(StoreError::InvalidState);
+    }
+    Ok((id as u32) >> 12)
 }
 
 /// Only metadata whose full message state is durable in D1 is archived.
 /// Partition identity is inside the authenticated envelope.
-#[derive(Serialize,Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IndexPartition {
     format: String,
-    pub(super) partition:u32,
-    messages:BTreeMap<String,MessageRecord>,
-    excluded:BTreeSet<i32>,
+    pub(super) partition: u32,
+    messages: BTreeMap<String, MessageRecord>,
+    excluded: BTreeSet<i32>,
 }
 impl IndexPartition {
-    fn new(partition:u32)->Self {
-        Self {format:"telegram-message-index-v1".into(),partition,messages:BTreeMap::new(),excluded:BTreeSet::new()}
+    fn new(partition: u32) -> Self {
+        Self {
+            format: "telegram-message-index-v1".into(),
+            partition,
+            messages: BTreeMap::new(),
+            excluded: BTreeSet::new(),
+        }
     }
-    pub(super) fn validate(&self,partition:u32)->Result<(),StoreError> {
-        if self.format!="telegram-message-index-v1" || self.partition!=partition || partition>0x7ffff {
+    pub(super) fn validate(&self, partition: u32) -> Result<(), StoreError> {
+        if self.format != "telegram-message-index-v1"
+            || self.partition != partition
+            || partition > 0x7ffff
+        {
             return Err(StoreError::Corrupt);
         }
-        for (key,message) in &self.messages {
-            if partition_for(message.message_id)?!=partition || message.peer_user_id<=0 ||
-                *key!=message_key(message.peer_user_id,message.message_id) || message.change_revision==0 ||
-                message.sent_at<=0 || message.edited_at.is_some_and(|date|date<message.sent_at) ||
-                message.text.is_some() || (message.deleted&&message.archived_text_hash.is_some()) {
+        for (key, message) in &self.messages {
+            if partition_for(message.message_id)? != partition
+                || message.peer_user_id <= 0
+                || *key != message_key(message.peer_user_id, message.message_id)
+                || message.change_revision == 0
+                || message.sent_at <= 0
+                || message.edited_at.is_some_and(|date| date < message.sent_at)
+                || message.text.is_some()
+                || (message.deleted && message.archived_text_hash.is_some())
+            {
                 return Err(StoreError::Corrupt);
             }
         }
         for id in &self.excluded {
-            if partition_for(*id)?!=partition {return Err(StoreError::Corrupt);}
+            if partition_for(*id)? != partition {
+                return Err(StoreError::Corrupt);
+            }
         }
         Ok(())
     }
-    fn merge_message(&mut self,key:&str,message:&MessageRecord)->Result<(),StoreError> {
-        if let Some(old)=self.messages.get(key) {
-            if old.change_revision>message.change_revision ||
-                (old.change_revision==message.change_revision&&old!=message) ||
-                old.outgoing!=message.outgoing || old.sent_at!=message.sent_at ||
-                (old.deleted&&!message.deleted) {
+    fn merge_message(&mut self, key: &str, message: &MessageRecord) -> Result<(), StoreError> {
+        if let Some(old) = self.messages.get(key) {
+            if old.change_revision > message.change_revision
+                || (old.change_revision == message.change_revision && old != message)
+                || old.outgoing != message.outgoing
+                || old.sent_at != message.sent_at
+                || (old.deleted && !message.deleted)
+            {
                 return Err(StoreError::Conflict);
             }
         }
-        self.messages.insert(key.to_owned(),message.clone());
+        self.messages.insert(key.to_owned(), message.clone());
         Ok(())
     }
 }
 
-fn read_partition(store:&Store,snapshot:&Snapshot,id:i32)->Result<Option<IndexPartition>,StoreError> {
-    let partition=partition_for(id)?;
-    if !snapshot.archived_partitions.contains(&partition) {return Ok(None);}
-    let (page,_)=store.load_index(partition)?.ok_or(StoreError::Missing)?;
+fn read_partition(
+    store: &Store,
+    snapshot: &Snapshot,
+    id: i32,
+) -> Result<Option<IndexPartition>, StoreError> {
+    let partition = partition_for(id)?;
+    if !snapshot.archived_partitions.contains(&partition) {
+        return Ok(None);
+    }
+    let (page, _) = store.load_index(partition)?.ok_or(StoreError::Missing)?;
     // An index write may have survived a failed snapshot CAS. Do not use
     // metadata ahead of the authoritative committed projection cursor.
-    if page.messages.values().any(|message| !snapshot.archived_through.is_some_and(|floor|message_position(message)<=cursor_position(floor))) {
+    if page.messages.values().any(|message| {
+        !snapshot
+            .archived_through
+            .is_some_and(|floor| message_position(message) <= cursor_position(floor))
+    }) {
         return Err(StoreError::Conflict);
     }
     Ok(Some(page))
 }
 
-fn hydrate_message(store:&Store,snapshot:&mut Snapshot,peer:i64,id:i32)->Result<(),StoreError> {
-    let key=message_key(peer,id);
-    if snapshot.messages.contains_key(&key) {return Ok(());}
-    if let Some(page)=read_partition(store,snapshot,id)? {
-        if let Some(message)=page.messages.get(&key) {
-            snapshot.messages.insert(key,message.clone());
+fn hydrate_message(
+    store: &Store,
+    snapshot: &mut Snapshot,
+    peer: i64,
+    id: i32,
+) -> Result<(), StoreError> {
+    let key = message_key(peer, id);
+    if snapshot.messages.contains_key(&key) {
+        return Ok(());
+    }
+    if let Some(page) = read_partition(store, snapshot, id)? {
+        if let Some(message) = page.messages.get(&key) {
+            snapshot.messages.insert(key, message.clone());
         }
     }
     Ok(())
@@ -132,43 +171,64 @@ fn hydrate_message(store:&Store,snapshot:&mut Snapshot,peer:i64,id:i32)->Result<
 
 /// Copy before dropping from the snapshot; a failed write retains all
 /// source metadata. Re-running the same pass is safe after lost responses.
-fn compact_index(store:&Store,snapshot:&mut Snapshot)->Result<(),StoreError> {
-    if !store.has_remote_index() {return Ok(());}
-    let pinned:BTreeSet<_>=snapshot.replies.values()
-        .map(|reply|message_key(reply.peer_user_id,reply.inbound_message_id)).collect();
-    let eligible=|key:&String,message:&MessageRecord| {
-        !pinned.contains(key) && message.text.is_none() &&
-        snapshot.archived_through.is_some_and(|floor|message_position(message)<=cursor_position(floor))
-    };
-    let mut partitions=BTreeSet::new();
-    for (key,message) in &snapshot.messages {
-        if eligible(key,message) {partitions.insert(partition_for(message.message_id)?);}
+fn compact_index(store: &Store, snapshot: &mut Snapshot) -> Result<(), StoreError> {
+    if !store.has_remote_index() {
+        return Ok(());
     }
-    for id in &snapshot.excluded_message_ids {partitions.insert(partition_for(*id)?);}
-    let mut remove_messages=BTreeSet::new();
-    let mut remove_excluded=BTreeSet::new();
-    let mut committed=BTreeSet::new();
+    let pinned: BTreeSet<_> = snapshot
+        .replies
+        .values()
+        .map(|reply| message_key(reply.peer_user_id, reply.inbound_message_id))
+        .collect();
+    let eligible = |key: &String, message: &MessageRecord| {
+        !pinned.contains(key)
+            && message.text.is_none()
+            && snapshot
+                .archived_through
+                .is_some_and(|floor| message_position(message) <= cursor_position(floor))
+    };
+    let mut partitions = BTreeSet::new();
+    for (key, message) in &snapshot.messages {
+        if eligible(key, message) {
+            partitions.insert(partition_for(message.message_id)?);
+        }
+    }
+    for id in &snapshot.excluded_message_ids {
+        partitions.insert(partition_for(*id)?);
+    }
+    let mut remove_messages = BTreeSet::new();
+    let mut remove_excluded = BTreeSet::new();
+    let mut committed = BTreeSet::new();
     for partition in partitions.into_iter().take(INDEX_PARTITIONS_PER_PASS) {
-        let (mut page,etag)=match store.load_index(partition)? {
-            Some((page,etag))=>(page,Some(etag)),
-            None if snapshot.archived_partitions.contains(&partition)=>return Err(StoreError::Missing),
-            None=>(IndexPartition::new(partition),None),
+        let (mut page, etag) = match store.load_index(partition)? {
+            Some((page, etag)) => (page, Some(etag)),
+            None if snapshot.archived_partitions.contains(&partition) => {
+                return Err(StoreError::Missing);
+            }
+            None => (IndexPartition::new(partition), None),
         };
-        for (key,message) in &snapshot.messages {
-            if eligible(key,message)&&partition_for(message.message_id)?==partition {
-                page.merge_message(key,message)?;
+        for (key, message) in &snapshot.messages {
+            if eligible(key, message) && partition_for(message.message_id)? == partition {
+                page.merge_message(key, message)?;
                 remove_messages.insert(key.clone());
             }
         }
         for id in &snapshot.excluded_message_ids {
-            if partition_for(*id)?==partition {page.excluded.insert(*id);remove_excluded.insert(*id);}
+            if partition_for(*id)? == partition {
+                page.excluded.insert(*id);
+                remove_excluded.insert(*id);
+            }
         }
-        store.save_index(&page,etag)?;
+        store.save_index(&page, etag)?;
         committed.insert(partition);
     }
     snapshot.archived_partitions.extend(committed);
-    snapshot.messages.retain(|key,_|!remove_messages.contains(key));
-    snapshot.excluded_message_ids.retain(|id|!remove_excluded.contains(id));
+    snapshot
+        .messages
+        .retain(|key, _| !remove_messages.contains(key));
+    snapshot
+        .excluded_message_ids
+        .retain(|id| !remove_excluded.contains(id));
     Ok(())
 }
 
@@ -179,20 +239,32 @@ pub(super) fn message_key(peer_user_id: i64, message_id: i32) -> String {
 }
 
 fn cursor_position(cursor: MessageCursor) -> (u64, i64, i32) {
-    (cursor.revision,cursor.peer_user_id,cursor.message_id)
+    (cursor.revision, cursor.peer_user_id, cursor.message_id)
 }
-fn message_position(message: &MessageRecord) -> (u64,i64,i32) {
-    (message.change_revision,message.peer_user_id,message.message_id)
+fn message_position(message: &MessageRecord) -> (u64, i64, i32) {
+    (
+        message.change_revision,
+        message.peer_user_id,
+        message.message_id,
+    )
 }
-fn text_hash(text: &str) -> [u8;32] {
+fn text_hash(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
 pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
-    if snapshot.archived_through.is_some_and(|cursor| cursor.revision==0 || cursor.revision>snapshot.revision || cursor.peer_user_id<=0 || cursor.message_id<=0) {
+    if snapshot.archived_through.is_some_and(|cursor| {
+        cursor.revision == 0
+            || cursor.revision > snapshot.revision
+            || cursor.peer_user_id <= 0
+            || cursor.message_id <= 0
+    }) {
         return Err(StoreError::InvalidState);
     }
-    if snapshot.archived_partitions.iter().any(|partition|*partition>0x7ffff)
+    if snapshot
+        .archived_partitions
+        .iter()
+        .any(|partition| *partition > 0x7ffff)
         || snapshot.messages.len() + snapshot.excluded_message_ids.len() > MAX_JOURNAL_MESSAGES
         || snapshot.excluded_message_ids.iter().any(|id| *id <= 0)
         || snapshot.replies.len() > MAX_JOURNAL_REPLIES
@@ -204,9 +276,13 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
                 || *key != message_key(message.peer_user_id, message.message_id)
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
-                || (message.deleted && (message.text.is_some() || message.archived_text_hash.is_some()))
+                || (message.deleted
+                    && (message.text.is_some() || message.archived_text_hash.is_some()))
                 || (message.text.is_some() && message.archived_text_hash.is_some())
-                || (message.archived_text_hash.is_some() && !snapshot.archived_through.is_some_and(|cursor| message_position(message) <= cursor_position(cursor)))
+                || (message.archived_text_hash.is_some()
+                    && !snapshot
+                        .archived_through
+                        .is_some_and(|cursor| message_position(message) <= cursor_position(cursor)))
                 || message
                     .text
                     .as_ref()
@@ -242,7 +318,11 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
             {
                 return Err(StoreError::InvalidState);
             }
-        } else if let ReplyState::FloodWaitUntil { seconds, unix_seconds } = reply.state {
+        } else if let ReplyState::FloodWaitUntil {
+            seconds,
+            unix_seconds,
+        } = reply.state
+        {
             if seconds == 0 || unix_seconds <= 0 {
                 return Err(StoreError::InvalidState);
             }
@@ -301,7 +381,10 @@ impl ProofJournal {
                         }
                         ReplyState::Sending | ReplyState::Unknown => PendingState::Unknown,
                         ReplyState::Held(hold) => PendingState::Held(hold),
-                        ReplyState::FloodWaitUntil { seconds, unix_seconds } => {
+                        ReplyState::FloodWaitUntil {
+                            seconds,
+                            unix_seconds,
+                        } => {
                             if now >= unix_seconds {
                                 continue;
                             }
@@ -332,7 +415,9 @@ impl ProofJournal {
                     .messages
                     .iter()
                     .filter(|(_, message)| {
-                        !message.outgoing && !message.deleted && (message.text.is_some() || message.archived_text_hash.is_some())
+                        !message.outgoing
+                            && !message.deleted
+                            && (message.text.is_some() || message.archived_text_hash.is_some())
                     })
                     .map(|(_, message)| InboundIdentity {
                         peer_user_id: message.peer_user_id,
@@ -363,17 +448,26 @@ impl ProofJournal {
         }
         self.0
             .journal_read(|snapshot| {
-                if snapshot.archived_through.is_some_and(|floor| after.is_none_or(|cursor| cursor_position(cursor)<cursor_position(floor))) {
+                if snapshot.archived_through.is_some_and(|floor| {
+                    after.is_none_or(|cursor| cursor_position(cursor) < cursor_position(floor))
+                }) {
                     return Err(StoreError::InvalidState);
                 }
                 let mut records = snapshot.messages.values().collect::<Vec<_>>();
                 records.sort_by_key(|message| {
-                    (message.change_revision, message.peer_user_id, message.message_id)
+                    (
+                        message.change_revision,
+                        message.peer_user_id,
+                        message.message_id,
+                    )
                 });
                 if let Some(after) = after {
                     records.retain(|message| {
-                        (message.change_revision, message.peer_user_id, message.message_id)
-                            > (after.revision, after.peer_user_id, after.message_id)
+                        (
+                            message.change_revision,
+                            message.peer_user_id,
+                            message.message_id,
+                        ) > (after.revision, after.peer_user_id, after.message_id)
                     });
                 }
                 let has_more = records.len() > usize::from(limit);
@@ -405,25 +499,34 @@ impl ProofJournal {
     /// The CRM D1 projection acknowledges its durable cursor, not a local
     /// read. Keep identity/timestamps and a content hash for late replay,
     /// edits and deletes. Never discard newer changes or send receipts.
-    pub(crate) fn acknowledge_messages(&self, through: MessageCursor) -> Result<(),ProviderError> {
-        self.0.journal_change(|snapshot| {
-            if through.revision==0 || through.revision>snapshot.revision || through.peer_user_id<=0 || through.message_id<=0 {
-                return Err(StoreError::InvalidState);
-            }
-            if snapshot.archived_through.is_some_and(|old| cursor_position(through)<cursor_position(old)) {
-                return Ok(());
-            }
-            for message in snapshot.messages.values_mut() {
-                if message_position(message)<=cursor_position(through) {
-                    if let Some(mut text)=message.text.take() {
-                        message.archived_text_hash=Some(text_hash(&text));
-                        text.zeroize();
+    pub(crate) fn acknowledge_messages(&self, through: MessageCursor) -> Result<(), ProviderError> {
+        self.0
+            .journal_change(|snapshot| {
+                if through.revision == 0
+                    || through.revision > snapshot.revision
+                    || through.peer_user_id <= 0
+                    || through.message_id <= 0
+                {
+                    return Err(StoreError::InvalidState);
+                }
+                if snapshot
+                    .archived_through
+                    .is_some_and(|old| cursor_position(through) < cursor_position(old))
+                {
+                    return Ok(());
+                }
+                for message in snapshot.messages.values_mut() {
+                    if message_position(message) <= cursor_position(through) {
+                        if let Some(mut text) = message.text.take() {
+                            message.archived_text_hash = Some(text_hash(&text));
+                            text.zeroize();
+                        }
                     }
                 }
-            }
-            snapshot.archived_through=Some(through);
-            compact_index(&self.0,snapshot)
-        }).map_err(|_|ProviderError::RecoveryCommitUnconfirmed)
+                snapshot.archived_through = Some(through);
+                compact_index(&self.0, snapshot)
+            })
+            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
     /// Only accepted receipts are eligible for transfer to D1.
@@ -431,38 +534,59 @@ impl ProofJournal {
         if !(1..=100).contains(&limit) {
             return Err(ProviderError::InvalidReply);
         }
-        self.0.journal_read(|snapshot| Ok(snapshot.replies.iter()
-            .filter_map(|(&random_id, reply)| match reply.state {
-                ReplyState::Accepted { message_id } => Some(AcceptedReply { random_id, message_id }),
-                _ => None,
+        self.0
+            .journal_read(|snapshot| {
+                Ok(snapshot
+                    .replies
+                    .iter()
+                    .filter_map(|(&random_id, reply)| match reply.state {
+                        ReplyState::Accepted { message_id } => Some(AcceptedReply {
+                            random_id,
+                            message_id,
+                        }),
+                        _ => None,
+                    })
+                    .take(usize::from(limit))
+                    .collect())
             })
-            .take(usize::from(limit)).collect()))
             .map_err(|_| ProviderError::JournalUnconfirmed)
     }
 
     /// The CRM owner acknowledges exact immutable D1 acceptance.
     /// No unresolved, held or conflicting receipt is ever removed.
-    pub(crate) fn acknowledge_replies(&self, receipts: &[AcceptedReply]) -> Result<(), ProviderError> {
-        if receipts.is_empty() || receipts.len()>100 {
+    pub(crate) fn acknowledge_replies(
+        &self,
+        receipts: &[AcceptedReply],
+    ) -> Result<(), ProviderError> {
+        if receipts.is_empty() || receipts.len() > 100 {
             return Err(ProviderError::InvalidReply);
         }
-        self.0.journal_change(|snapshot| {
-            let mut seen=BTreeSet::new();
-            for receipt in receipts {
-                if receipt.random_id==0 || receipt.message_id<=0 || !seen.insert(receipt.random_id) {
-                    return Err(StoreError::InvalidState);
-                }
-                if let Some(reply)=snapshot.replies.get(&receipt.random_id) {
-                    if reply.state != (ReplyState::Accepted {message_id:receipt.message_id}) {
+        self.0
+            .journal_change(|snapshot| {
+                let mut seen = BTreeSet::new();
+                for receipt in receipts {
+                    if receipt.random_id == 0
+                        || receipt.message_id <= 0
+                        || !seen.insert(receipt.random_id)
+                    {
                         return Err(StoreError::InvalidState);
                     }
+                    if let Some(reply) = snapshot.replies.get(&receipt.random_id) {
+                        if reply.state
+                            != (ReplyState::Accepted {
+                                message_id: receipt.message_id,
+                            })
+                        {
+                            return Err(StoreError::InvalidState);
+                        }
+                    }
                 }
-            }
-            for receipt in receipts {
-                snapshot.replies.remove(&receipt.random_id);
-            }
-            Ok(())
-        }).map_err(|_|ProviderError::JournalUnconfirmed)
+                for receipt in receipts {
+                    snapshot.replies.remove(&receipt.random_id);
+                }
+                Ok(())
+            })
+            .map_err(|_| ProviderError::JournalUnconfirmed)
     }
 
     /// A persisted SENDING without a receipt is unknown after restart.
@@ -477,7 +601,9 @@ impl ProofJournal {
                         ReplyState::Sending | ReplyState::Unknown => SendOutcome::Unknown,
                         ReplyState::Held(hold) => SendOutcome::Held(hold),
                         ReplyState::FloodWaitUntil { seconds, .. } => {
-                            SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(seconds) })
+                            SendOutcome::Held(ProviderHold::FloodWait {
+                                seconds: Some(seconds),
+                            })
                         }
                     }))
             })
@@ -503,7 +629,11 @@ impl ProofJournal {
             Some(ReplyState::Accepted { message_id: known }) if known == message_id => {
                 return Ok(());
             }
-            Some(ReplyState::Accepted { .. } | ReplyState::Held(_) | ReplyState::FloodWaitUntil { .. }) => {
+            Some(
+                ReplyState::Accepted { .. }
+                | ReplyState::Held(_)
+                | ReplyState::FloodWaitUntil { .. },
+            ) => {
                 return Err(ProviderError::InvalidReply);
             }
             Some(ReplyState::Sending | ReplyState::Unknown) => {}
@@ -568,14 +698,18 @@ impl RecoveryJournal for ProofJournal {
                     }
                     peer = Some(message.peer_user_id);
                 }
-                let mut excluded=snapshot.excluded_message_ids.contains(&id);
-                if let Some(page)=read_partition(&self.0,snapshot,id)? {
-                    excluded|=page.excluded.contains(&id);
-                    for message in page.messages.values().filter(|message|message.message_id==id) {
-                        if peer.is_some_and(|known|known!=message.peer_user_id) {
+                let mut excluded = snapshot.excluded_message_ids.contains(&id);
+                if let Some(page) = read_partition(&self.0, snapshot, id)? {
+                    excluded |= page.excluded.contains(&id);
+                    for message in page
+                        .messages
+                        .values()
+                        .filter(|message| message.message_id == id)
+                    {
+                        if peer.is_some_and(|known| known != message.peer_user_id) {
                             return Ok(MessagePeerResolution::Ambiguous);
                         }
-                        peer=Some(message.peer_user_id);
+                        peer = Some(message.peer_user_id);
                     }
                 }
                 match (peer, excluded) {
@@ -606,11 +740,21 @@ impl RecoveryJournal for ProofJournal {
                 }
                 for event in page.events() {
                     match event {
-                        RecoveryEvent::Text {peer_user_id,message_id,..} |
-                        RecoveryEvent::UnsupportedMessage {peer_user_id,message_id,..} |
-                        RecoveryEvent::Deleted {peer_user_id,message_id} =>
-                            hydrate_message(&self.0,snapshot,*peer_user_id,*message_id)?,
-                        _=>{}
+                        RecoveryEvent::Text {
+                            peer_user_id,
+                            message_id,
+                            ..
+                        }
+                        | RecoveryEvent::UnsupportedMessage {
+                            peer_user_id,
+                            message_id,
+                            ..
+                        }
+                        | RecoveryEvent::Deleted {
+                            peer_user_id,
+                            message_id,
+                        } => hydrate_message(&self.0, snapshot, *peer_user_id, *message_id)?,
+                        _ => {}
                     }
                     apply_event(snapshot, event)?;
                 }
@@ -620,10 +764,14 @@ impl RecoveryJournal for ProofJournal {
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)?;
         // Excluded IDs have no D1 body. Archive only after their recovery
         // checkpoint has committed, independently of message projection.
-        self.0.journal_change(|snapshot| {
-            if snapshot.excluded_message_ids.len()>=1024 {compact_index(&self.0,snapshot)?;}
-            Ok(())
-        }).map_err(|_|ProviderError::RecoveryCommitUnconfirmed)
+        self.0
+            .journal_change(|snapshot| {
+                if snapshot.excluded_message_ids.len() >= 1024 {
+                    compact_index(&self.0, snapshot)?;
+                }
+                Ok(())
+            })
+            .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
     }
 
     fn mark_gap(
@@ -728,13 +876,15 @@ impl ProofJournal {
                     }
                     SendOutcome::Accepted { .. } => return Err(StoreError::InvalidState),
                     SendOutcome::Unknown => ReplyState::Unknown,
-                    SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(seconds) })
-                        if seconds > 0 => ReplyState::FloodWaitUntil {
-                            seconds,
-                            unix_seconds: now.checked_add(i64::from(seconds))
-                                .and_then(|value| value.checked_add(1))
-                                .ok_or(StoreError::InvalidState)?,
-                        },
+                    SendOutcome::Held(ProviderHold::FloodWait {
+                        seconds: Some(seconds),
+                    }) if seconds > 0 => ReplyState::FloodWaitUntil {
+                        seconds,
+                        unix_seconds: now
+                            .checked_add(i64::from(seconds))
+                            .and_then(|value| value.checked_add(1))
+                            .ok_or(StoreError::InvalidState)?,
+                    },
                     SendOutcome::Held(hold) => ReplyState::Held(hold),
                 };
                 Ok(())
@@ -823,8 +973,10 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             }
             message.archived_text_hash = None;
             if !message.deleted {
-                message.change_revision =
-                    snapshot.revision.checked_add(1).ok_or(StoreError::Capacity)?;
+                message.change_revision = snapshot
+                    .revision
+                    .checked_add(1)
+                    .ok_or(StoreError::Capacity)?;
                 message.deleted = true;
             }
             Ok(())
@@ -889,8 +1041,12 @@ fn upsert_message(
             return Ok(());
         }
         if current.edited_at == next.edited_at {
-            if let Some(hash)=current.archived_text_hash {
-                return if next.text.as_deref().is_some_and(|text|text_hash(text)==hash) {
+            if let Some(hash) = current.archived_text_hash {
+                return if next
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text_hash(text) == hash)
+                {
                     Ok(())
                 } else {
                     Err(StoreError::InvalidState)
@@ -904,7 +1060,10 @@ fn upsert_message(
             };
         }
     }
-    next.change_revision = snapshot.revision.checked_add(1).ok_or(StoreError::Capacity)?;
+    next.change_revision = snapshot
+        .revision
+        .checked_add(1)
+        .ok_or(StoreError::Capacity)?;
     snapshot.messages.insert(key, next);
     Ok(())
 }
@@ -1036,8 +1195,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let followup =
-            ReplyIntent::new(20, 17, 93, Zeroizing::new("follow-up".into())).unwrap();
+        let followup = ReplyIntent::new(20, 17, 93, Zeroizing::new("follow-up".into())).unwrap();
         journal.mark_sending(10, inbound, &followup).unwrap();
         journal
             .record_outcome(10, 93, SendOutcome::Accepted { message_id: 21 })
@@ -1059,20 +1217,32 @@ mod tests {
             Some(SendOutcome::Accepted { message_id: 21 })
         );
         assert!(journal.checkpoint(11).is_err());
-        let receipts=journal.accepted_replies(100).unwrap();
-        assert_eq!(receipts.len(),3);
-        assert!(journal.acknowledge_replies(&[
-            AcceptedReply {random_id:92,message_id:20},
-            AcceptedReply {random_id:93,message_id:99}
-        ]).is_err());
-        assert_eq!(journal.accepted_replies(100).unwrap(),receipts);
+        let receipts = journal.accepted_replies(100).unwrap();
+        assert_eq!(receipts.len(), 3);
+        assert!(
+            journal
+                .acknowledge_replies(&[
+                    AcceptedReply {
+                        random_id: 92,
+                        message_id: 20
+                    },
+                    AcceptedReply {
+                        random_id: 93,
+                        message_id: 99
+                    }
+                ])
+                .is_err()
+        );
+        assert_eq!(journal.accepted_replies(100).unwrap(), receipts);
         journal.acknowledge_replies(&receipts).unwrap();
         journal.acknowledge_replies(&receipts).unwrap();
         assert!(journal.accepted_replies(100).unwrap().is_empty());
         drop(journal);
-        let (_,journal)=ProofStore::restore(directory.path(),scope,key()).unwrap().into_parts();
+        let (_, journal) = ProofStore::restore(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
         assert!(journal.accepted_replies(100).unwrap().is_empty());
-        assert_eq!(journal.checkpoint(10).unwrap(),RecoveryCheckpoint::Gap);
+        assert_eq!(journal.checkpoint(10).unwrap(), RecoveryCheckpoint::Gap);
     }
 
     #[test]
@@ -1133,15 +1303,23 @@ mod tests {
             peer_user_id: 20,
             message_id: 18,
         };
-        assert!(journal.mark_sending_at(10, next_inbound, &next, 131).is_err());
+        assert!(
+            journal
+                .mark_sending_at(10, next_inbound, &next, 131)
+                .is_err()
+        );
         assert!(journal.mark_sending_at(10, inbound, &intent, 131).is_err());
         assert_eq!(journal.status_at(132).unwrap().pending, None);
         let changed = ReplyIntent::new(20, 17, 91, Zeroizing::new("changed".into())).unwrap();
         assert!(journal.mark_sending_at(10, inbound, &changed, 132).is_err());
         journal.mark_sending_at(10, inbound, &intent, 132).unwrap();
-        journal.record_outcome_at(10, 91, SendOutcome::Accepted { message_id: 42 }, 132).unwrap();
+        journal
+            .record_outcome_at(10, 91, SendOutcome::Accepted { message_id: 42 }, 132)
+            .unwrap();
         assert!(journal.mark_sending_at(10, inbound, &intent, 133).is_err());
-        journal.mark_sending_at(10, next_inbound, &next, 133).unwrap();
+        journal
+            .mark_sending_at(10, next_inbound, &next, 133)
+            .unwrap();
     }
 
     #[test]
@@ -1179,13 +1357,16 @@ mod tests {
         journal.acknowledge_messages(cursor.unwrap()).unwrap();
         journal.acknowledge_messages(cursor.unwrap()).unwrap();
         assert!(journal.messages_after(None, 1).is_err());
-        assert_eq!(journal.inbound_messages().unwrap().len(),2);
-        journal.0.journal_read(|snapshot| {
-            let item=&snapshot.messages[&message_key(20,17)];
-            assert!(item.text.is_none());
-            assert_eq!(item.archived_text_hash,Some(text_hash("original")));
-            Ok(())
-        }).unwrap();
+        assert_eq!(journal.inbound_messages().unwrap().len(), 2);
+        journal
+            .0
+            .journal_read(|snapshot| {
+                let item = &snapshot.messages[&message_key(20, 17)];
+                assert!(item.text.is_none());
+                assert_eq!(item.archived_text_hash, Some(text_hash("original")));
+                Ok(())
+            })
+            .unwrap();
         journal
             .0
             .change(|snapshot| {
@@ -1230,60 +1411,122 @@ mod tests {
         assert!(!more);
     }
 
-    #[cfg(feature="container")]
-    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    #[cfg(feature = "container")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn r2_index_restores_old_messages_and_projects_late_changes() {
-        let (endpoint,server)=super::super::r2::mock_server().await;
-        let remote=super::super::R2SnapshotStore::with_test_endpoint(&endpoint).unwrap();
-        let scope=ProofScope::for_crm_scope([0xA7;32],1,1).unwrap();
-        let key=||Zeroizing::new([7;32]);
-        let (session,mut journal)=ProofStore::create_r2(scope,key(),remote.clone()).await.unwrap().into_parts();
+        let (endpoint, server) = super::super::r2::mock_server().await;
+        let remote = super::super::R2SnapshotStore::with_test_endpoint(&endpoint).unwrap();
+        let scope = ProofScope::for_crm_scope([0xA7; 32], 1, 1).unwrap();
+        let key = || Zeroizing::new([7; 32]);
+        let (session, mut journal) = ProofStore::create_r2(scope, key(), remote.clone())
+            .await
+            .unwrap()
+            .into_parts();
         session.bind_telegram_identity(10).unwrap();
-        journal.initialize(10,RecoveryCursor::new(1,1,1,1).unwrap()).unwrap();
-        journal.0.journal_change(|snapshot| {
-            for message_id in [17,4097] {
-                apply_event(snapshot,&RecoveryEvent::Text {
-                    peer_user_id:20,message_id,outgoing:false,sent_at:101,edited_at:None,
-                    text:Zeroizing::new("original".into()),
-                })?;
-            }
-            apply_event(snapshot,&RecoveryEvent::ExcludedMessage {message_id:8192})
-        }).unwrap();
-        let (items,cursor,more,_)=journal.messages_after(None,100).unwrap();
-        assert_eq!(items.len(),2);
+        journal
+            .initialize(10, RecoveryCursor::new(1, 1, 1, 1).unwrap())
+            .unwrap();
+        journal
+            .0
+            .journal_change(|snapshot| {
+                for message_id in [17, 4097] {
+                    apply_event(
+                        snapshot,
+                        &RecoveryEvent::Text {
+                            peer_user_id: 20,
+                            message_id,
+                            outgoing: false,
+                            sent_at: 101,
+                            edited_at: None,
+                            text: Zeroizing::new("original".into()),
+                        },
+                    )?;
+                }
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::ExcludedMessage { message_id: 8192 },
+                )
+            })
+            .unwrap();
+        let (items, cursor, more, _) = journal.messages_after(None, 100).unwrap();
+        assert_eq!(items.len(), 2);
         assert!(!more);
-        let cursor=cursor.unwrap();
+        let cursor = cursor.unwrap();
         journal.acknowledge_messages(cursor).unwrap();
-        journal.0.journal_read(|snapshot| {
-            assert!(snapshot.messages.is_empty());
-            assert!(snapshot.excluded_message_ids.is_empty());
-            assert_eq!(snapshot.archived_partitions.iter().copied().collect::<Vec<_>>(),vec![0,1,2]);
-            Ok(())
-        }).unwrap();
+        journal
+            .0
+            .journal_read(|snapshot| {
+                assert!(snapshot.messages.is_empty());
+                assert!(snapshot.excluded_message_ids.is_empty());
+                assert_eq!(
+                    snapshot
+                        .archived_partitions
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    vec![0, 1, 2]
+                );
+                Ok(())
+            })
+            .unwrap();
         drop(session);
         drop(journal);
-        let (session,journal)=ProofStore::restore_r2(scope,key(),remote).await.unwrap().into_parts();
-        assert_eq!(journal.resolve_message_id(10,17).unwrap(),MessagePeerResolution::Private(20));
-        assert_eq!(journal.resolve_message_id(10,8192).unwrap(),MessagePeerResolution::Excluded);
-        assert!(journal.messages_after(Some(cursor),100).unwrap().0.is_empty());
-        journal.0.journal_change(|snapshot| {
-            hydrate_message(&journal.0,snapshot,20,17)?;
-            apply_event(snapshot,&RecoveryEvent::Text {
-                peer_user_id:20,message_id:17,outgoing:false,sent_at:101,edited_at:Some(102),
-                text:Zeroizing::new("edited".into()),
+        let (session, journal) = ProofStore::restore_r2(scope, key(), remote)
+            .await
+            .unwrap()
+            .into_parts();
+        assert_eq!(
+            journal.resolve_message_id(10, 17).unwrap(),
+            MessagePeerResolution::Private(20)
+        );
+        assert_eq!(
+            journal.resolve_message_id(10, 8192).unwrap(),
+            MessagePeerResolution::Excluded
+        );
+        assert!(
+            journal
+                .messages_after(Some(cursor), 100)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        journal
+            .0
+            .journal_change(|snapshot| {
+                hydrate_message(&journal.0, snapshot, 20, 17)?;
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 20,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: Some(102),
+                        text: Zeroizing::new("edited".into()),
+                    },
+                )
             })
-        }).unwrap();
-        let (items,next,_,_)=journal.messages_after(Some(cursor),100).unwrap();
-        assert_eq!(items.len(),1);
-        assert_eq!(items[0].text.as_deref(),Some("edited"));
-        let next=next.unwrap();
+            .unwrap();
+        let (items, next, _, _) = journal.messages_after(Some(cursor), 100).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text.as_deref(), Some("edited"));
+        let next = next.unwrap();
         journal.acknowledge_messages(next).unwrap();
-        journal.0.journal_change(|snapshot| {
-            hydrate_message(&journal.0,snapshot,20,17)?;
-            apply_event(snapshot,&RecoveryEvent::Deleted {peer_user_id:20,message_id:17})
-        }).unwrap();
-        let (items,_,_,_)=journal.messages_after(Some(next),100).unwrap();
-        assert_eq!(items.len(),1);
+        journal
+            .0
+            .journal_change(|snapshot| {
+                hydrate_message(&journal.0, snapshot, 20, 17)?;
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Deleted {
+                        peer_user_id: 20,
+                        message_id: 17,
+                    },
+                )
+            })
+            .unwrap();
+        let (items, _, _, _) = journal.messages_after(Some(next), 100).unwrap();
+        assert_eq!(items.len(), 1);
         assert!(items[0].deleted);
         assert!(items[0].text.is_none());
         drop(session);
@@ -1293,24 +1536,37 @@ mod tests {
 
     #[test]
     fn index_partition_refuses_conflicting_versions_and_plaintext() {
-        let mut snapshot=Snapshot::fresh(ProofScope::new(10,1,1).unwrap());
-        apply_event(&mut snapshot,&RecoveryEvent::Text {
-            peer_user_id:20,message_id:4097,outgoing:false,sent_at:101,edited_at:None,
-            text:Zeroizing::new("original".into()),
-        }).unwrap();
-        let mut message=snapshot.messages.remove(&message_key(20,4097)).unwrap();
-        let mut page=IndexPartition::new(1);
-        page.merge_message(&message_key(20,4097),&message).unwrap();
+        let mut snapshot = Snapshot::fresh(ProofScope::new(10, 1, 1).unwrap());
+        apply_event(
+            &mut snapshot,
+            &RecoveryEvent::Text {
+                peer_user_id: 20,
+                message_id: 4097,
+                outgoing: false,
+                sent_at: 101,
+                edited_at: None,
+                text: Zeroizing::new("original".into()),
+            },
+        )
+        .unwrap();
+        let mut message = snapshot.messages.remove(&message_key(20, 4097)).unwrap();
+        let mut page = IndexPartition::new(1);
+        page.merge_message(&message_key(20, 4097), &message)
+            .unwrap();
         assert!(page.validate(1).is_err());
-        message.archived_text_hash=Some(text_hash("original"));
-        message.text=None;
+        message.archived_text_hash = Some(text_hash("original"));
+        message.text = None;
         page.messages.clear();
-        page.merge_message(&message_key(20,4097),&message).unwrap();
+        page.merge_message(&message_key(20, 4097), &message)
+            .unwrap();
         assert!(page.validate(1).is_ok());
         assert!(page.validate(2).is_err());
-        let mut conflicting=message.clone();
-        conflicting.archived_text_hash=Some(text_hash("other"));
-        assert!(page.merge_message(&message_key(20,4097),&conflicting).is_err());
+        let mut conflicting = message.clone();
+        conflicting.archived_text_hash = Some(text_hash("other"));
+        assert!(
+            page.merge_message(&message_key(20, 4097), &conflicting)
+                .is_err()
+        );
         page.excluded.insert(8192);
         assert!(page.validate(1).is_err());
     }

@@ -111,7 +111,9 @@ impl SendGate {
             && matches!(
                 receipt,
                 Some(SendOutcome::Accepted { .. })
-                    | Some(SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(1..) }))
+                    | Some(SendOutcome::Held(ProviderHold::FloodWait {
+                        seconds: Some(1..)
+                    }))
             )
         {
             *self = Self::Ready;
