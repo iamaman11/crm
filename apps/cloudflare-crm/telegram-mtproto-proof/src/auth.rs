@@ -421,7 +421,14 @@ where
     }
 
     pub(crate) async fn verify_current_account(&mut self) -> Result<(), ProviderError> {
-        if self.phase != Phase::Verified {
+        if self.phase == Phase::ReauthRequired {
+            return Err(ProviderError::ReauthRequired);
+        }
+        // A temporary get_me failure does not invalidate a previously bound
+        // session. Reverify that same identity, never export a new QR.
+        if self.phase != Phase::Verified
+            && !(self.phase == Phase::Failed && self.account_id.is_some() && !self.allow_qr)
+        {
             return Err(ProviderError::InvalidTransition);
         }
         // A provider error or a different identity must not leave the transport

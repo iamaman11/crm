@@ -347,6 +347,7 @@ pub struct JournalStatus {
     pub revision: u64,
     pub checkpoint: RecoveryCheckpoint,
     pub accepted: usize,
+    pub uncertain: usize,
     pub pending: Option<PendingReply>,
 }
 
@@ -366,6 +367,7 @@ impl ProofJournal {
                     Checkpoint::Gap { .. } => RecoveryCheckpoint::Gap,
                 };
                 let mut accepted = 0;
+                let mut uncertain = 0;
                 let mut pending = None;
                 for (&random_id, reply) in &snapshot.replies {
                     let state = match reply.state {
@@ -373,7 +375,10 @@ impl ProofJournal {
                             accepted += 1;
                             continue;
                         }
-                        ReplyState::Sending | ReplyState::Unknown => PendingState::Unknown,
+                        ReplyState::Sending | ReplyState::Unknown => {
+                            uncertain += 1;
+                            PendingState::Unknown
+                        }
                         ReplyState::Held(hold) => PendingState::Held(hold),
                         ReplyState::FloodWaitUntil {
                             seconds,
@@ -397,6 +402,7 @@ impl ProofJournal {
                     revision: snapshot.revision,
                     checkpoint,
                     accepted,
+                    uncertain,
                     pending,
                 })
             })
@@ -1157,6 +1163,7 @@ mod tests {
         assert!(journal.mark_sending(10, other_inbound, &independent).is_err());
         assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
         assert_eq!(journal.outcome(94).unwrap(), Some(SendOutcome::Unknown));
+        assert_eq!(journal.status().unwrap().uncertain, 2);
         journal.observe_mapping(999, 19).unwrap();
         assert_eq!(journal.outcome(999).unwrap(), None);
         journal.observe_mapping(91, 18).unwrap();

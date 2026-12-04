@@ -290,6 +290,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   // authenticated encryption as the owner. The D1 trigger issues the permit.
   // No real Telegram credentials or provider acceptance are asserted here.
   const inboundId = "telegram-message-" + randomUUID();
+  // Reply permits do not expire after a day, a week, or a month.
+  const inboundAt = (BigInt(Date.now()) * 1_000_000n - 30n * 86_400_000_000_000n).toString();
   const domain = "crm-telegram-message-v1";
   const key = createHmac("sha256", Buffer.from("47".repeat(32), "hex"))
     .update([domain, "tenant-a", activeAccountId, "1"].join("\0")).digest();
@@ -302,10 +304,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     "(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state," +
     "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id) " +
     "VALUES('tenant-a',?,?,79,801,'inbound','telegram','received'," +
-    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,140,141,1,?,?)",
-    inboundId, conversationId, runtime, randomUUID());
+    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?)",
+    inboundId, conversationId, inboundAt, inboundAt, runtime, randomUUID());
   const canReply = await fixtureRpc(dispatch, inbox.getConversation, viewer, { conversationId });
-  assert.equal(canReply.body.canReply, true);
+  assert.equal(canReply.body.canReply, true, "an established 30-day-old dialog remains replyable");
   const replyKey = "telegram-reply-" + randomUUID();
   const replyInput = { conversationId, text: "Synthetic CRM reply",
     precondition: { idempotencyKey: replyKey } };

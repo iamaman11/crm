@@ -10,8 +10,7 @@ use super::{
 };
 use crate::telegram_runtime_contract::{
     AcceptedReply, AuthPhase, ControlResult, FailureCode, MessageCursor, RecoveryOutcome,
-    RuntimeCommand,
-    RuntimeMessage, RuntimeSendOutcome,
+    RuntimeCommand, RuntimeMessage, RuntimeSendOutcome,
 };
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use serde::Deserialize;
@@ -2165,11 +2164,17 @@ async fn next_outbox_deadline(
     let now = now_nanos();
     let row = bind(
         db,
-        "SELECT CAST(MAX(retry_after) AS TEXT) AS retry_at \
-         FROM crm_telegram_outbox WHERE tenant=? AND account_id=? \
-         AND session_generation=CAST(? AS INTEGER) AND state='retry_scheduled' \
-         AND retry_after>CAST(? AS INTEGER)",
+        "WITH deadlines(value) AS (\
+         SELECT CASE WHEN state='retry_scheduled' THEN retry_after ELSE lease_expires_at END \
+           FROM crm_telegram_outbox WHERE tenant=? AND account_id=? \
+           AND session_generation=CAST(? AS INTEGER) AND state IN ('retry_scheduled','sending') \
+         UNION ALL SELECT lease_expires_at FROM crm_telegram_accounts \
+           WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER)) \
+         SELECT CAST(MAX(value) AS TEXT) AS retry_at FROM deadlines WHERE value>CAST(? AS INTEGER)",
         &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(generation),
             JsValue::from_str(tenant),
             JsValue::from_str(account_id),
             JsValue::from_str(generation),
@@ -2181,11 +2186,7 @@ async fn next_outbox_deadline(
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
     row.and_then(|row| row.retry_at)
-        .map(|value| {
-            value
-                .parse::<i64>()
-                .map_err(|_| OwnerConnectionError::Storage)
-        })
+        .map(|value| value.parse::<i64>().map_err(|_| OwnerConnectionError::Storage))
         .transpose()
 }
 

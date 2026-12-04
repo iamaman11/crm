@@ -1224,6 +1224,9 @@ BEGIN
     json_extract(NEW.state,'$.kind')='telegram' AND NEW.deal_id IS NULL
     AND EXISTS (SELECT 1 FROM crm_telegram_messages m
       JOIN crm_telegram_conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id
+      LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant AND receipt.account_id=c.account_id
+        AND receipt.conversation_id=m.conversation_id AND receipt.provider_message_id=m.provider_message_id
+        AND receipt.state='accepted_by_telegram' AND m.direction='outbound'
       JOIN crm_account_records client ON client.tenant=c.tenant AND client.primary_party=c.party_id
       WHERE m.tenant=NEW.tenant AND client.id=NEW.account_id
       AND m.message_id=json_extract(NEW.state,'$.telegram_source.message_id')
@@ -1235,8 +1238,10 @@ BEGIN
       AND ((m.direction='inbound' AND json_extract(NEW.state,'$.telegram_source.inbound')=1
             AND NEW.actor='telegram:'||CAST(m.sender_user_id AS TEXT)
             AND json_extract(NEW.state,'$.text')='Telegram: inbound message')
-        OR (m.origin='crm_reply' AND json_extract(NEW.state,'$.telegram_source.inbound')=0
-            AND NEW.actor=m.actor_identity AND json_extract(NEW.state,'$.text')='Telegram: accepted CRM reply'))
+        OR (m.direction='outbound' AND (m.origin='crm_reply' OR receipt.outbox_id IS NOT NULL)
+            AND json_extract(NEW.state,'$.telegram_source.inbound')=0
+            AND NEW.actor=COALESCE(receipt.actor_identity,m.actor_identity)
+            AND json_extract(NEW.state,'$.text')='Telegram: accepted CRM reply'))
       AND NEW.actor=json_extract(NEW.state,'$.author'))
   ) THEN RAISE(ABORT,'ACTIVITIES_TELEGRAM_SOURCE_INVALID') END;
 END;

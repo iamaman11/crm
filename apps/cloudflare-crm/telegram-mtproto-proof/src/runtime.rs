@@ -554,6 +554,7 @@ mod tests {
                 crate::RecoveryCursor::new(10, 0, 100, 1).unwrap(),
             ),
             accepted: 0,
+            uncertain: 0,
             pending: None,
         };
         let status =
@@ -561,6 +562,7 @@ mod tests {
         assert_eq!(status(Ok(current), false), SendReadiness::RecoveryRequired);
         assert_eq!(status(Ok(current), true), SendReadiness::Ready);
         let uncertain = JournalStatus {
+            uncertain: 1,
             pending: Some(crate::PendingReply {
                 random_id: 8,
                 state: PendingState::Unknown,

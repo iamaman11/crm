@@ -108,7 +108,8 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
         action==="poll"?await api.telegramAccounts.pollOwnerConnection(input):
         await api.telegramAccounts.completeAccountPassword({...input,password:secret!});
       if(!result.receipt?.requestId)throw Error("Нет квитанции операции");
-      setProjection(result);await reload();
+      setProjection(result);
+      if(action!=="poll"||result.connectionPhase!==TelegramConnectionPhase.WAITING_FOR_QR)await reload();
     }catch(cause){setError(api.describeError(cause)+" Проверьте текущее состояние. Пароль автоматически не повторяется.");}
     finally{secret?.fill(0);running.current=false;setBusy(false);}
   };
