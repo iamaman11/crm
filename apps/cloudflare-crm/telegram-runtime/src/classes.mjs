@@ -7,6 +7,7 @@ import {
   sendFingerprint,
   controlAttemptKey,
   controlCompletion,
+  runtimeRestartReason,
   replayControlResult,
   revocationMayRetry,
   recordUpdateWake,
@@ -497,14 +498,30 @@ export class TelegramRuntime extends DurableObject {
         }
         return this.retiredResponse(metadata, { confirmed }, false);
       }
-      if (!replaySafe && command !== "revoke" && response.ok) {
+      if (response.ok) {
         const outcome = await response.clone().json();
-        const completed = controlCompletion(command, metadata, outcome);
-        if (!completed) return empty(502);
-        await this.ctx.storage.put(controlAttemptKey(metadata), {
-          ...completed,
-          ...(command === "send_reply" ? { fingerprint } : {}),
-        });
+        if (!replaySafe) {
+          const completed = controlCompletion(command, metadata, outcome);
+          if (!completed) return empty(502);
+          await this.ctx.storage.put(controlAttemptKey(metadata), {
+            ...completed,
+            ...(command === "send_reply" ? { fingerprint } : {}),
+          });
+        }
+        const reason = runtimeRestartReason(metadata, outcome);
+        if (reason !== null) {
+          // A definitive failure is returned to the caller unchanged. Retire
+          // only the process, never its authorization or durable journal.
+          // Do not re-execute the command that produced this result.
+          workForwarded = false;
+          try {
+            await this.drainContainer(reason);
+          } catch {
+            console.error(JSON.stringify({
+              event: "crm.telegram.container.drain_failed", reason,
+            }));
+          }
+        }
       }
       return new Response(response.body, {
         status: response.status,
@@ -674,6 +691,12 @@ export class TelegramRuntime extends DurableObject {
     const container = this.ctx.container;
     const image = container?.images?.base;
     if (!container || !image) return null;
+
+    // A previous shutdown failure is never permission to reuse a draining
+    // process. Confirm its exit before attempting native startup again.
+    if (container.running && ["draining", "failed"].includes(this.lifecycle.phase)) {
+      await this.drainContainer("previous_shutdown_incomplete");
+    }
 
     // Restart older Container instances when either the deny-by-default
     // network policy or the account-runtime startup contract changes.

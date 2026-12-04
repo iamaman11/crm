@@ -116,6 +116,23 @@ export async function claimControlAttempt(storage, scopeKey, scope, metadata, co
   });
 }
 
+// A healthy HTTP server is not proof of a functioning MTProto runner.
+// Only correlated native results can invalidate the current process.
+export function runtimeRestartReason(metadata, response) {
+  if (response?.protocol_version !== 1 ||
+      response.request_id !== metadata.requestId ||
+      response.generation !== metadata.generation) return null;
+  const result = response.result;
+  if (result?.kind === "status" && result.status?.runner_alive === false) {
+    return "runner_unavailable";
+  }
+  if (result?.kind === "rejected" && [
+    "runner_unavailable", "update_stream_closed", "journal_unconfirmed",
+    "recovery_commit_unconfirmed",
+  ].includes(result.code)) return result.code;
+  return null;
+}
+
 // Cache only a closed, non-secret recovery outcome. All other completed
 // results must be observed via a fresh status/QR read, never re-executed.
 export function controlCompletion(command, metadata, response) {

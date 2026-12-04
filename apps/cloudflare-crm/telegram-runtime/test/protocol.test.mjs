@@ -24,6 +24,7 @@ import {
   sendFingerprint,
   controlAttemptKey,
   controlCompletion,
+  runtimeRestartReason,
   replayControlResult,
   parseControlMetadata,
   readControlBody,
@@ -475,4 +476,31 @@ test("message index partitions stay inside the existing account namespace", () =
     assert.equal(messageIndexObjectKey(scope, 2, 1, invalid), null);
   }
   assert.notEqual(messageIndexObjectKey(scope, 2, 1, "00000001"),messageIndexObjectKey(scope, 3, 1, "00000001"));
+});
+
+
+test("only correlated terminal native failures invalidate the current process", () => {
+  const metadata = { requestId: "request-1", generation: 4 };
+  const envelope = result => ({
+    protocol_version: 1, request_id: metadata.requestId, generation: 4, result,
+  });
+  for (const code of [
+    "runner_unavailable", "update_stream_closed", "journal_unconfirmed",
+    "recovery_commit_unconfirmed",
+  ]) {
+    assert.equal(runtimeRestartReason(metadata, envelope({ kind: "rejected", code })), code);
+  }
+  for (const code of ["flood_wait", "reauth_required", "peer_flood", "provider_read"]) {
+    assert.equal(runtimeRestartReason(metadata, envelope({ kind: "rejected", code })), null);
+  }
+  assert.equal(runtimeRestartReason(metadata, envelope({
+    kind: "status", status: { runner_alive: false },
+  })), "runner_unavailable");
+  assert.equal(runtimeRestartReason(metadata, envelope({
+    kind: "status", status: { runner_alive: true, send_ready: false },
+  })), null);
+  const old = envelope({ kind: "rejected", code: "runner_unavailable" });
+  assert.equal(runtimeRestartReason(metadata, { ...old, generation: 3 }), null);
+  assert.equal(runtimeRestartReason(metadata, { ...old, request_id: "old" }), null);
+  assert.equal(runtimeRestartReason(metadata, null), null);
 });
