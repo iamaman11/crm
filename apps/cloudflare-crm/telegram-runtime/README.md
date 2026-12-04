@@ -15,7 +15,8 @@ Windows installation is part of the runtime.
 ## Network boundary
 
 - Container starts with `enableInternet: false`.
-- Its only outbound HTTP interceptions are `crm-r2` and `crm-tcp`.
+- Its only outbound HTTP interceptions are `crm-r2`, `crm-tcp` and the
+  metadata-only `crm-updates` notification.
 - Grammers is configured to use a local SOCKS5 adapter on
   `127.0.0.1:1080`; the adapter sends HTTP tunnel commands to the internal
   `TcpGateway` WorkerEntrypoint.
@@ -68,7 +69,8 @@ owner action for initial connection or re-authorization, never a background
 refresh of an already authorized account.
 
 The DO configuration is immutable for one generation and key version.
-Only an explicit authorized disconnect retires the current generation.
+Only an explicit authorized disconnect or confirmed provider invalidation
+retires the current generation.
 It fences the local session even if Telegram logout is unavailable or
 unconfirmed; the external logout outcome remains distinct and must not be
 reported as confirmed. A new generation can be configured only after this
@@ -93,10 +95,10 @@ above; they have not been provisioned by this code change. The private v1 contro
 status, recovery initialization, one difference step and session revocation. It validates
 request ID, generation and protocol version, and refuses smoke scope.
 The Container serializes provider operations and returns typed redacted
-outcomes. The CRM Connect handlers and owner authorization are still required;
-there is no public control endpoint. Inbound ingestion, replies, outbox
-reconciliation remain open. Physical revocation and reconnection have not been accepted. No physical account acceptance has
-been performed. Do not authorize real accounts yet.
+outcomes. CRM Connect handlers, owner authorization, inbound ingestion, replies and
+outbox reconciliation are implemented in source; there is no public control
+endpoint. These paths, physical revocation and reconnection are not yet
+physically accepted. Do not authorize real accounts yet.
 
 The CRM account disconnect first commits the D1 revocation_pending state and
 advances its generation, denying message access. It then asks the previous
@@ -105,3 +107,70 @@ A confirmed Telegram logout allows the CRM record to become revoked; an
 unconfirmed logout remains visible as pending and cannot release the live
 identity for another tenant. A repeated request reads the durable retirement
 barrier without repeating the provider logout.
+
+## Isolated STAGING release preparation (no deployment approval implied)
+
+The committed root `wrangler.jsonc` still names the existing `crm-dev`
+Worker and its D1 database. It is the canonical integration configuration,
+not a safe manual deployment target for this feature branch. The existing
+CI deploy owner is restricted to pushes to `dev`; do not bypass that guard,
+merge this branch, or apply migrations to the existing database to obtain
+Telegram evidence.
+
+Use the existing pinned Wrangler, the same native Worker entrypoint and
+Container Dockerfile, and a separately approved isolated test environment:
+
+| Resource | Required target |
+| --- | --- |
+| Worker | Unique Telegram STAGING script, never `crm-dev` or a production/preview script |
+| D1 | New empty STAGING database; its ID must differ from the committed DB ID |
+| R2 | `crm-telegram-staging-sessions` only after confirming exclusive test use and approved jurisdiction |
+| Durable Object | New namespace owned by the STAGING Worker, no cross-script binding |
+| Access | Dedicated protected STAGING application and its verified audience |
+| Container | Native `TelegramRuntime`, built from the reviewed SHA; record deployed image digest |
+| Secrets | STAGING-only `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_MASTER_KEY` and other required CRM bindings |
+
+Before provisioning or changing any cloud resource, obtain explicit STAGING
+approval and verify the account, resource names/IDs, data jurisdiction and
+Access policy. R2's WEUR location hint is not an EU jurisdiction guarantee.
+Never copy production messages, user sessions, encryption keys or identity
+fixtures. Seed only consenting test identities and disposable accounts.
+
+After approval and successful exact-head CI:
+
+1. Check out the exact accepted SHA of this branch. Download the corresponding
+   `crm-native-bundle-<SHA>-attempt-<N>` artifact from that successful run into
+   `apps/cloudflare-crm`. In that directory check `git rev-parse HEAD`,
+   `.release/source-sha.txt` and `sha256sum --check --strict .release/compiled-sha256.txt`.
+   Do not substitute artifacts from an earlier green commit.
+2. In the same directory derive a temporary, untracked STAGING Wrangler config
+   from the canonical root config. Replace the Worker name, D1 database name/ID
+   and Access audience with verified test-only values. Retain the native entrypoint,
+   asset binding, account-scoped DO export/binding, Container images, R2 binding,
+   cron and observability privacy configuration. Keep `workers_dev` and
+   `preview_urls` disabled during preparation. Do not add a remote DO script_name,
+   CI-local auth flag or committed secrets. Do not edit the canonical config.
+3. Independently read back the proposed cloud resource identities. Fail closed
+   if the Worker name or D1 database identity equals an existing CRM environment,
+   the bucket is shared, the Access audience is unverified, or any secret is missing.
+   Run Wrangler's native version-upload dry run with the explicit STAGING config
+   and exact SHA. Review the printed bindings without secret values. A dry run
+   is not deployment or proof of Container egress.
+4. Apply the full canonical D1 migration ledger to the new empty STAGING database
+   only, using the explicit STAGING config and `--remote`. Read back the database
+   ID, migration ledger and schema; stop on mismatch. Supply secrets via the
+   native Worker secret mechanism, never command-line values or Git.
+5. Deploy with the explicit STAGING config and reviewed SHA only. Verify Worker
+   version, D1/R2/DO bindings, Container image digest, storage jurisdiction and
+   Access protection from actual Cloudflare metadata. Enable the approved test
+   entry only after Access protection is independently verified. Confirm that
+   anonymous requests cannot access CRM data or Telegram controls.
+6. Run the synthetic R2/egress probes and then the three-working-account
+   procedure in [PHYSICAL-ACCEPTANCE.md](../telegram-mtproto-proof/PHYSICAL-ACCEPTANCE.md).
+   Treat an unconfirmed result as INCOMPLETE. No automatic replay, rollback,
+   old snapshot restore or production deployment is authorized.
+
+This procedure uses the same native release artifacts and Wrangler. It does
+not introduce another application, transport, CI deployment owner or runtime
+service. No STAGING resource identifiers, secrets, or successful live checks
+are asserted until verified against the actual Cloudflare account.

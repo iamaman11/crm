@@ -16,6 +16,8 @@ Native waiting does not hold the command mutex; D1 still owns commit-before-ACK.
 
 Do not run the physical procedure until the exact source has passed CI,
 the runtime prerequisites are verified and STAGING deployment is approved.
+Follow the [isolated STAGING release preparation](../telegram-runtime/README.md#isolated-staging-release-preparation-no-deployment-approval-implied).
+Never deploy the feature branch using the committed `crm-dev` target or its D1.
 A passing runtime health or egress probe is not Telegram login or delivery
 acceptance. No live result is claimed by this document.
 
