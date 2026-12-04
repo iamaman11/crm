@@ -1,16 +1,20 @@
 # Telegram MTProto physical acceptance — Cloudflare STAGING
 
-## Status: NOT EXECUTABLE YET
+## Status: SOURCE INTEGRATED — PHYSICAL ACCEPTANCE PENDING
 
-The procedure is prepared but must not be run yet. Account-mode Container
-startup creates or restores the Grammers ProofRuntime from the encrypted
-R2 snapshot using an HKDF-derived per-account key. A private v1
-Worker → account DO → Container control interface now supports QR
-start/progress, binary 2FA, status and recovery. The typed Worker client is
-not yet called by CRM Connect handlers, and no owner-facing QR/2FA flow exists.
-Message ingestion, replies, outbox reconciliation and session revocation
-remain open. A passing runtime health or egress probe is not Telegram login
-or delivery acceptance.
+The source contains the CRM Connect account and inbox handlers, owner-facing
+QR/2FA UI, encrypted account-scoped R2 sessions, D1 message projection,
+outbox dispatch and reconciliation, revocation and employee attribution.
+Incoming recovery currently runs through the existing five-minute Cron;
+enqueue also wakes outbound dispatch immediately after a proven D1 commit.
+This is not yet a low-latency, continuously receiving Telegram client.
+A native update wakeup must preserve the D1 commit-before-ACK boundary and
+must not hold the shared runtime lock while waiting for an update.
+
+Do not run the physical procedure until the exact source has passed CI,
+the runtime prerequisites are verified and STAGING deployment is approved.
+A passing runtime health or egress probe is not Telegram login or delivery
+acceptance. No live result is claimed by this document.
 
 The local Unix proof operator is an optional developer harness only. It is not
 part of the CRM runtime and is not a prerequisite. There is no Windows porting
@@ -49,9 +53,10 @@ requirement, WSL requirement or VM requirement.
    short expiry and no logging. It is never stored in D1.
 5. The Worker verifies the authenticated Telegram identity with `get_me`
    before marking a connection active.
-6. The Container's real Grammers updates, outbox sends, UNKNOWN reconciliation,
-   generation fencing and shutdown/restart recovery are connected to the CRM
-   domain and R2 journal.
+6. Verify exact-head CI and runtime integration of Grammers updates, outbox
+   sends, UNKNOWN reconciliation, generation fencing and shutdown/restart
+   recovery. Verify durable D1 projection before journal acknowledgement and
+   measure the actual inbound latency.
 7. Three consenting disposable Telegram accounts are available: two owners
    (A and B) and one independent recipient (C). Never use employee, customer,
    personal production or shared business accounts.
@@ -88,6 +93,12 @@ For each owner account A and B:
 After both accounts, verify tenant isolation, independent account fencing,
 shared/personal grants, ReplyPermit, outbox idempotency, unknown-send
 reconciliation, and audit attribution to the CRM employee who replied.
+Verify an existing working conversation accepts a reply more than 24 hours
+after the last inbound message without requiring a new incoming message.
+The deterministic suite must also cover a 30-day-old conversation. Current
+rights, explicit revocation, customer opt-out and Telegram limits still apply.
+Measure incoming and outgoing latency; a five-minute Cron recovery path is
+not evidence of immediate incoming delivery.
 
 Any identity mismatch, unexpected peer, stale generation, cursor regression,
 unconfirmed send, secret exposure or cross-tenant result is an immediate STOP.
