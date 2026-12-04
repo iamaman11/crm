@@ -350,7 +350,7 @@ async fn aes_gcm_decrypt(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let data = Uint8Array::from(ciphertext);
     let promise = decrypt.call3(&subtle, &params, &crypto_key, data.as_ref());
-    data.fill(0);
+    data.fill(0, 0, data.length());
     let promise = promise.map_err(|_| OwnerConnectionError::Storage)?;
     let result = JsFuture::from(Promise::from(promise))
         .await
