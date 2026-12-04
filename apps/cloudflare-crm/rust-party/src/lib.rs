@@ -2431,12 +2431,6 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
-        "/crm.communications.v2.TelegramInboxService/SyncTelegramAccount",
-        RpcPolicy {
-            permission: RpcPermission::SelfWrite,
-        },
-    ),
-    (
         "/crm.communications.v2.TelegramInboxService/ListConversations",
         RpcPolicy {
             permission: RpcPermission::Read,

@@ -492,17 +492,6 @@ service TelegramAccountService {
 }
 
 // Read-only inbox operations are independent of MTProto runner availability.
-message SyncTelegramAccountRequest {
-  string account_id = 1;
-}
-
-message SyncTelegramAccountResponse {
-  int32 synced_messages = 1;
-  bool has_more = 2;
-  int64 journal_revision = 3;
-  TelegramSyncRecoveryOutcome recovery = 4;
-}
-
 service TelegramInboxService {
   rpc AssignConversation(AssignConversationRequest) returns (AssignConversationResponse) {
     option idempotency_level = IDEMPOTENT;
@@ -517,9 +506,6 @@ service TelegramInboxService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc SyncTelegramAccount(SyncTelegramAccountRequest) returns (SyncTelegramAccountResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
