@@ -28,7 +28,7 @@ pub use recovery::{
 };
 pub use reply::{InboundIdentity, ReplyIntent, ReplyJournal, SendOutcome};
 #[cfg(unix)]
-pub use runtime::{ProofDiagnostics, ProofRuntime, SendReadiness, UpdateWake};
+pub use runtime::{ProofDiagnostics, ProofRuntime, SendReadiness, UpdateSignal, UpdateWake};
 #[cfg(unix)]
 pub use storage::{
     JournalStatus, PendingReply, PendingState, ProofJournal, ProofScope, ProofSession, ProofStore,

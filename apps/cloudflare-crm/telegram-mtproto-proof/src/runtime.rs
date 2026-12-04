@@ -11,7 +11,10 @@ use grammers_tl_types as tl;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::{
     runtime::Handle,
-    sync::mpsc::{Receiver, error::TryRecvError},
+    sync::{
+        mpsc::{self, Receiver, error::TryRecvError},
+        watch,
+    },
     task::JoinHandle,
     time::timeout,
 };
@@ -84,11 +87,55 @@ fn send_readiness(
     SendReadiness::Ready
 }
 
+/// Metadata-only notification that a provider batch is available. The sole
+/// runtime owner still consumes the ordered batches and commits recovery.
+#[derive(Clone)]
+pub struct UpdateSignal {
+    pending: watch::Receiver<()>,
+}
+
+impl UpdateSignal {
+    /// Wait without borrowing the runtime or holding its command mutex.
+    /// Multiple notifications may coalesce; this is a wakeup, not a cursor.
+    pub async fn changed(&mut self) -> Result<(), ProviderError> {
+        self.pending
+            .changed()
+            .await
+            .map_err(|_| ProviderError::UpdateStreamClosed)
+    }
+}
+
+/// Preserve the provider's ordered update stream, including exact receipt
+/// mappings and login notifications. The relay has bounded backpressure;
+/// no update is replaced by the coalescing metadata-only wakeup.
+const UPDATE_RELAY_CAPACITY: usize = 64;
+
+async fn relay_updates(
+    mut source: Receiver<UpdatesLike>,
+    target: mpsc::Sender<UpdatesLike>,
+    signal: watch::Sender<()>,
+) {
+    loop {
+        // Reserve capacity before receiving, so no additional pending batch
+        // is held outside the bounded channel.
+        let Ok(permit) = target.reserve().await else {
+            return;
+        };
+        let Some(batch) = source.recv().await else {
+            return;
+        };
+        permit.send(batch);
+        signal.send_replace(());
+    }
+}
+
 pub struct ProofRuntime {
     transport: NativeTransport<ProofSession>,
     journal: ProofJournal,
     updates: Receiver<UpdatesLike>,
     runner: Option<JoinHandle<()>>,
+    update_relay: Option<JoinHandle<()>>,
+    update_signal: UpdateSignal,
 }
 
 impl ProofRuntime {
@@ -100,13 +147,18 @@ impl ProofRuntime {
         api_hash: Zeroizing<String>,
     ) -> Result<Self, ProviderError> {
         let handle = Handle::try_current().map_err(|_| ProviderError::RunnerUnavailable)?;
-        let (transport, journal, runner, updates) = store.into_transport(api_id, api_hash)?;
+        let (transport, journal, runner, source) = store.into_transport(api_id, api_hash)?;
+        let (target, updates) = mpsc::channel(UPDATE_RELAY_CAPACITY);
+        let (signal, pending) = watch::channel(());
+        let update_relay = handle.spawn(relay_updates(source, target, signal));
         let runner = handle.spawn(runner.run());
         Ok(Self {
             transport,
             journal,
             updates,
             runner: Some(runner),
+            update_relay: Some(update_relay),
+            update_signal: UpdateSignal { pending },
         })
     }
 
@@ -115,6 +167,12 @@ impl ProofRuntime {
             return Err(ProviderError::RunnerUnavailable);
         }
         Ok(())
+    }
+
+    /// A clone can wait for native provider notifications independently of
+    /// command execution. It never advances the durable recovery checkpoint.
+    pub fn subscribe_updates(&self) -> UpdateSignal {
+        self.update_signal.clone()
     }
 
     pub async fn begin_qr(&mut self) -> Result<AuthProgress, ProviderError> {
@@ -231,9 +289,9 @@ impl ProofRuntime {
         if self.transport.phase != Phase::Verified {
             return Err(ProviderError::InvalidTransition);
         }
-        self.transport.recovery_ready = false;
         match timeout(wait, self.updates.recv()).await {
             Ok(Some(batch)) => {
+                self.transport.recovery_ready = false;
                 for (random_id, message_id) in live_mappings(&batch) {
                     self.journal.observe_mapping(random_id, message_id)?;
                 }
@@ -367,6 +425,9 @@ impl ProofRuntime {
 
     async fn shutdown_inner(&mut self) -> Result<(), ProviderError> {
         self.transport.disconnect();
+        if let Some(relay) = self.update_relay.take() {
+            relay.abort();
+        }
         // Keep ownership across the await. Dropping this future must not detach
         // the runner: Drop still aborts the task if shutdown was cancelled.
         if let Some(runner) = self.runner.as_mut() {
@@ -380,6 +441,9 @@ impl ProofRuntime {
 impl Drop for ProofRuntime {
     fn drop(&mut self) {
         self.transport.disconnect();
+        if let Some(relay) = self.update_relay.take() {
+            relay.abort();
+        }
         if let Some(runner) = self.runner.take() {
             runner.abort();
         }
@@ -517,6 +581,35 @@ mod tests {
             drain_live_mappings(&mut receiver, |_, _| Ok(())),
             Err(ProviderError::UpdateStreamClosed)
         ));
+    }
+
+    #[tokio::test]
+    async fn update_wakeup_preserves_order_and_closes_with_provider() {
+        let (source, input) = mpsc::channel(2);
+        let (target, mut updates) = mpsc::channel(1);
+        let (signal, pending) = watch::channel(());
+        let mut wake = UpdateSignal { pending };
+        let relay = tokio::spawn(relay_updates(input, target, signal));
+
+        let batch = |random_id, id| {
+            UpdatesLike::Updates(tl::enums::Updates::UpdateShort(tl::types::UpdateShort {
+                update: tl::enums::Update::MessageId(tl::types::UpdateMessageId { random_id, id }),
+                date: 100,
+            }))
+        };
+        source.send(batch(44, 9)).await.unwrap();
+        source.send(batch(45, 10)).await.unwrap();
+        wake.changed().await.unwrap();
+        let first = updates.recv().await.unwrap();
+        assert_eq!(live_mappings(&first), vec![(44, 9)]);
+        wake.changed().await.unwrap();
+        let second = updates.recv().await.unwrap();
+        assert_eq!(live_mappings(&second), vec![(45, 10)]);
+
+        drop(source);
+        relay.await.unwrap();
+        assert!(updates.recv().await.is_none());
+        assert_eq!(wake.changed().await, Err(ProviderError::UpdateStreamClosed));
     }
 
     #[test]
