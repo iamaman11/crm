@@ -163,7 +163,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   // owns the account session lease.
   const conversationId = "telegram-conversation-" + accountId;
   const inboundMessageId = "telegram-inbound-" + accountId;
-  const permitId = "telegram-permit-" + accountId;
+  const permitId = inboundMessageId;
   const grantId = "telegram-grant-" + accountId;
   const replacementGrantId = "telegram-grant-replacement-" + accountId;
   const outboxId = "telegram-outbox-" + accountId;
@@ -271,14 +271,18 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "customer_support", "active", 129, 1, "inbound_message",
     requestId("premature-permit"),
   ));
-  await sql(
-    "INSERT INTO crm_telegram_reply_permits (" +
-      "tenant,permit_id,conversation_id,source_inbound_message_id,purpose," +
-      "status,issued_at,version,issuer_kind,request_id" +
-    ") VALUES (?,?,?,?,?,?,?,?,?,?)",
-    "tenant-a", permitId, conversationId, inboundMessageId, "customer_support",
-    "active", 140, 1, "inbound_message", requestId("reply-permit"),
-  );
+  assert.deepEqual((await sql(
+    "SELECT permit_id,source_inbound_message_id,purpose,status,issued_at,version " +
+      "FROM crm_telegram_reply_permits WHERE tenant='tenant-a' AND conversation_id=?",
+    conversationId,
+  ))[0], {
+    permit_id: permitId,
+    source_inbound_message_id: inboundMessageId,
+    purpose: "customer_support",
+    status: "active",
+    issued_at: 130,
+    version: 1,
+  }, "inbound projection atomically establishes the durable support permit");
   await assert.rejects(() => sql(
     "INSERT INTO crm_telegram_account_grants (" +
       "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
@@ -333,7 +337,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "reply_grant_version,reply_team_version,session_generation,idempotency_key," +
       "random_id,payload_digest,body_ciphertext,body_nonce,encryption_key_version," +
       "actor_identity,actor_membership_version,state,created_at,updated_at,request_id" +
-    ") VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,'queued',139,139,?)",
+    ") VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?, 'queued',129,129,?)",
     "tenant-a", "premature-" + outboxId, accountId, conversationId, permitId,
     grantId, 1, 1, "premature-reply-" + accountId, 9000, blob(32), blob(16),
     blob(12), 1, staffIdentity, 1, requestId("premature-reply"),
@@ -575,6 +579,22 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "WHERE tenant='tenant-a' AND permit_id=?",
     permitId,
   );
+  await sql(
+    "INSERT INTO crm_telegram_messages (" +
+      "tenant,message_id,conversation_id,provider_message_id,sender_user_id," +
+      "direction,origin,body_ciphertext,body_nonce,encryption_key_version,state," +
+      "occurred_at,recorded_at,version,recorded_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", "telegram-after-revoke-" + accountId, conversationId, 79, 8001,
+    "inbound", "telegram", blob(16), blob(12), 1, "received",
+    570, 570, 1, runtime, requestId("inbound-after-revoke"),
+  );
+  assert.deepEqual(await sql(
+    "SELECT permit_id,status FROM crm_telegram_reply_permits " +
+      "WHERE tenant='tenant-a' AND conversation_id=?",
+    conversationId,
+  ), [{ permit_id: permitId, status: "revoked" }],
+    "new inbound messages cannot silently reverse explicit revocation");
   await assert.rejects(() => sql(
     "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=1," +
       "lease_expires_at=590,session_lease_owner='adapter-2'," +

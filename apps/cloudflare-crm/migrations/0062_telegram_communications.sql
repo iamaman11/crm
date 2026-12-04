@@ -788,6 +788,33 @@ AFTER INSERT ON crm_telegram_messages BEGIN
     NEW.message_id,datetime('now'),NEW.request_id,COALESCE(NEW.actor_identity,NEW.recorded_by));
 END;
 
+-- Establish the first support permit atomically with a genuine incoming
+-- message. The message's immutable ID is also the permit ID, in its own
+-- namespace. Later messages must not silently revive a revoked relationship.
+-- Consent suppression and current CRM grants remain separate send gates.
+CREATE TRIGGER crm_telegram_message_establish_reply_permit
+AFTER INSERT ON crm_telegram_messages
+WHEN NEW.direction='inbound' AND NEW.origin='telegram' AND NEW.state<>'tombstoned'
+BEGIN
+  INSERT INTO crm_telegram_reply_permits (
+    tenant,permit_id,conversation_id,source_inbound_message_id,purpose,
+    status,issued_at,version,issuer_kind,request_id
+  )
+  SELECT NEW.tenant,NEW.message_id,NEW.conversation_id,NEW.message_id,
+    'customer_support','active',MAX(NEW.recorded_at,NEW.occurred_at),
+    1,'inbound_message',NEW.request_id
+  WHERE EXISTS (
+    SELECT 1 FROM crm_telegram_conversations c
+    JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id
+    WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.conversation_id
+      AND c.status='open' AND a.status IN ('active','sync_gap')
+  ) AND NOT EXISTS (
+    SELECT 1 FROM crm_telegram_reply_permits p
+    WHERE p.tenant=NEW.tenant AND p.conversation_id=NEW.conversation_id
+      AND p.purpose='customer_support'
+  );
+END;
+
 CREATE TRIGGER crm_telegram_message_audit_update
 AFTER UPDATE ON crm_telegram_messages BEGIN
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)

@@ -24,7 +24,10 @@ Important invariants:
   technical fences, not conversation time limits. Deleting the source message
   removes its content but does not revoke a previously established permit;
   the immutable source identity remains evidence. A deleted message cannot
-  establish a new permit.
+  establish a new permit. The initial inbound projection establishes one
+  durable support permit atomically in D1; subsequent inbound updates do not
+  automatically restore revoked authorization. This is separate from the
+  Consent owner and is not sufficient by itself to send.
 - A CRM reply is attributed to the authenticated human Access actor and the
   membership version captured when the outbox item is created. Telegram-origin
   outbound messages have no CRM author.
