@@ -444,7 +444,7 @@ where
         self.client
             .sign_out()
             .await
-            .map_err(|_| ProviderError::RevocationUnconfirmed)?;
+            .map_err(|error| revocation_error(&error))?;
         self.phase = Phase::Revoked;
         // The storage owner must durably invalidate/remove this session.
         Ok(())
@@ -452,6 +452,14 @@ where
 
     pub fn disconnect(&self) {
         self.client.disconnect();
+    }
+}
+
+fn revocation_error(error: &InvocationError) -> ProviderError {
+    if ProviderHold::from_error(error) == Some(ProviderHold::ReauthRequired) {
+        ProviderError::ReauthRequired
+    } else {
+        ProviderError::RevocationUnconfirmed
     }
 }
 
@@ -515,6 +523,30 @@ pub fn login_token_present(batch: &UpdatesLike) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_confirmed_revocation_is_distinct_from_unknown_logout() {
+        let rpc = |code, name: &str| {
+            InvocationError::Rpc(grammers_mtsender::RpcError {
+                code,
+                name: name.into(),
+                value: None,
+                caused_by: None,
+            })
+        };
+        assert_eq!(
+            revocation_error(&rpc(401, "SESSION_REVOKED")),
+            ProviderError::ReauthRequired
+        );
+        assert_eq!(
+            revocation_error(&rpc(500, "INTERNAL")),
+            ProviderError::RevocationUnconfirmed
+        );
+        assert_eq!(
+            revocation_error(&rpc(420, "FLOOD_WAIT")),
+            ProviderError::RevocationUnconfirmed
+        );
+    }
 
     #[test]
     fn owner_password_is_only_allowed_in_live_one_shot_challenge() {

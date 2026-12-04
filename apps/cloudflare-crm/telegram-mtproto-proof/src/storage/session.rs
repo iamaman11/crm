@@ -73,6 +73,15 @@ impl crate::auth::IdentitySession for ProofSession {
     }
 }
 
+// Only an exact provider invalidation is equivalent to successful logout,
+// and only after the encrypted local credentials have been invalidated.
+fn confirmed_retirement(provider: Result<(), ProviderError>) -> Result<(), ProviderError> {
+    match provider {
+        Ok(()) | Err(ProviderError::ReauthRequired) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 impl NativeTransport<ProofSession> {
     /// A possibly accepted logout must not leave the local session usable.
     /// Preserve the provider error, and separately require durable invalidation.
@@ -100,7 +109,11 @@ impl NativeTransport<ProofSession> {
         self.session
             .invalidate()
             .map_err(|_| ProviderError::SessionStorage)?;
-        provider
+        let result = confirmed_retirement(provider);
+        if result.is_ok() {
+            self.phase = crate::auth::Phase::Revoked;
+        }
+        result
     }
 }
 
@@ -235,6 +248,23 @@ impl Session for ProofSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_provider_invalidation_completes_retirement_but_uncertainty_does_not() {
+        assert_eq!(confirmed_retirement(Ok(())), Ok(()));
+        assert_eq!(
+            confirmed_retirement(Err(ProviderError::ReauthRequired)),
+            Ok(())
+        );
+        assert_eq!(
+            confirmed_retirement(Err(ProviderError::RevocationUnconfirmed)),
+            Err(ProviderError::RevocationUnconfirmed)
+        );
+        assert_eq!(
+            confirmed_retirement(Err(ProviderError::SessionStorage)),
+            Err(ProviderError::SessionStorage)
+        );
+    }
     use crate::{ProofStore, RecoveryCheckpoint, RecoveryJournal};
     use std::net::SocketAddrV4;
     use zeroize::Zeroizing;
