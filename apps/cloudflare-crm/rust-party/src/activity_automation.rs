@@ -1857,7 +1857,7 @@ pub(super) async fn decide_approval(
     }
     let run = get_run(
         db,
-        tenant,
+        principal,
         input.rule_id,
         "deal_created",
         input.source_id,
