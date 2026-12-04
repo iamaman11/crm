@@ -1601,7 +1601,6 @@ pub struct ReplyPermit {
     conversation_id: ConversationId,
     source_inbound_message_id: MessageId,
     issued_at_unix_nanos: i64,
-    expires_at_unix_nanos: i64,
     status: ReplyPermitStatus,
     issuer: ReplyPermitIssuer,
     updated_at_unix_nanos: i64,
@@ -1614,17 +1613,14 @@ impl ReplyPermit {
         conversation: &Conversation,
         source_message: &Message,
         issued_at_unix_nanos: i64,
-        expires_at_unix_nanos: i64,
     ) -> Result<Self, SdkError> {
         validate_time("issued_at_unix_nanos", issued_at_unix_nanos)?;
-        validate_time("expires_at_unix_nanos", expires_at_unix_nanos)?;
         if conversation.status != ConversationStatus::Open
             || source_message.tenant_id != conversation.tenant_id
             || source_message.conversation_id != conversation.conversation_id
             || source_message.direction != MessageDirection::Inbound
             || source_message.origin != MessageOrigin::Telegram
             || source_message.state == MessageState::Tombstoned
-            || expires_at_unix_nanos <= issued_at_unix_nanos
             || issued_at_unix_nanos < source_message.occurred_at_unix_nanos
         {
             return Err(invalid(
@@ -1639,7 +1635,6 @@ impl ReplyPermit {
             conversation_id: conversation.conversation_id.clone(),
             source_inbound_message_id: source_message.message_id.clone(),
             issued_at_unix_nanos,
-            expires_at_unix_nanos,
             status: ReplyPermitStatus::Active,
             issuer: ReplyPermitIssuer::InboundCustomerMessage,
             updated_at_unix_nanos: issued_at_unix_nanos,
@@ -1648,9 +1643,7 @@ impl ReplyPermit {
     }
 
     pub fn is_active_at(&self, now_unix_nanos: i64) -> bool {
-        self.status == ReplyPermitStatus::Active
-            && now_unix_nanos >= self.issued_at_unix_nanos
-            && now_unix_nanos < self.expires_at_unix_nanos
+        self.status == ReplyPermitStatus::Active && now_unix_nanos >= self.issued_at_unix_nanos
     }
 
     pub fn revoke(
@@ -1696,9 +1689,6 @@ impl ReplyPermit {
     }
     pub const fn issued_at_unix_nanos(&self) -> i64 {
         self.issued_at_unix_nanos
-    }
-    pub const fn expires_at_unix_nanos(&self) -> i64 {
-        self.expires_at_unix_nanos
     }
     pub const fn status(&self) -> ReplyPermitStatus {
         self.status
@@ -2651,7 +2641,6 @@ mod tests {
             conversation,
             source,
             600,
-            10_000,
         )
         .unwrap()
     }
@@ -2893,10 +2882,14 @@ mod tests {
         let account = active_account();
         let conversation = active_conversation(&account);
         let inbound = inbound_message(&conversation);
-        let permit = reply_permit(&conversation, &inbound);
+        let mut permit = reply_permit(&conversation, &inbound);
+        const MONTH_LATER: i64 = 30 * 24 * 60 * 60 * 1_000_000_000;
+        assert!(!permit.is_active_at(599));
         assert!(permit.is_active_at(700));
-        assert!(!permit.is_active_at(10_000));
+        assert!(permit.is_active_at(MONTH_LATER));
         assert_eq!(permit.source_message_id(), inbound.message_id());
+        permit.revoke(1, MONTH_LATER + 1).unwrap();
+        assert!(!permit.is_active_at(MONTH_LATER + 2));
     }
 
     #[test]

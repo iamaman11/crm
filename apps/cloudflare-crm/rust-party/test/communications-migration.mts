@@ -265,19 +265,19 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   await assert.rejects(() => sql(
     "INSERT INTO crm_telegram_reply_permits (" +
       "tenant,permit_id,conversation_id,source_inbound_message_id,purpose," +
-      "status,issued_at,expires_at,version,issuer_kind,request_id" +
-    ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      "status,issued_at,version,issuer_kind,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?)",
     "tenant-a", "premature-" + permitId, conversationId, inboundMessageId,
-    "customer_support", "active", 129, 1_000, 1, "inbound_message",
+    "customer_support", "active", 129, 1, "inbound_message",
     requestId("premature-permit"),
   ));
   await sql(
     "INSERT INTO crm_telegram_reply_permits (" +
       "tenant,permit_id,conversation_id,source_inbound_message_id,purpose," +
-      "status,issued_at,expires_at,version,issuer_kind,request_id" +
-    ") VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      "status,issued_at,version,issuer_kind,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?)",
     "tenant-a", permitId, conversationId, inboundMessageId, "customer_support",
-    "active", 140, 1_000, 1, "inbound_message", requestId("reply-permit"),
+    "active", 140, 1, "inbound_message", requestId("reply-permit"),
   );
   await assert.rejects(() => sql(
     "INSERT INTO crm_telegram_account_grants (" +

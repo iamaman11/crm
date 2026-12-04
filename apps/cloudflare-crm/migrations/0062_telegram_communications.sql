@@ -295,7 +295,6 @@ CREATE TABLE crm_telegram_reply_permits (
   purpose TEXT NOT NULL CHECK(purpose='customer_support'),
   status TEXT NOT NULL CHECK(status IN ('active','revoked')),
   issued_at INTEGER NOT NULL CHECK(issued_at >= 0),
-  expires_at INTEGER NOT NULL CHECK(expires_at > issued_at),
   version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
   issuer_kind TEXT NOT NULL CHECK(issuer_kind='inbound_message'),
   request_id TEXT NOT NULL CHECK(length(trim(request_id)) > 0),
@@ -819,7 +818,7 @@ BEFORE INSERT ON crm_telegram_outbox BEGIN
         AND g.account_id=NEW.account_id
     WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
-      AND p.issued_at<=NEW.created_at AND p.expires_at>NEW.created_at
+      AND p.issued_at<=NEW.created_at
       AND m.conversation_id=p.conversation_id AND m.direction='inbound'
       AND m.origin='telegram' AND m.state<>'tombstoned'
       AND c.account_id=NEW.account_id AND c.status='open' AND a.status='active'
@@ -932,7 +931,7 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
       ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id
     WHERE p.tenant=NEW.tenant AND p.permit_id=NEW.reply_permit_id
       AND p.conversation_id=NEW.conversation_id AND p.status='active'
-      AND p.issued_at<=NEW.updated_at AND p.expires_at>NEW.updated_at
+      AND p.issued_at<=NEW.updated_at
       AND m.conversation_id=p.conversation_id AND m.direction='inbound'
       AND m.origin='telegram' AND m.state<>'tombstoned'
       AND c.account_id=NEW.account_id AND c.status='open'
@@ -1024,9 +1023,9 @@ BEFORE UPDATE ON crm_telegram_reply_permits BEGIN
     OR NEW.conversation_id IS NOT OLD.conversation_id
     OR NEW.source_inbound_message_id IS NOT OLD.source_inbound_message_id
     OR NEW.purpose IS NOT OLD.purpose OR NEW.issued_at IS NOT OLD.issued_at
-    OR NEW.expires_at IS NOT OLD.expires_at OR NEW.issuer_kind IS NOT OLD.issuer_kind
+    OR NEW.issuer_kind IS NOT OLD.issuer_kind
     OR NEW.request_id IS NOT OLD.request_id OR NEW.version<>OLD.version+1
-    OR NEW.status NOT IN ('active','revoked') OR OLD.status='revoked'
+    OR NEW.status<>'revoked' OR OLD.status<>'active'
     THEN RAISE(ABORT,'COMMUNICATIONS_REPLY_PERMIT_IMMUTABLE_FIELDS') END;
 END;
 

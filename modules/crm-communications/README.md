@@ -17,7 +17,11 @@ Important invariants:
 - Admin connection management is not an implicit READ or REPLY grant.
 - REPLY implies READ, but a reply also requires an active conversation-scoped
   ReplyPermit and a successful Consent suppression check in application
-  composition. A permit is not marketing consent.
+  composition. A permit is not marketing consent. It has no time limit or
+  24-hour reply window; an established support conversation can continue after
+  days or months, subject to explicit revocation, current grants, conversation
+  state and provider restrictions. Session and delivery leases are independent
+  technical fences, not conversation time limits.
 - A CRM reply is attributed to the authenticated human Access actor and the
   membership version captured when the outbox item is created. Telegram-origin
   outbound messages have no CRM author.
