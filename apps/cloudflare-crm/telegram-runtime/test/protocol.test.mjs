@@ -163,9 +163,8 @@ test("container lifecycle enforces observed transitions and measures each phase"
   assert.equal(lifecycle.transition("restoring", 151).from, "stopped");
   assert.equal(lifecycle.transition("failed", 155).duration_ms, 4);
   assert.equal(lifecycle.transition("starting", 160).from, "failed");
-  assert.equal(containerIdleDeadline(100, "account", false), 15_100);
-  assert.equal(containerIdleDeadline(100, "account", true), 60_100);
-  assert.equal(containerIdleDeadline(100, "smoke", false), 60_100);
+  assert.equal(containerIdleDeadline(100, "account"), 300_100);
+  assert.equal(containerIdleDeadline(100, "smoke"), 60_100);
 });
 
 test("one alarm preserves provider work and generation-scoped idle deadlines", async () => {

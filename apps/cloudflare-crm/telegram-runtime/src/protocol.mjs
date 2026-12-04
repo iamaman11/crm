@@ -311,10 +311,13 @@ export class ContainerLifecycle {
   }
 }
 
-// Initial policy, to be tuned against physical cold-start and latency data.
-// These are idle resource deadlines, not delays imposed on live operations.
-export function containerIdleDeadline(now, mode, ownerLogin) {
-  return now + (mode === "smoke" || ownerLogin ? 60_000 : 15_000);
+// One idle resource deadline for every working account, including login.
+// Infrastructure smoke probes retain their short independent lifetime.
+export const ACCOUNT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+export const SMOKE_IDLE_TIMEOUT_MS = 60_000;
+
+export function containerIdleDeadline(now, mode) {
+  return now + (mode === "smoke" ? SMOKE_IDLE_TIMEOUT_MS : ACCOUNT_IDLE_TIMEOUT_MS);
 }
 
 export function markerDeadline(marker, now) {

@@ -12,6 +12,8 @@ import {
   recordUpdateWake,
   completeUpdateWake,
   ContainerLifecycle,
+  ACCOUNT_IDLE_TIMEOUT_MS,
+  SMOKE_IDLE_TIMEOUT_MS,
   containerIdleDeadline,
   markerDeadline,
   recordIdleDeadline,
@@ -36,8 +38,6 @@ import {
 } from "./protocol.mjs";
 
 const PORT = 8080;
-const SMOKE_IDLE_TIMEOUT_MS = 60_000;
-const ACTIVE_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_OBJECT_BYTES = 16 * 1024 * 1024 + 36;
 const MAX_TUNNEL_WRITE_BYTES = 64 * 1024;
 const MAX_TUNNEL_QUEUE_BYTES = 1024 * 1024;
@@ -283,7 +283,7 @@ export class TelegramRuntime extends DurableObject {
         }
         this.transition("restoring", "do_restart");
         await container.setInactivityTimeout(
-          scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
+          scope.mode === "account" ? ACCOUNT_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
         );
         this.observeContainerExit(container);
         // Keep a surviving process on the durable idle deadline. If this
@@ -313,7 +313,7 @@ export class TelegramRuntime extends DurableObject {
         // TCP reads, R2 callbacks and provider pings never extend it.
         if (this.readyPort && this.ctx.container?.running) {
           try {
-            await this.armIdle(this.readyPort.scope, this.readyPort.ownerLogin);
+            await this.armIdle(this.readyPort.scope);
           } catch {
             // A scheduling failure must not invalidate a committed control
             // result. Native inactivity and recovery Cron remain available.
@@ -492,15 +492,6 @@ export class TelegramRuntime extends DurableObject {
         }
         return this.controlResponse(metadata, unavailable);
       }
-      // Keep QR/2FA alive during owner interaction, but do not keep an
-      // authorized account alive just because a transport read is pending.
-      if (this.readyPort) {
-        if (["start_qr", "poll_qr", "complete_owner_password"].includes(command)) {
-          this.readyPort.ownerLogin = true;
-        } else if (command === "initialize_recovery" || command === "recover_once") {
-          this.readyPort.ownerLogin = false;
-        }
-      }
       if (command === "revoke") {
         await this.ctx.storage.put(revocationKey(scope.generation), {
           requestId: metadata.requestId, confirmed: false, attempted: true,
@@ -561,10 +552,10 @@ export class TelegramRuntime extends DurableObject {
     if (event) console.log(JSON.stringify({ event: "crm.telegram.container.transition", ...event, reason }));
   }
 
-  async armIdle(scope, ownerLogin = false) {
+  async armIdle(scope) {
     const now = Date.now();
     await recordIdleDeadline(this.ctx.storage, runtimeAlarmKeys(scope.generation), scope,
-      crypto.randomUUID(), containerIdleDeadline(now, scope.mode, ownerLogin), now);
+      crypto.randomUUID(), containerIdleDeadline(now, scope.mode), now);
   }
 
   async drainContainer(reason) {
@@ -733,7 +724,7 @@ export class TelegramRuntime extends DurableObject {
     }
     this.transition("restoring", "native_start_accepted");
     await container.setInactivityTimeout(
-      scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
+      scope.mode === "account" ? ACCOUNT_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
     );
     this.observeContainerExit(container);
 
@@ -752,7 +743,7 @@ export class TelegramRuntime extends DurableObject {
             health?.status === "ready" &&
             (scope.mode === "smoke" || ["ready", "busy"].includes(health.mtproto_runtime))) {
           this.transition("ready", "health_verified");
-          this.readyPort = { scope, port, ownerLogin: false };
+          this.readyPort = { scope, port };
           console.log(JSON.stringify({ event: "crm.telegram.container.ready",
             mode: scope.mode, cold, duration_ms: Math.max(0, Date.now() - startedAt) }));
           return port;
