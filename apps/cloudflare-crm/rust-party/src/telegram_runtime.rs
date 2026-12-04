@@ -7,6 +7,7 @@ use crate::telegram_runtime_contract::{
     VERSION_HEADER,
 };
 use js_sys::Uint8Array;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{Env, Headers, Method, Request, RequestInit, durable::Stub};
@@ -30,6 +31,15 @@ type Result<T> = std::result::Result<T, RuntimeClientError>;
 pub struct RuntimeClient {
     stub: Stub,
     scope: RuntimeScope,
+    require_existing_session: bool,
+}
+
+#[derive(Serialize)]
+struct RuntimeConfigureRequest {
+    generation: u64,
+    key_version: u32,
+    mode: RuntimeMode,
+    require_existing_session: bool,
 }
 
 impl RuntimeClient {
@@ -39,6 +49,7 @@ impl RuntimeClient {
         account_id: &str,
         generation: u64,
         key_version: u32,
+        require_existing_session: bool,
     ) -> Result<Self> {
         let scope = RuntimeScope {
             generation,
@@ -56,12 +67,21 @@ impl RuntimeClient {
             .id_from_name(&name)
             .and_then(|id| id.get_stub())
             .map_err(|_| RuntimeClientError::Transport)?;
-        Ok(Self { stub, scope })
+        Ok(Self {
+            stub,
+            scope,
+            require_existing_session,
+        })
     }
 
     pub async fn configure(&self) -> Result<()> {
-        let body =
-            serde_json::to_string(&self.scope).map_err(|_| RuntimeClientError::InvalidScope)?;
+        let body = serde_json::to_string(&RuntimeConfigureRequest {
+            generation: self.scope.generation,
+            key_version: self.scope.key_version,
+            mode: self.scope.mode,
+            require_existing_session: self.require_existing_session,
+        })
+        .map_err(|_| RuntimeClientError::InvalidScope)?;
         let request = post(
             CONFIGURE_PATH,
             "application/json",

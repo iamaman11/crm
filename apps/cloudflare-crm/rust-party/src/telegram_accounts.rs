@@ -143,6 +143,7 @@ async fn load_owner(
         account_id.as_str(),
         generation,
         key_version,
+        row.session_ref.is_some(),
     )?;
     Ok((row, runtime))
 }
@@ -1052,6 +1053,7 @@ pub async fn disconnect_account(
                 id.as_str(),
                 generation,
                 row.key_version.ok_or(OwnerConnectionError::InvalidState)?,
+                row.session_ref.is_some(),
             )?;
             match runtime.execute(request_id, RuntimeCommand::Revoke).await {
                 Ok(ControlResult::Auth {

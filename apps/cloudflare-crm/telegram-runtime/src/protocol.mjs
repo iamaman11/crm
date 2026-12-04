@@ -201,9 +201,12 @@ export async function accountRuntimeName(tenantId, accountId) {
 export function parseRuntimeScope(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const keys = Object.keys(value);
-  if (keys.length !== scopeKeys.length || scopeKeys.some((key) => !Object.hasOwn(value, key))) {
-    return null;
-  }
+  const hasSessionRequirement = Object.hasOwn(value, "require_existing_session");
+  if (
+    keys.length !== scopeKeys.length + Number(hasSessionRequirement) ||
+    scopeKeys.some((key) => !Object.hasOwn(value, key)) ||
+    (hasSessionRequirement && typeof value.require_existing_session !== "boolean")
+  ) return null;
   const { generation, key_version: keyVersion, mode } = value;
   if (
     !Number.isSafeInteger(generation) ||
@@ -216,6 +219,11 @@ export function parseRuntimeScope(value) {
     return null;
   }
   return Object.freeze({ generation, keyVersion, mode });
+}
+
+export function revocationMayRetry(retired) {
+  // Older markers without an attempted flag are uncertain and stay fenced.
+  return retired?.confirmed !== true && retired?.attempted === false;
 }
 
 export function sameRuntimeScope(left, right) {

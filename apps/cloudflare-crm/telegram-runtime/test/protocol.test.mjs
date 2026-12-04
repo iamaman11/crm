@@ -7,6 +7,7 @@ import {
   isTunnelId,
   matchesRuntimeGeneration,
   parseRuntimeScope,
+  revocationMayRetry,
   parseControlCommand,
   canAdvanceRuntimeScope,
   claimControlAttempt,
@@ -57,6 +58,12 @@ test("runtime scope is strict and immutable", () => {
   })), false);
   assert.equal(parseRuntimeScope({ generation: 0, key_version: 1, mode: "account" }), null);
   assert.equal(parseRuntimeScope({ generation: 1, key_version: 1, mode: "production" }), null);
+  assert.deepEqual(parseRuntimeScope({
+    generation: 1, key_version: 1, mode: "account", require_existing_session: true,
+  }), { generation: 1, keyVersion: 1, mode: "account" });
+  assert.equal(parseRuntimeScope({
+    generation: 1, key_version: 1, mode: "account", require_existing_session: "true",
+  }), null);
   assert.equal(parseRuntimeScope({
     generation: 1, key_version: 1, mode: "smoke", account_id: "must-not-be-here",
   }), null);
@@ -150,6 +157,14 @@ test("a successor generation requires explicit local retirement and cannot roll 
   assert.equal(canAdvanceRuntimeScope(scope(7), scope(8, 1, "smoke"), true), false);
   assert.equal(canAdvanceRuntimeScope(scope(7, 1, "smoke"), scope(8), true), false);
   assert.equal(parseControlCommand(new TextEncoder().encode('{"command":"revoke"}')), "revoke");
+});
+
+test("a revocation retry is allowed only before the provider call could have started", () => {
+  assert.equal(revocationMayRetry({ confirmed: false, attempted: false }), true);
+  assert.equal(revocationMayRetry({ confirmed: false, attempted: true }), false);
+  assert.equal(revocationMayRetry({ confirmed: true, attempted: true }), false);
+  assert.equal(revocationMayRetry({ confirmed: false }), false,
+    "legacy uncertain markers must remain fenced");
 });
 
 test("durable command claims survive a new caller and never contain credentials", async () => {

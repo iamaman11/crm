@@ -137,7 +137,14 @@ async fn accessible_account(
         .as_deref()
         .and_then(|value| value.parse::<u32>().ok())
         .ok_or(OwnerConnectionError::InvalidState)?;
-    let runtime = RuntimeClient::new(env, &actor.tenant, account_id, generation, key_version)?;
+    let runtime = RuntimeClient::new(
+        env,
+        &actor.tenant,
+        account_id,
+        generation,
+        key_version,
+        account.session_ref.is_some(),
+    )?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
     Ok((account, runtime, db))
 }

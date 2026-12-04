@@ -153,7 +153,20 @@ fn decode_hex<const N: usize>(name: &str) -> Result<Zeroizing<[u8; N]>, ()> {
     Ok(decoded)
 }
 
+fn validate_session_presence(required: bool, exists: bool) -> Result<(), ()> {
+    if required && !exists {
+        Err(())
+    } else {
+        Ok(())
+    }
+}
+
 async fn start_account_runtime() -> Result<ProofRuntime, ()> {
+    let session_required = match std::env::var("CRM_TELEGRAM_SESSION_REQUIRED").as_deref() {
+        Ok("true") => true,
+        Ok("false") => false,
+        _ => return Err(()),
+    };
     let scope_id = *decode_hex::<32>("CRM_TELEGRAM_SCOPE_ID")?;
     let generation = env_text("CRM_TELEGRAM_GENERATION")?
         .parse::<u64>()
@@ -178,6 +191,7 @@ async fn start_account_runtime() -> Result<ProofRuntime, ()> {
     let key = decode_hex::<32>("CRM_TELEGRAM_SESSION_KEY")?;
     let remote = R2SnapshotStore::session().map_err(|_| ())?;
     let exists = remote.load().await.map_err(|_| ())?.is_some();
+    validate_session_presence(session_required, exists)?;
     let store = if exists {
         ProofStore::restore_r2(scope, key, remote)
             .await
@@ -295,5 +309,19 @@ async fn main() {
             }
             std::process::exit(1);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod session_presence_tests {
+    use super::validate_session_presence;
+
+    #[test]
+    fn a_recorded_session_is_never_replaced_when_r2_is_missing() {
+        assert!(validate_session_presence(true, false).is_err());
+        assert!(validate_session_presence(true, true).is_ok());
+        assert!(validate_session_presence(false, false).is_ok());
+        assert!(validate_session_presence(false, true).is_ok());
     }
 }
