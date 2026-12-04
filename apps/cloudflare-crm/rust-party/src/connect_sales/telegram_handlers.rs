@@ -4,8 +4,9 @@
 use super::*;
 use crate::telegram_accounts;
 use crate::telegram_inbox::{self, ConversationFilter, ConversationView, EntryKind, TimelineView};
+use crate::telegram_messages;
 use crate::telegram_runtime_contract::{
-    AuthPhase, AuthProgress, ControlMetadata, ControlResult, FailureCode,
+    AuthPhase, AuthProgress, ControlMetadata, ControlResult, FailureCode, RecoveryOutcome,
 };
 use crm_communications::{
     AccountAssignment, AccountMode, ActorIdentity, ConversationId, ConversationStatus, GrantId,
@@ -972,6 +973,46 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
 }
 
 impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
+    #[worker::send]
+    async fn sync_telegram_account(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::SyncTelegramAccountRequest>,
+    ) -> ServiceResult<telegram_wire::SyncTelegramAccountResponse> {
+        let input = req.to_owned_message();
+        let summary = telegram_messages::sync_account(
+            &self.env,
+            &self.actor,
+            &input.account_id,
+            &self.request_id,
+        )
+        .await
+        .map_err(owner_error)?;
+        let recovery = match summary.recovery {
+            RecoveryOutcome::Initialized => {
+                telegram_wire::TelegramSyncRecoveryOutcome::TELEGRAM_SYNC_RECOVERY_OUTCOME_INITIALIZED
+            }
+            RecoveryOutcome::More => {
+                telegram_wire::TelegramSyncRecoveryOutcome::TELEGRAM_SYNC_RECOVERY_OUTCOME_MORE
+            }
+            RecoveryOutcome::CaughtUp => {
+                telegram_wire::TelegramSyncRecoveryOutcome::TELEGRAM_SYNC_RECOVERY_OUTCOME_CAUGHT_UP
+            }
+            RecoveryOutcome::SyncGap => {
+                telegram_wire::TelegramSyncRecoveryOutcome::TELEGRAM_SYNC_RECOVERY_OUTCOME_SYNC_GAP
+            }
+        };
+        RpcResponse::ok(telegram_wire::SyncTelegramAccountResponse {
+            synced_messages: i32::try_from(summary.synced_messages)
+                .map_err(|_| ConnectError::internal("TELEGRAM_SYNC_COUNT_OVERFLOW"))?,
+            has_more: summary.has_more,
+            journal_revision: i64::try_from(summary.journal_revision)
+                .map_err(|_| ConnectError::internal("TELEGRAM_JOURNAL_REVISION_OVERFLOW"))?,
+            recovery,
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn list_conversations(
         &self,

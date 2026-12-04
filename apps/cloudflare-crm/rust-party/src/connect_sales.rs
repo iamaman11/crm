@@ -867,6 +867,7 @@ impl OwnedService for TelegramV2Service {
 struct TelegramInboxV2Service {
     env: Arc<Env>,
     actor: access::Actor,
+    request_id: String,
 }
 
 impl OwnedService for TelegramInboxV2Service {
@@ -1914,6 +1915,7 @@ pub(super) fn router(
     .add_service(Arc::new(TelegramInboxV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
+        request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(Customer360V2Service {
         env: Arc::clone(&env),
