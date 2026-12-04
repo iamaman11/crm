@@ -2138,6 +2138,8 @@ async fn sync_account_inner(
             break;
         }
     }
+    super::activity_interactions::project_telegram(&db,tenant,account_id,request_id).await
+        .map_err(|_|OwnerConnectionError::Storage)?;
     Ok(Some(SyncSummary {
         synced_messages: count,
         has_more: has_more || recovery_more,

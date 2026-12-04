@@ -1206,3 +1206,53 @@ END;
 CREATE TRIGGER crm_telegram_sync_state_no_delete
 BEFORE DELETE ON crm_telegram_sync_state
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_HISTORY_IMMUTABLE'); END;
+
+-- Telegram Activities are immutable source references, not copied message bodies.
+CREATE UNIQUE INDEX crm_activity_telegram_message_unique ON crm_activity_interactions(
+  tenant,json_extract(state,'$.telegram_source.message_id')
+) WHERE json_extract(state,'$.kind')='telegram';
+
+CREATE TRIGGER crm_activity_telegram_source_guard
+BEFORE INSERT ON crm_activity_interactions
+WHEN json_extract(NEW.state,'$.kind')='telegram' OR json_extract(NEW.state,'$.telegram_source') IS NOT NULL
+BEGIN
+  SELECT CASE WHEN NOT (
+    json_extract(NEW.state,'$.kind')='telegram' AND NEW.deal_id IS NULL
+    AND EXISTS (SELECT 1 FROM crm_telegram_messages m
+      JOIN crm_telegram_conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id
+      JOIN crm_account_records client ON client.tenant=c.tenant AND client.primary_party=c.party_id
+      WHERE m.tenant=NEW.tenant AND client.id=NEW.account_id
+      AND m.message_id=json_extract(NEW.state,'$.telegram_source.message_id')
+      AND c.conversation_id=json_extract(NEW.state,'$.telegram_source.conversation_id')
+      AND m.sender_user_id=json_extract(NEW.state,'$.telegram_source.provider_sender_id')
+      AND m.occurred_at=json_extract(NEW.state,'$.occurred_at_nanos')
+      AND m.recorded_at=json_extract(NEW.state,'$.recorded_at_nanos')
+      AND m.state<>'tombstoned'
+      AND ((m.direction='inbound' AND json_extract(NEW.state,'$.telegram_source.inbound')=1
+            AND NEW.actor='telegram:'||CAST(m.sender_user_id AS TEXT)
+            AND json_extract(NEW.state,'$.text')='Telegram: inbound message')
+        OR (m.origin='crm_reply' AND json_extract(NEW.state,'$.telegram_source.inbound')=0
+            AND NEW.actor=m.actor_identity AND json_extract(NEW.state,'$.text')='Telegram: accepted CRM reply'))
+      AND NEW.actor=json_extract(NEW.state,'$.author'))
+  ) THEN RAISE(ABORT,'ACTIVITIES_TELEGRAM_SOURCE_INVALID') END;
+END;
+
+-- General Activity automation is not yet account-grant scoped. Do not
+-- publish Telegram source events to it until a separate policy is defined.
+DROP TRIGGER crm_activity_interaction_automation_source;
+CREATE TRIGGER crm_activity_interaction_automation_source
+AFTER INSERT ON crm_activity_interactions
+WHEN json_extract(NEW.state,'$.kind')<>'telegram'
+BEGIN
+ INSERT INTO crm_activity_automation_source_events(
+   tenant,event_id,event_type,source_id,source_version,account_id,deal_id,
+   recorded_at_key,source_actor,origin_request_id,origin_intent_digest
+ ) VALUES(
+   NEW.tenant,'crm.activities.e1:'||NEW.idem_digest,
+   'crm.activities.interaction_created.v1',
+   NEW.id,CAST(json_extract(NEW.state,'$.version') AS INTEGER),
+   NEW.account_id,NEW.deal_id,
+   printf('%020d',CAST(json_extract(NEW.state,'$.recorded_at_nanos') AS INTEGER)),
+   NEW.actor,NEW.request_id,NEW.idem_digest
+ );
+END;

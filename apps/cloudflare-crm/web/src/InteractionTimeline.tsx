@@ -5,7 +5,7 @@ import type {Interaction} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
-import {automationHref,dealHref} from "./routes";
+import {automationHref,dealHref,telegramHref} from "./routes";
 
 function localTime():string {
   const now=new Date();
@@ -17,7 +17,7 @@ const kinds=[
   [InteractionKind.NOTE,"Заметка"],
 ] as const;
 function label(kind:InteractionKind):string {
-  return kinds.find(([value])=>kind===value)?.[1]??"Неизвестный вид";
+  return kind===InteractionKind.TELEGRAM?"Telegram":kinds.find(([value])=>kind===value)?.[1]??"Неизвестный вид";
 }
 
 /** Read and write the same immutable Activities Interaction owner from Account/Deal. */
@@ -46,10 +46,10 @@ export function InteractionTimeline({accountId,dealId=""}:{accountId:string;deal
     <QueryNotice query={history}/>
     <ol>{items.map(item=><li key={item.interactionId}>
       <strong>{label(item.kind)}</strong>{" · "}{dateText(item.occurredAt)}
-      <p>{item.text}</p>
+      {item.telegramSource?<p>{item.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{item.text}</p>}
       <p>Автор: {item.author} · записано: {dateText(item.recordedAt)}
         {!dealId&&item.dealId?<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>:null}
-        {" · "}<a href={automationHref(item.interactionId)}>Правила для взаимодействия</a>
+        {!item.telegramSource&&<>{" · "}<a href={automationHref(item.interactionId)}>Правила для взаимодействия</a></>}
       </p>
     </li>)}</ol>
     {!history.busy&&!history.error&&items.length===0&&<p>Записей на этой странице нет.</p>}
