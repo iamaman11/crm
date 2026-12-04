@@ -451,6 +451,18 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     outboxId,
   );
 
+  // The same old inbound authorization remains valid a month later.
+  const monthLater = 30 * 24 * 60 * 60 * 1_000_000_000 + 140;
+  const lateOutboxId = "telegram-outbox-late-" + accountId;
+  await insertTeamOutbox(
+    lateOutboxId, "reply-late-" + accountId, 9199, 1, monthLater,
+    "outbox-late-create",
+  );
+  assert.equal((await sql(
+    "SELECT state FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",
+    lateOutboxId,
+  ))[0]?.state, "queued", "old inbound messages do not impose a reply window");
+
   // The D1 boundary must reject stale team membership/version both when the
   // adapter claims a queued reply and again immediately before provider send.
   const staleTeamOutboxId = "telegram-outbox-stale-team-" + accountId;
@@ -534,7 +546,7 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
   ));
 
   // A new intent using the replacement grant is still blocked when the
-  // source conversation's one-time ReplyPermit is revoked.
+  // source conversation's persistent ReplyPermit is explicitly revoked.
   const stalePermitOutboxId = "telegram-outbox-stale-permit-" + accountId;
   await sql(
     "INSERT INTO crm_telegram_outbox (" +

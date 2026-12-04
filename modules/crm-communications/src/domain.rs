@@ -2922,6 +2922,7 @@ mod tests {
             600,
         )
         .unwrap();
+        const MONTH_LATER: i64 = 30 * 24 * 60 * 60 * 1_000_000_000;
         let mut outbox = OutboxItem::create(
             CreateOutboxItem {
                 outbox_id: OutboxId::try_new("outbox-reply").unwrap(),
@@ -2932,7 +2933,7 @@ mod tests {
                 body: body(),
                 actor_identity: staff.clone(),
                 actor_membership_version: 4,
-                occurred_at_unix_nanos: 700,
+                occurred_at_unix_nanos: MONTH_LATER + 700,
             },
             &account,
             &conversation,
@@ -2955,10 +2956,10 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 4,
-                &session_lease(&account, "adapter-1", 1, 4_000),
+                &session_lease(&account, "adapter-1", 1, MONTH_LATER + 4_000),
                 1,
-                1_000,
-                800,
+                MONTH_LATER + 1_000,
+                MONTH_LATER + 800,
             )
             .unwrap();
         outbox
@@ -2972,12 +2973,14 @@ mod tests {
                 &[],
                 std::slice::from_ref(&grant),
                 4,
-                &session_lease(&account, "adapter-1", 1, 4_000),
+                &session_lease(&account, "adapter-1", 1, MONTH_LATER + 4_000),
                 1,
-                900,
+                MONTH_LATER + 900,
             )
             .unwrap();
-        outbox.mark_accepted(3, 1, 55, 1_000).unwrap();
+        outbox
+            .mark_accepted(3, 1, 55, MONTH_LATER + 1_000)
+            .unwrap();
 
         let message = Message::crm_reply(
             MessageId::try_new("message-out-1").unwrap(),
@@ -2985,8 +2988,8 @@ mod tests {
             &conversation,
             &permit,
             &outbox,
-            1_100,
-            1_200,
+            MONTH_LATER + 1_100,
+            MONTH_LATER + 1_200,
         )
         .unwrap();
 
