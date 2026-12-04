@@ -458,31 +458,39 @@ struct LinkReceipt {
     original_request_id: String,
 }
 
-async fn link_receipt(
+async fn conversation_receipt(
     db: &D1Database,
     actor: &Actor,
     conversation_id: &ConversationId,
     key: &str,
+    operation: Option<&str>,
 ) -> Result<Option<LinkReceipt>> {
     bind(
         db,
         "SELECT hex(r.payload_digest) AS digest,CAST(r.resource_version AS TEXT) AS resource_version,\
          r.original_request_id FROM crm_telegram_mutation_receipts r \
          JOIN crm_audit au ON au.tenant_id=r.tenant AND au.subject_id=r.resource_id \
-           AND au.request_id=r.original_request_id AND au.action='communications.telegram.conversation.link_party' \
-         WHERE r.tenant=? AND r.operation='conversation.link_party' AND r.resource_id=? \
-           AND r.idempotency_key=? AND au.actor=? LIMIT 1",
+           AND au.request_id=r.original_request_id AND au.action=\
+             CASE r.operation WHEN 'conversation.link_party' THEN 'communications.telegram.conversation.link_party' \
+             WHEN 'conversation.assign' THEN 'communications.telegram.conversation.assign' END \
+         WHERE r.tenant=? AND r.operation IN ('conversation.link_party','conversation.assign') AND r.resource_id=? \
+           AND r.idempotency_key=? AND au.actor=? AND (? IS NULL OR r.operation=?) LIMIT 2",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(conversation_id.as_str()),
             JsValue::from_str(key),
             JsValue::from_str(&actor.identity),
+            optional(operation),
+            optional(operation),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
-    .first::<LinkReceipt>(None)
-    .await
+    .all().await.map_err(|_| OwnerConnectionError::Storage)?
+    .results::<LinkReceipt>()
     .map_err(|_| OwnerConnectionError::Storage)
+    .and_then(|mut rows| {
+        if rows.len()>1 { Err(OwnerConnectionError::VersionConflict) } else { Ok(rows.pop()) }
+    })
 }
 
 fn link_confirmation(
@@ -508,7 +516,7 @@ pub async fn recover_conversation_mutation(
         return Err(OwnerConnectionError::InvalidInput);
     }
     let db = human_db(env, actor)?;
-    link_receipt(&db, actor, id, key).await?
+    conversation_receipt(&db, actor, id, key, None).await?
         .map(|row| link_confirmation(row, request_id)).transpose()
 }
 
@@ -536,7 +544,7 @@ pub async fn link_party(
         "conversation.link_party", &actor.identity, id.as_str(), party_id, contact_id, expected_version
     )).map_err(|_| OwnerConnectionError::Storage)?);
     let digest_hex = format!("{digest:X}");
-    if let Some(row) = link_receipt(&db, actor, id, key).await? {
+    if let Some(row) = conversation_receipt(&db, actor, id, key, Some("conversation.link_party")).await? {
         if row.digest != digest_hex { return Err(OwnerConnectionError::VersionConflict); }
         return link_confirmation(row, request_id);
     }
@@ -576,13 +584,75 @@ pub async fn link_party(
         "INSERT INTO crm_telegram_mutation_receipts (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,resource_version,original_request_id,created_at) \
          SELECT tenant,'conversation.link_party',?,?,'conversation',conversation_id,version,updated_request_id,updated_at \
          FROM crm_telegram_conversations WHERE tenant=? AND conversation_id=? AND updated_request_id=? AND version=CAST(? AS INTEGER) AND changes()=1",
-        &[JsValue::from_str(key),js_sys::Uint8Array::from(digest.as_slice()).into(),JsValue::from_str(&actor.tenant),
+        &[JsValue::from_str(key),js_sys::Uint8Array::from(digest.as_slice()).buffer().into(),JsValue::from_str(&actor.tenant),
           JsValue::from_str(id.as_str()),JsValue::from_str(request_id),JsValue::from_str(&next.to_string())]
     ).map_err(|_| OwnerConnectionError::Storage)?;
     let _write = db.batch(vec![update,receipt]).await;
-    match link_receipt(&db,actor,id,key).await? {
+    match conversation_receipt(&db,actor,id,key,Some("conversation.link_party")).await? {
         Some(row) if row.digest == digest_hex => link_confirmation(row, request_id),
         Some(_) => Err(OwnerConnectionError::VersionConflict),
         None => Err(OwnerConnectionError::CommitUnconfirmed),
+    }
+}
+
+/// Assignment is responsibility only, never an account grant. The chosen
+/// subject must already have an active grant on the same working account.
+pub async fn assign_conversation(
+    env: &Env,
+    actor: &Actor,
+    id: &ConversationId,
+    assignment: Option<&crm_communications::GrantSubject>,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
+) -> Result<super::telegram_accounts::Confirmation> {
+    use crm_communications::GrantSubject;
+    use sha2::{Digest,Sha256};
+    if actor.role!="admin" || expected_version<=0 || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    get_conversation(env,actor,id).await?;
+    let db=human_db(env,actor)?;
+    let (kind,subject)=match assignment {
+        Some(GrantSubject::Employee(value))=>(Some("employee"),Some(value.as_str())),
+        Some(GrantSubject::Team(value))=>(Some("team"),Some(value.as_str())),
+        None=>(None,None),
+    };
+    let digest=Sha256::digest(serde_json::to_vec(&(
+        "conversation.assign",&actor.identity,id.as_str(),kind,subject,expected_version
+    )).map_err(|_|OwnerConnectionError::Storage)?);
+    let digest_hex=format!("{digest:X}");
+    if let Some(row)=conversation_receipt(&db,actor,id,key,Some("conversation.assign")).await? {
+        if row.digest!=digest_hex {return Err(OwnerConnectionError::VersionConflict);}
+        return link_confirmation(row,request_id);
+    }
+    let next=expected_version.checked_add(1).ok_or(OwnerConnectionError::VersionConflict)?;
+    let access=read_grant_exists();
+    let sql=format!(
+        "UPDATE crm_telegram_conversations AS c SET assigned_kind=?,assigned_id=?,\
+         version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,\
+         updated_request_id=?,last_action='assign' WHERE c.tenant=? AND c.conversation_id=? \
+         AND c.version=CAST(? AS INTEGER) AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+           WHERE a.tenant=c.tenant AND a.account_id=c.account_id AND {access}) \
+         AND EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=c.tenant AND u.email=? AND u.active=1 AND u.role='admin')"
+    );
+    let update=bind(&db,&sql,&[
+        optional(kind),optional(subject),JsValue::from_str(&super::now_nanos().to_string()),
+        JsValue::from_str(&actor.identity),JsValue::from_str(request_id),JsValue::from_str(&actor.tenant),
+        JsValue::from_str(id.as_str()),JsValue::from_str(&expected_version.to_string()),
+        JsValue::from_str(&actor.identity),JsValue::from_str(&actor.identity),
+    ]).map_err(|_|OwnerConnectionError::Storage)?;
+    let receipt=bind(&db,
+        "INSERT INTO crm_telegram_mutation_receipts (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,resource_version,original_request_id,created_at) \
+         SELECT tenant,'conversation.assign',?,?,'conversation',conversation_id,version,updated_request_id,updated_at \
+         FROM crm_telegram_conversations WHERE tenant=? AND conversation_id=? AND updated_request_id=? AND version=CAST(? AS INTEGER) AND changes()=1",
+        &[JsValue::from_str(key),js_sys::Uint8Array::from(digest.as_slice()).buffer().into(),
+          JsValue::from_str(&actor.tenant),JsValue::from_str(id.as_str()),JsValue::from_str(request_id),JsValue::from_str(&next.to_string())]
+    ).map_err(|_|OwnerConnectionError::Storage)?;
+    let _write=db.batch(vec![update,receipt]).await;
+    match conversation_receipt(&db,actor,id,key,Some("conversation.assign")).await? {
+        Some(row) if row.digest==digest_hex=>link_confirmation(row,request_id),
+        Some(_)=>Err(OwnerConnectionError::VersionConflict),
+        None=>Err(OwnerConnectionError::CommitUnconfirmed),
     }
 }

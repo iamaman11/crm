@@ -504,6 +504,9 @@ message SyncTelegramAccountResponse {
 }
 
 service TelegramInboxService {
+  rpc AssignConversation(AssignConversationRequest) returns (AssignConversationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc LinkConversationToParty(LinkConversationToPartyRequest) returns (LinkConversationToPartyResponse) {
     option idempotency_level = IDEMPOTENT;
   }

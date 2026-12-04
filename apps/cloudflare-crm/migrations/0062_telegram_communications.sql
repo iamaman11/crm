@@ -156,7 +156,21 @@ BEFORE UPDATE ON crm_telegram_conversations BEGIN
     ) THEN RAISE(ABORT,'COMMUNICATIONS_CONVERSATION_INBOUND_UPDATE_INVALID') END;
 
   SELECT CASE WHEN NEW.last_action='assign' AND NOT (
-      NEW.updated_by NOT LIKE 'service:%'
+      EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.updated_by AND u.active=1 AND u.role='admin')
+      AND (NEW.assigned_kind IS NULL OR EXISTS (
+        SELECT 1 FROM crm_telegram_account_grants g JOIN crm_telegram_accounts a
+          ON a.tenant=g.tenant AND a.account_id=g.account_id
+        WHERE g.tenant=NEW.tenant AND g.account_id=NEW.account_id AND g.status='active'
+          AND g.subject_kind=NEW.assigned_kind AND g.subject_id=NEW.assigned_id
+          AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id))
+          AND ((g.subject_kind='employee' AND EXISTS (SELECT 1 FROM crm_users u
+              WHERE u.tenant_id=g.tenant AND u.email=g.subject_id AND u.active=1 AND u.email NOT LIKE 'service:%'))
+            OR (g.subject_kind='team' AND EXISTS (SELECT 1 FROM crm_access_teams tm
+              JOIN json_each(tm.state,'$.member_emails') m
+              JOIN crm_users u ON u.tenant_id=tm.tenant AND u.email=m.value AND u.active=1
+              WHERE tm.tenant=g.tenant AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND u.email NOT LIKE 'service:%')))
+      ))
+      AND NEW.updated_by NOT LIKE 'service:%'
       AND NEW.status IS OLD.status
       AND NEW.party_id IS OLD.party_id
       AND NEW.contact_point_id IS OLD.contact_point_id

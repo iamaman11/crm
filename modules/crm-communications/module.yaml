@@ -84,6 +84,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.GetReplyReceipt
+    - id: communications.telegram.inbox.assign
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.AssignConversation
     - id: communications.telegram.inbox.link-party
       version: 1.0.0
       binding:

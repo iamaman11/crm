@@ -1196,6 +1196,31 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
     }
 
     #[worker::send]
+    async fn assign_conversation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::AssignConversationRequest>,
+    ) -> ServiceResult<telegram_wire::AssignConversationResponse> {
+        use telegram_wire::telegram_assignment_patch::Operation;
+        let input=req.to_owned_message();
+        let id=conversation_id(&input.conversation_id)?;
+        let (key,version)=wire_precondition(input.precondition.as_option(),false)?;
+        let assignment=match input.assignment.as_option().and_then(|value|value.operation.as_ref()) {
+            Some(Operation::Set(value))=>Some(grant_subject(Some(value))?),
+            Some(Operation::Clear(true))=>None,
+            _=>return Err(ConnectError::invalid_argument("TELEGRAM_ASSIGNMENT_REQUIRED")),
+        };
+        let saved=telegram_inbox::assign_conversation(&self.env,&self.actor,&id,assignment.as_ref(),
+            version.unwrap_or_default(),&key,&self.request_id).await.map_err(owner_error)?;
+        let item=telegram_inbox::get_conversation(&self.env,&self.actor,&id).await.map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::AssignConversationResponse {
+            conversation:Some(conversation(item)?).into(),
+            receipt:Some(receipt(&saved,&self.request_id)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn link_conversation_to_party(
         &self,
         _ctx: RequestContext,
