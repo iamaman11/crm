@@ -316,11 +316,15 @@ pub(super) async fn project_telegram(
     use crm_activities::interactions::TelegramInteractionSource;
     let rows=bind(db,
         "SELECT m.message_id,m.conversation_id,client.id AS client_id,CAST(m.sender_user_id AS TEXT) AS sender,\
-         m.direction,m.actor_identity,CAST(m.occurred_at AS TEXT) AS occurred_at,CAST(m.recorded_at AS TEXT) AS recorded_at \
+         m.direction,COALESCE(receipt.actor_identity,m.actor_identity) AS actor_identity,\
+         CAST(m.occurred_at AS TEXT) AS occurred_at,CAST(m.recorded_at AS TEXT) AS recorded_at \
          FROM crm_telegram_messages m JOIN crm_telegram_conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
+         LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant AND receipt.account_id=c.account_id \
+           AND receipt.conversation_id=m.conversation_id AND receipt.provider_message_id=m.provider_message_id \
+           AND receipt.state='accepted_by_telegram' AND m.direction='outbound' \
          JOIN crm_account_records client ON client.tenant=c.tenant AND client.primary_party=c.party_id \
          WHERE m.tenant=? AND c.account_id=? AND m.state<>'tombstoned' \
-         AND (m.direction='inbound' OR m.origin='crm_reply') \
+         AND (m.direction='inbound' OR m.origin='crm_reply' OR receipt.outbox_id IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM crm_account_records other WHERE other.tenant=client.tenant AND other.primary_party=client.primary_party AND other.id<>client.id) \
          AND NOT EXISTS (SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=m.tenant AND json_extract(i.state,'$.telegram_source.message_id')=m.message_id) \
          ORDER BY m.recorded_at,m.message_id LIMIT 100",

@@ -1586,6 +1586,30 @@ async fn reclaim_accepted_replies(
         return Err(OwnerConnectionError::InvalidState);
     }
     let encoded = serde_json::to_string(&offered).map_err(|_| OwnerConnectionError::Storage)?;
+    // Commit exact provider receipts before projecting outgoing message bodies.
+    // Never infer acceptance from the text, timestamp or peer alone.
+    bind(
+        db,
+        "UPDATE crm_telegram_outbox AS o SET state='accepted_by_telegram',\
+         provider_message_id=json_extract(j.value,'$.message_id'),\
+         error_code=NULL,lease_expires_at=NULL,retry_after=NULL,version=o.version+1,\
+         updated_at=MAX(o.updated_at+1,CAST(? AS INTEGER)) \
+         FROM json_each(?) j \
+         WHERE o.tenant=? AND o.account_id=? AND o.session_generation=CAST(? AS INTEGER) \
+         AND o.random_id=CAST(json_extract(j.value,'$.random_id') AS INTEGER) \
+         AND o.state IN ('sending','unknown')",
+        &[
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(&encoded),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
     let confirmed = bind(
         db,
         "SELECT CAST(o.random_id AS TEXT) AS random_id,o.provider_message_id AS message_id \
@@ -2231,6 +2255,9 @@ async fn sync_account_inner(
             _ => return Err(OwnerConnectionError::InvalidState),
         };
     }
+    // Recovery may have just observed exact updateMessageID receipts.
+    // Transfer them before the corresponding message page reaches D1.
+    reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
     let recovery_more = recovery == RecoveryOutcome::More;
     set_recovery_state(&db, tenant, &account, &state, recovery, request_id).await?;
     if recovery == RecoveryOutcome::SyncGap {

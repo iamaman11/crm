@@ -301,7 +301,9 @@ pub async fn list_messages(
     let db = human_db(env, actor)?;
     let access = read_grant_exists();
     // ACL is applied inside the statement before pagination and decryption.
-    // Hide an accepted outbox row only when its exact CRM message is present.
+    // A provider message may have been observed before its exact receipt.
+    // Project the late acceptance without rewriting the original observation
+    // or displaying a second copy of the message.
     let sql = format!(
         "WITH accessible AS (\
            SELECT c.tenant,c.conversation_id,c.account_id \
@@ -312,14 +314,22 @@ pub async fn list_messages(
            SELECT 'message' AS kind,m.message_id AS id,'message:'||m.message_id AS sort_id,\
            CAST(m.occurred_at AS TEXT) AS sort_at,c.account_id,m.conversation_id,\
            CAST(m.provider_message_id AS TEXT) AS provider_message_id,\
-           CAST(m.sender_user_id AS TEXT) AS sender_user_id,m.direction,m.origin,m.actor_identity,\
-           CAST(m.actor_membership_version AS TEXT) AS actor_membership_version,m.reply_permit_id,\
-           m.state AS message_state,NULL AS outbox_state,CAST(m.recorded_at AS TEXT) AS recorded_at,\
+           CAST(m.sender_user_id AS TEXT) AS sender_user_id,m.direction,\
+           CASE WHEN receipt.outbox_id IS NOT NULL THEN 'crm_reply' ELSE m.origin END AS origin,\
+           COALESCE(receipt.actor_identity,m.actor_identity) AS actor_identity,\
+           CAST(COALESCE(receipt.actor_membership_version,m.actor_membership_version) AS TEXT) AS actor_membership_version,\
+           COALESCE(receipt.reply_permit_id,m.reply_permit_id) AS reply_permit_id,\
+           CASE WHEN receipt.outbox_id IS NOT NULL AND m.state='received' THEN 'accepted_by_telegram' ELSE m.state END AS message_state,\
+           NULL AS outbox_state,CAST(m.recorded_at AS TEXT) AS recorded_at,\
            CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
            NULL AS error_code,NULL AS retry_after,NULL AS updated_at,\
            m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version \
            FROM crm_telegram_messages m JOIN accessible c \
            ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
+           LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant \
+             AND receipt.account_id=c.account_id AND receipt.conversation_id=m.conversation_id \
+             AND receipt.provider_message_id=m.provider_message_id \
+             AND receipt.state='accepted_by_telegram' AND m.direction='outbound' \
            UNION ALL \
            SELECT 'outbox',o.outbox_id,'outbox:'||o.outbox_id,CAST(o.created_at AS TEXT),\
            o.account_id,o.conversation_id,CAST(o.provider_message_id AS TEXT),NULL,NULL,NULL,\
@@ -330,7 +340,7 @@ pub async fn list_messages(
            ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
            WHERE NOT EXISTS (SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
              AND m.conversation_id=o.conversation_id AND m.provider_message_id=o.provider_message_id \
-             AND m.origin='crm_reply' AND m.actor_identity=o.actor_identity AND m.message_id=o.outbox_id)\
+             AND m.direction='outbound' AND o.state='accepted_by_telegram')\
          ) SELECT * FROM entries \
          WHERE (? IS NULL OR CAST(sort_at AS INTEGER)<CAST(? AS INTEGER) \
            OR (CAST(sort_at AS INTEGER)=CAST(? AS INTEGER) AND sort_id<?)) \
