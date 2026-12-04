@@ -2976,9 +2976,7 @@ mod tests {
                 MONTH_LATER + 900,
             )
             .unwrap();
-        outbox
-            .mark_accepted(3, 1, 55, MONTH_LATER + 1_000)
-            .unwrap();
+        outbox.mark_accepted(3, 1, 55, MONTH_LATER + 1_000).unwrap();
 
         let message = Message::crm_reply(
             MessageId::try_new("message-out-1").unwrap(),
@@ -3338,13 +3336,15 @@ mod tests {
         deleted_source.tombstone_inbound(750).unwrap();
 
         assert!(deleted_source.body().is_none());
-        assert!(ReplyPermit::create(
-            ReplyPermitId::try_new("new-permit-deleted-source").unwrap(),
-            &conversation,
-            &deleted_source,
-            760,
-        )
-        .is_err());
+        assert!(
+            ReplyPermit::create(
+                ReplyPermitId::try_new("new-permit-deleted-source").unwrap(),
+                &conversation,
+                &deleted_source,
+                760,
+            )
+            .is_err()
+        );
         outbox
             .claim(
                 1,

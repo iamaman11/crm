@@ -119,15 +119,29 @@ impl Interaction {
             return Err(invalid("ACTIVITIES_TELEGRAM_AUTHOR_INVALID"));
         }
         let author = match employee {
-            Some(value) if !value.starts_with("service:") && !value.starts_with("telegram:") => value.to_owned(),
+            Some(value) if !value.starts_with("service:") && !value.starts_with("telegram:") => {
+                value.to_owned()
+            }
             Some(_) => return Err(invalid("ACTIVITIES_TELEGRAM_AUTHOR_INVALID")),
             None => format!("telegram:{}", source.provider_sender_id),
         };
-        let mut item = Self::create(CreateInteraction {
-            interaction_id, account_id, deal_id: None, kind: InteractionKind::Note,
-            text: if source.inbound { "Telegram: inbound message" } else { "Telegram: accepted CRM reply" }.into(),
-            occurred_at_nanos,
-        }, &author, recorded_at_nanos)?;
+        let mut item = Self::create(
+            CreateInteraction {
+                interaction_id,
+                account_id,
+                deal_id: None,
+                kind: InteractionKind::Note,
+                text: if source.inbound {
+                    "Telegram: inbound message"
+                } else {
+                    "Telegram: accepted CRM reply"
+                }
+                .into(),
+                occurred_at_nanos,
+            },
+            &author,
+            recorded_at_nanos,
+        )?;
         item.kind = InteractionKind::Telegram;
         item.telegram_source = Some(source);
         Ok(item)
@@ -135,10 +149,23 @@ impl Interaction {
 
     pub fn verify_stored(&self) -> Result<(), SdkError> {
         if let Some(source) = &self.telegram_source {
-            let expected = Self::telegram(self.interaction_id.clone(),self.account_id.clone(),
-                source.clone(),if source.inbound {None} else {Some(self.author.as_str())},
-                self.occurred_at_nanos,self.recorded_at_nanos)?;
-            return if *self == expected {Ok(())} else {Err(invalid("ACTIVITIES_INTERACTION_STATE_INVALID"))};
+            let expected = Self::telegram(
+                self.interaction_id.clone(),
+                self.account_id.clone(),
+                source.clone(),
+                if source.inbound {
+                    None
+                } else {
+                    Some(self.author.as_str())
+                },
+                self.occurred_at_nanos,
+                self.recorded_at_nanos,
+            )?;
+            return if *self == expected {
+                Ok(())
+            } else {
+                Err(invalid("ACTIVITIES_INTERACTION_STATE_INVALID"))
+            };
         }
         let input = CreateInteraction {
             interaction_id: self.interaction_id.clone(),
@@ -177,15 +204,51 @@ mod tests {
 
     #[test]
     fn telegram_source_preserves_author_and_never_accepts_arbitrary_text() {
-        let source = TelegramInteractionSource {conversation_id:"chat-1".into(),message_id:"msg-1".into(),provider_sender_id:42,inbound:false};
-        let item = Interaction::telegram("event-1".into(),"client-1".into(),source.clone(),Some("alice@example.test"),100,200).unwrap();
-        assert_eq!(item.author,"alice@example.test");
+        let source = TelegramInteractionSource {
+            conversation_id: "chat-1".into(),
+            message_id: "msg-1".into(),
+            provider_sender_id: 42,
+            inbound: false,
+        };
+        let item = Interaction::telegram(
+            "event-1".into(),
+            "client-1".into(),
+            source.clone(),
+            Some("alice@example.test"),
+            100,
+            200,
+        )
+        .unwrap();
+        assert_eq!(item.author, "alice@example.test");
         item.verify_stored().unwrap();
-        assert!(Interaction::telegram("event-1".into(),"client-1".into(),source.clone(),Some("service:telegram-runtime"),100,200).is_err());
-        let mut forged=item.clone();forged.text="private text".into();assert!(forged.verify_stored().is_err());
-        let incoming=TelegramInteractionSource {inbound:true,..source};
-        let item=Interaction::telegram("event-2".into(),"client-1".into(),incoming,None,100,200).unwrap();
-        assert_eq!(item.author,"telegram:42");
+        assert!(
+            Interaction::telegram(
+                "event-1".into(),
+                "client-1".into(),
+                source.clone(),
+                Some("service:telegram-runtime"),
+                100,
+                200
+            )
+            .is_err()
+        );
+        let mut forged = item.clone();
+        forged.text = "private text".into();
+        assert!(forged.verify_stored().is_err());
+        let incoming = TelegramInteractionSource {
+            inbound: true,
+            ..source
+        };
+        let item = Interaction::telegram(
+            "event-2".into(),
+            "client-1".into(),
+            incoming,
+            None,
+            100,
+            200,
+        )
+        .unwrap();
+        assert_eq!(item.author, "telegram:42");
         item.verify_stored().unwrap();
     }
 
