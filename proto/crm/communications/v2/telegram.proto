@@ -349,6 +349,9 @@ message GetConversationRequest {
 
 message GetConversationResponse {
   TelegramConversation conversation = 1;
+  // Current account grant, open conversation and support policy projection.
+  // The write owner still rechecks all conditions at enqueue and send.
+  bool can_reply = 2;
 }
 
 message ListMessagesRequest {
@@ -393,6 +396,16 @@ message QueueReplyRequest {
 message QueueReplyResponse {
   TelegramOutboxItem outbox_item = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+}
+
+// Read-only recovery of this human actor's original reply mutation.
+message GetReplyReceiptRequest {
+  string conversation_id = 1;
+  string receipt_idempotency_key = 2;
+}
+
+message GetReplyReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
 }
 
 message GetMessageRequest {
@@ -456,6 +469,9 @@ message SyncTelegramAccountResponse {
 }
 
 service TelegramInboxService {
+  rpc GetReplyReceipt(GetReplyReceiptRequest) returns (GetReplyReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
     option idempotency_level = IDEMPOTENT;
   }

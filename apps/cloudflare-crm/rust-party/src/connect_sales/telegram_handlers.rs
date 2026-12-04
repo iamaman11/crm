@@ -994,6 +994,32 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
 
 impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
     #[worker::send]
+    async fn get_reply_receipt(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetReplyReceiptRequest>,
+    ) -> ServiceResult<telegram_wire::GetReplyReceiptResponse> {
+        let id = conversation_id(req.conversation_id)?;
+        let saved = telegram_messages::recover_reply_receipt(
+            &self.env,
+            &self.actor,
+            &id,
+            req.receipt_idempotency_key,
+        )
+        .await
+        .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::GetReplyReceiptResponse {
+            confirmed_mutation: saved.map(|value| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: value.version,
+                original_request_id: value.original_request_id,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn queue_reply(
         &self,
         _ctx: RequestContext,
@@ -1125,8 +1151,12 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
         let item = telegram_inbox::get_conversation(&self.env, &self.actor, &id)
             .await
             .map_err(owner_error)?;
+        let can_reply = telegram_messages::can_reply(&self.env, &self.actor, &item)
+            .await
+            .map_err(owner_error)?;
         RpcResponse::ok(telegram_wire::GetConversationResponse {
             conversation: Some(conversation(item)?).into(),
+            can_reply,
             ..Default::default()
         })
     }

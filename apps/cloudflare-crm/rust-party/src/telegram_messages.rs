@@ -564,6 +564,92 @@ async fn require_support_policy(
     Ok(before)
 }
 
+#[derive(Deserialize)]
+struct ReplyRecoveryReceipt {
+    original_request_id: String,
+    version: String,
+}
+
+/// Read-only recovery: no message body or tenant identity is supplied by the
+/// browser. The original actor and current READ grant must both match.
+pub(crate) async fn recover_reply_receipt(
+    env: &Env,
+    actor: &Actor,
+    conversation_id: &crm_communications::ConversationId,
+    key: &str,
+) -> Result<Option<super::telegram_accounts::Confirmation>, OwnerConnectionError> {
+    validate_reply_input(key, "receipt")?;
+    super::telegram_inbox::get_conversation(env, actor, conversation_id).await?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let access = super::telegram_accounts::read_grant_exists();
+    let sql = format!(
+        "SELECT r.original_request_id,CAST(r.resource_version AS TEXT) AS version \
+         FROM crm_telegram_mutation_receipts r JOIN crm_telegram_outbox o \
+           ON o.tenant=r.tenant AND o.outbox_id=r.resource_id \
+         JOIN crm_telegram_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
+         WHERE r.tenant=? AND r.operation='outbox.queue_reply' AND r.idempotency_key=? \
+         AND o.conversation_id=? AND o.actor_identity=? AND {access}"
+    );
+    let row = bind(
+        &db,
+        &sql,
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(conversation_id.as_str()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<ReplyRecoveryReceipt>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    row.map(|row| {
+        Ok(super::telegram_accounts::Confirmation {
+            version: row.version.parse().map_err(|_| OwnerConnectionError::Storage)?,
+            original_request_id: row.original_request_id,
+            replayed: true,
+        })
+    })
+    .transpose()
+}
+
+pub(crate) async fn can_reply(
+    env: &Env,
+    actor: &Actor,
+    item: &super::telegram_inbox::ConversationView,
+) -> Result<bool, OwnerConnectionError> {
+    if item.status != crm_communications::ConversationStatus::Open
+        || !account_access(env, actor, &item.account_id).await?.reply
+    {
+        return Ok(false);
+    }
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let permit = bind(
+        &db,
+        "SELECT permit_id FROM crm_telegram_reply_permits WHERE tenant=? AND conversation_id=? \
+         AND status='active' AND purpose='customer_support' AND issued_at<=CAST(? AS INTEGER) LIMIT 1",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&item.conversation_id),
+            JsValue::from_str(&now_nanos().to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if permit.is_none() {
+        return Ok(false);
+    }
+    match require_support_policy(&db, &actor.tenant, &item.peer_user_id, &item.conversation_id).await {
+        Ok(_) => Ok(true),
+        Err(OwnerConnectionError::NotAuthorized) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// The enqueue owner is shared by the generated Connect boundary.
 /// The existing D1 receipt trigger commits intent, receipt and audit together.
 pub async fn queue_reply(

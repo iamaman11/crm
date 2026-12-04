@@ -69,6 +69,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramAccountService.ListAccessibleAccounts
+    - id: communications.telegram.inbox.get-reply-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.GetReplyReceipt
     - id: communications.telegram.inbox.queue-reply
       version: 1.0.0
       binding:
