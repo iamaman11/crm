@@ -30,7 +30,15 @@ test("active D1 fixtures cannot use an independent SQLite connection",()=>{
 
 test("native integration must never use the production D1 database",()=>{
  assert.throws(()=>validateWorkerConfig(config,{...local,d1_databases:config.d1_databases}),/isolated test D1/);
- assert.throws(()=>validateWorkerConfig(config,{...local,main:"./fixture-worker.js"}),/built Rust Worker/);
+ assert.throws(()=>validateWorkerConfig(config,{...local,main:"./fixture-worker.js"}),/deployed entrypoint/);
+});
+
+test("native integration uses only isolated Telegram runtime storage",()=>{
+ const diagnostic=/workerd must exercise the actual SQLite DO with isolated R2 and no Telegram Container/;
+ assert.throws(()=>validateWorkerConfig(config,{...local,durable_objects:{bindings:[]}}),diagnostic);
+ assert.throws(()=>validateWorkerConfig(config,{...local,exports:{TelegramRuntime:{type:"durable-object",storage:"kv"}}}),diagnostic);
+ assert.throws(()=>validateWorkerConfig(config,{...local,r2_buckets:config.r2_buckets}),diagnostic);
+ assert.throws(()=>validateWorkerConfig(config,{...local,containers:config.containers}),diagnostic);
 });
 
 test("browser evidence survives teardown only with a complete correlation snapshot", async () => {
