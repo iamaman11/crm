@@ -96,10 +96,7 @@ fn account(
     Ok(telegram_wire::TelegramAccount {
         account_id: item.account_id.clone(),
         owner_identity: item.owner_identity.clone(),
-        expected_telegram_user_id: item
-            .expected_user
-            .as_deref()
-            .and_then(|v| v.parse().ok()),
+        expected_telegram_user_id: item.expected_user.as_deref().and_then(|v| v.parse().ok()),
         telegram_user_id: item
             .telegram_user_id
             .as_deref()
