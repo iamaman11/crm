@@ -431,8 +431,13 @@ mod tests {
         for random_id in [i64::MIN, i64::MAX, -9_007_199_254_740_993] {
             let request = ControlRequest {
                 command: RuntimeCommand::GetReplyOutcome,
+                after: None,
+                limit: None,
+                peer_user_id: None,
+                inbound_message_id: None,
                 random_id: Some(random_id),
-                ..Default::default()
+                text: None,
+                accepted_replies: Vec::new(),
             };
             let encoded = serde_json::to_value(&request).unwrap();
             assert_eq!(encoded["random_id"], random_id.to_string());
