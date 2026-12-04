@@ -1920,9 +1920,14 @@ async fn dispatch_claimed_intent(
     )
     .await?;
     worker::console_log!(
-        "CRM_TELEGRAM_OUTBOX_RESULT request={} outcome={:?} elapsed_ms={}",
+        "CRM_TELEGRAM_OUTBOX_RESULT request={} outcome={} elapsed_ms={}",
         lease_owner,
-        outcome,
+        match outcome {
+            DispatchResult::Accepted(_) => "accepted",
+            DispatchResult::Unknown => "unknown",
+            DispatchResult::FloodWait(_) => "flood_wait",
+            DispatchResult::Held(_) => "held",
+        },
         now_nanos().saturating_sub(started_at) / 1_000_000
     );
     if outcome == DispatchResult::Held(FailureCode::ReauthRequired)
@@ -1946,7 +1951,7 @@ async fn dispatch_claimed_intent(
 fn dispatch_should_continue(outcome: DispatchResult) -> bool {
     matches!(
         outcome,
-        DispatchResult::Accepted(_) | DispatchResult::Unknown
+        DispatchResult::Accepted(_) | DispatchResult::Unknown | DispatchResult::FloodWait(0)
     )
 }
 
@@ -2700,6 +2705,7 @@ mod tests {
     fn outbox_alarm_continues_after_durable_independent_intent() {
         assert!(dispatch_should_continue(DispatchResult::Accepted(7)));
         assert!(dispatch_should_continue(DispatchResult::Unknown));
+        assert!(dispatch_should_continue(DispatchResult::FloodWait(0)));
         assert!(!dispatch_should_continue(DispatchResult::FloodWait(30)));
         assert!(!dispatch_should_continue(DispatchResult::Held(
             FailureCode::PeerFlood
