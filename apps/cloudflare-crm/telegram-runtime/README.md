@@ -108,69 +108,40 @@ unconfirmed logout remains visible as pending and cannot release the live
 identity for another tenant. A repeated request reads the durable retirement
 barrier without repeating the provider logout.
 
-## Isolated STAGING release preparation (no deployment approval implied)
+## STAGING release through the existing crm-dev application
 
-The committed root `wrangler.jsonc` still names the existing `crm-dev`
-Worker and its D1 database. It is the canonical integration configuration,
-not a safe manual deployment target for this feature branch. The existing
-CI deploy owner is restricted to pushes to `dev`; do not bypass that guard,
-merge this branch, or apply migrations to the existing database to obtain
-Telegram evidence.
+Decision of 2026-12-04: the existing `crm-dev` is the test environment.
+Do not create a parallel Worker, D1 database, temporary Wrangler config,
+deployment workflow or permanent Telegram test environment. The committed
+root Wrangler configuration and protected `dev` release owner are canonical.
 
-Use the existing pinned Wrangler, the same native Worker entrypoint and
-Container Dockerfile, and a separately approved isolated test environment:
+1. Complete review and exact-head CI on the Telegram feature branch.
+2. Integrate the current `dev` into the feature branch only after the
+   Telegram implementation review. Preserve both branches' changes and the
+   existing D1 migration ledger; append unapplied migrations after all
+   already allocated migrations. Verify the merged candidate with full CI.
+3. Accept PR #551 and squash merge into `dev` only after integration CI
+   and owner approval. Do not manually deploy the feature branch.
+4. The existing `dev` push workflow builds and seals the exact merged SHA,
+   verifies artifact integrity and applies canonical D1 migrations with its
+   existing data-preservation and deployment readback gates. Do not weaken
+   these gates or run a second release path.
+5. Before enabling Telegram accounts, verify the existing `crm-dev` is
+   authorized for test-only data and identities, the R2 bucket is exclusively
+   for the approved test purpose, the DO namespace belongs to this Worker,
+   the deployed Container digest and Worker version match the merged SHA,
+   and Access protection and approved storage jurisdiction are confirmed.
+   R2 WEUR is a location hint, not a jurisdiction guarantee.
+6. Provision only the required test Worker secrets `TELEGRAM_API_ID`,
+   `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_MASTER_KEY` through the native
+   secret mechanism with approved credentials. Never commit or print values.
+   No real customer, employee or production Telegram session may be used.
+7. Perform the three-working-account test in
+   [PHYSICAL-ACCEPTANCE.md](../telegram-mtproto-proof/PHYSICAL-ACCEPTANCE.md)
+   against the actual deployed merged SHA. Code integration into `dev`
+   does not certify physical Telegram behavior. Production remains out of
+   scope until all acceptance criteria and independent release review pass.
 
-| Resource | Required target |
-| --- | --- |
-| Worker | Unique Telegram STAGING script, never `crm-dev` or a production/preview script |
-| D1 | New empty STAGING database; its ID must differ from the committed DB ID |
-| R2 | `crm-telegram-staging-sessions` only after confirming exclusive test use and approved jurisdiction |
-| Durable Object | New namespace owned by the STAGING Worker, no cross-script binding |
-| Access | Dedicated protected STAGING application and its verified audience |
-| Container | Native `TelegramRuntime`, built from the reviewed SHA; record deployed image digest |
-| Secrets | STAGING-only `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_MASTER_KEY` and other required CRM bindings |
-
-Before provisioning or changing any cloud resource, obtain explicit STAGING
-approval and verify the account, resource names/IDs, data jurisdiction and
-Access policy. R2's WEUR location hint is not an EU jurisdiction guarantee.
-Never copy production messages, user sessions, encryption keys or identity
-fixtures. Seed only consenting test identities and disposable accounts.
-
-After approval and successful exact-head CI:
-
-1. Check out the exact accepted SHA of this branch. Download the corresponding
-   `crm-native-bundle-<SHA>-attempt-<N>` artifact from that successful run into
-   `apps/cloudflare-crm`. In that directory check `git rev-parse HEAD`,
-   `.release/source-sha.txt` and `sha256sum --check --strict .release/compiled-sha256.txt`.
-   Do not substitute artifacts from an earlier green commit.
-2. In the same directory derive a temporary, untracked STAGING Wrangler config
-   from the canonical root config. Replace the Worker name, D1 database name/ID
-   and Access audience with verified test-only values. Retain the native entrypoint,
-   asset binding, account-scoped DO export/binding, Container images, R2 binding,
-   cron and observability privacy configuration. Keep `workers_dev` and
-   `preview_urls` disabled during preparation. Do not add a remote DO script_name,
-   CI-local auth flag or committed secrets. Do not edit the canonical config.
-3. Independently read back the proposed cloud resource identities. Fail closed
-   if the Worker name or D1 database identity equals an existing CRM environment,
-   the bucket is shared, the Access audience is unverified, or any secret is missing.
-   Run Wrangler's native version-upload dry run with the explicit STAGING config
-   and exact SHA. Review the printed bindings without secret values. A dry run
-   is not deployment or proof of Container egress.
-4. Apply the full canonical D1 migration ledger to the new empty STAGING database
-   only, using the explicit STAGING config and `--remote`. Read back the database
-   ID, migration ledger and schema; stop on mismatch. Supply secrets via the
-   native Worker secret mechanism, never command-line values or Git.
-5. Deploy with the explicit STAGING config and reviewed SHA only. Verify Worker
-   version, D1/R2/DO bindings, Container image digest, storage jurisdiction and
-   Access protection from actual Cloudflare metadata. Enable the approved test
-   entry only after Access protection is independently verified. Confirm that
-   anonymous requests cannot access CRM data or Telegram controls.
-6. Run the synthetic R2/egress probes and then the three-working-account
-   procedure in [PHYSICAL-ACCEPTANCE.md](../telegram-mtproto-proof/PHYSICAL-ACCEPTANCE.md).
-   Treat an unconfirmed result as INCOMPLETE. No automatic replay, rollback,
-   old snapshot restore or production deployment is authorized.
-
-This procedure uses the same native release artifacts and Wrangler. It does
-not introduce another application, transport, CI deployment owner or runtime
-service. No STAGING resource identifiers, secrets, or successful live checks
-are asserted until verified against the actual Cloudflare account.
+If the current test data scope, resource bindings, migration ledger,
+deployment or physical result cannot be confirmed, stop and record the
+blocker. No bypass of the existing release gate, rollback or blind replay.

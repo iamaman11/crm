@@ -14,10 +14,12 @@ Enqueue wakes outbound dispatch immediately after a proven D1 commit.
 The new path requires exact-head integration and latency tests.
 Native waiting does not hold the command mutex; D1 still owns commit-before-ACK.
 
-Do not run the physical procedure until the exact source has passed CI,
-the runtime prerequisites are verified and STAGING deployment is approved.
-Follow the [isolated STAGING release preparation](../telegram-runtime/README.md#isolated-staging-release-preparation-no-deployment-approval-implied).
-Never deploy the feature branch using the committed `crm-dev` target or its D1.
+Do not run the physical procedure until the reviewed integration candidate
+has passed CI, PR #551 has been accepted into `dev`, and the existing protected
+`dev` release has deployed and verified the exact merged SHA to `crm-dev`.
+Follow the [STAGING release through the existing crm-dev application](../telegram-runtime/README.md#staging-release-through-the-existing-crm-dev-application).
+Verify the runtime prerequisites and test-only data scope before connecting accounts.
+Do not manually deploy the feature branch or create a separate environment.
 A passing runtime health or egress probe is not Telegram login or delivery
 acceptance. No live result is claimed by this document.
 
@@ -45,7 +47,7 @@ requirement, WSL requirement or VM requirement.
 
 1. Configure the STAGING Worker secrets `TELEGRAM_SESSION_MASTER_KEY` as 32 random
    bytes encoded in hex, `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
-   Confirm the isolated D1 database, R2 bucket, DO namespace, Container image
+   Confirm the existing crm-dev D1 database, test R2 bucket, DO namespace, Container image
    and approved data jurisdiction before deployment. Never configure Production.
    Account-mode startup fails closed if any are absent. The DO derives a
    per-account HKDF-SHA256 key; no root key is stored in R2 or DO storage.
