@@ -358,6 +358,10 @@ CREATE TABLE crm_telegram_outbox (
 CREATE INDEX crm_telegram_outbox_claim
   ON crm_telegram_outbox(tenant,account_id,state,retry_after,created_at,outbox_id);
 
+-- Fetch-event wakeups look up only the exact committed human request.
+CREATE INDEX crm_telegram_outbox_request
+  ON crm_telegram_outbox(tenant,request_id,actor_identity);
+
 -- Exact acceptance must identify one and only one CRM intent within a peer.
 CREATE UNIQUE INDEX crm_telegram_outbox_provider_receipt
   ON crm_telegram_outbox(tenant,account_id,conversation_id,provider_message_id)

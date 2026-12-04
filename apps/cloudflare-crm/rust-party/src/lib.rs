@@ -2607,10 +2607,33 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                     diagnostics::Phase::Diagnostics,
                 )
             }
-            Ok(Some(actor)) => (
-                dispatch(req, env, &actor.tenant, &request_id, &actor, technical).await,
-                diagnostics::Phase::DomainD1,
-            ),
+            Ok(Some(actor)) => {
+                let enqueue = path == "/crm.communications.v2.TelegramInboxService/QueueReply"
+                    && method == Method::Post;
+                let dispatch_env = enqueue.then(|| env.clone());
+                let result = dispatch(req, env, &actor.tenant, &request_id, &actor, technical).await;
+                if let Some(dispatch_env) = dispatch_env {
+                    let tenant = actor.tenant.clone();
+                    let identity = actor.identity.clone();
+                    let committed_request = request_id.clone();
+                    // The fetch event owns the lifetime of this immediate
+                    // wakeup. D1, not the HTTP response, proves commitment.
+                    // Cron remains the durable recovery path after interruption.
+                    _ctx.wait_until(async move {
+                        if let Err(error) = telegram_messages::dispatch_after_enqueue(
+                            &dispatch_env,
+                            &tenant,
+                            &identity,
+                            &committed_request,
+                        )
+                        .await
+                        {
+                            console_error!("CRM_TELEGRAM_OUTBOX_WAKE_FAILED: {:?}", error);
+                        }
+                    });
+                }
+                (result, diagnostics::Phase::DomainD1)
+            }
             Ok(None) if path.starts_with("/crm.") => (
                 rpc_failure(
                     connectrpc::ConnectError::unauthenticated("AUTH_REQUIRED"),
