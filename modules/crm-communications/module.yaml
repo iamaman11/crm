@@ -69,6 +69,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramAccountService.ListAccessibleAccounts
+    - id: communications.telegram.inbox.queue-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.QueueReply
+    - id: communications.telegram.inbox.sync-account
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.SyncTelegramAccount
     - id: communications.telegram.inbox.list-conversations
       version: 1.0.0
       binding:

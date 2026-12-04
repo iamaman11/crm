@@ -388,3 +388,60 @@ pub async fn list_messages(
         next_page_token,
     })
 }
+
+/// Read the exact outbox record even when it has already been projected into
+/// the message timeline. The same account-scoped READ rule applies.
+pub async fn get_outbox(
+    env: &Env,
+    actor: &Actor,
+    conversation_id: &ConversationId,
+    outbox_id: &str,
+) -> Result<TimelineView> {
+    crm_communications::OutboxId::try_new(outbox_id)
+        .map_err(|_| OwnerConnectionError::InvalidInput)?;
+    let db = human_db(env, actor)?;
+    let access = read_grant_exists();
+    let sql = format!(
+        "SELECT 'outbox' AS kind,o.outbox_id AS id,'outbox:'||o.outbox_id AS sort_id,\
+         CAST(o.created_at AS TEXT) AS sort_at,o.account_id,o.conversation_id,\
+         CAST(o.provider_message_id AS TEXT) AS provider_message_id,NULL AS sender_user_id,\
+         NULL AS direction,NULL AS origin,o.actor_identity,\
+         CAST(o.actor_membership_version AS TEXT) AS actor_membership_version,o.reply_permit_id,\
+         NULL AS message_state,o.state AS outbox_state,NULL AS recorded_at,NULL AS edited_at,\
+         NULL AS deleted_at,o.error_code,CAST(o.retry_after AS TEXT) AS retry_after,\
+         CAST(o.updated_at AS TEXT) AS updated_at,o.body_ciphertext,o.body_nonce,\
+         o.encryption_key_version,CAST(o.version AS TEXT) AS version \
+         FROM crm_telegram_outbox o JOIN crm_telegram_accounts a \
+           ON a.tenant=o.tenant AND a.account_id=o.account_id \
+         WHERE o.tenant=? AND o.conversation_id=? AND o.outbox_id=? AND {access}"
+    );
+    let row = bind(
+        &db,
+        &sql,
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(conversation_id.as_str()),
+            JsValue::from_str(outbox_id),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<TimelineRow>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .ok_or(OwnerConnectionError::NotAuthorized)?;
+    let body_text = decrypt_message(
+        env,
+        &actor.tenant,
+        &row.account_id,
+        conversation_id.as_str(),
+        row.encryption_key_version.ok_or(OwnerConnectionError::Storage)?,
+        row.body_nonce.as_deref().ok_or(OwnerConnectionError::Storage)?,
+        row.body_ciphertext.as_deref().ok_or(OwnerConnectionError::Storage)?,
+    )
+    .await?;
+    Ok(TimelineView {
+        row,
+        body_text: Some(body_text),
+    })
+}

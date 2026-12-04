@@ -994,6 +994,45 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
 
 impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
     #[worker::send]
+    async fn queue_reply(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::QueueReplyRequest>,
+    ) -> ServiceResult<telegram_wire::QueueReplyResponse> {
+        let input = req.to_owned_message();
+        let id = conversation_id(&input.conversation_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let text = zeroize::Zeroizing::new(input.text);
+        let saved = telegram_messages::queue_reply(
+            &self.env,
+            &self.actor,
+            &id,
+            &key,
+            text.as_str(),
+            &self.request_id,
+        )
+        .await
+        .map_err(owner_error)?;
+        let view = telegram_inbox::get_outbox(
+            &self.env,
+            &self.actor,
+            &id,
+            &saved.outbox_id,
+        )
+        .await
+        .map_err(owner_error)?;
+        use telegram_wire::telegram_conversation_entry::Entry;
+        let Some(Entry::OutboxItem(item)) = timeline_entry(view)?.entry else {
+            return Err(ConnectError::internal("TELEGRAM_OUTBOX_PROJECTION_INVALID"));
+        };
+        RpcResponse::ok(telegram_wire::QueueReplyResponse {
+            outbox_item: Some(item).into(),
+            receipt: Some(receipt(&saved.receipt, &self.request_id)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn sync_telegram_account(
         &self,
         _ctx: RequestContext,

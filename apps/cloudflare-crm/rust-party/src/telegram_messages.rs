@@ -564,8 +564,7 @@ async fn require_support_policy(
     Ok(before)
 }
 
-/// Internal enqueue owner. Do not expose as a Connect method until the
-/// provider-key suppression policy and the pre-send owner check are wired.
+/// The enqueue owner is shared by the generated Connect boundary.
 /// The existing D1 receipt trigger commits intent, receipt and audit together.
 pub async fn queue_reply(
     env: &Env,

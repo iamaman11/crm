@@ -456,6 +456,9 @@ message SyncTelegramAccountResponse {
 }
 
 service TelegramInboxService {
+  rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc SyncTelegramAccount(SyncTelegramAccountRequest) returns (SyncTelegramAccountResponse) {
     option idempotency_level = IDEMPOTENT;
   }
