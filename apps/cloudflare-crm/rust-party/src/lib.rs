@@ -2680,5 +2680,15 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 // This metadata-only compatibility probe cannot create tasks or impersonate Access.
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-    activity_scheduled::scheduled(event, env, ctx).await;
+    #[cfg(feature = "native")]
+    let scheduled_at = event.schedule();
+    activity_scheduled::scheduled(event, &env, ctx).await;
+    #[cfg(feature = "native")]
+    if scheduled_at.is_finite()
+        && scheduled_at > 0.0
+        && let Some(nanos) = (scheduled_at as i64).checked_mul(1_000_000)
+        && let Err(error) = telegram_messages::dispatch_scheduled(&env, nanos).await
+    {
+        console_error!("CRM_TELEGRAM_SCHEDULED_FAILED: {:?}", error);
+    }
 }

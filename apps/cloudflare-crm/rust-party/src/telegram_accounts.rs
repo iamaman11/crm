@@ -1216,6 +1216,14 @@ pub async fn account_snapshot(
     actor: &Actor,
     account_id: &str,
 ) -> Result<AccountSnapshot> {
+    account_snapshot_for_tenant(env, &actor.tenant, account_id).await
+}
+
+pub(crate) async fn account_snapshot_for_tenant(
+    env: &Env,
+    tenant: &str,
+    account_id: &str,
+) -> Result<AccountSnapshot> {
     let id =
         TelegramAccountId::try_new(account_id).map_err(|_| OwnerConnectionError::InvalidAccount)?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
@@ -1230,7 +1238,7 @@ pub async fn account_snapshot(
          CAST(lease_expires_at AS TEXT) AS lease_expires_at FROM crm_telegram_accounts \
          WHERE tenant=? AND account_id=?",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(id.as_str()),
         ],
     )

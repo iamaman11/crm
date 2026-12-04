@@ -3,7 +3,8 @@ use super::{
     access::Actor,
     bind, native_request_id, now_nanos,
     telegram_accounts::{
-        AccountAccess, AccountSnapshot, OwnerConnectionError, account_access, account_snapshot,
+        AccountAccess, AccountSnapshot, OwnerConnectionError, account_access,
+        account_snapshot_for_tenant,
     },
     telegram_runtime::RuntimeClient,
 };
@@ -79,13 +80,12 @@ fn require_message_read(access: AccountAccess) -> Result<(), OwnerConnectionErro
     }
 }
 
-async fn accessible_account(
+async fn load_runtime(
     env: &Env,
-    actor: &Actor,
+    tenant: &str,
     account_id: &str,
 ) -> Result<(AccountSnapshot, RuntimeClient, D1Database), OwnerConnectionError> {
-    let account = account_snapshot(env, actor, account_id).await?;
-    require_message_read(account_access(env, actor, account_id).await?)?;
+    let account = account_snapshot_for_tenant(env, tenant, account_id).await?;
     parse_status(&account.status)?;
     if account.session_ref.is_none() {
         return Err(OwnerConnectionError::InvalidState);
@@ -101,7 +101,7 @@ async fn accessible_account(
         .ok_or(OwnerConnectionError::InvalidState)?;
     let runtime = RuntimeClient::new(
         env,
-        &actor.tenant,
+        tenant,
         account_id,
         generation,
         key_version,
@@ -370,7 +370,7 @@ fn stable_id(prefix: &str, parts: &[&str]) -> String {
 
 async fn ensure_sync_state(
     db: &D1Database,
-    actor: &Actor,
+    tenant: &str,
     account: &AccountSnapshot,
     request_id: &str,
 ) -> Result<(), OwnerConnectionError> {
@@ -381,7 +381,7 @@ async fn ensure_sync_state(
          (tenant,account_id,session_generation,pts,qts,date,seq,status,gap_detected_at,updated_at,version) \
          VALUES (?, ?, CAST(? AS INTEGER), 0, 0, 0, 0, 'current', NULL, CAST(? AS INTEGER), 1)",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&now),
@@ -398,7 +398,7 @@ async fn ensure_sync_state(
 
 async fn read_sync_state(
     db: &D1Database,
-    actor: &Actor,
+    tenant: &str,
     account: &AccountSnapshot,
 ) -> Result<SyncStateRow, OwnerConnectionError> {
     bind(
@@ -409,7 +409,7 @@ async fn read_sync_state(
          status,CAST(version AS TEXT) AS version FROM crm_telegram_sync_state \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER)",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
         ],
@@ -445,7 +445,7 @@ fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, Owne
 
 async fn persist_sync_cursor(
     db: &D1Database,
-    actor: &Actor,
+    tenant: &str,
     account: &AccountSnapshot,
     state: &SyncStateRow,
     cursor: MessageCursor,
@@ -461,7 +461,7 @@ async fn persist_sync_cursor(
             JsValue::from_str(&cursor.peer_user_id.to_string()),
             JsValue::from_f64(f64::from(cursor.message_id)),
             JsValue::from_str(&now_nanos().to_string()),
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&state.version),
@@ -485,7 +485,7 @@ async fn persist_sync_cursor(
 
 async fn set_recovery_state(
     db: &D1Database,
-    actor: &Actor,
+    tenant: &str,
     account: &AccountSnapshot,
     state: &SyncStateRow,
     recovery: RecoveryOutcome,
@@ -523,11 +523,11 @@ async fn set_recovery_state(
             JsValue::from_str(next_status),
             gap,
             JsValue::from_str(&now),
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&state.version),
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&account.version),
@@ -553,12 +553,12 @@ async fn set_recovery_state(
             JsValue::from_str(target_account_status),
             JsValue::from_str(&now),
             JsValue::from_str(request_id),
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(current_account_status),
             JsValue::from_str(&account.generation),
             JsValue::from_str(&account.version),
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
             JsValue::from_str(next_status),
@@ -592,7 +592,7 @@ async fn set_recovery_state(
 async fn upsert_runtime_message(
     env: &Env,
     db: &D1Database,
-    actor: &Actor,
+    tenant: &str,
     account: &AccountSnapshot,
     mut message: RuntimeMessage,
     request_id: &str,
@@ -604,7 +604,7 @@ async fn upsert_runtime_message(
     let provider_message_id = message.message_id.to_string();
     let conversation_id = stable_id(
         "telegram-conversation",
-        &[&actor.tenant, &account.account_id, &peer],
+        &[tenant, &account.account_id, &peer],
     );
     let outbox = bind(
         db,
@@ -613,7 +613,7 @@ async fn upsert_runtime_message(
          FROM crm_telegram_outbox WHERE tenant=? AND account_id=? AND conversation_id=? \
          AND provider_message_id=? AND state='accepted_by_telegram' AND ?=1",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&conversation_id),
             JsValue::from_str(&provider_message_id),
@@ -677,7 +677,7 @@ async fn upsert_runtime_message(
         let message_id = stable_id(
             "telegram-message",
             &[
-                &actor.tenant,
+                tenant,
                 &account.account_id,
                 &peer,
                 &provider_message_id,
@@ -689,7 +689,7 @@ async fn upsert_runtime_message(
             Some(
                 encrypt_message(
                     env,
-                    &actor.tenant,
+                    tenant,
                     &account.account_id,
                     &conversation_id,
                     text,
@@ -722,7 +722,7 @@ async fn upsert_runtime_message(
         let text = text.as_deref().ok_or(OwnerConnectionError::InvalidState)?;
         let (ciphertext, nonce, version) = encrypt_message(
             env,
-            &actor.tenant,
+            tenant,
             &account.account_id,
             &conversation_id,
             text,
@@ -737,7 +737,7 @@ async fn upsert_runtime_message(
         "SELECT message_id,state,CAST(edited_at AS TEXT) AS edited_at,CAST(version AS TEXT) AS version \
          FROM crm_telegram_messages WHERE tenant=? AND conversation_id=? AND provider_message_id=?",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&conversation_id),
             JsValue::from_str(&provider_message_id),
         ],
@@ -758,7 +758,7 @@ async fn upsert_runtime_message(
           AND a.status IN ('active','sync_gap')) \
          ON CONFLICT(tenant,conversation_id) DO NOTHING",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&conversation_id),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&peer),
@@ -766,7 +766,7 @@ async fn upsert_runtime_message(
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(request_id),
             JsValue::from_str(request_id),
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
             JsValue::from_str(&account.generation),
         ],
@@ -794,7 +794,7 @@ async fn upsert_runtime_message(
                    WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
                    AND a.status IN ('active','sync_gap'))",
                 &[
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&message_id),
                     JsValue::from_str(&conversation_id),
                     JsValue::from_str(&provider_message_id),
@@ -814,7 +814,7 @@ async fn upsert_runtime_message(
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(&recorded_by),
                     JsValue::from_str(&stored_request_id),
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&account.generation),
                 ],
@@ -836,7 +836,7 @@ async fn upsert_runtime_message(
                     JsValue::from_f64(if message.outgoing || message.deleted { 0.0 } else { 1.0 }),
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(&stored_request_id),
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&conversation_id),
                 ],
             )
@@ -864,10 +864,10 @@ async fn upsert_runtime_message(
                 &[
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(request_id),
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&existing.message_id),
                     JsValue::from_str(&existing.version),
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&account.generation),
                 ],
@@ -894,7 +894,7 @@ async fn upsert_runtime_message(
                 Some(
                     encrypt_message(
                         env,
-                        &actor.tenant,
+                        tenant,
                         &account.account_id,
                         &conversation_id,
                         text,
@@ -922,10 +922,10 @@ async fn upsert_runtime_message(
                     version.map_or(JsValue::NULL, |value| JsValue::from_f64(f64::from(value))),
                     JsValue::from_str(&edited_at.unwrap_or(now).to_string()),
                     JsValue::from_str(request_id),
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&existing.message_id),
                     JsValue::from_str(&existing.version),
-                    JsValue::from_str(&actor.tenant),
+                    JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&account.generation),
                 ],
@@ -955,6 +955,104 @@ fn require_one_change(result: &worker::D1Result) -> Result<(), OwnerConnectionEr
     Ok(())
 }
 
+async fn claim_sync(
+    db: &D1Database,
+    tenant: &str,
+    account: &AccountSnapshot,
+    state: &SyncStateRow,
+    scheduled_at: i64,
+) -> Result<bool, OwnerConnectionError> {
+    let result = bind(
+        db,
+        "UPDATE crm_telegram_sync_state SET last_attempted_at=CAST(? AS INTEGER),\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),version=version+1 \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
+         AND version=CAST(? AS INTEGER) AND last_attempted_at<CAST(? AS INTEGER)",
+        &[
+            JsValue::from_str(&scheduled_at.to_string()),
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&state.version),
+            JsValue::from_str(&scheduled_at.to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    Ok(result
+        .meta()
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .and_then(|meta| meta.changes)
+        .unwrap_or_default()
+        == 1)
+}
+
+#[derive(Deserialize)]
+struct ScheduledAccount {
+    tenant: String,
+    account_id: String,
+}
+
+/// Existing Cron executes bounded incoming recovery independent of employee
+/// grants. The least recently attempted session is selected first, including
+/// failed accounts. No synthetic human identity or public worker endpoint.
+pub(crate) async fn dispatch_scheduled(
+    env: &Env,
+    scheduled_at: i64,
+) -> Result<(), OwnerConnectionError> {
+    if scheduled_at <= 0 {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let accounts = bind(
+        &db,
+        "SELECT a.tenant,a.account_id FROM crm_telegram_accounts a \
+         LEFT JOIN crm_telegram_sync_state s ON s.tenant=a.tenant \
+         AND s.account_id=a.account_id AND s.session_generation=a.session_generation \
+         WHERE a.status='active' AND a.session_ref IS NOT NULL \
+         AND COALESCE(s.last_attempted_at,0)<CAST(? AS INTEGER) \
+         ORDER BY COALESCE(s.last_attempted_at,0),a.tenant,a.account_id LIMIT 10",
+        &[JsValue::from_str(&scheduled_at.to_string())],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<ScheduledAccount>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    for account in accounts {
+        let request_id = sync_request_id()?;
+        match sync_account_inner(
+            env,
+            &account.tenant,
+            &account.account_id,
+            &request_id,
+            Some(scheduled_at),
+        )
+        .await
+        {
+            Ok(Some(summary)) => worker::console_log!(
+                "CRM_TELEGRAM_SYNC request={} count={} more={} revision={} recovery={:?}",
+                request_id,
+                summary.synced_messages,
+                summary.has_more,
+                summary.journal_revision,
+                summary.recovery
+            ),
+            Ok(None) => {}
+            Err(error) => worker::console_error!(
+                "CRM_TELEGRAM_SYNC_FAILED request={} code={:?}",
+                request_id,
+                error
+            ),
+        }
+    }
+    Ok(())
+}
+
 fn sync_request_id() -> Result<String, OwnerConnectionError> {
     native_request_id().map_err(|_| OwnerConnectionError::Storage)
 }
@@ -968,9 +1066,28 @@ pub async fn sync_account(
     account_id: &str,
     request_id: &str,
 ) -> Result<SyncSummary, OwnerConnectionError> {
-    let (account, runtime, db) = accessible_account(env, actor, account_id).await?;
-    ensure_sync_state(&db, actor, &account, request_id).await?;
-    let state = read_sync_state(&db, actor, &account).await?;
+    require_message_read(account_access(env, actor, account_id).await?)?;
+    sync_account_inner(env, &actor.tenant, account_id, request_id, None)
+        .await?
+        .ok_or(OwnerConnectionError::VersionConflict)
+}
+
+async fn sync_account_inner(
+    env: &Env,
+    tenant: &str,
+    account_id: &str,
+    request_id: &str,
+    scheduled_at: Option<i64>,
+) -> Result<Option<SyncSummary>, OwnerConnectionError> {
+    let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
+    ensure_sync_state(&db, tenant, &account, request_id).await?;
+    let state = read_sync_state(&db, tenant, &account).await?;
+    if let Some(scheduled_at) = scheduled_at
+        && !claim_sync(&db, tenant, &account, &state, scheduled_at).await?
+    {
+        return Ok(None);
+    }
+    let state = read_sync_state(&db, tenant, &account).await?;
     let recovery_id = sync_request_id()?;
     let mut recovery = match runtime
         .execute(&recovery_id, RuntimeCommand::RecoverOnce)
@@ -1004,16 +1121,16 @@ pub async fn sync_account(
         };
     }
     let recovery_more = recovery == RecoveryOutcome::More;
-    set_recovery_state(&db, actor, &account, &state, recovery, request_id).await?;
+    set_recovery_state(&db, tenant, &account, &state, recovery, request_id).await?;
     if recovery == RecoveryOutcome::SyncGap {
-        return Ok(SyncSummary {
+        return Ok(Some(SyncSummary {
             synced_messages: 0,
             has_more: false,
             journal_revision: 0,
             recovery,
-        });
+        }));
     }
-    let state = read_sync_state(&db, actor, &account).await?;
+    let state = read_sync_state(&db, tenant, &account).await?;
     let cursor = cursor_from_state(&state)?;
     let list_id = sync_request_id()?;
     let page = match runtime
@@ -1034,17 +1151,17 @@ pub async fn sync_account(
     let (items, next_cursor, has_more, revision) = page;
     let count = items.len();
     for item in items {
-        upsert_runtime_message(env, &db, actor, &account, item, request_id).await?;
+        upsert_runtime_message(env, &db, tenant, &account, item, request_id).await?;
     }
     if let Some(cursor) = next_cursor {
-        persist_sync_cursor(&db, actor, &account, &state, cursor).await?;
+        persist_sync_cursor(&db, tenant, &account, &state, cursor).await?;
     }
-    Ok(SyncSummary {
+    Ok(Some(SyncSummary {
         synced_messages: count,
         has_more: has_more || recovery_more,
         journal_revision: revision,
         recovery,
-    })
+    }))
 }
 
 #[cfg(test)]

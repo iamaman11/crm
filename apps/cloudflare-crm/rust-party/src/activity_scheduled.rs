@@ -5,7 +5,7 @@
 use worker::*;
 
 #[cfg(feature = "native")]
-pub(super) async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleContext) {
     // Cloudflare exposes scheduledTime in milliseconds since Unix epoch.
     // Use the later of scheduled and actual time so delayed Cron invocations catch up.
     let scheduled_millis = event.schedule();
@@ -36,7 +36,7 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleCon
 #[cfg(not(feature = "native"))]
 pub(super) async fn scheduled(
     _event: worker::ScheduledEvent,
-    _env: worker::Env,
+    _env: &worker::Env,
     _ctx: worker::ScheduleContext,
 ) {
 }

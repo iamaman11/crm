@@ -367,6 +367,7 @@ CREATE TABLE crm_telegram_sync_state (
   status TEXT NOT NULL CHECK(status IN ('current','gap')),
   gap_detected_at INTEGER,
   updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+  last_attempted_at INTEGER NOT NULL DEFAULT 0 CHECK(last_attempted_at >= 0),
   message_cursor_revision INTEGER CHECK(message_cursor_revision IS NULL OR message_cursor_revision > 0),
   message_cursor_peer_user_id INTEGER,
   message_cursor_message_id INTEGER,
@@ -1056,6 +1057,7 @@ BEFORE UPDATE ON crm_telegram_sync_state BEGIN
   ) THEN RAISE(ABORT,'COMMUNICATIONS_SYNC_CURSOR_GENERATION_STALE') END;
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.account_id IS NOT OLD.account_id
     OR NEW.session_generation IS NOT OLD.session_generation
+    OR NEW.last_attempted_at<OLD.last_attempted_at
     OR NEW.pts<OLD.pts OR NEW.qts<OLD.qts OR NEW.date<OLD.date OR NEW.seq<OLD.seq
     OR (OLD.message_cursor_revision IS NOT NULL AND NEW.message_cursor_revision IS NULL)
     OR (OLD.message_cursor_revision IS NOT NULL AND NEW.message_cursor_revision IS NOT NULL AND (
