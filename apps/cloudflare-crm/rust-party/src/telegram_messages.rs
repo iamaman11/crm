@@ -452,6 +452,75 @@ async fn queue_receipt(
     .transpose()
 }
 
+#[derive(Deserialize)]
+struct SupportScope {
+    party_id: String,
+    contact_point_id: Option<String>,
+}
+
+/// One provider identity is stable across working accounts within a tenant.
+/// Read all known links, including links on other accounts, and ask the
+/// existing Consent owner for each applicable scope. Never infer identity
+/// from a username or treat support permission as marketing consent.
+async fn require_support_policy(
+    db: &D1Database,
+    tenant: &str,
+    peer_user_id: &str,
+) -> Result<(), OwnerConnectionError> {
+    let identity = [
+        JsValue::from_str(tenant),
+        JsValue::from_str(peer_user_id),
+    ];
+    let suppressed = bind(
+        db,
+        "SELECT conversation_id FROM crm_telegram_conversations \
+         WHERE tenant=? AND peer_user_id=CAST(? AS INTEGER) AND status='suppressed' LIMIT 1",
+        &identity,
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if suppressed.is_some() {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let scopes = bind(
+        db,
+        "SELECT DISTINCT party_id,contact_point_id FROM crm_telegram_conversations \
+         WHERE tenant=? AND peer_user_id=CAST(? AS INTEGER) AND party_id IS NOT NULL",
+        &identity,
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<SupportScope>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    for scope in scopes {
+        let decision = super::consents::evaluate_typed(
+            super::consents::ScopeInput {
+                party_id: scope.party_id,
+                contact_point_id: scope.contact_point_id,
+                purpose: "customer_support".to_owned(),
+                channel: super::consents::ChannelInput::Messaging,
+            },
+            db,
+            tenant,
+        )
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| OwnerConnectionError::NotAuthorized)?;
+        if !matches!(
+            decision.reason,
+            crm_consents::CommunicationAuthorizationReason::ActiveGrant
+                | crm_consents::CommunicationAuthorizationReason::NoApplicableGrant
+        ) {
+            return Err(OwnerConnectionError::NotAuthorized);
+        }
+    }
+    Ok(())
+}
+
 /// Internal enqueue owner. Do not expose as a Connect method until the
 /// provider-key suppression policy and the pre-send owner check are wired.
 /// The existing D1 receipt trigger commits intent, receipt and audit together.
@@ -500,31 +569,7 @@ pub async fn queue_reply(
     {
         return Ok(receipt);
     }
-    // A linked customer's current Consent owner decision must not be bypassed
-    // by an inbound support permit. No applicable general grant is distinct
-    // from an explicit suppression or withdrawal.
-    if let Some(party_id) = conversation.party_id.clone() {
-        let decision = super::consents::evaluate_typed(
-            super::consents::ScopeInput {
-                party_id,
-                contact_point_id: conversation.contact_point_id.clone(),
-                purpose: "customer_support".to_owned(),
-                channel: super::consents::ChannelInput::Messaging,
-            },
-            &db,
-            &actor.tenant,
-        )
-        .await
-        .map_err(|_| OwnerConnectionError::Storage)?
-        .map_err(|_| OwnerConnectionError::NotAuthorized)?;
-        if !matches!(
-            decision.reason,
-            crm_consents::CommunicationAuthorizationReason::ActiveGrant
-                | crm_consents::CommunicationAuthorizationReason::NoApplicableGrant
-        ) {
-            return Err(OwnerConnectionError::NotAuthorized);
-        }
-    }
+    require_support_policy(&db, &actor.tenant, &conversation.peer_user_id).await?;
     let (ciphertext, nonce, key_version) = encrypt_message(
         env,
         &actor.tenant,

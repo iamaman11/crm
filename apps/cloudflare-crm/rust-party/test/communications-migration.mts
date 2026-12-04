@@ -628,6 +628,24 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "transport transitions never rewrite the initial QueueReply receipt");
 
   await sql(
+    "UPDATE crm_telegram_conversations SET status='suppressed',version=6,updated_at=611," +
+      "updated_by=?,updated_request_id=?,last_action='status' " +
+      "WHERE tenant='tenant-a' AND conversation_id=?",
+    staffIdentity, requestId("peer-suppression"), conversationId,
+  );
+  assert.equal((await sql(
+    "SELECT state FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",
+    lateOutboxId,
+  ))[0]?.state, "cancelled", "explicit refusal cancels waiting replies");
+  assert.equal((await sql(
+    "SELECT state FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",
+    outboxId,
+  ))[0]?.state, "accepted_by_telegram", "refusal cannot erase provider acceptance");
+  assert.deepEqual(await sql(
+    "SELECT peer_user_id FROM crm_telegram_suppressed_peers WHERE tenant='tenant-a' AND peer_user_id=8001",
+  ), [{ peer_user_id: 8001 }]);
+
+  await sql(
     "UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
       "version=6,updated_at=620,updated_by=?,request_id=? " +
       "WHERE tenant='tenant-a' AND account_id=?",

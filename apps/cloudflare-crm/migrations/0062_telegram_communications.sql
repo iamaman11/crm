@@ -237,6 +237,9 @@ CREATE INDEX crm_telegram_conversations_inbox
 CREATE INDEX crm_telegram_conversations_party
   ON crm_telegram_conversations(tenant,party_id,last_message_at DESC);
 
+CREATE INDEX crm_telegram_conversations_peer_policy
+  ON crm_telegram_conversations(tenant,peer_user_id,status);
+
 CREATE TABLE crm_telegram_messages (
   tenant TEXT NOT NULL,
   message_id TEXT NOT NULL,
@@ -825,8 +828,20 @@ AFTER UPDATE ON crm_telegram_messages BEGIN
     NEW.message_id,datetime('now'),NEW.update_request_id,NEW.updated_by);
 END;
 
+-- The refusal is attached to the stable provider identity, not to an
+-- account, username, CRM Party link or temporary ReplyPermit.
+CREATE VIEW crm_telegram_suppressed_peers AS
+  SELECT DISTINCT tenant,peer_user_id
+  FROM crm_telegram_conversations WHERE status='suppressed';
+
 CREATE TRIGGER crm_telegram_outbox_insert_guard
 BEFORE INSERT ON crm_telegram_outbox BEGIN
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM crm_telegram_conversations c
+    JOIN crm_telegram_suppressed_peers p
+      ON p.tenant=c.tenant AND p.peer_user_id=c.peer_user_id
+    WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.conversation_id
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_PEER_SUPPRESSED') END;
   SELECT CASE WHEN NEW.state<>'queued' OR NEW.version<>1
       OR NEW.lease_generation<>0 OR NEW.lease_expires_at IS NOT NULL
       OR NEW.session_lease_owner IS NOT NULL OR NEW.session_lease_generation IS NOT NULL
@@ -880,6 +895,12 @@ END;
 
 CREATE TRIGGER crm_telegram_outbox_update_guard
 BEFORE UPDATE ON crm_telegram_outbox BEGIN
+  SELECT CASE WHEN NEW.state IN ('claimed','sending') AND EXISTS (
+    SELECT 1 FROM crm_telegram_conversations c
+    JOIN crm_telegram_suppressed_peers p
+      ON p.tenant=c.tenant AND p.peer_user_id=c.peer_user_id
+    WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.conversation_id
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_PEER_SUPPRESSED') END;
   SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.outbox_id IS NOT OLD.outbox_id
     OR NEW.account_id IS NOT OLD.account_id OR NEW.conversation_id IS NOT OLD.conversation_id
     OR NEW.reply_permit_id IS NOT OLD.reply_permit_id
@@ -997,6 +1018,22 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
         AND (NEW.state<>'claimed' OR NEW.lease_generation>OLD.lease_generation))
     OR (OLD.state='unknown' AND NEW.state='accepted_by_telegram')
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_TRANSITION_INVALID') END;
+END;
+
+-- Cancel unsent intentions in the same commit as the refusal. A send
+-- already started is not declared cancelled: its exact receipt may arrive.
+CREATE TRIGGER crm_telegram_peer_suppression_cancel_unsent
+AFTER UPDATE OF status ON crm_telegram_conversations
+WHEN NEW.status='suppressed' AND OLD.status<>'suppressed'
+BEGIN
+  UPDATE crm_telegram_outbox SET state='cancelled',lease_expires_at=NULL,
+    retry_after=NULL,error_code='peer_suppressed',version=version+1,
+    updated_at=MAX(updated_at+1,NEW.updated_at)
+  WHERE tenant=NEW.tenant AND state IN ('queued','claimed','retry_scheduled')
+    AND conversation_id IN (
+      SELECT conversation_id FROM crm_telegram_conversations
+      WHERE tenant=NEW.tenant AND peer_user_id=NEW.peer_user_id
+    );
 END;
 
 CREATE TRIGGER crm_telegram_outbox_no_delete
