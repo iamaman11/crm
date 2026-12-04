@@ -458,6 +458,43 @@ struct SupportScope {
     contact_point_id: Option<String>,
 }
 
+// Use the original Consent owner's immutable record versions and the exact
+// peer links as an optimistic fence. A concurrent suppression or relink
+// invalidates an authorization snapshot instead of allowing a stale send.
+const SUPPORT_POLICY_REVISION: &str = "SELECT json_array(\
+    (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM (\
+      SELECT id,version FROM crm_consent_records WHERE tenant=c.tenant ORDER BY id)),\
+    (SELECT json_group_array(json_array(conversation_id,CAST(version AS TEXT))) FROM (\
+      SELECT conversation_id,version FROM crm_telegram_conversations \
+      WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id ORDER BY conversation_id)))";
+
+#[derive(Deserialize)]
+struct SupportRevision {
+    revision: String,
+}
+
+async fn support_policy_revision(
+    db: &D1Database,
+    tenant: &str,
+    conversation_id: &str,
+) -> Result<String, OwnerConnectionError> {
+    let sql = format!(
+        "SELECT ({SUPPORT_POLICY_REVISION}) AS revision FROM crm_telegram_conversations c \
+         WHERE c.tenant=? AND c.conversation_id=?"
+    );
+    let row = bind(
+        db,
+        &sql,
+        &[JsValue::from_str(tenant), JsValue::from_str(conversation_id)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<SupportRevision>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .ok_or(OwnerConnectionError::NotAuthorized)?;
+    Ok(row.revision)
+}
+
 /// One provider identity is stable across working accounts within a tenant.
 /// Read all known links, including links on other accounts, and ask the
 /// existing Consent owner for each applicable scope. Never infer identity
@@ -466,7 +503,9 @@ async fn require_support_policy(
     db: &D1Database,
     tenant: &str,
     peer_user_id: &str,
-) -> Result<(), OwnerConnectionError> {
+    conversation_id: &str,
+) -> Result<String, OwnerConnectionError> {
+    let before = support_policy_revision(db, tenant, conversation_id).await?;
     let identity = [
         JsValue::from_str(tenant),
         JsValue::from_str(peer_user_id),
@@ -518,7 +557,10 @@ async fn require_support_policy(
             return Err(OwnerConnectionError::NotAuthorized);
         }
     }
-    Ok(())
+    if before != support_policy_revision(db, tenant, conversation_id).await? {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
+    Ok(before)
 }
 
 /// Internal enqueue owner. Do not expose as a Connect method until the
@@ -569,7 +611,13 @@ pub async fn queue_reply(
     {
         return Ok(receipt);
     }
-    require_support_policy(&db, &actor.tenant, &conversation.peer_user_id).await?;
+    let policy_revision = require_support_policy(
+        &db,
+        &actor.tenant,
+        &conversation.peer_user_id,
+        conversation_id.as_str(),
+    )
+    .await?;
     let (ciphertext, nonce, key_version) = encrypt_message(
         env,
         &actor.tenant,
@@ -611,6 +659,7 @@ pub async fn queue_reply(
          AND c.status='open' AND a.status='active' AND g.permission='reply' \
          AND p.status='active' AND p.issued_at<=CAST(? AS INTEGER) AND {grant} \
          AND u.email NOT LIKE 'service:%' \
+         AND ({SUPPORT_POLICY_REVISION})=? \
          ORDER BY CASE g.subject_kind WHEN 'employee' THEN 0 ELSE 1 END,g.grant_id,p.permit_id LIMIT 1"
     );
     let result = bind(
@@ -632,6 +681,7 @@ pub async fn queue_reply(
             JsValue::from_str(conversation_id.as_str()),
             JsValue::from_str(&conversation.version),
             JsValue::from_str(&now),
+            JsValue::from_str(&policy_revision),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
