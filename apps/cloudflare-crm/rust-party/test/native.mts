@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
 import {verifyKnowledge} from "./knowledge.mts";
-import {verifyConsent} from "./consent.mts";
+import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifySavedViews} from "./saved-views.mts";
@@ -329,5 +329,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
+ // The scale fixture must run after all tests that assume smaller datasets.
+ await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
 
 });

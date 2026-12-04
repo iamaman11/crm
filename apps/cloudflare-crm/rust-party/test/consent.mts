@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -322,4 +323,46 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
    grant_withdraw:true,replay:true,cas:true,actor_audit:true}));
 
  return {r3Contact};
+}
+
+/** Late scale fixture: unrelated consent history must not block a customer. */
+export async function verifyConsentCustomerScope({dispatch,sql,admin,viewer}: Pick<ConsentFixture,
+  "dispatch" | "sql" | "admin" | "viewer">) {
+  const consent = ConsentAuthorizationService.method;
+  const otherParty = "consent-scale-other-" + randomUUID();
+  const targetParty = "consent-scale-target-" + randomUUID();
+  for (const partyId of [otherParty,targetParty]) {
+    const created = await fixtureRpc(dispatch, PartyService.method.createParty, admin, {
+      partyId, kind: 2, displayName: "Consent scope fixture",
+      precondition: { idempotencyKey: "create-" + partyId },
+    });
+    assert.equal(created.status, 200);
+  }
+  const seedId = "consent-scale-seed-" + randomUUID();
+  const scope = {partyId:targetParty,purpose:"customer_support",channel:5};
+  const seed = await fixtureRpc(dispatch, consent.suppressCommunication, admin, {
+    ...scope,partyId:otherParty,authorizationId:seedId,jurisdiction:"eu",
+    precondition:{idempotencyKey:"suppress-" + seedId},
+  });
+  assert.equal(seed.status,200,formatRpcFailure(seed));
+  // Generate valid synthetic history from the existing owner's encoded
+  // record. The original D1 receipt/audit triggers remain enabled.
+  await sql("WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i<501) " +
+    "INSERT INTO crm_consent_records(tenant,id,party_id,state,version,idem_key,idem_digest,request_id,operator_identity,last_action) " +
+    "SELECT r.tenant,r.id||'-'||i,r.party_id,json_set(r.state,'$.authorization_id',r.id||'-'||i)," +
+    "r.version,r.idem_key||'-'||i,r.idem_digest,r.request_id||'-'||i,r.operator_identity,r.last_action " +
+    "FROM crm_consent_records r CROSS JOIN numbers WHERE r.tenant='tenant-a' AND r.id=?",seedId);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_consent_records WHERE tenant='tenant-a' AND party_id=?",otherParty))[0]?.n,502);
+  const noGrant = await fixtureRpc(dispatch,consent.evaluateConsent,viewer,scope);
+  assert.equal(noGrant.status,200,formatRpcFailure(noGrant));
+  assert.equal(noGrant.body.reason,4,"unrelated consent history must not affect the target");
+  const denyId = "consent-scale-deny-" + randomUUID();
+  const denied = await fixtureRpc(dispatch,consent.suppressCommunication,admin,{
+    ...scope,authorizationId:denyId,jurisdiction:"eu",precondition:{idempotencyKey:"suppress-"+denyId},
+  });
+  assert.equal(denied.status,200,formatRpcFailure(denied));
+  const decision = await fixtureRpc(dispatch,consent.evaluateConsent,viewer,scope);
+  assert.equal(decision.status,200,formatRpcFailure(decision));
+  assert.equal(decision.body.allowed,false);
+  assert.equal(decision.body.reason,2,"a real target denial still takes effect");
 }

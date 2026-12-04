@@ -9,6 +9,7 @@ import {
   TelegramInboxService,
   TelegramConversationStatus,
   TelegramMessageStatus,
+  TelegramMessageOrigin,
 } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -334,6 +335,60 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=? AND state='queued'", outboxId))[0]?.n, 1);
   assert.equal((await fixtureRpcError(dispatch, inbox.queueReply, tenantB, replyInput)).status, 403);
 
+  // A provider observation can precede its exact acceptance receipt.
+  // Never attribute an ordinary Telegram message to an employee by inference.
+  const observedId = "telegram-message-" + randomUUID();
+  await sql("INSERT INTO crm_telegram_messages " +
+    "(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state," +
+    "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id) " +
+    "SELECT tenant,?,conversation_id,80,67890,'outbound','telegram','received'," +
+    "body_ciphertext,body_nonce,encryption_key_version,created_at,created_at,1,?,? " +
+    "FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",
+    observedId, runtime, randomUUID(), outboxId);
+  const observed = async () => (await fixtureRpc(dispatch, inbox.listMessages, viewer, {
+    conversationId, page: { pageSize: 50 },
+  })).body.entries;
+  const beforeReceipt = (await observed()).find(({entry}) =>
+    entry.case === "message" && entry.value.messageId === observedId);
+  assert.ok(beforeReceipt && beforeReceipt.entry.case === "message");
+  assert.equal(beforeReceipt.entry.value.origin, TelegramMessageOrigin.TELEGRAM);
+  assert.equal(beforeReceipt.entry.value.actorIdentity, undefined);
+
+  // Exercise the real D1 fencing transitions with a synthetic acceptance.
+  // This is projection evidence, not actual Telegram delivery.
+  const lease = "fixture-" + randomUUID();
+  const leaseExpiry = (BigInt(Date.now()) * 1_000_000n + 120_000_000_000n).toString();
+  await sql("UPDATE crm_telegram_accounts SET lease_owner=?,lease_generation=lease_generation+1," +
+    "lease_expires_at=CAST(? AS INTEGER),version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? " +
+    "WHERE tenant='tenant-a' AND account_id=?", lease, leaseExpiry, runtime, randomUUID(), activeAccountId);
+  await sql("UPDATE crm_telegram_outbox SET state='claimed',lease_generation=lease_generation+1," +
+    "lease_expires_at=CAST(? AS INTEGER),session_lease_owner=?,session_lease_generation=1," +
+    "version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",
+    leaseExpiry, lease, outboxId);
+  await sql("UPDATE crm_telegram_outbox SET state='sending',version=version+1,updated_at=updated_at+1 " +
+    "WHERE tenant='tenant-a' AND outbox_id=?", outboxId);
+  await sql("UPDATE crm_telegram_outbox SET state='unknown',lease_expires_at=NULL," +
+    "error_code='provider_outcome_unknown',version=version+1,updated_at=updated_at+1 " +
+    "WHERE tenant='tenant-a' AND outbox_id=?", outboxId);
+  await sql("UPDATE crm_telegram_outbox SET state='accepted_by_telegram',provider_message_id=80," +
+    "error_code=NULL,version=version+1,updated_at=updated_at+1 " +
+    "WHERE tenant='tenant-a' AND outbox_id=?", outboxId);
+  await sql("UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
+    "version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? " +
+    "WHERE tenant='tenant-a' AND account_id=?", runtime, randomUUID(), activeAccountId);
+  const afterReceipt = await observed();
+  const attributed = afterReceipt.find(({entry}) =>
+    entry.case === "message" && entry.value.messageId === observedId);
+  assert.ok(attributed && attributed.entry.case === "message");
+  assert.equal(attributed.entry.value.origin, TelegramMessageOrigin.CRM_REPLY);
+  assert.equal(attributed.entry.value.actorIdentity, "native-viewer@example.test");
+  assert.equal(attributed.entry.value.status, TelegramMessageStatus.ACCEPTED_BY_TELEGRAM);
+  assert.equal(attributed.entry.value.bodyText, replyInput.text);
+  assert.equal(afterReceipt.some(({entry}) =>
+    entry.case === "outboxItem" && entry.value.outboxId === outboxId), false);
+  assert.equal((await sql("SELECT origin FROM crm_telegram_messages WHERE tenant='tenant-a' AND message_id=?",
+    observedId))[0]?.origin, "telegram", "late attribution must not rewrite provider observation");
+
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: replyGrant.grantId,
     precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-reply-" + randomUUID() },
@@ -358,14 +413,14 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   const disconnect = await fixtureRpc(dispatch, rpc.disconnectAccount, admin, {
     accountId: activeAccountId,
-    precondition: { expectedVersion: 2n, idempotencyKey: "telegram-disconnect-" + randomUUID() },
+    precondition: { expectedVersion: 4n, idempotencyKey: "telegram-disconnect-" + randomUUID() },
   });
   assert.equal(disconnect.status, 200);
   assert.equal(disconnect.body.account?.status, 6, "local CRM access is fenced before provider logout");
   assert.equal(disconnect.body.localAccessRevoked, true);
   assert.equal(disconnect.body.providerLogoutConfirmed, false,
     "CI must not claim Telegram logout without a running provider");
-  receipt(disconnect.body.receipt, disconnect, 3n);
+  receipt(disconnect.body.receipt, disconnect, 5n);
 
   const finalStatus = await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
   assert.equal(finalStatus.status, 403);
