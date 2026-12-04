@@ -10,6 +10,7 @@ use super::{
 };
 use crate::telegram_runtime_contract::{
     ControlResult, FailureCode, MessageCursor, RecoveryOutcome, RuntimeCommand, RuntimeMessage,
+    RuntimeSendOutcome,
 };
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use serde::Deserialize;
@@ -1365,6 +1366,441 @@ async fn claim_sync(
         == 1)
 }
 
+const OUTBOX_LEASE_NANOS: i64 = 120_000_000_000;
+
+#[derive(Deserialize)]
+struct DispatchIntent {
+    outbox_id: String,
+    conversation_id: String,
+    peer_user_id: String,
+    inbound_message_id: String,
+    random_id: String,
+    version: String,
+    body_ciphertext: Vec<u8>,
+    body_nonce: Vec<u8>,
+    encryption_key_version: u32,
+}
+
+#[derive(Deserialize)]
+struct UncertainIntent {
+    outbox_id: String,
+    random_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DispatchResult {
+    Accepted(i32),
+    Unknown,
+    Held(FailureCode),
+}
+
+fn classify_dispatch_result(result: &ControlResult, expected: i64) -> DispatchResult {
+    match result {
+        ControlResult::SendOutcome { random_id, outcome }
+        | ControlResult::ReplyOutcome {
+            random_id,
+            outcome: Some(outcome),
+        } if *random_id == expected => match outcome {
+            RuntimeSendOutcome::Accepted { message_id } if *message_id > 0 => {
+                DispatchResult::Accepted(*message_id)
+            }
+            RuntimeSendOutcome::Held { code, .. } => DispatchResult::Held(*code),
+            _ => DispatchResult::Unknown,
+        },
+        _ => DispatchResult::Unknown,
+    }
+}
+
+async fn finish_dispatch(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    generation: &str,
+    outbox_id: &str,
+    outcome: DispatchResult,
+) -> Result<(), OwnerConnectionError> {
+    let (state, provider_id, error) = match outcome {
+        DispatchResult::Accepted(id) => (
+            "accepted_by_telegram",
+            JsValue::from_str(&id.to_string()),
+            JsValue::NULL,
+        ),
+        DispatchResult::Unknown => (
+            "unknown",
+            JsValue::NULL,
+            JsValue::from_str("provider_outcome_unknown"),
+        ),
+        DispatchResult::Held(code) => (
+            "failed",
+            JsValue::NULL,
+            JsValue::from_str(match code {
+                FailureCode::FloodWait => "flood_wait",
+                FailureCode::PeerFlood => "peer_flood",
+                FailureCode::ReauthRequired => "reauth_required",
+                _ => "provider_held",
+            }),
+        ),
+    };
+    // Only the exact random-id outcome is passed here. Unknown may advance
+    // to accepted, but must never become a retry or a guessed acceptance.
+    bind(
+        db,
+        "UPDATE crm_telegram_outbox SET state=?,provider_message_id=CAST(? AS INTEGER),\
+         error_code=?,lease_expires_at=NULL,retry_after=NULL,version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
+         AND outbox_id=? AND (state='sending' OR (state='unknown' AND ?='accepted_by_telegram'))",
+        &[
+            JsValue::from_str(state),
+            provider_id,
+            error,
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(generation),
+            JsValue::from_str(outbox_id),
+            JsValue::from_str(state),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    Ok(())
+}
+
+async fn reconcile_dispatch(
+    db: &D1Database,
+    runtime: &RuntimeClient,
+    tenant: &str,
+    account: &AccountSnapshot,
+) -> Result<bool, OwnerConnectionError> {
+    // A process that disappeared after SENDING may already have written to
+    // Telegram. Expiry never makes it eligible for another provider write.
+    bind(
+        db,
+        "UPDATE crm_telegram_outbox SET state='unknown',lease_expires_at=NULL,\
+         error_code='provider_outcome_unknown',version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         WHERE tenant=? AND account_id=? AND state='sending' \
+         AND lease_expires_at<=CAST(? AS INTEGER)",
+        &[
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&now_nanos().to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let pending = bind(
+        db,
+        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id FROM crm_telegram_outbox \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
+         AND state='unknown' ORDER BY created_at,outbox_id LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&account.account_id),
+            JsValue::from_str(&account.generation),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<UncertainIntent>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if let Some(pending) = pending {
+        let random_id = pending
+            .random_id
+            .parse::<i64>()
+            .map_err(|_| OwnerConnectionError::Storage)?;
+        let result = runtime.reply_outcome(&sync_request_id()?, random_id).await?;
+        if let DispatchResult::Accepted(id) = classify_dispatch_result(&result, random_id) {
+            finish_dispatch(
+                db,
+                tenant,
+                &account.account_id,
+                &account.generation,
+                &pending.outbox_id,
+                DispatchResult::Accepted(id),
+            )
+            .await?;
+        }
+        // Do not start a second write in the same dispatch as reconciliation.
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+async fn cancel_unsent_intent(
+    db: &D1Database,
+    tenant: &str,
+    outbox_id: &str,
+    version: &str,
+) -> Result<(), OwnerConnectionError> {
+    bind(
+        db,
+        "UPDATE crm_telegram_outbox SET state='cancelled',lease_expires_at=NULL,\
+         retry_after=NULL,error_code='reply_not_authorized',version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         WHERE tenant=? AND outbox_id=? AND version=CAST(? AS INTEGER) \
+         AND state IN ('queued','claimed','retry_scheduled')",
+        &[
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(tenant),
+            JsValue::from_str(outbox_id),
+            JsValue::from_str(version),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    Ok(())
+}
+
+async fn dispatch_claimed_intent(
+    env: &Env,
+    db: &D1Database,
+    runtime: &RuntimeClient,
+    tenant: &str,
+    account: &AccountSnapshot,
+    intent: &DispatchIntent,
+    lease_owner: &str,
+    lease_expiry: i64,
+) -> Result<(), OwnerConnectionError> {
+    let policy = match require_support_policy(
+        db,
+        tenant,
+        &intent.peer_user_id,
+        &intent.conversation_id,
+    )
+    .await
+    {
+        Ok(policy) => policy,
+        Err(OwnerConnectionError::NotAuthorized) => {
+            return cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await;
+        }
+        Err(error) => return Err(error),
+    };
+    let now = now_nanos().to_string();
+    let claim_sql = format!(
+        "UPDATE crm_telegram_outbox SET state='claimed',lease_generation=lease_generation+1,\
+         lease_expires_at=CAST(? AS INTEGER),session_lease_owner=?,\
+         session_lease_generation=(SELECT lease_generation FROM crm_telegram_accounts a \
+           WHERE a.tenant=crm_telegram_outbox.tenant AND a.account_id=crm_telegram_outbox.account_id),\
+         retry_after=NULL,version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         WHERE tenant=? AND outbox_id=? AND version=CAST(? AS INTEGER) \
+         AND (state='queued' OR (state='claimed' AND lease_expires_at<=CAST(? AS INTEGER)) \
+           OR (state='retry_scheduled' AND retry_after<=CAST(? AS INTEGER))) \
+         AND EXISTS (SELECT 1 FROM crm_telegram_conversations c \
+           WHERE c.tenant=crm_telegram_outbox.tenant AND c.conversation_id=crm_telegram_outbox.conversation_id \
+           AND ({SUPPORT_POLICY_REVISION})=?)"
+    );
+    let claim = bind(
+        db,
+        &claim_sql,
+        &[
+            JsValue::from_str(&lease_expiry.to_string()),
+            JsValue::from_str(lease_owner),
+            JsValue::from_str(&now),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&intent.outbox_id),
+            JsValue::from_str(&intent.version),
+            JsValue::from_str(&now),
+            JsValue::from_str(&now),
+            JsValue::from_str(&policy),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    require_one_change(&claim)?;
+    let claimed_version = intent
+        .version
+        .parse::<i64>()
+        .ok()
+        .and_then(|version| version.checked_add(1))
+        .ok_or(OwnerConnectionError::Storage)?
+        .to_string();
+    let text = decrypt_message(
+        env,
+        tenant,
+        &account.account_id,
+        &intent.conversation_id,
+        intent.encryption_key_version,
+        &intent.body_nonce,
+        &intent.body_ciphertext,
+    )
+    .await?;
+    let peer = intent
+        .peer_user_id
+        .parse::<i64>()
+        .map_err(|_| OwnerConnectionError::Storage)?;
+    let inbound = intent
+        .inbound_message_id
+        .parse::<i32>()
+        .map_err(|_| OwnerConnectionError::Storage)?;
+    let random_id = intent
+        .random_id
+        .parse::<i64>()
+        .map_err(|_| OwnerConnectionError::Storage)?;
+    let policy = match require_support_policy(
+        db,
+        tenant,
+        &intent.peer_user_id,
+        &intent.conversation_id,
+    )
+    .await
+    {
+        Ok(policy) => policy,
+        Err(OwnerConnectionError::NotAuthorized) => {
+            return cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version).await;
+        }
+        Err(error) => return Err(error),
+    };
+    let send_sql = format!(
+        "UPDATE crm_telegram_outbox SET state='sending',version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         WHERE tenant=? AND outbox_id=? AND version=CAST(? AS INTEGER) AND state='claimed' \
+         AND session_lease_owner=? AND EXISTS (SELECT 1 FROM crm_telegram_conversations c \
+         WHERE c.tenant=crm_telegram_outbox.tenant AND c.conversation_id=crm_telegram_outbox.conversation_id \
+         AND ({SUPPORT_POLICY_REVISION})=?)"
+    );
+    let sending = bind(
+        db,
+        &send_sql,
+        &[
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&intent.outbox_id),
+            JsValue::from_str(&claimed_version),
+            JsValue::from_str(lease_owner),
+            JsValue::from_str(&policy),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    require_one_change(&sending)?;
+    // Exactly one transport invocation after the D1 SENDING fence. A lost
+    // response is reconciled by random_id; no second write is inferred.
+    let response = runtime
+        .send_reply(lease_owner, peer, inbound, random_id, text.to_string())
+        .await;
+    let outcome = response.as_ref().map_or(DispatchResult::Unknown, |result| {
+        classify_dispatch_result(result, random_id)
+    });
+    finish_dispatch(
+        db,
+        tenant,
+        &account.account_id,
+        &account.generation,
+        &intent.outbox_id,
+        outcome,
+    )
+    .await
+}
+
+/// Bounded account-scoped executor using the existing scheduled Worker.
+/// No human identity is fabricated: the immutable outbox actor is checked
+/// by D1 at claim and immediately before the provider write.
+async fn dispatch_outbox_account(
+    env: &Env,
+    tenant: &str,
+    account_id: &str,
+) -> Result<(), OwnerConnectionError> {
+    let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
+    if account.status != "active" || !reconcile_dispatch(&db, &runtime, tenant, &account).await? {
+        return Ok(());
+    }
+    let now = now_nanos();
+    let now_text = now.to_string();
+    let candidate = bind(
+        &db,
+        "SELECT o.outbox_id,o.conversation_id,CAST(c.peer_user_id AS TEXT) AS peer_user_id,\
+         CAST(m.provider_message_id AS TEXT) AS inbound_message_id,CAST(o.random_id AS TEXT) AS random_id,\
+         CAST(o.version AS TEXT) AS version,o.body_ciphertext,o.body_nonce,o.encryption_key_version \
+         FROM crm_telegram_outbox o JOIN crm_telegram_conversations c \
+           ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id \
+         JOIN crm_telegram_reply_permits p ON p.tenant=o.tenant AND p.permit_id=o.reply_permit_id \
+         JOIN crm_telegram_messages m ON m.tenant=p.tenant AND m.message_id=p.source_inbound_message_id \
+         WHERE o.tenant=? AND o.account_id=? AND o.session_generation=CAST(? AS INTEGER) \
+         AND (o.state='queued' OR (o.state='claimed' AND o.lease_expires_at<=CAST(? AS INTEGER)) \
+           OR (o.state='retry_scheduled' AND o.retry_after<=CAST(? AS INTEGER))) \
+         AND NOT EXISTS (SELECT 1 FROM crm_telegram_outbox pending WHERE pending.tenant=o.tenant \
+           AND pending.account_id=o.account_id AND pending.session_generation=o.session_generation \
+           AND pending.state IN ('sending','unknown')) \
+         ORDER BY o.created_at,o.outbox_id LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&now_text),
+            JsValue::from_str(&now_text),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<DispatchIntent>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let Some(intent) = candidate else { return Ok(()) };
+    let lease_owner = sync_request_id()?;
+    let expiry = now.checked_add(OUTBOX_LEASE_NANOS).ok_or(OwnerConnectionError::Storage)?;
+    let lease = bind(
+        &db,
+        "UPDATE crm_telegram_accounts SET lease_owner=?,lease_generation=lease_generation+1,\
+         lease_expires_at=CAST(? AS INTEGER),version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by='service:telegram-runtime',request_id=? \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) AND status='active' \
+         AND (lease_owner IS NULL OR lease_expires_at<=CAST(? AS INTEGER))",
+        &[
+            JsValue::from_str(&lease_owner),
+            JsValue::from_str(&expiry.to_string()),
+            JsValue::from_str(&now_text),
+            JsValue::from_str(&lease_owner),
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&now_text),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if require_one_change(&lease).is_err() {
+        return Ok(());
+    }
+    let outcome = dispatch_claimed_intent(
+        env, &db, &runtime, tenant, &account, &intent, &lease_owner, expiry,
+    )
+    .await;
+    let release = bind(
+        &db,
+        "UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL,\
+         version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
+         updated_by='service:telegram-runtime',request_id=? \
+         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) AND lease_owner=?",
+        &[
+            JsValue::from_str(&now_nanos().to_string()),
+            JsValue::from_str(&lease_owner),
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&lease_owner),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage);
+    outcome.and(release.map(|_| ()))
+}
+
 #[derive(Deserialize)]
 struct ScheduledAccount {
     tenant: String,
@@ -1409,14 +1845,25 @@ pub(crate) async fn dispatch_scheduled(
         )
         .await
         {
-            Ok(Some(summary)) => worker::console_log!(
-                "CRM_TELEGRAM_SYNC request={} count={} more={} revision={} recovery={:?}",
-                request_id,
-                summary.synced_messages,
-                summary.has_more,
-                summary.journal_revision,
-                summary.recovery
-            ),
+            Ok(Some(summary)) => {
+                worker::console_log!(
+                    "CRM_TELEGRAM_SYNC request={} count={} more={} revision={} recovery={:?}",
+                    request_id,
+                    summary.synced_messages,
+                    summary.has_more,
+                    summary.journal_revision,
+                    summary.recovery
+                );
+                if summary.recovery == RecoveryOutcome::CaughtUp && !summary.has_more
+                    && let Err(error) = dispatch_outbox_account(env, &account.tenant, &account.account_id).await
+                {
+                    worker::console_error!(
+                        "CRM_TELEGRAM_OUTBOX_FAILED request={} code={:?}",
+                        request_id,
+                        error
+                    );
+                }
+            }
             Ok(None) => {}
             Err(error) => worker::console_error!(
                 "CRM_TELEGRAM_SYNC_FAILED request={} code={:?}",
@@ -1555,6 +2002,23 @@ async fn sync_account_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_acceptance_requires_exact_positive_provider_mapping() {
+        let accepted = ControlResult::SendOutcome {
+            random_id: -91,
+            outcome: RuntimeSendOutcome::Accepted { message_id: 7 },
+        };
+        assert_eq!(classify_dispatch_result(&accepted, -91), DispatchResult::Accepted(7));
+        assert_eq!(classify_dispatch_result(&accepted, 91), DispatchResult::Unknown);
+        let invalid = ControlResult::ReplyOutcome {
+            random_id: -91,
+            outcome: Some(RuntimeSendOutcome::Accepted { message_id: 0 }),
+        };
+        assert_eq!(classify_dispatch_result(&invalid, -91), DispatchResult::Unknown);
+        let absent = ControlResult::ReplyOutcome { random_id: -91, outcome: None };
+        assert_eq!(classify_dispatch_result(&absent, -91), DispatchResult::Unknown);
+    }
 
     #[test]
     fn queue_reply_validation_and_fingerprint_are_exact() {
