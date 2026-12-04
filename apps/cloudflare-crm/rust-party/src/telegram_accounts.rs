@@ -475,12 +475,8 @@ pub(crate) const LIVE_GRANT_PREDICATE: &str = "g.status='active' \
 /// SQL fragment for reads with account alias a and the verified human
 /// identity at the single placeholder. Administration is not a read grant.
 pub(crate) fn read_grant_exists() -> String {
-    format!(
-        "a.status IN ('active','sync_gap') AND EXISTS (\
-         SELECT 1 FROM crm_telegram_account_grants g \
-         JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=? AND u.active=1 \
-         WHERE g.tenant=a.tenant AND g.account_id=a.account_id AND {LIVE_GRANT_PREDICATE})"
-    )
+    "EXISTS (SELECT 1 FROM crm_telegram_account_readers r \
+         WHERE r.tenant=a.tenant AND r.account_id=a.account_id AND r.identity=?)".to_owned()
 }
 
 /// This check is for reads and UI projection. A queued send must still

@@ -220,7 +220,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             Self::source_identity(input.source_type, &input.source_id, &input.interaction_id)?;
         let run = automation::get_run(
             &db,
-            &self.actor.tenant,
+            &self.actor,
             &input.rule_id,
             &source_type,
             &source_id,
@@ -277,7 +277,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
         }
         let mut rows = automation::list_runs(
             &self.d1()?,
-            &self.actor.tenant,
+            &self.actor,
             &input.rule_id,
             after,
             size + 1,

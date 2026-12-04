@@ -1237,22 +1237,74 @@ BEGIN
   ) THEN RAISE(ABORT,'ACTIVITIES_TELEGRAM_SOURCE_INVALID') END;
 END;
 
--- General Activity automation is not yet account-grant scoped. Do not
--- publish Telegram source events to it until a separate policy is defined.
-DROP TRIGGER crm_activity_interaction_automation_source;
-CREATE TRIGGER crm_activity_interaction_automation_source
-AFTER INSERT ON crm_activity_interactions
-WHEN json_extract(NEW.state,'$.kind')<>'telegram'
+-- Reuse the original account READ semantics at every resource boundary.
+-- A reader is an active human with an effective employee/team grant.
+CREATE VIEW crm_telegram_account_readers AS
+ SELECT DISTINCT a.tenant,a.account_id,u.email AS identity
+ FROM crm_telegram_accounts a
+ JOIN crm_telegram_account_grants g ON g.tenant=a.tenant AND g.account_id=a.account_id
+ JOIN crm_users u ON u.tenant_id=a.tenant AND u.active=1
+ WHERE a.status IN ('active','sync_gap') AND u.email NOT LIKE 'service:%'
+ AND g.status='active'
+ AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id))
+ AND ((g.subject_kind='employee' AND g.subject_id=u.email)
+ OR (g.subject_kind='team' AND EXISTS (
+   SELECT 1 FROM crm_access_teams tm JOIN json_each(tm.state,'$.member_emails') m
+   WHERE tm.tenant=a.tenant AND tm.id=g.subject_id
+     AND json_extract(tm.state,'$.active')=1 AND m.value=u.email)));
+
+CREATE VIEW crm_activity_telegram_interaction_readers AS
+ SELECT DISTINCT i.tenant,i.id AS interaction_id,r.identity
+ FROM crm_activity_interactions i
+ JOIN crm_telegram_messages m ON m.tenant=i.tenant
+   AND m.message_id=json_extract(i.state,'$.telegram_source.message_id')
+ JOIN crm_telegram_conversations c ON c.tenant=m.tenant
+   AND c.conversation_id=m.conversation_id
+   AND c.conversation_id=json_extract(i.state,'$.telegram_source.conversation_id')
+ JOIN crm_account_records client ON client.tenant=c.tenant
+   AND client.id=i.account_id AND client.primary_party=c.party_id
+ JOIN crm_telegram_account_readers r ON r.tenant=c.tenant AND r.account_id=c.account_id
+ WHERE json_extract(i.state,'$.kind')='telegram';
+
+-- All Interaction kinds emit the existing Activities event. The normal
+-- automation owner inherits the source's effective access, not a new policy.
+-- Keep the existing 0038 event trigger unchanged.
+CREATE TRIGGER crm_activity_automation_source_access_guard
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN NEW.source_type='interaction_created' AND EXISTS (
+ SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=NEW.tenant
+   AND i.id=NEW.source_id AND json_extract(i.state,'$.kind')='telegram'
+)
 BEGIN
- INSERT INTO crm_activity_automation_source_events(
-   tenant,event_id,event_type,source_id,source_version,account_id,deal_id,
-   recorded_at_key,source_actor,origin_request_id,origin_intent_digest
- ) VALUES(
-   NEW.tenant,'crm.activities.e1:'||NEW.idem_digest,
-   'crm.activities.interaction_created.v1',
-   NEW.id,CAST(json_extract(NEW.state,'$.version') AS INTEGER),
-   NEW.account_id,NEW.deal_id,
-   printf('%020d',CAST(json_extract(NEW.state,'$.recorded_at_nanos') AS INTEGER)),
-   NEW.actor,NEW.request_id,NEW.idem_digest
- );
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_activity_telegram_interaction_readers r
+    WHERE r.tenant=NEW.tenant AND r.interaction_id=NEW.source_id
+      AND r.identity=NEW.requested_by
+ ) THEN RAISE(ABORT,'ACTIVITIES_SOURCE_ACCESS_DENIED') END;
 END;
+
+CREATE TRIGGER crm_activity_automation_attempt_source_access_guard
+BEFORE UPDATE OF lease_request_id ON crm_activity_automation_runs
+WHEN NEW.lease_request_id IS NOT OLD.lease_request_id
+ AND NEW.lease_request_id IS NOT NULL AND NEW.source_type='interaction_created'
+ AND EXISTS (SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=NEW.tenant
+   AND i.id=NEW.source_id AND json_extract(i.state,'$.kind')='telegram')
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_activity_telegram_interaction_readers r
+    WHERE r.tenant=NEW.tenant AND r.interaction_id=NEW.source_id
+      AND r.identity=NEW.lease_actor
+ ) THEN RAISE(ABORT,'ACTIVITIES_SOURCE_ACCESS_DENIED') END;
+END;
+
+CREATE TRIGGER crm_activity_task_automation_source_access_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS (
+ SELECT 1 FROM crm_activity_automation_runs run
+ JOIN crm_activity_interactions i ON i.tenant=run.tenant AND i.id=run.source_id
+ WHERE run.tenant=NEW.tenant AND run.task_id=NEW.id AND run.source_type='interaction_created'
+ AND json_extract(i.state,'$.kind')='telegram'
+ AND NOT EXISTS (SELECT 1 FROM crm_activity_telegram_interaction_readers r
+   WHERE r.tenant=run.tenant AND r.interaction_id=run.source_id AND r.identity=NEW.actor)
+)
+BEGIN SELECT RAISE(ABORT,'ACTIVITIES_SOURCE_ACCESS_DENIED'); END;

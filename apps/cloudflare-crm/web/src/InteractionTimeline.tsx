@@ -49,7 +49,7 @@ export function InteractionTimeline({accountId,dealId=""}:{accountId:string;deal
       {item.telegramSource?<p>{item.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{item.text}</p>}
       <p>Автор: {item.author} · записано: {dateText(item.recordedAt)}
         {!dealId&&item.dealId?<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>:null}
-        {!item.telegramSource&&<>{" · "}<a href={automationHref(item.interactionId)}>Правила для взаимодействия</a></>}
+        {" · "}<a href={automationHref(item.interactionId)}>Правила для взаимодействия</a>
       </p>
     </li>)}</ol>
     {!history.busy&&!history.error&&items.length===0&&<p>Записей на этой странице нет.</p>}

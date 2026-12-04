@@ -56,18 +56,6 @@ pub(super) async fn receipt(db: &D1Database, tenant: &str, key: &str) -> Result<
         .first::<Receipt>(None).await
 }
 
-pub(super) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Option<Interaction>> {
-    bind(
-        db,
-        "SELECT state FROM crm_activity_interactions WHERE tenant=? AND id=? AND json_extract(state,'$.telegram_source') IS NULL",
-        &[JsValue::from_str(tenant), JsValue::from_str(id)],
-    )?
-    .first::<Row>(None)
-    .await?
-    .map(|row| decode(&row.state))
-    .transpose()
-}
-
 fn replay(row: Receipt, digest: &str, id: &str) -> WriteResult<Saved> {
     if row.digest != digest {
         return Err(rejected("IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
@@ -203,16 +191,10 @@ pub(super) async fn create(
 }
 
 // The same account-scoped grant is evaluated before pagination and decoding.
-fn interaction_access() -> String {
-    let access = super::telegram_accounts::read_grant_exists();
-    format!("(json_extract(i.state,'$.telegram_source') IS NULL OR EXISTS (\
-      SELECT 1 FROM crm_telegram_messages m JOIN crm_telegram_conversations c \
-        ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
-      JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
-      JOIN crm_account_records client ON client.tenant=c.tenant AND client.id=i.account_id \
-      WHERE m.tenant=i.tenant AND m.message_id=json_extract(i.state,'$.telegram_source.message_id') \
-      AND c.conversation_id=json_extract(i.state,'$.telegram_source.conversation_id') \
-      AND client.primary_party=c.party_id AND {access}))")
+pub(super) fn interaction_access() -> &'static str {
+    "(json_extract(i.state,'$.telegram_source') IS NULL OR EXISTS (\
+       SELECT 1 FROM crm_activity_telegram_interaction_readers reader \
+       WHERE reader.tenant=i.tenant AND reader.interaction_id=i.id AND reader.identity=?))"
 }
 
 pub(super) async fn get_visible(db:&D1Database,actor:&access::Actor,id:&str)->Result<Option<Interaction>> {
