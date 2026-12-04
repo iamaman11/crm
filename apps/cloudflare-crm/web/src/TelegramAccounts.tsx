@@ -28,6 +28,18 @@ const phaseNames:Partial<Record<TelegramConnectionPhase,string>>={
   [TelegramConnectionPhase.REAUTH_REQUIRED]:"Необходима повторная авторизация",
   [TelegramConnectionPhase.REVOKED]:"Сессия отозвана",
 };
+function connectionFailure(code:string):string{
+  switch(code){
+    case "runner_unavailable":case "update_stream_closed":return "Telegram временно недоступен. Проверьте состояние подключения.";
+    case "owner_password_rejected":return "Telegram отклонил пароль. Проверьте состояние и введите правильный пароль.";
+    case "reauth_required":return "Telegram прекратил действие сессии. Требуется подтверждение владельцем.";
+    case "revocation_unconfirmed":return "Выход не подтверждён Telegram. Проверьте устройства в официальном приложении.";
+    case "flood_wait":return "Telegram временно ограничил операции. Повторите после снятия ограничения.";
+    case "identity_mismatch":return "Подтверждён другой Telegram-аккаунт.";
+    case "session_storage":case "journal_unconfirmed":return "Сохранение сессии не подтверждено. Проверьте состояние подключения.";
+    default:return "Операция подключения не подтверждена. Проверьте состояние.";
+  }
+}
 type Refresh=()=>Promise<unknown>;
 function lookupReceipt({resourceId,key}:{resourceId:string;key:string},signal:AbortSignal){
   return api.telegramAccounts.getAccountMutationReceipt({accountId:resourceId,receiptIdempotencyKey:key},{signal})
@@ -93,10 +105,13 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
   const status=useQuery(useCallback((signal:AbortSignal)=>api.telegramAccounts.getAccountConnectionStatus({accountId},{signal}),[accountId]));
   const account=status.data?.account;
   const mine=account?.ownerIdentity===identity;
+  const connected=account?.status===TelegramAccountStatus.ACTIVE||account?.status===TelegramAccountStatus.SYNC_GAP;
+  const retired=account?.status===TelegramAccountStatus.REVOKED||account?.status===TelegramAccountStatus.DISABLED;
+  const connecting=account?.status===TelegramAccountStatus.PENDING_QR||account?.status===TelegramAccountStatus.PENDING_IDENTITY_REVIEW||account?.status===TelegramAccountStatus.REAUTH_REQUIRED;
   const reload=async()=>{await Promise.all([status.reload(),refresh()]);};
   const mutation=useMutation({storageKey:"crm.telegram.account.pending.v1:"+accountId,readOnlyRecovery:true,lookup:lookupReceipt,refresh:reload});
   const command=async(action:"start"|"poll"|"password")=>{
-    if(running.current||!mine||mutation.pending)return;
+    if(running.current||!mine||!connecting||mutation.pending||status.error)return;
     const secret=action==="password"?new TextEncoder().encode(password.current?.value??""):undefined;
     if(action==="password"&&(!secret?.length||secret.length>4096)){secret?.fill(0);setError("Введите пароль 2FA.");return;}
     running.current=true;setBusy(true);setError("");
@@ -113,38 +128,39 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
     }catch(cause){setError(api.describeError(cause)+" Проверьте текущее состояние. Пароль автоматически не повторяется.");}
     finally{secret?.fill(0);running.current=false;setBusy(false);}
   };
-  const phase=projection?.connectionPhase??status.data?.connectionPhase;
+  // A local QR observation must never override a completed/retired account.
+  const currentProjection=mine&&connecting&&!status.error?projection:undefined;
+  const phase=currentProjection?.connectionPhase??status.data?.connectionPhase;
+  const failure=currentProjection?.failureCode||status.data?.failureCode;
   // A single foreground status observation at a time; QR and 2FA are not
   // retried as writes. Keep the current QR visible while checking progress.
   const pollRef=useRef(command);
   useEffect(()=>{pollRef.current=command;},[command]);
   useEffect(()=>{
-    if(!mine||phase!==TelegramConnectionPhase.WAITING_FOR_QR||!!error)return;
+    if(!mine||!connecting||mutation.pending||status.error||phase!==TelegramConnectionPhase.WAITING_FOR_QR||!!error)return;
     const poll=()=>{
       if(document.visibilityState==="visible"&&!running.current)void pollRef.current("poll");
     };
     const timer=window.setInterval(poll,2_000);
     document.addEventListener("visibilitychange",poll);
     return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",poll);};
-  },[mine,phase,error]);
+  },[mine,connecting,mutation.pending,status.error,phase,error]);
   const unavailable=busy||mutation.busy||mutation.pending||status.busy||status.stale||!!status.error;
-  const connected=account?.status===TelegramAccountStatus.ACTIVE||account?.status===TelegramAccountStatus.SYNC_GAP;
-  const retired=account?.status===TelegramAccountStatus.REVOKED||account?.status===TelegramAccountStatus.DISABLED;
-  const connecting=account?.status===TelegramAccountStatus.PENDING_QR||account?.status===TelegramAccountStatus.PENDING_IDENTITY_REVIEW||account?.status===TelegramAccountStatus.REAUTH_REQUIRED;
   return <>
     <Card title="Подключение">
       <QueryNotice query={status}/>
       {account&&<><p>{account.ownerIdentity} · {statusNames[account.status]??"Неизвестный статус"}</p>
         {account.telegramUserId!==undefined&&<p>Telegram ID: {account.telegramUserId.toString()}</p>}
         {phase!==undefined&&<p>{phaseNames[phase]??"Неизвестное состояние"}</p>}
-        {(projection?.failureCode||status.data?.failureCode)&&<p role="status">{projection?.failureCode||status.data?.failureCode}</p>}
+        {failure&&<FeedbackPanel tone="warning" title={connectionFailure(failure)}/>}
+        {failure&&<small>Код: {failure}</small>}
       </>}
       {mine&&connecting&&<div className={styles.settingsForm}>
         {phase!==TelegramConnectionPhase.PASSWORD_REQUIRED&&phase!==TelegramConnectionPhase.VERIFIED&&
           <Button disabled={unavailable} onClick={()=>void command("start")}>Получить QR</Button>}
-        {projection?.loginUri&&phase===TelegramConnectionPhase.WAITING_FOR_QR&&<>
-          <LoginQr uri={projection.loginUri}/>
-          <p>Telegram → Настройки → Устройства → Подключить устройство. QR действует до {dateText(projection.loginUriExpiresAt)}.</p>
+        {currentProjection?.loginUri&&phase===TelegramConnectionPhase.WAITING_FOR_QR&&<>
+          <LoginQr uri={currentProjection.loginUri}/>
+          <p>Telegram → Настройки → Устройства → Подключить устройство. QR действует до {dateText(currentProjection.loginUriExpiresAt)}.</p>
           <p>На телефоне можно открыть подтверждение в Telegram. Если приложение не поддерживает ссылку, отсканируйте QR с другого доверенного экрана. Состояние обновляется автоматически.</p>
         </>}
         {phase===TelegramConnectionPhase.PASSWORD_REQUIRED&&<form className={styles.settingsForm} onSubmit={event=>{event.preventDefault();void command("password");}}>
@@ -164,7 +180,7 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
           ()=>prepareMutation((input:Parameters<typeof api.telegramAccounts.disconnectAccount>[0])=>api.telegramAccounts.disconnectAccount(input),{
             accountId,precondition:{idempotencyKey:mutation.key,expectedVersion:account.version}
           },accountId),reload);}}>Отключить</Button>}
-      <Button variant="secondary" disabled={busy||mutation.busy||status.busy} onClick={()=>{setProjection(undefined);void reload().catch(()=>{});}}>Обновить состояние</Button>
+      <Button variant="secondary" disabled={busy||mutation.busy||status.busy} onClick={()=>{setProjection(undefined);setError("");void reload().catch(()=>{});}}>Обновить состояние</Button>
       {error&&<FeedbackPanel tone="warning" title={error}/>}<MutationNotice state={mutation}/>
     </Card>
     {isAdmin&&account&&<GrantCatalog account={account}/>}

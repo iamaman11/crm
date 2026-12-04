@@ -24,6 +24,16 @@ const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.FAILED]:"Не отправлено",
   [TelegramOutboxStatus.CANCELLED]:"Отменено",
 };
+function replyFailure(code:string|undefined):string{
+  switch(code){
+    case "flood_wait":return "Ограничение Telegram";
+    case "peer_flood":return "Отправки аккаунта ограничены Telegram";
+    case "reauth_required":return "Требуется повторная авторизация аккаунта";
+    case "peer_suppressed":return "Клиент запретил сообщения";
+    case "provider_held":return "Telegram отклонил отправку";
+    default:return code?"Операция не подтверждена":"";
+  }
+}
 function peerName(value:TelegramConversation):string{
   return value.peerDisplayName||value.peerUsername||value.peerUserId.toString();
 }
@@ -51,7 +61,11 @@ function Message({item}:{item:TelegramConversationEntry}){
     return <li className={styles.outgoing}><div className={styles.bubble}>
       <p>{value.bodyText}</p>
       <small>{dateText(value.createdAt)} · {replyLabels[value.status]??"Неизвестный статус"}
-        {value.retryAfter?" · "+dateText(value.retryAfter):""}</small>
+        {value.actorIdentity?" · "+value.actorIdentity:""}
+        {value.retryAfter?" · Повтор не ранее "+dateText(value.retryAfter):""}</small>
+      {value.status===TelegramOutboxStatus.UNKNOWN?
+        <small>Проверьте исходное сообщение в официальном Telegram. Не отправляйте его повторно до сверки.</small>:
+        value.errorCode&&<small>{replyFailure(value.errorCode)} · {value.errorCode}</small>}
     </div></li>;
   }
   return null;
@@ -192,9 +206,10 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
     await Promise.all([conversation.reload(),history.reload()]);
   },[conversation.reload,history.reload]);
   useForegroundRefresh(!cursor,reload);
-  const current=conversation.data?.conversation;
+  // Do not keep displaying protected message text after a failed access read.
+  const current=conversation.error?undefined:conversation.data?.conversation;
   const canReply=conversation.data?.canReply===true&&!conversation.stale&&!conversation.error;
-  const entries=(history.data?.entries??[]).filter(item=>entryKey(item)).slice().reverse();
+  const entries=(current&&!history.error?history.data?.entries??[]:[]).filter(item=>entryKey(item)).slice().reverse();
   return <section className={styles.chat} aria-label="Переписка">
     <div className={styles.heading}>
       <h2>{current?peerName(current):"Переписка"}</h2>
@@ -209,7 +224,7 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
       onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>К последним сообщениям</Button>}
     <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item}/>)}</ol>
-    {!history.busy&&!history.error&&entries.length===0&&<p>Нет сообщений на этой странице.</p>}
+    {current&&!history.busy&&!history.error&&entries.length===0&&<p>Нет сообщений на этой странице.</p>}
     <form className={styles.composer} onSubmit={event=>{
       event.preventDefault();
       if(!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096)return;
