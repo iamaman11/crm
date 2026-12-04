@@ -241,7 +241,7 @@ async fn subtle_key(
         &JsValue::FALSE,
         usages.as_ref(),
     );
-    key_data.fill(0);
+    key_data.fill(0, 0, key_data.length());
     let promise = promise.map_err(|_| OwnerConnectionError::Storage)?;
     let crypto_key = JsFuture::from(Promise::from(promise))
         .await
@@ -303,7 +303,7 @@ async fn aes_gcm_encrypt(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let data = Uint8Array::from(plaintext);
     let promise = encrypt.call3(&subtle, &params, &crypto_key, data.as_ref());
-    data.fill(0);
+    data.fill(0, 0, data.length());
     let promise = promise.map_err(|_| OwnerConnectionError::Storage)?;
     let result = JsFuture::from(Promise::from(promise))
         .await
@@ -357,7 +357,7 @@ async fn aes_gcm_decrypt(
         .map_err(|_| OwnerConnectionError::Storage)?;
     let plaintext_bytes = Uint8Array::new(&result);
     let plaintext = plaintext_bytes.to_vec();
-    plaintext_bytes.fill(0);
+    plaintext_bytes.fill(0, 0, plaintext_bytes.length());
     let text = match String::from_utf8(plaintext) {
         Ok(text) => text,
         Err(error) => {
