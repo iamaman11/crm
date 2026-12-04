@@ -110,22 +110,47 @@ test("durable update wakes preserve newer notifications and fence retired genera
   assert.equal(data.get("alarm"), 101);
   const processing = data.get(keys.wake);
   assert.equal(await recordUpdateWake(storage, keys, 4, "second", 102), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, processing, 0, 103), true);
+  assert.equal(await completeUpdateWake(storage, keys, processing, 0, 103), true);
   assert.equal(data.get("alarm"), 103);
   assert.deepEqual(data.get(keys.wake), { generation: 4, token: "second", at: 102 });
-  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), 104, 104), true);
+  assert.equal(await completeUpdateWake(storage, keys, data.get(keys.wake), 104, 104), true);
   data.set(keys.revocation, true);
   assert.equal(await recordUpdateWake(storage, keys, 4, "retired", 105), false);
-  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), 0, 106), false);
+  // A projection finishing after revocation cannot rearm its old wake.
+  assert.equal(await completeUpdateWake(storage, keys, data.get(keys.wake), 999, 106), false);
   assert.equal(data.has(keys.wake), false);
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "account" }));
   assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "successor", 107), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, processing, 0, 108), true);
+  assert.equal(await completeUpdateWake(storage, keys, processing, 0, 108), true);
   assert.deepEqual(data.get(keys.wake), { generation: 5, token: "successor", at: 107 });
   assert.equal(data.get("alarm"), 108);
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "smoke" }));
   assert.equal(await recordUpdateWake(storage, keys, 5, "smoke", 109), false);
   assert.equal(data.get("alarm"), 108);
+});
+
+test("a completed projection cannot recreate a wake for a replaced generation", async () => {
+  const keys = { scope: "scope", name: "name", revocation: "revoked:4", wake: "wake", idle: "idle" };
+  const data = new Map([
+    [keys.scope, parseRuntimeScope({ generation: 4, key_version: 1, mode: "account" })],
+    [keys.name, "crm-telegram-v1-" + "a".repeat(64)],
+  ]);
+  const storage = {
+    transaction: fn => fn({
+      get: async key => data.get(key),
+      put: async (key, value) => data.set(key, value),
+      delete: async key => data.delete(key),
+      setAlarm: async time => data.set("alarm", time),
+    }),
+  };
+  assert.equal(await recordUpdateWake(storage, keys, 4, "old", 100), true);
+  const old = data.get(keys.wake);
+  data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "account" }));
+  assert.equal(await completeUpdateWake(storage, keys, old, 500, 101), false);
+  assert.equal(data.has(keys.wake), false);
+  assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "new", 102), true);
+  assert.equal(await completeUpdateWake(storage, keys, old, 500, 103), true);
+  assert.deepEqual(data.get(keys.wake), { generation: 5, token: "new", at: 102 });
 });
 
 test("account alarm drains successive committed work without a new external wake", async () => {
@@ -145,11 +170,15 @@ test("account alarm drains successive committed work without a new external wake
   };
   assert.equal(await recordUpdateWake(storage, keys, 4, "enqueue", 100), true);
   const marker = data.get(keys.wake);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 101, 101), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 102, 102), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 500, 103), true);
+  assert.equal(await completeUpdateWake(storage, keys, marker, 101, 101), true);
+  assert.notEqual(data.get(keys.wake).token, marker.token);
+  assert.equal(await completeUpdateWake(storage, keys, data.get(keys.wake), 102, 102), true);
+  assert.equal(await completeUpdateWake(storage, keys, data.get(keys.wake), 500, 103), true);
   assert.deepEqual(alarms, [100, 101, 102, 500]);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 0, 500), false);
+  const next = data.get(keys.wake);
+  assert.equal(await completeUpdateWake(storage, keys, marker, 0, 104), true);
+  assert.deepEqual(data.get(keys.wake), next);
+  assert.equal(await completeUpdateWake(storage, keys, next, 0, 500), false);
   assert.equal(data.has(keys.wake), false);
 });
 
@@ -167,6 +196,30 @@ test("container lifecycle enforces observed transitions and measures each phase"
   assert.equal(lifecycle.transition("starting", 160).from, "failed");
   assert.equal(containerIdleDeadline(100, "account"), 300_100);
   assert.equal(containerIdleDeadline(100, "smoke"), 60_100);
+});
+
+test("in-flight TCP open cannot cross native exit or idle stop in the same generation", () => {
+  const lifecycle = new ContainerLifecycle(0);
+  assert.equal(lifecycle.captureTunnelEpoch(), null);
+  lifecycle.transition("starting", 1);
+  const first = lifecycle.captureTunnelEpoch();
+  assert.notEqual(first, null);
+  lifecycle.transition("restoring", 2);
+  lifecycle.transition("ready", 3);
+  assert.equal(lifecycle.acceptsTunnelEpoch(first), true);
+  lifecycle.transition("draining", 4);
+  assert.equal(lifecycle.acceptsTunnelEpoch(first), false);
+  lifecycle.transition("stopped", 5);
+  lifecycle.transition("starting", 6);
+  lifecycle.transition("restoring", 7);
+  const second = lifecycle.captureTunnelEpoch();
+  assert.notEqual(second, first);
+  assert.equal(lifecycle.acceptsTunnelEpoch(first), false);
+  lifecycle.transition("failed", 8);
+  assert.equal(lifecycle.acceptsTunnelEpoch(second), false);
+  lifecycle.transition("restoring", 9);
+  assert.equal(lifecycle.acceptsTunnelEpoch(second), false);
+  assert.equal(lifecycle.acceptsTunnelEpoch(lifecycle.captureTunnelEpoch()), true);
 });
 
 test("one command queue orders control and idle without poisoning later work", async () => {
@@ -217,7 +270,7 @@ test("one alarm preserves provider work and generation-scoped idle deadlines", a
   };
   assert.equal(await recordUpdateWake(storage, keys, 4, "work", 100), true);
   const wake = data.get(keys.wake);
-  assert.equal(await completeUpdateWake(storage, keys.wake, wake, 500, 101, keys.idle), true);
+  assert.equal(await completeUpdateWake(storage, keys, wake, 500, 101), true);
   assert.equal(await recordIdleDeadline(storage, keys, scope, "idle1", 150, 102), true);
   assert.equal(data.get("alarm"), 150);
   const idle = data.get(keys.idle);

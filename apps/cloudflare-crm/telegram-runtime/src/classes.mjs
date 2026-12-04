@@ -334,7 +334,7 @@ export class TelegramRuntime extends DurableObject {
           typeof name === "string" && !await this.ctx.storage.get(revocationKey(wake.generation))) {
         nextAt = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
       }
-      await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, nextAt, Date.now(), IDLE_DEADLINE_KEY);
+      await completeUpdateWake(this.ctx.storage, runtimeAlarmKeys(wake.generation), wake, nextAt, Date.now());
       return;
     }
     if (idle && markerDeadline(idle, now) <= now) {
@@ -819,7 +819,8 @@ export class TelegramRuntime extends DurableObject {
     ) return empty(404);
 
     if (action === "open") {
-      if (this.lifecycle.phase === "draining") return empty(409);
+      const epoch = this.lifecycle.captureTunnelEpoch();
+      if (epoch === null) return empty(409);
       if (request.method !== "POST") return empty(405);
       if (this.sockets.size >= 16) return empty(429);
       const bytes = new Uint8Array(await request.arrayBuffer());
@@ -839,10 +840,15 @@ export class TelegramRuntime extends DurableObject {
         const current = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
         const retired = await this.ctx.storage.get(revocationKey(generation));
         if (!matchesRuntimeGeneration(current, generation) ||
-            this.lifecycle.phase === "draining" ||
+            !this.lifecycle.acceptsTunnelEpoch(epoch) ||
             (retired && this.revokingGeneration !== generation)) {
           await socket.close();
           return empty(409);
+        }
+        // Concurrent opens may have filled the capacity while connect awaited.
+        if (this.sockets.size >= 16) {
+          await socket.close();
+          return empty(429);
         }
         const tunnelId = crypto.randomUUID();
         const state = {

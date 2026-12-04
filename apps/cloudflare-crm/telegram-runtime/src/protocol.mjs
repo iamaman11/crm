@@ -301,6 +301,7 @@ export class ContainerLifecycle {
     /** @type {ContainerPhase} */
     this.phase = "stopped";
     this.enteredAt = now;
+    this.tunnelEpoch = 0;
   }
 
   /** @param {ContainerPhase} next @param {number} now */
@@ -314,7 +315,18 @@ export class ContainerLifecycle {
     const event = { from: this.phase, to: next, duration_ms: Math.max(0, now - this.enteredAt) };
     this.phase = next;
     this.enteredAt = now;
+    // In-flight TCP opens must not cross a native stop/start boundary,
+    // even if the persistent Telegram authorization generation is unchanged.
+    if (["draining", "stopped", "failed"].includes(next)) this.tunnelEpoch += 1;
     return event;
+  }
+
+  captureTunnelEpoch() {
+    return ["starting", "restoring", "ready"].includes(this.phase) ? this.tunnelEpoch : null;
+  }
+
+  acceptsTunnelEpoch(epoch) {
+    return epoch !== null && this.captureTunnelEpoch() === epoch;
   }
 }
 
@@ -376,19 +388,25 @@ export async function recordUpdateWake(storage, keys, generation, token, now, re
   });
 }
 
-// Never erase a wake that arrived while projection was in flight.
-export async function completeUpdateWake(storage, key, wake, nextAt, now, idleKey) {
+// Never erase a newer wake or rearm work for a retired generation.
+export async function completeUpdateWake(storage, keys, wake, nextAt, now) {
   if (!Number.isSafeInteger(nextAt) || nextAt < 0) {
     throw new TypeError("invalid account alarm deadline");
   }
   return storage.transaction(async txn => {
-    const current = await txn.get(key);
+    const current = await txn.get(keys.wake);
     if (current?.token === wake.token && current?.generation === wake.generation) {
-      if (nextAt > 0) await txn.put(key, { ...wake, at: Math.max(now, nextAt) });
-      else await txn.delete(key);
+      const scope = await txn.get(keys.scope);
+      if (nextAt > 0 && scope?.mode === "account" &&
+          matchesRuntimeGeneration(scope, wake.generation) &&
+          !await txn.get(keys.revocation)) {
+        await txn.put(keys.wake, { generation: wake.generation, token: crypto.randomUUID(), at: Math.max(now, nextAt) });
+      } else {
+        await txn.delete(keys.wake);
+      }
     }
-    await scheduleAccountAlarm(txn, key, idleKey, now);
-    return Boolean(await txn.get(key));
+    await scheduleAccountAlarm(txn, keys.wake, keys.idle, now);
+    return Boolean(await txn.get(keys.wake));
   });
 }
 
