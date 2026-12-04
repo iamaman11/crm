@@ -33,6 +33,7 @@ enum ReplyState {
     Sending,
     Unknown,
     Held(ProviderHold),
+    FloodWaitUntil { seconds: u32, unix_seconds: i64 },
     Accepted { message_id: i32 },
 }
 
@@ -105,6 +106,10 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
             {
                 return Err(StoreError::InvalidState);
             }
+        } else if let ReplyState::FloodWaitUntil { seconds, unix_seconds } = reply.state {
+            if seconds == 0 || unix_seconds <= 0 {
+                return Err(StoreError::InvalidState);
+            }
         } else {
             pending += 1;
             if pending > 1 {
@@ -139,6 +144,10 @@ pub struct ProofJournal(pub(super) Arc<Store>);
 
 impl ProofJournal {
     pub(crate) fn status(&self) -> Result<JournalStatus, ProviderError> {
+        self.status_at(crate::runtime::unix_now()?)
+    }
+
+    fn status_at(&self, now: i64) -> Result<JournalStatus, ProviderError> {
         self.0
             .journal_read(|snapshot| {
                 let checkpoint = match snapshot.checkpoint {
@@ -156,6 +165,14 @@ impl ProofJournal {
                         }
                         ReplyState::Sending | ReplyState::Unknown => PendingState::Unknown,
                         ReplyState::Held(hold) => PendingState::Held(hold),
+                        ReplyState::FloodWaitUntil { seconds, unix_seconds } => {
+                            if now >= unix_seconds {
+                                continue;
+                            }
+                            PendingState::Held(ProviderHold::FloodWait {
+                                seconds: Some(seconds),
+                            })
+                        }
                     };
                     if pending.replace(PendingReply { random_id, state }).is_some() {
                         return Err(StoreError::InvalidState);
@@ -257,6 +274,9 @@ impl ProofJournal {
                         ReplyState::Accepted { message_id } => SendOutcome::Accepted { message_id },
                         ReplyState::Sending | ReplyState::Unknown => SendOutcome::Unknown,
                         ReplyState::Held(hold) => SendOutcome::Held(hold),
+                        ReplyState::FloodWaitUntil { seconds, .. } => {
+                            SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(seconds) })
+                        }
                     }))
             })
             .map_err(|_| ProviderError::JournalUnconfirmed)
@@ -281,7 +301,7 @@ impl ProofJournal {
             Some(ReplyState::Accepted { message_id: known }) if known == message_id => {
                 return Ok(());
             }
-            Some(ReplyState::Accepted { .. } | ReplyState::Held(_)) => {
+            Some(ReplyState::Accepted { .. } | ReplyState::Held(_) | ReplyState::FloodWaitUntil { .. }) => {
                 return Err(ProviderError::InvalidReply);
             }
             Some(ReplyState::Sending | ReplyState::Unknown) => {}
@@ -405,12 +425,13 @@ impl RecoveryJournal for ProofJournal {
     }
 }
 
-impl ReplyJournal for ProofJournal {
-    fn mark_sending(
+impl ProofJournal {
+    fn mark_sending_at(
         &mut self,
         account: i64,
         inbound: InboundIdentity,
         intent: &ReplyIntent,
+        now: i64,
     ) -> Result<(), ProviderError> {
         self.0.require_peer(account, inbound.peer_user_id)?;
         if inbound.peer_user_id != intent.peer_user_id()
@@ -427,13 +448,22 @@ impl ReplyJournal for ProofJournal {
                         .is_some_and(|message| {
                             !message.outgoing && (message.deleted || message.text.is_some())
                         })
-                    || snapshot.replies.contains_key(&intent.random_id())
-                    || snapshot
-                        .replies
-                        .values()
-                        .any(|reply| !matches!(reply.state, ReplyState::Accepted { .. }))
+                    || snapshot.replies.values().any(|reply| match reply.state {
+                        ReplyState::Accepted { .. } => false,
+                        ReplyState::FloodWaitUntil { unix_seconds, .. } => now < unix_seconds,
+                        _ => true,
+                    })
                 {
                     return Err(StoreError::InvalidState);
+                }
+                if let Some(previous) = snapshot.replies.get(&intent.random_id()) {
+                    if !matches!(previous.state, ReplyState::FloodWaitUntil { unix_seconds, .. } if now >= unix_seconds)
+                        || previous.peer_user_id != inbound.peer_user_id
+                        || previous.inbound_message_id != inbound.message_id
+                        || previous.text != intent.text()
+                    {
+                        return Err(StoreError::InvalidState);
+                    }
                 }
                 snapshot.replies.insert(
                     intent.random_id(),
@@ -449,11 +479,12 @@ impl ReplyJournal for ProofJournal {
             .map_err(|_| ProviderError::JournalUnconfirmed)
     }
 
-    fn record_outcome(
+    fn record_outcome_at(
         &mut self,
         account: i64,
         random_id: i64,
         outcome: SendOutcome,
+        now: i64,
     ) -> Result<(), ProviderError> {
         self.0.require_account(account)?;
         self.0
@@ -471,11 +502,38 @@ impl ReplyJournal for ProofJournal {
                     }
                     SendOutcome::Accepted { .. } => return Err(StoreError::InvalidState),
                     SendOutcome::Unknown => ReplyState::Unknown,
+                    SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(seconds) })
+                        if seconds > 0 => ReplyState::FloodWaitUntil {
+                            seconds,
+                            unix_seconds: now.checked_add(i64::from(seconds))
+                                .and_then(|value| value.checked_add(1))
+                                .ok_or(StoreError::InvalidState)?,
+                        },
                     SendOutcome::Held(hold) => ReplyState::Held(hold),
                 };
                 Ok(())
             })
             .map_err(|_| ProviderError::JournalUnconfirmed)
+    }
+}
+
+impl ReplyJournal for ProofJournal {
+    fn mark_sending(
+        &mut self,
+        account: i64,
+        inbound: InboundIdentity,
+        intent: &ReplyIntent,
+    ) -> Result<(), ProviderError> {
+        self.mark_sending_at(account, inbound, intent, crate::runtime::unix_now()?)
+    }
+
+    fn record_outcome(
+        &mut self,
+        account: i64,
+        random_id: i64,
+        outcome: SendOutcome,
+    ) -> Result<(), ProviderError> {
+        self.record_outcome_at(account, random_id, outcome, crate::runtime::unix_now()?)
     }
 }
 
@@ -561,7 +619,9 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 .get_mut(random_id)
                 .ok_or(StoreError::InvalidState)?;
             match reply.state {
-                ReplyState::Held(_) => return Err(StoreError::InvalidState),
+                ReplyState::Held(_) | ReplyState::FloodWaitUntil { .. } => {
+                    return Err(StoreError::InvalidState);
+                }
                 ReplyState::Accepted { message_id: known } if known != *message_id => {
                     return Err(StoreError::InvalidState);
                 }
@@ -802,7 +862,7 @@ mod tests {
         journal.mark_sending(10, inbound, &intent).unwrap();
         let hold = ProviderHold::FloodWait { seconds: Some(31) };
         journal
-            .record_outcome(10, 91, SendOutcome::Held(hold))
+            .record_outcome_at(10, 91, SendOutcome::Held(hold), 100)
             .unwrap();
         drop(session);
         drop(journal);
@@ -811,7 +871,7 @@ mod tests {
             .into_parts();
         assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Held(hold)));
         assert_eq!(
-            journal.status().unwrap().pending,
+            journal.status_at(131).unwrap().pending,
             Some(PendingReply {
                 random_id: 91,
                 state: PendingState::Held(hold),
@@ -823,7 +883,15 @@ mod tests {
             peer_user_id: 20,
             message_id: 18,
         };
-        assert!(journal.mark_sending(10, next_inbound, &next).is_err());
+        assert!(journal.mark_sending_at(10, next_inbound, &next, 131).is_err());
+        assert!(journal.mark_sending_at(10, inbound, &intent, 131).is_err());
+        assert_eq!(journal.status_at(132).unwrap().pending, None);
+        let changed = ReplyIntent::new(20, 17, 91, Zeroizing::new("changed".into())).unwrap();
+        assert!(journal.mark_sending_at(10, inbound, &changed, 132).is_err());
+        journal.mark_sending_at(10, inbound, &intent, 132).unwrap();
+        journal.record_outcome_at(10, 91, SendOutcome::Accepted { message_id: 42 }, 132).unwrap();
+        assert!(journal.mark_sending_at(10, inbound, &intent, 133).is_err());
+        journal.mark_sending_at(10, next_inbound, &next, 133).unwrap();
     }
 
     #[test]

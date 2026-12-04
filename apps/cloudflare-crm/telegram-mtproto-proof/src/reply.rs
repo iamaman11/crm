@@ -96,7 +96,8 @@ pub enum SendOutcome {
 }
 
 /// A failed prewrite remains fail-closed until a deliberate restart.
-/// Only the exact durable receipt can release an in-flight write.
+/// Only exact durable acceptance or an explicit timed provider rejection
+/// releases the in-flight write. The journal enforces the provider deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendGate {
     Ready,
@@ -107,7 +108,11 @@ pub(crate) enum SendGate {
 impl SendGate {
     pub(crate) fn reconcile(&mut self, receipt: Option<SendOutcome>) {
         if matches!(self, Self::AwaitingReceipt(_))
-            && matches!(receipt, Some(SendOutcome::Accepted { .. }))
+            && matches!(
+                receipt,
+                Some(SendOutcome::Accepted { .. })
+                    | Some(SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(1..) }))
+            )
         {
             *self = Self::Ready;
         }

@@ -361,7 +361,7 @@ impl Drop for ProofRuntime {
     }
 }
 
-fn unix_now() -> Result<i64, ProviderError> {
+pub(crate) fn unix_now() -> Result<i64, ProviderError> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ProviderError::ClockInvalid)?
@@ -425,6 +425,11 @@ mod tests {
         assert_eq!(gate, SendGate::AwaitingReceipt(44));
         gate.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
         assert_eq!(gate, SendGate::Ready);
+        let mut timed = SendGate::AwaitingReceipt(44);
+        timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait { seconds: None })));
+        assert_eq!(timed, SendGate::AwaitingReceipt(44));
+        timed.reconcile(Some(SendOutcome::Held(ProviderHold::FloodWait { seconds: Some(31) })));
+        assert_eq!(timed, SendGate::Ready);
         let mut prewrite = SendGate::JournalUnconfirmed;
         prewrite.reconcile(Some(SendOutcome::Accepted { message_id: 9 }));
         assert_eq!(prewrite, SendGate::JournalUnconfirmed);
