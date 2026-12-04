@@ -15,6 +15,7 @@ export const sectionLabels={
   tasks:"Задачи",
   automation:"Автоматизация",
   team:"Команда",
+  telegram:"Telegram",
   consents:"Коммуникации",
   review:"Качество и совпадения",
   privacy:"Запросы о данных",
@@ -39,7 +40,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -183,6 +184,12 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"automation",partyId:"",accountId:"",
       ...(id?{interactionId:id}:{})};
+  }
+  if(path==="telegram"){
+    const ids=params.getAll("conversationId"),id=ids[0]??"";
+    if([...params.keys()].some(key=>key!=="conversationId")||ids.length>1||(ids.length>0&&(!id||!validTeamId(id))))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"telegram",partyId:"",accountId:"",...(id?{conversationId:id}:{})};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];

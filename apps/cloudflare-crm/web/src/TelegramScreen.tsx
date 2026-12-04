@@ -1,0 +1,167 @@
+import {useCallback,useEffect,useState} from "react";
+import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
+import {
+  TelegramMessageDirection,TelegramMessageStatus,TelegramOutboxStatus,
+  type TelegramConversationEntry,type TelegramConversation,
+} from "@ultimate-crm/client/cloudflare";
+import {api,dateText} from "./api";
+import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
+import {navigateTo} from "./navigation";
+import styles from "./TelegramScreen.module.css";
+
+const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
+  [TelegramOutboxStatus.QUEUED]:"В очереди",
+  [TelegramOutboxStatus.CLAIMED]:"В обработке",
+  [TelegramOutboxStatus.SENDING]:"Отправляется",
+  [TelegramOutboxStatus.RETRY_SCHEDULED]:"Ожидает Telegram",
+  [TelegramOutboxStatus.ACCEPTED_BY_TELEGRAM]:"Принято Telegram",
+  [TelegramOutboxStatus.UNKNOWN]:"Результат не подтверждён",
+  [TelegramOutboxStatus.FAILED]:"Не отправлено",
+  [TelegramOutboxStatus.CANCELLED]:"Отменено",
+};
+function peerName(value:TelegramConversation):string{
+  return value.peerDisplayName||value.peerUsername||value.peerUserId.toString();
+}
+function entryKey(value:TelegramConversationEntry):string{
+  switch(value.entry.case){
+    case "message":return "message:"+value.entry.value.messageId;
+    case "outboxItem":return "outbox:"+value.entry.value.outboxId;
+    default:return "";
+  }
+}
+function Message({item}:{item:TelegramConversationEntry}){
+  if(item.entry.case==="message"){
+    const value=item.entry.value;
+    const outgoing=value.direction===TelegramMessageDirection.OUTBOUND;
+    return <li className={outgoing?styles.outgoing:styles.incoming}>
+      <div className={styles.bubble}>
+        <p>{value.status===TelegramMessageStatus.TOMBSTONED?"Сообщение удалено":value.bodyText}</p>
+        <small>{dateText(value.occurredAt)}{value.status===TelegramMessageStatus.EDITED?" · изменено":""}
+          {value.actorIdentity?" · "+value.actorIdentity:""}</small>
+      </div>
+    </li>;
+  }
+  if(item.entry.case==="outboxItem"){
+    const value=item.entry.value;
+    return <li className={styles.outgoing}><div className={styles.bubble}>
+      <p>{value.bodyText}</p>
+      <small>{dateText(value.createdAt)} · {replyLabels[value.status]??"Неизвестный статус"}
+        {value.retryAfter?" · "+dateText(value.retryAfter):""}</small>
+    </div></li>;
+  }
+  return null;
+}
+function Chat({conversationId}:{conversationId:string}){
+  const [cursor,setCursor]=useState("");
+  const [text,setText]=useState("");
+  const conversation=useQuery(useCallback((signal:AbortSignal)=>
+    api.telegramInbox.getConversation({conversationId},{signal}),[conversationId]));
+  const history=useQuery(useCallback((signal:AbortSignal)=>
+    api.telegramInbox.listMessages({conversationId,page:{pageSize:50,pageToken:cursor}},{signal}),
+    [conversationId,cursor]));
+  const mutation=useMutation({
+    storageKey:"crm.telegram.reply.pending.v1:"+conversationId,
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>(await api.telegramInbox.getReplyReceipt({
+      conversationId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:async()=>{setText("");setCursor("");await history.reload();}
+  });
+  const reload=useCallback(async()=>{
+    await Promise.all([conversation.reload(),history.reload()]);
+  },[conversation.reload,history.reload]);
+  // Foreground read polling only, never automatic mutation replay.
+  useEffect(()=>{
+    if(cursor)return;
+    const refresh=()=>{if(document.visibilityState==="visible")void reload().catch(()=>{});};
+    const timer=window.setInterval(refresh,10_000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+  },[cursor,reload]);
+  const current=conversation.data?.conversation;
+  const canReply=conversation.data?.canReply===true&&!conversation.stale&&!conversation.error;
+  const entries=(history.data?.entries??[]).filter(item=>entryKey(item)).slice().reverse();
+  return <section className={styles.chat} aria-label="Переписка">
+    <div className={styles.heading}>
+      <h2>{current?peerName(current):"Переписка"}</h2>
+      <Button variant="secondary" disabled={history.busy||conversation.busy}
+        onClick={()=>void reload().catch(()=>{})}>Обновить</Button>
+    </div>
+    <QueryNotice query={conversation}/>
+    {current?.partyId&&<a href={"#parties?partyId="+encodeURIComponent(current.partyId)}>Карточка участника</a>}
+    <QueryNotice query={history}/>
+    {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={history.busy}
+      onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
+    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>К последним сообщениям</Button>}
+    <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item}/>)}</ol>
+    {!history.busy&&!history.error&&entries.length===0&&<p>Нет сообщений на этой странице.</p>}
+    <form className={styles.composer} onSubmit={event=>{
+      event.preventDefault();
+      if(!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096)return;
+      void mutation.runIntent(()=>prepareMutation(input=>api.telegramInbox.queueReply(input),{
+        conversationId,text,precondition:{idempotencyKey:mutation.key}
+      },conversationId),async()=>{setText("");setCursor("");await history.reload();});
+    }}>
+      <label htmlFor="telegram-message">Сообщение</label>
+      <textarea id="telegram-message" rows={3} value={text}
+        disabled={!canReply||mutation.pending||mutation.busy} maxLength={8192}
+        onChange={event=>{setText(event.target.value);mutation.changed();}}/>
+      <div className={styles.heading}>
+        <small>{[...text].length}/4096</small>
+        <Button type="submit" disabled={!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096}>
+          Отправить
+        </Button>
+      </div>
+      {current&&!canReply&&!conversation.busy&&<p>Отправка недоступна по текущему разрешению CRM.</p>}
+    </form>
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+export function TelegramScreen({initialConversationId}:{initialConversationId:string}){
+  const [accountId,setAccountId]=useState("");
+  const [accountCursor,setAccountCursor]=useState("");
+  const [searchDraft,setSearchDraft]=useState("");
+  const [search,setSearch]=useState("");
+  const [cursor,setCursor]=useState("");
+  const accounts=useQuery(useCallback((signal:AbortSignal)=>api.telegramAccounts.listAccessibleAccounts({
+    page:{pageSize:50,pageToken:accountCursor}
+  },{signal}),[accountCursor]));
+  const conversations=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listConversations({
+    page:{pageSize:50,pageToken:cursor},search,...(accountId?{accountId}:{})
+  },{signal}),[accountId,search,cursor]));
+  return <>
+    <PageHeader title="Telegram" description="Рабочие личные диалоги"/>
+    <div className={styles.layout}>
+      <Card title="Диалоги">
+        <label htmlFor="telegram-account">Аккаунт</label>
+        <select id="telegram-account" value={accountId} onChange={event=>{setAccountId(event.target.value);setCursor("");}}>
+          <option value="">Все доступные аккаунты</option>
+          {accountId&&!accounts.data?.accounts.some(item=>item.accountId===accountId)&&<option value={accountId}>{accountId}</option>}
+          {accounts.data?.accounts.map(item=><option key={item.accountId} value={item.accountId}>{item.ownerIdentity}</option>)}
+        </select>
+        <QueryNotice query={accounts}/>
+        {(accountCursor||accounts.data?.pageInfo?.nextPageToken)&&<Paging
+          next={accounts.data?.pageInfo?.nextPageToken??""} busy={accounts.busy}
+          onNext={()=>setAccountCursor(accounts.data?.pageInfo?.nextPageToken??"")} onFirst={()=>setAccountCursor("")}/>}
+        <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(searchDraft.trim());setCursor("");}}>
+          <input aria-label="Поиск диалогов" placeholder="Поиск" maxLength={200} value={searchDraft}
+            onChange={event=>setSearchDraft(event.target.value)}/>
+          <Button type="submit" variant="secondary">Найти</Button>
+        </form>
+        <QueryNotice query={conversations}/>
+        <ul className={styles.dialogs}>{conversations.data?.conversations.map(item=><li key={item.conversationId}>
+          <button type="button" aria-current={initialConversationId===item.conversationId?"page":undefined}
+            onClick={()=>navigateTo("#telegram?conversationId="+encodeURIComponent(item.conversationId))}>
+            <strong>{peerName(item)}</strong>
+            <small>{dateText(item.lastMessageAt)}{item.unreadCount>0n?" · "+item.unreadCount.toString():""}</small>
+          </button>
+        </li>)}</ul>
+        {!conversations.busy&&!conversations.error&&conversations.data?.conversations.length===0&&<p>Нет доступных диалогов.</p>}
+        <Paging next={conversations.data?.pageInfo?.nextPageToken??""} busy={conversations.busy}
+          onNext={()=>setCursor(conversations.data?.pageInfo?.nextPageToken??"")} onFirst={()=>setCursor("")}/>
+      </Card>
+      {initialConversationId?<Chat key={initialConversationId} conversationId={initialConversationId}/>:
+        <FeedbackPanel tone="warning" title="Выберите диалог"/>}
+    </div>
+  </>;
+}

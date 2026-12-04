@@ -19,6 +19,7 @@ import {CatalogScreen} from "./CatalogScreen";
 import {OrdersScreen} from "./OrdersScreen";
 import {ContractsScreen} from "./ContractsScreen";
 import {ConsentScreen} from "./ConsentScreen";
+import {TelegramScreen} from "./TelegramScreen";
 import {ReviewScreen} from "./ReviewScreen";
 import {PrivacyScreen} from "./PrivacyScreen";
 import {EnrichmentScreen} from "./EnrichmentScreen";
@@ -73,6 +74,7 @@ function App() {
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
+    route.screen==="telegram"?<TelegramScreen initialConversationId={route.conversationId??""}/>:
     route.screen==="consents"?<ConsentScreen/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen/>:
