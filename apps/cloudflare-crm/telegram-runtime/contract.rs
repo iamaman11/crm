@@ -116,6 +116,7 @@ pub enum RuntimeCommand {
     Revoke,
     Status,
     ListMessages,
+    AcknowledgeMessages,
     SendReply,
     GetReplyOutcome,
 }
@@ -337,6 +338,7 @@ pub enum ControlResult {
         has_more: bool,
         revision: u64,
     },
+    MessagesAcknowledged { through: MessageCursor },
     SendOutcome {
         #[serde(with = "decimal_random_id")]
         random_id: i64,

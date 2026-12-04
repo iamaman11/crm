@@ -153,6 +153,14 @@ impl RuntimeClient {
         .await
     }
 
+    pub async fn acknowledge_messages(&self,request_id:&str,through:MessageCursor)->Result<ControlResult> {
+        self.execute_request(request_id,ControlRequest {
+            command:RuntimeCommand::AcknowledgeMessages,
+            after:Some(through),
+            ..Default::default()
+        }).await
+    }
+
     pub async fn send_reply(
         &self,
         request_id: &str,

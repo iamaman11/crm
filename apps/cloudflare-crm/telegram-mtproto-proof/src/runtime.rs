@@ -301,6 +301,14 @@ impl ProofRuntime {
         self.journal.messages_after(after, limit)
     }
 
+    pub fn acknowledge_messages(&self,through:crate::runtime_contract::MessageCursor)->Result<(),ProviderError> {
+        self.ensure_runner()?;
+        if self.transport.phase!=Phase::Verified {
+            return Err(ProviderError::InvalidTransition);
+        }
+        self.journal.acknowledge_messages(through)
+    }
+
     pub fn outcome(&self, random_id: i64) -> Result<Option<SendOutcome>, ProviderError> {
         self.journal.outcome(random_id)
     }

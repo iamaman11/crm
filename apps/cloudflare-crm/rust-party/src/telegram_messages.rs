@@ -2057,6 +2057,14 @@ async fn sync_account_inner(
         return Ok(None);
     }
     let state = read_sync_state(&db, tenant, &account).await?;
+    // Only the persisted D1 cursor authorizes removal of projected text.
+    if let Some(through)=cursor_from_state(&state)? {
+        match runtime.acknowledge_messages(&sync_request_id()?,through).await? {
+            ControlResult::MessagesAcknowledged {through:confirmed} if confirmed==through=>{},
+            ControlResult::Rejected {code,..}=>return Err(OwnerConnectionError::RuntimeRejected(code)),
+            _=>return Err(OwnerConnectionError::InvalidState),
+        }
+    }
     let recovery_id = sync_request_id()?;
     let mut recovery = match runtime
         .execute(&recovery_id, RuntimeCommand::RecoverOnce)
@@ -2136,6 +2144,14 @@ async fn sync_account_inner(
         revision = page_revision;
         if !has_more {
             break;
+        }
+    }
+    let committed=read_sync_state(&db,tenant,&account).await?;
+    if let Some(through)=cursor_from_state(&committed)? {
+        match runtime.acknowledge_messages(&sync_request_id()?,through).await? {
+            ControlResult::MessagesAcknowledged {through:confirmed} if confirmed==through=>{},
+            ControlResult::Rejected {code,..}=>return Err(OwnerConnectionError::RuntimeRejected(code)),
+            _=>return Err(OwnerConnectionError::InvalidState),
         }
     }
     super::activity_interactions::project_telegram(&db,tenant,account_id,request_id).await

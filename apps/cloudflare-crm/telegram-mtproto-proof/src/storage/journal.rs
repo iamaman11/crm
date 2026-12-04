@@ -5,6 +5,8 @@ use crate::{
     SendOutcome,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use crate::runtime_contract::MessageCursor;
 use std::{collections::BTreeSet, sync::Arc};
 use zeroize::Zeroize;
 
@@ -17,6 +19,8 @@ pub(super) struct MessageRecord {
     sent_at: i32,
     edited_at: Option<i32>,
     text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_text_hash: Option<[u8; 32]>,
     deleted: bool,
 }
 
@@ -58,7 +62,20 @@ pub(super) fn message_key(peer_user_id: i64, message_id: i32) -> String {
     format!("{peer_user_id}:{message_id}")
 }
 
+fn cursor_position(cursor: MessageCursor) -> (u64, i64, i32) {
+    (cursor.revision,cursor.peer_user_id,cursor.message_id)
+}
+fn message_position(message: &MessageRecord) -> (u64,i64,i32) {
+    (message.change_revision,message.peer_user_id,message.message_id)
+}
+fn text_hash(text: &str) -> [u8;32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
 pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
+    if snapshot.archived_through.is_some_and(|cursor| cursor.revision==0 || cursor.revision>snapshot.revision || cursor.peer_user_id<=0 || cursor.message_id<=0) {
+        return Err(StoreError::InvalidState);
+    }
     if snapshot.messages.len() + snapshot.excluded_message_ids.len() > MAX_JOURNAL_MESSAGES
         || snapshot.excluded_message_ids.iter().any(|id| *id <= 0)
         || snapshot.replies.len() > MAX_JOURNAL_REPLIES
@@ -70,7 +87,9 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
                 || *key != message_key(message.peer_user_id, message.message_id)
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
-                || (message.deleted && message.text.is_some())
+                || (message.deleted && (message.text.is_some() || message.archived_text_hash.is_some()))
+                || (message.text.is_some() && message.archived_text_hash.is_some())
+                || (message.archived_text_hash.is_some() && !snapshot.archived_through.is_some_and(|cursor| message_position(message) <= cursor_position(cursor)))
                 || message
                     .text
                     .as_ref()
@@ -196,7 +215,7 @@ impl ProofJournal {
                     .messages
                     .iter()
                     .filter(|(_, message)| {
-                        !message.outgoing && !message.deleted && message.text.is_some()
+                        !message.outgoing && !message.deleted && (message.text.is_some() || message.archived_text_hash.is_some())
                     })
                     .map(|(_, message)| InboundIdentity {
                         peer_user_id: message.peer_user_id,
@@ -227,6 +246,9 @@ impl ProofJournal {
         }
         self.0
             .journal_read(|snapshot| {
+                if snapshot.archived_through.is_some_and(|floor| after.is_none_or(|cursor| cursor_position(cursor)<cursor_position(floor))) {
+                    return Err(StoreError::InvalidState);
+                }
                 let mut records = snapshot.messages.values().collect::<Vec<_>>();
                 records.sort_by_key(|message| {
                     (message.change_revision, message.peer_user_id, message.message_id)
@@ -261,6 +283,30 @@ impl ProofJournal {
                 Ok((items, next, has_more, snapshot.revision))
             })
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)
+    }
+
+    /// The CRM D1 projection acknowledges its durable cursor, not a local
+    /// read. Keep identity/timestamps and a content hash for late replay,
+    /// edits and deletes. Never discard newer changes or send receipts.
+    pub(crate) fn acknowledge_messages(&self, through: MessageCursor) -> Result<(),ProviderError> {
+        self.0.journal_change(|snapshot| {
+            if through.revision==0 || through.revision>snapshot.revision || through.peer_user_id<=0 || through.message_id<=0 {
+                return Err(StoreError::InvalidState);
+            }
+            if snapshot.archived_through.is_some_and(|old| cursor_position(through)<=cursor_position(old)) {
+                return Ok(());
+            }
+            for message in snapshot.messages.values_mut() {
+                if message_position(message)<=cursor_position(through) {
+                    if let Some(mut text)=message.text.take() {
+                        message.archived_text_hash=Some(text_hash(&text));
+                        text.zeroize();
+                    }
+                }
+            }
+            snapshot.archived_through=Some(through);
+            Ok(())
+        }).map_err(|_|ProviderError::RecoveryCommitUnconfirmed)
     }
 
     /// A persisted SENDING without a receipt is unknown after restart.
@@ -446,7 +492,7 @@ impl ProofJournal {
                         .messages
                         .get(&message_key(inbound.peer_user_id, inbound.message_id))
                         .is_some_and(|message| {
-                            !message.outgoing && (message.deleted || message.text.is_some())
+                            !message.outgoing && (message.deleted || message.text.is_some() || message.archived_text_hash.is_some())
                         })
                     || snapshot.replies.values().any(|reply| match reply.state {
                         ReplyState::Accepted { .. } => false,
@@ -558,6 +604,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 sent_at: *sent_at,
                 edited_at: *edited_at,
                 text: Some(text.to_string()),
+                archived_text_hash: None,
                 deleted: false,
             },
         ),
@@ -579,6 +626,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 sent_at: *sent_at,
                 edited_at: *edited_at,
                 text: None,
+                archived_text_hash: None,
                 deleted: false,
             },
         ),
@@ -593,6 +641,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             if let Some(mut text) = message.text.take() {
                 text.zeroize();
             }
+            message.archived_text_hash = None;
             if !message.deleted {
                 message.change_revision =
                     snapshot.revision.checked_add(1).ok_or(StoreError::Capacity)?;
@@ -660,6 +709,13 @@ fn upsert_message(
             return Ok(());
         }
         if current.edited_at == next.edited_at {
+            if let Some(hash)=current.archived_text_hash {
+                return if next.text.as_deref().is_some_and(|text|text_hash(text)==hash) {
+                    Ok(())
+                } else {
+                    Err(StoreError::InvalidState)
+                };
+            }
             next.change_revision = current.change_revision;
             return if current == &next {
                 Ok(())
@@ -926,6 +982,16 @@ mod tests {
         let (items, cursor, more, _) = journal.messages_after(cursor, 1).unwrap();
         assert_eq!(items[0].message_id, 18);
         assert!(!more);
+        journal.acknowledge_messages(cursor.unwrap()).unwrap();
+        journal.acknowledge_messages(cursor.unwrap()).unwrap();
+        assert!(journal.messages_after(None, 1).is_err());
+        assert_eq!(journal.inbound_messages().unwrap().len(),2);
+        journal.0.journal_read(|snapshot| {
+            let item=&snapshot.messages[&message_key(20,17)];
+            assert!(item.text.is_none());
+            assert_eq!(item.archived_text_hash,Some(text_hash("original")));
+            Ok(())
+        }).unwrap();
         journal
             .0
             .change(|snapshot| {

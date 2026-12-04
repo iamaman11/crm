@@ -299,8 +299,9 @@ export class TelegramRuntime extends DurableObject {
       // Claim mutating commands before container startup. If the process is
       // unavailable, the durable outcome is a typed rejection, not an
       // unrecorded attempt that a client might accidentally execute twice.
-      const readOnly = ["status", "list_messages", "get_reply_outcome"].includes(command);
-      if (!readOnly) {
+      // Acknowledgement is a monotonic, repeatable storage operation, not a provider write.
+      const replaySafe = ["status", "list_messages", "get_reply_outcome", "acknowledge_messages"].includes(command);
+      if (!replaySafe) {
         const attempt = await claimControlAttempt(
           this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command, fingerprint,
         );
@@ -330,7 +331,7 @@ export class TelegramRuntime extends DurableObject {
           code: "runner_unavailable",
           retry_after_seconds: null,
         };
-        if (!readOnly) {
+        if (!replaySafe) {
           await this.ctx.storage.put(controlAttemptKey(metadata), {
             state: "completed", command, code: unavailable.code,
             ...(command === "send_reply" ? { fingerprint } : {}),
@@ -367,7 +368,7 @@ export class TelegramRuntime extends DurableObject {
         }
         return this.retiredResponse(metadata, { confirmed }, false);
       }
-      if (!readOnly && command !== "revoke" && response.ok) {
+      if (!replaySafe && command !== "revoke" && response.ok) {
         const outcome = await response.clone().json();
         const completed = controlCompletion(command, metadata, outcome);
         if (!completed) return empty(502);

@@ -8,7 +8,7 @@ export const MAX_PASSWORD_BYTES = 4096;
 export const MAX_CONTROL_BODY_BYTES = 20_000;
 const controlCommands = new Set([
   "start_qr", "poll_qr", "initialize_recovery", "recover_once", "revoke", "status",
-  "list_messages", "send_reply", "get_reply_outcome",
+  "list_messages", "acknowledge_messages", "send_reply", "get_reply_outcome",
 ]);
 
 export function parseControlMetadata(headers, scope) {

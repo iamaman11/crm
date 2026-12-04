@@ -191,6 +191,8 @@ struct Snapshot {
     library_updates: UpdatesState,
     checkpoint: Checkpoint,
     messages: BTreeMap<String, MessageRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_through: Option<crate::runtime_contract::MessageCursor>,
     excluded_message_ids: BTreeSet<i32>,
     replies: BTreeMap<i64, ReplyRecord>,
 }
@@ -209,6 +211,7 @@ impl Snapshot {
             library_updates: UpdatesState::default(),
             checkpoint: Checkpoint::Absent,
             messages: BTreeMap::new(),
+            archived_through: None,
             excluded_message_ids: BTreeSet::new(),
             replies: BTreeMap::new(),
         }

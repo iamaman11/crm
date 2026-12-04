@@ -185,6 +185,13 @@ async fn run(runtime: &mut ProofRuntime, mut request: ControlRequest) -> Control
                 Err(error) => rejected(error),
             }
         }
+        RuntimeCommand::AcknowledgeMessages => {
+            let Some(through)=request.after else {return rejected(ProviderError::InvalidReply);};
+            match runtime.acknowledge_messages(through) {
+                Ok(())=>ControlResult::MessagesAcknowledged {through},
+                Err(error)=>rejected(error),
+            }
+        }
         RuntimeCommand::SendReply => {
             let peer_user_id = request.peer_user_id.unwrap_or_default();
             let inbound_message_id = request.inbound_message_id.unwrap_or_default();
