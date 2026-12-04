@@ -31,6 +31,7 @@ type Result<T> = std::result::Result<T, RuntimeClientError>;
 pub struct RuntimeClient {
     stub: Stub,
     scope: RuntimeScope,
+    name: String,
     require_existing_session: bool,
 }
 
@@ -39,6 +40,7 @@ struct RuntimeConfigureRequest {
     generation: u64,
     key_version: u32,
     mode: RuntimeMode,
+    runtime_name: String,
     require_existing_session: bool,
 }
 
@@ -70,6 +72,7 @@ impl RuntimeClient {
         Ok(Self {
             stub,
             scope,
+            name,
             require_existing_session,
         })
     }
@@ -79,6 +82,7 @@ impl RuntimeClient {
             generation: self.scope.generation,
             key_version: self.scope.key_version,
             mode: self.scope.mode,
+            runtime_name: self.name.clone(),
             require_existing_session: self.require_existing_session,
         })
         .map_err(|_| RuntimeClientError::InvalidScope)?;

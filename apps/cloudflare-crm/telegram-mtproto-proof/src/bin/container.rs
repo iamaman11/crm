@@ -17,7 +17,7 @@ use axum::{
 };
 use crm_telegram_mtproto_proof::{
     AuthState, ProofRuntime, ProofScope, ProofStore, ProviderError, R2ProbeStatus, R2SnapshotStore,
-    SendReadiness,
+    SendReadiness, UpdateSignal,
 };
 use serde::Serialize;
 use std::{net::SocketAddr, sync::Arc};
@@ -207,6 +207,28 @@ async fn start_account_runtime() -> Result<ProofRuntime, ()> {
     Ok(runtime)
 }
 
+/// Wake the owning Durable Object with metadata only. The update batches
+/// remain in the native runtime and D1 still owns the durable ACK.
+async fn forward_update_wakes(mut updates: UpdateSignal) {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+    else {
+        eprintln!("crm-telegram-container update wake client unavailable");
+        return;
+    };
+    while updates.changed().await.is_ok() {
+        match client.post("http://crm-updates/wake").send().await {
+            Ok(response) if response.status() == StatusCode::NO_CONTENT => {}
+            _ => eprintln!("crm-telegram-container update wake unconfirmed"),
+        }
+        // The next native event or the existing recovery Cron catches up
+        // after failure; no provider update or cursor is acknowledged here.
+    }
+}
+
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
@@ -250,6 +272,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let wake_task = if let Some(runtime) = &runtime {
+        let signal = runtime.lock().await.subscribe_updates();
+        Some(tokio::spawn(forward_update_wakes(signal)))
+    } else {
+        None
+    };
     let state = AppState { runtime };
     let app = Router::new()
         .route("/health", get(health))
@@ -274,6 +302,9 @@ async fn main() {
     tokio::select! {
         result = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()) => {
             let result: Result<(), std::io::Error> = result;
+            if let Some(task) = wake_task {
+                task.abort();
+            }
             let _ = shutdown_tx.send(true);
             if let Err(error) = result {
                 eprintln!("crm-telegram-container HTTP server failed: {error}");

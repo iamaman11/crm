@@ -2741,6 +2741,19 @@ pub async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     }
 }
 
+/// Private WorkerEntrypoint method, never a public Connect or HTTP route.
+#[cfg(feature = "native")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn telegram_sync_wake(
+    env: Env,
+    name: String,
+    generation: String,
+) -> std::result::Result<bool, JsValue> {
+    telegram_messages::dispatch_runtime_wake(&env, &name, &generation)
+        .await
+        .map_err(|error| JsValue::from_str(&format!("{error:?}")))
+}
+
 // One native workers-rs entrypoint accepts future Cron Triggers; no cron is
 // configured until rule/run/receipt execution has passed both acceptance gates.
 // Do not read cross-tenant business events without an authorized tenant/claim.

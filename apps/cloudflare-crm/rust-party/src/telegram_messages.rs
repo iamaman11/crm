@@ -2043,6 +2043,7 @@ pub(crate) async fn dispatch_scheduled(
             &account.account_id,
             &request_id,
             Some(scheduled_at),
+            None,
         )
         .await
         {
@@ -2078,6 +2079,66 @@ pub(crate) async fn dispatch_scheduled(
     Ok(())
 }
 
+/// Internal DO wakeup: resolve the exact active generation from D1, not a
+/// synthetic employee or a tenant supplied by the Container.
+pub(crate) async fn dispatch_runtime_wake(
+    env: &Env,
+    name: &str,
+    generation: &str,
+) -> Result<bool, OwnerConnectionError> {
+    let hash = name
+        .strip_prefix("crm-telegram-v1-")
+        .ok_or(OwnerConnectionError::InvalidInput)?;
+    if hash.len() != 64
+        || !hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || generation.parse::<u64>().ok().filter(|value| *value > 0).is_none()
+    {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let reference = format!("{name}:{generation}");
+    let accounts = bind(
+        &db,
+        "SELECT tenant,account_id FROM crm_telegram_accounts \
+         WHERE session_ref=? AND session_generation=CAST(? AS INTEGER) AND status='active' LIMIT 2",
+        &[JsValue::from_str(&reference), JsValue::from_str(generation)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<ScheduledAccount>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let account = match accounts.as_slice() {
+        [] => return Ok(false),
+        [account] => account,
+        _ => return Err(OwnerConnectionError::InvalidState),
+    };
+    if super::telegram_runtime::runtime_name(&account.tenant, &account.account_id)? != name {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let request_id = sync_request_id()?;
+    let summary = sync_account_inner(
+        env,
+        &account.tenant,
+        &account.account_id,
+        &request_id,
+        Some(now_nanos()),
+        Some(generation),
+    )
+    .await?
+    .ok_or(OwnerConnectionError::VersionConflict)?;
+    worker::console_log!(
+        "CRM_TELEGRAM_UPDATE_WAKE request={} count={} more={} revision={} recovery={:?}",
+        request_id,
+        summary.synced_messages,
+        summary.has_more,
+        summary.journal_revision,
+        summary.recovery
+    );
+    Ok(summary.has_more)
+}
+
 fn sync_request_id() -> Result<String, OwnerConnectionError> {
     native_request_id().map_err(|_| OwnerConnectionError::Storage)
 }
@@ -2091,8 +2152,12 @@ async fn sync_account_inner(
     account_id: &str,
     request_id: &str,
     scheduled_at: Option<i64>,
+    expected_generation: Option<&str>,
 ) -> Result<Option<SyncSummary>, OwnerConnectionError> {
     let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
+    if expected_generation.is_some_and(|generation| generation != account.generation) {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
     ensure_sync_state(&db, tenant, &account, request_id).await?;
     let state = read_sync_state(&db, tenant, &account).await?;
     if let Some(scheduled_at) = scheduled_at

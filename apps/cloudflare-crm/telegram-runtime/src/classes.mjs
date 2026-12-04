@@ -38,7 +38,9 @@ const RUNTIME_SCOPE_KEY = "telegram-runtime-scope-v1";
 const NETWORK_POLICY_KEY = "telegram-network-policy-version";
 const revocationKey = (generation) => `telegram-revocation:${generation}`;
 const sessionStoredKey = (generation) => `telegram-session-object-stored:${generation}`;
-const NETWORK_POLICY_VERSION = 5;
+const NETWORK_POLICY_VERSION = 6;
+const RUNTIME_NAME_KEY = "telegram-runtime-name-v1";
+const UPDATE_WAKE_KEY = "telegram-update-wake-v1";
 
 async function accountContainerEnv(env, scopeId, scope, sessionRequired) {
   const apiId = String(env.TELEGRAM_API_ID ?? "");
@@ -216,6 +218,28 @@ export class TcpGateway extends WorkerEntrypoint {
   }
 }
 
+/// Internal-only, metadata-only native update notification. Account scope
+/// and generation come from outbound interception props, never the body.
+export class UpdateGateway extends WorkerEntrypoint {
+  async fetch(request) {
+    const url = new URL(request.url);
+    const scopeId = String(this.ctx.props?.scopeId ?? "");
+    const generation = Number(this.ctx.props?.generation);
+    if (url.pathname !== "/wake" || url.search || request.method !== "POST" ||
+        request.body !== null || !/^[0-9a-f]{64}$/.test(scopeId) ||
+        !Number.isSafeInteger(generation) || generation <= 0) return empty(400);
+    try {
+      const stub = this.env.TELEGRAM_RUNTIME.get(this.env.TELEGRAM_RUNTIME.idFromString(scopeId));
+      return await stub.fetch("https://telegram-runtime/internal/updates/wake", {
+        method: "POST",
+        headers: { "x-crm-telegram-generation": String(generation) },
+      });
+    } catch {
+      return empty(502);
+    }
+  }
+}
+
 export class TelegramRuntime extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -246,6 +270,7 @@ export class TelegramRuntime extends DurableObject {
     if (url.pathname.startsWith("/internal/tcp/")) return this.fetchTcp(request, url);
     if (url.pathname === "/internal/r2/authorize") return this.authorizeR2(request);
     if (url.pathname === "/internal/r2/mark-session") return this.markSessionStored(request);
+    if (url.pathname === "/internal/updates/wake") return this.wakeUpdates(request);
     if (this.lifecycleBusy) return empty(429);
     this.lifecycleBusy = true;
     try {
@@ -253,6 +278,43 @@ export class TelegramRuntime extends DurableObject {
     } finally {
       this.lifecycleBusy = false;
     }
+  }
+
+  async wakeUpdates(request) {
+    if (request.method !== "POST" || request.body !== null) return empty(400);
+    const generation = Number(request.headers.get("x-crm-telegram-generation"));
+    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    if (scope?.mode !== "account" || !matchesRuntimeGeneration(scope, generation) ||
+        await this.ctx.storage.get(revocationKey(generation))) return empty(409);
+    const name = await this.ctx.storage.get(RUNTIME_NAME_KEY);
+    if (typeof name !== "string") return empty(409);
+    // Each event replaces only the wake marker, never the provider cursor.
+    // Alarm delivery is durable and duplicate events are safe.
+    await this.ctx.storage.put(UPDATE_WAKE_KEY, { generation, token: crypto.randomUUID() });
+    await this.ctx.storage.setAlarm(Date.now());
+    return empty(204);
+  }
+
+  async alarm() {
+    const wake = await this.ctx.storage.get(UPDATE_WAKE_KEY);
+    if (!wake) return;
+    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
+    const name = await this.ctx.storage.get(RUNTIME_NAME_KEY);
+    let more = false;
+    if (scope?.mode === "account" && matchesRuntimeGeneration(scope, wake.generation) &&
+        typeof name === "string" && !await this.ctx.storage.get(revocationKey(wake.generation))) {
+      // No lifecycle mutex is held here: the Communications owner calls
+      // the same DO's private control interface to recover and ACK pages.
+      more = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
+    }
+    const pending = await this.ctx.storage.transaction(async txn => {
+      const current = await txn.get(UPDATE_WAKE_KEY);
+      if (current?.token !== wake.token) return Boolean(current);
+      if (more) return true;
+      await txn.delete(UPDATE_WAKE_KEY);
+      return false;
+    });
+    if (pending) await this.ctx.storage.setAlarm(Date.now());
   }
 
   async fetchLifecycle(request, url) {
@@ -479,6 +541,12 @@ export class TelegramRuntime extends DurableObject {
     const scopeId = this.ctx.id.toString();
     const props = { scopeId, generation: scope.generation, keyVersion: scope.keyVersion };
     await container.interceptOutboundHttp("crm-r2", this.ctx.exports.R2Gateway({ props }));
+    if (scope.mode === "account") {
+      await container.interceptOutboundHttp(
+        "crm-updates",
+        this.ctx.exports.UpdateGateway({ props: { scopeId, generation: scope.generation } }),
+      );
+    }
     await container.interceptOutboundHttp(
       "crm-tcp",
       this.ctx.exports.TcpGateway({ props: { scopeId, generation: scope.generation } }),
@@ -538,8 +606,16 @@ export class TelegramRuntime extends DurableObject {
       return empty(400);
     }
     bytes.fill(0);
-    const next = parseRuntimeScope(body);
+    const { runtime_name: name, ...scopeBody } = body ?? {};
+    const next = parseRuntimeScope(scopeBody);
     if (!next) return empty(400);
+    if (next.mode === "account") {
+      if (typeof name !== "string" || !/^crm-telegram-v1-[0-9a-f]{64}$/.test(name) ||
+          this.env.TELEGRAM_RUNTIME.idFromName(name).toString() !== this.ctx.id.toString()) return empty(400);
+      const storedName = await this.ctx.storage.get(RUNTIME_NAME_KEY);
+      if (storedName !== undefined && storedName !== name) return empty(409);
+      await this.ctx.storage.put(RUNTIME_NAME_KEY, name);
+    } else if (name !== undefined) return empty(400);
     if (body.require_existing_session === true && next.mode === "account") {
       await this.ctx.storage.put(sessionStoredKey(next.generation), true);
     }

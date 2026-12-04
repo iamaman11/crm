@@ -223,9 +223,11 @@ async function deploy(){
   const adapter=containerAdapterMain?readFileSync("apps/cloudflare-crm/worker-entrypoint.mjs","utf8"):"";
   const adapterValid=containerAdapterMain&&
     adapter.includes('import crmWorker from "./rust-party/build/index.js";')&&
-    adapter.includes("...crmWorker")&&
-    adapter.includes("await crmWorker.scheduled(controller, env, ctx)")&&
-    adapter.includes("await runStagingProbeIfRequested(controller, env, ctx)")&&
+    adapter.includes("export default class extends crmWorker")&&
+    adapter.includes("await super.scheduled(controller)")&&
+    adapter.includes("await runStagingProbeIfRequested(controller, this.env)")&&
+    adapter.includes("export class TelegramProjection extends crmWorker")&&
+    adapter.includes("super.telegram_sync_wake(this.env, name, generation)")&&
     !/\bfetch\s*\(/.test(adapter);
   const containers=Array.isArray(config.containers)?config.containers:[];
   const container=containers[0];

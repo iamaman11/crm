@@ -52,6 +52,10 @@ CREATE UNIQUE INDEX crm_telegram_account_live_identity
 CREATE INDEX crm_telegram_account_tenant_status
   ON crm_telegram_accounts(tenant,status,updated_at DESC,account_id);
 
+CREATE INDEX crm_telegram_account_runtime_reference
+  ON crm_telegram_accounts(session_ref,session_generation)
+  WHERE status='active';
+
 CREATE TABLE crm_telegram_account_grants (
   tenant TEXT NOT NULL,
   grant_id TEXT NOT NULL,
