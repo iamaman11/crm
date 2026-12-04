@@ -21,6 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 const MESSAGE_KEY_VERSION: u32 = 1;
 const MESSAGE_PAGE_SIZE: u16 = 100;
+const MAX_MESSAGE_PAGES_PER_SYNC: usize = 4;
 const MESSAGE_AAD_DOMAIN: &str = "crm-telegram-message-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,6 +441,39 @@ fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, Owne
                 .map_err(|_| OwnerConnectionError::Storage)?,
         })),
         _ => Err(OwnerConnectionError::Storage),
+    }
+}
+
+fn validate_page_cursor(
+    previous: Option<MessageCursor>,
+    items: &[RuntimeMessage],
+    next: Option<MessageCursor>,
+    has_more: bool,
+    revision: u64,
+) -> Result<(), OwnerConnectionError> {
+    let invalid = || Err(OwnerConnectionError::InvalidState);
+    if items.len() > usize::from(MESSAGE_PAGE_SIZE)
+        || previous.is_some_and(|cursor| cursor.revision > revision)
+    {
+        return invalid();
+    }
+    match (items.last(), next) {
+        (None, None) if !has_more => Ok(()),
+        (Some(last), Some(next)) => {
+            let key = |cursor: MessageCursor| {
+                (cursor.revision, cursor.peer_user_id, cursor.message_id)
+            };
+            if next.revision == 0
+                || next.revision > revision
+                || next.peer_user_id != last.peer_user_id
+                || next.message_id != last.message_id
+                || previous.is_some_and(|cursor| key(next) <= key(cursor))
+            {
+                return invalid();
+            }
+            Ok(())
+        }
+        _ => invalid(),
     }
 }
 
@@ -1130,31 +1164,44 @@ async fn sync_account_inner(
             recovery,
         }));
     }
-    let state = read_sync_state(&db, tenant, &account).await?;
-    let cursor = cursor_from_state(&state)?;
-    let list_id = sync_request_id()?;
-    let page = match runtime
-        .list_messages(&list_id, cursor, MESSAGE_PAGE_SIZE)
-        .await?
-    {
-        ControlResult::Messages {
-            items,
-            next_cursor,
-            has_more,
-            revision,
-        } => (items, next_cursor, has_more, revision),
-        ControlResult::Rejected { code, .. } => {
-            return Err(OwnerConnectionError::RuntimeRejected(code));
+    let mut count = 0;
+    let mut has_more = false;
+    let mut revision = 0;
+    for _ in 0..MAX_MESSAGE_PAGES_PER_SYNC {
+        let state = read_sync_state(&db, tenant, &account).await?;
+        let cursor = cursor_from_state(&state)?;
+        let list_id = sync_request_id()?;
+        let page = match runtime
+            .list_messages(&list_id, cursor, MESSAGE_PAGE_SIZE)
+            .await?
+        {
+            ControlResult::Messages {
+                items,
+                next_cursor,
+                has_more,
+                revision,
+            } => (items, next_cursor, has_more, revision),
+            ControlResult::Rejected { code, .. } => {
+                return Err(OwnerConnectionError::RuntimeRejected(code));
+            }
+            _ => return Err(OwnerConnectionError::InvalidState),
+        };
+        let (items, next_cursor, page_more, page_revision) = page;
+        validate_page_cursor(cursor, &items, next_cursor, page_more, page_revision)?;
+        count += items.len();
+        for item in items {
+            upsert_runtime_message(env, &db, tenant, &account, item, request_id).await?;
         }
-        _ => return Err(OwnerConnectionError::InvalidState),
-    };
-    let (items, next_cursor, has_more, revision) = page;
-    let count = items.len();
-    for item in items {
-        upsert_runtime_message(env, &db, tenant, &account, item, request_id).await?;
-    }
-    if let Some(cursor) = next_cursor {
-        persist_sync_cursor(&db, tenant, &account, &state, cursor).await?;
+        // Commit each completed page before asking for the next. A failed
+        // projection or CAS must never advance past its uncommitted records.
+        if let Some(cursor) = next_cursor {
+            persist_sync_cursor(&db, tenant, &account, &state, cursor).await?;
+        }
+        has_more = page_more;
+        revision = page_revision;
+        if !has_more {
+            break;
+        }
     }
     Ok(Some(SyncSummary {
         synced_messages: count,
@@ -1191,6 +1238,35 @@ mod tests {
             }),
             Ok(()),
         );
+    }
+
+    #[test]
+    fn projection_rejects_nonadvancing_or_unbound_page_cursors() {
+        let previous = MessageCursor {
+            revision: 1,
+            peer_user_id: 10,
+            message_id: 1,
+        };
+        let next = MessageCursor {
+            revision: 2,
+            peer_user_id: 10,
+            message_id: 2,
+        };
+        let items = [RuntimeMessage {
+            peer_user_id: 10,
+            message_id: 2,
+            outgoing: false,
+            sent_at: 100,
+            edited_at: None,
+            text: None,
+            deleted: true,
+        }];
+        assert!(validate_page_cursor(Some(previous), &items, Some(next), true, 2).is_ok());
+        assert!(validate_page_cursor(Some(next), &items, Some(next), true, 2).is_err());
+        assert!(validate_page_cursor(Some(previous), &items, None, false, 2).is_err());
+        assert!(validate_page_cursor(Some(previous), &items, Some(next), false, 1).is_err());
+        assert!(validate_page_cursor(Some(previous), &[], None, true, 2).is_err());
+        assert!(validate_page_cursor(Some(previous), &[], None, false, 2).is_ok());
     }
 
     #[test]

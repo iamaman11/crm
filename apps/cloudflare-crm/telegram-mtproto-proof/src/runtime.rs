@@ -209,6 +209,11 @@ impl ProofRuntime {
     pub async fn recover_once(&mut self) -> Result<RecoveryOutcome, ProviderError> {
         self.ensure_runner()?;
         let outcome = self.transport.recover_once(&mut self.journal).await?;
+        // Container recovery uses this method directly, without the optional
+        // operator's wait_for_updates. Drain live receipt mappings as well.
+        drain_live_mappings(&mut self.updates, |random_id, message_id| {
+            self.journal.observe_mapping(random_id, message_id)
+        })?;
         if outcome == RecoveryOutcome::CaughtUp
             && let SendGate::AwaitingReceipt(random_id) = self.transport.send_gate
         {
@@ -364,6 +369,26 @@ fn unix_now() -> Result<i64, ProviderError> {
     i64::try_from(seconds).map_err(|_| ProviderError::ClockInvalid)
 }
 
+/// Consume a bounded batch of real notifications without advancing pts.
+/// Ordinary messages remain authoritative through difference recovery.
+fn drain_live_mappings(
+    updates: &mut Receiver<UpdatesLike>,
+    mut observe: impl FnMut(i64, i32) -> Result<(), ProviderError>,
+) -> Result<(), ProviderError> {
+    for _ in 0..64 {
+        match updates.try_recv() {
+            Ok(batch) => {
+                for (random_id, message_id) in live_mappings(&batch) {
+                    observe(random_id, message_id)?;
+                }
+            }
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => return Err(ProviderError::UpdateStreamClosed),
+        }
+    }
+    Ok(())
+}
+
 /// UpdateMessageId may arrive outside a durable pts difference. Only an exact
 /// random-id already recorded in the bound account journal may reconcile it.
 fn live_mappings(batch: &UpdatesLike) -> Vec<(i64, i32)> {
@@ -432,6 +457,36 @@ mod tests {
             status(Err(ProviderError::JournalUnconfirmed), true),
             SendReadiness::JournalUnavailable
         );
+    }
+
+    #[test]
+    fn recovery_drains_live_mappings_without_waiting_or_inventing_receipts() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        sender.try_send(UpdatesLike::MalformedUpdates).unwrap();
+        sender
+            .try_send(UpdatesLike::Updates(tl::enums::Updates::UpdateShort(
+                tl::types::UpdateShort {
+                    update: tl::enums::Update::MessageId(tl::types::UpdateMessageId {
+                        random_id: -44,
+                        id: 9,
+                    }),
+                    date: 100,
+                },
+            )))
+            .unwrap();
+        let mut observed = Vec::new();
+        drain_live_mappings(&mut receiver, |random_id, message_id| {
+            observed.push((random_id, message_id));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(observed, vec![(-44, 9)]);
+        drain_live_mappings(&mut receiver, |_, _| panic!("no queued mapping")).unwrap();
+        drop(sender);
+        assert!(matches!(
+            drain_live_mappings(&mut receiver, |_, _| Ok(())),
+            Err(ProviderError::UpdateStreamClosed)
+        ));
     }
 
     #[test]
