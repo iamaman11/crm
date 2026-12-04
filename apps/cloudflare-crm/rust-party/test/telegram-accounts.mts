@@ -20,7 +20,7 @@ type Fixture = {
   jwt: (email: string) => string;
 };
 
-const receipt = (value: any, response: { headers: Pick<Headers, "get"> }, version: bigint) => {
+const receipt = (value: { requestId: string; resourceVersion: bigint } | undefined, response: { headers: Pick<Headers, "get"> }, version: bigint) => {
   assert.ok(value, "mutation/control receipt is required");
   assert.equal(value.requestId, response.headers.get("x-request-id"));
   assert.equal(value.resourceVersion, version);
@@ -85,7 +85,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(password.body.connectionPhase, 5);
   assert.equal(password.body.failureCode, "runner_unavailable");
   receipt(password.body.receipt, password, 1n);
-  assert.equal(JSON.stringify(password.body).includes("native-fixture-not-a-real-password"), false);
+  assert.equal(JSON.stringify(password.body, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value).includes("native-fixture-not-a-real-password"), false);
 
   const notOwnerStart = await fixtureRpc(dispatch, rpc.startOwnerConnection, viewer, {
     accountId,
@@ -151,17 +151,23 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const replyGrant = await setGrant(TelegramAccountPermission.REPLY, "reply");
   const visible = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(visible.status, 200);
-  assert.ok(visible.body.accounts.some((item: any) => item.accountId === activeAccountId));
+  assert.ok(visible.body.accounts.some(item => item.accountId === activeAccountId));
   const firstPage = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, admin, { page: { pageSize: 1 } });
   assert.equal(firstPage.status, 200);
   assert.equal(firstPage.body.accounts.length, 1);
-  assert.equal(firstPage.body.pageInfo?.nextPageToken, firstPage.body.accounts[0].accountId);
+  const firstAccount = firstPage.body.accounts[0];
+  const accountPageToken = firstPage.body.pageInfo?.nextPageToken;
+  assert.ok(firstAccount);
+  assert.ok(accountPageToken);
+  assert.equal(accountPageToken, firstAccount.accountId);
   const secondPage = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, admin, {
-    page: { pageSize: 1, pageToken: firstPage.body.pageInfo?.nextPageToken },
+    page: { pageSize: 1, pageToken: accountPageToken },
   });
   assert.equal(secondPage.status, 200);
   assert.equal(secondPage.body.accounts.length, 1);
-  assert.notEqual(secondPage.body.accounts[0].accountId, firstPage.body.accounts[0].accountId);
+  const secondAccount = secondPage.body.accounts[0];
+  assert.ok(secondAccount);
+  assert.notEqual(secondAccount.accountId, firstAccount.accountId);
   const status = await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId });
   assert.equal(status.status, 200);
   assert.equal(status.body.account?.status, 3, "active account is visible through a live grant");
@@ -169,7 +175,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
 
   const tenantIsolation = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, tenantB, { page: { pageSize: 25 } });
   assert.equal(tenantIsolation.status, 200);
-  assert.equal(tenantIsolation.body.accounts.some((item: any) => item.accountId === activeAccountId), false);
+  assert.equal(tenantIsolation.body.accounts.some(item => item.accountId === activeAccountId), false);
 
   const inbox = TelegramInboxService.method;
   const conversationId = "telegram-conversation-" + randomUUID();
@@ -179,7 +185,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   for (const [id, peer, name] of [
     [conversationId, "801", "Inbox fixture primary"],
     [anotherConversation, "802", "Inbox fixture second"],
-  ]) {
+  ] as const) {
     const req = randomUUID();
     await sql("INSERT INTO crm_telegram_conversations " +
       "(tenant,conversation_id,account_id,peer_user_id,peer_display_name,status,unread_count,version," +
@@ -201,8 +207,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     accountId:activeAccountId,page:{pageSize:1},
   });
   assert.equal(firstInboxPage.status,200);
+  const inboxPageToken = firstInboxPage.body.pageInfo?.nextPageToken;
+  assert.ok(inboxPageToken);
   const nextInboxPage = await fixtureRpc(dispatch,inbox.listConversations,viewer,{
-    accountId:activeAccountId,page:{pageSize:1,pageToken:firstInboxPage.body.pageInfo?.nextPageToken},
+    accountId:activeAccountId,page:{pageSize:1,pageToken:inboxPageToken},
   });
   assert.equal(nextInboxPage.status,200);
   assert.equal(new Set([...firstInboxPage.body.conversations,...nextInboxPage.body.conversations]
@@ -211,7 +219,9 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const timeline = await fixtureRpc(dispatch,inbox.listMessages,viewer,{conversationId,page:{pageSize:1}});
   assert.equal(timeline.status,200);
   assert.equal(timeline.body.entries.length,1);
-  const tombstone = timeline.body.entries[0].entry;
+  const firstEntry = timeline.body.entries[0];
+  assert.ok(firstEntry);
+  const tombstone = firstEntry.entry;
   if (tombstone.case !== "message") throw Error("expected tombstone");
   assert.equal(tombstone.value.messageId,deletedId);
   assert.equal(tombstone.value.status,TelegramMessageStatus.TOMBSTONED);
@@ -244,7 +254,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
   assert.equal((await fixtureRpc(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
   const hidden = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
-  assert.equal(hidden.body.accounts.some((item: any) => item.accountId === activeAccountId), false);
+  assert.equal(hidden.body.accounts.some(item => item.accountId === activeAccountId), false);
 
   const disconnect = await fixtureRpc(dispatch, rpc.disconnectAccount, admin, {
     accountId: activeAccountId,
