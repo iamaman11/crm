@@ -117,6 +117,8 @@ pub enum RuntimeCommand {
     Status,
     ListMessages,
     AcknowledgeMessages,
+    ListAcceptedReplies,
+    AcknowledgeReplies,
     SendReply,
     GetReplyOutcome,
 }
@@ -137,6 +139,8 @@ pub struct ControlRequest {
     pub random_id: Option<i64>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_replies: Vec<AcceptedReply>,
 }
 
 impl Default for ControlRequest {
@@ -149,6 +153,7 @@ impl Default for ControlRequest {
             inbound_message_id: None,
             random_id: None,
             text: None,
+            accepted_replies: Vec::new(),
         }
     }
 }
@@ -187,6 +192,14 @@ impl Drop for RuntimeMessage {
             text.zeroize();
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedReply {
+    #[serde(with = "decimal_random_id")]
+    pub random_id: i64,
+    pub message_id: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +352,8 @@ pub enum ControlResult {
         revision: u64,
     },
     MessagesAcknowledged { through: MessageCursor },
+    AcceptedReplies { receipts: Vec<AcceptedReply> },
+    RepliesAcknowledged { receipts: Vec<AcceptedReply> },
     SendOutcome {
         #[serde(with = "decimal_random_id")]
         random_id: i64,

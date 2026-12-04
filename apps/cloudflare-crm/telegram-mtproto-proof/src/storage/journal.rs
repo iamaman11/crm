@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use crate::runtime_contract::MessageCursor;
+use crate::runtime_contract::{AcceptedReply, MessageCursor};
 use std::{collections::BTreeSet, sync::Arc};
 use zeroize::Zeroize;
 
@@ -307,6 +307,45 @@ impl ProofJournal {
             snapshot.archived_through=Some(through);
             Ok(())
         }).map_err(|_|ProviderError::RecoveryCommitUnconfirmed)
+    }
+
+    /// Only accepted receipts are eligible for transfer to D1.
+    pub(crate) fn accepted_replies(&self, limit: u16) -> Result<Vec<AcceptedReply>, ProviderError> {
+        if !(1..=100).contains(&limit) {
+            return Err(ProviderError::InvalidReply);
+        }
+        self.0.journal_read(|snapshot| Ok(snapshot.replies.iter()
+            .filter_map(|(&random_id, reply)| match reply.state {
+                ReplyState::Accepted { message_id } => Some(AcceptedReply { random_id, message_id }),
+                _ => None,
+            })
+            .take(usize::from(limit)).collect()))
+            .map_err(|_| ProviderError::JournalUnconfirmed)
+    }
+
+    /// The CRM owner acknowledges exact immutable D1 acceptance.
+    /// No unresolved, held or conflicting receipt is ever removed.
+    pub(crate) fn acknowledge_replies(&self, receipts: &[AcceptedReply]) -> Result<(), ProviderError> {
+        if receipts.is_empty() || receipts.len()>100 {
+            return Err(ProviderError::InvalidReply);
+        }
+        self.0.journal_change(|snapshot| {
+            let mut seen=BTreeSet::new();
+            for receipt in receipts {
+                if receipt.random_id==0 || receipt.message_id<=0 || !seen.insert(receipt.random_id) {
+                    return Err(StoreError::InvalidState);
+                }
+                if let Some(reply)=snapshot.replies.get(&receipt.random_id) {
+                    if reply.state != (ReplyState::Accepted {message_id:receipt.message_id}) {
+                        return Err(StoreError::InvalidState);
+                    }
+                }
+            }
+            for receipt in receipts {
+                snapshot.replies.remove(&receipt.random_id);
+            }
+            Ok(())
+        }).map_err(|_|ProviderError::JournalUnconfirmed)
     }
 
     /// A persisted SENDING without a receipt is unknown after restart.
@@ -879,6 +918,20 @@ mod tests {
             Some(SendOutcome::Accepted { message_id: 21 })
         );
         assert!(journal.checkpoint(11).is_err());
+        let receipts=journal.accepted_replies(100).unwrap();
+        assert_eq!(receipts.len(),3);
+        assert!(journal.acknowledge_replies(&[
+            AcceptedReply {random_id:92,message_id:20},
+            AcceptedReply {random_id:93,message_id:99}
+        ]).is_err());
+        assert_eq!(journal.accepted_replies(100).unwrap(),receipts);
+        journal.acknowledge_replies(&receipts).unwrap();
+        journal.acknowledge_replies(&receipts).unwrap();
+        assert!(journal.accepted_replies(100).unwrap().is_empty());
+        drop(journal);
+        let (_,journal)=ProofStore::restore(directory.path(),scope,key()).unwrap().into_parts();
+        assert!(journal.accepted_replies(100).unwrap().is_empty());
+        assert_eq!(journal.checkpoint(10).unwrap(),RecoveryCheckpoint::Gap);
     }
 
     #[test]

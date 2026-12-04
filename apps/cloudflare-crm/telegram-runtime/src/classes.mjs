@@ -300,7 +300,7 @@ export class TelegramRuntime extends DurableObject {
       // unavailable, the durable outcome is a typed rejection, not an
       // unrecorded attempt that a client might accidentally execute twice.
       // Acknowledgement is a monotonic, repeatable storage operation, not a provider write.
-      const replaySafe = ["status", "list_messages", "get_reply_outcome", "acknowledge_messages"].includes(command);
+      const replaySafe = ["status", "list_messages", "get_reply_outcome", "acknowledge_messages", "list_accepted_replies", "acknowledge_replies"].includes(command);
       if (!replaySafe) {
         const attempt = await claimControlAttempt(
           this.ctx.storage, RUNTIME_SCOPE_KEY, scope, metadata, command, fingerprint,

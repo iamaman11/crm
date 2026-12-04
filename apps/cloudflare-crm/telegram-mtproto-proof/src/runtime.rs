@@ -309,6 +309,23 @@ impl ProofRuntime {
         self.journal.acknowledge_messages(through)
     }
 
+    pub fn accepted_replies(&self,limit:u16)->Result<Vec<crate::runtime_contract::AcceptedReply>,ProviderError> {
+        self.ensure_runner()?;
+        if self.transport.phase!=Phase::Verified {return Err(ProviderError::InvalidTransition);}
+        self.journal.accepted_replies(limit)
+    }
+
+    pub fn acknowledge_replies(&mut self,receipts:&[crate::runtime_contract::AcceptedReply])->Result<(),ProviderError> {
+        self.ensure_runner()?;
+        if self.transport.phase!=Phase::Verified {return Err(ProviderError::InvalidTransition);}
+        self.journal.acknowledge_replies(receipts)?;
+        if let SendGate::AwaitingReceipt(random_id)=self.transport.send_gate
+            && let Some(receipt)=receipts.iter().find(|receipt|receipt.random_id==random_id) {
+            self.transport.send_gate.reconcile(Some(SendOutcome::Accepted {message_id:receipt.message_id}));
+        }
+        Ok(())
+    }
+
     pub fn outcome(&self, random_id: i64) -> Result<Option<SendOutcome>, ProviderError> {
         self.journal.outcome(random_id)
     }

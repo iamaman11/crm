@@ -124,6 +124,7 @@ impl RuntimeClient {
                 inbound_message_id: None,
                 random_id: None,
                 text: None,
+                accepted_replies: Vec::new(),
             },
         )
         .await
@@ -148,6 +149,7 @@ impl RuntimeClient {
                 inbound_message_id: None,
                 random_id: None,
                 text: None,
+                accepted_replies: Vec::new(),
             },
         )
         .await
@@ -158,6 +160,18 @@ impl RuntimeClient {
             command:RuntimeCommand::AcknowledgeMessages,
             after:Some(through),
             ..Default::default()
+        }).await
+    }
+
+    pub async fn list_accepted_replies(&self,request_id:&str)->Result<ControlResult> {
+        self.execute_request(request_id,ControlRequest {
+            command:RuntimeCommand::ListAcceptedReplies,limit:Some(100),..Default::default()
+        }).await
+    }
+
+    pub async fn acknowledge_replies(&self,request_id:&str,receipts:Vec<crate::telegram_runtime_contract::AcceptedReply>)->Result<ControlResult> {
+        self.execute_request(request_id,ControlRequest {
+            command:RuntimeCommand::AcknowledgeReplies,accepted_replies:receipts,..Default::default()
         }).await
     }
 
@@ -187,6 +201,7 @@ impl RuntimeClient {
                 inbound_message_id: Some(inbound_message_id),
                 random_id: Some(random_id),
                 text: Some(text),
+                accepted_replies: Vec::new(),
             },
         )
         .await
@@ -206,6 +221,7 @@ impl RuntimeClient {
                 inbound_message_id: None,
                 random_id: Some(random_id),
                 text: None,
+                accepted_replies: Vec::new(),
             },
         )
         .await

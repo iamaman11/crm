@@ -192,6 +192,18 @@ async fn run(runtime: &mut ProofRuntime, mut request: ControlRequest) -> Control
                 Err(error)=>rejected(error),
             }
         }
+        RuntimeCommand::ListAcceptedReplies => {
+            match runtime.accepted_replies(request.limit.unwrap_or(100)) {
+                Ok(receipts)=>ControlResult::AcceptedReplies {receipts},
+                Err(error)=>rejected(error),
+            }
+        }
+        RuntimeCommand::AcknowledgeReplies => {
+            match runtime.acknowledge_replies(&request.accepted_replies) {
+                Ok(())=>ControlResult::RepliesAcknowledged {receipts:std::mem::take(&mut request.accepted_replies)},
+                Err(error)=>rejected(error),
+            }
+        }
         RuntimeCommand::SendReply => {
             let peer_user_id = request.peer_user_id.unwrap_or_default();
             let inbound_message_id = request.inbound_message_id.unwrap_or_default();

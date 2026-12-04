@@ -9,7 +9,7 @@ use super::{
     telegram_runtime::RuntimeClient,
 };
 use crate::telegram_runtime_contract::{
-    ControlResult, FailureCode, MessageCursor, RecoveryOutcome, RuntimeCommand, RuntimeMessage,
+    AcceptedReply, ControlResult, FailureCode, MessageCursor, RecoveryOutcome, RuntimeCommand, RuntimeMessage,
     RuntimeSendOutcome,
 };
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
@@ -1575,6 +1575,43 @@ async fn finish_dispatch(
     Ok(())
 }
 
+/// Transfer only exact accepted outcomes already durably owned by D1.
+async fn reclaim_accepted_replies(
+    db: &D1Database,
+    runtime: &RuntimeClient,
+    tenant: &str,
+    account: &AccountSnapshot,
+) -> Result<(),OwnerConnectionError> {
+    let offered=match runtime.list_accepted_replies(&sync_request_id()?).await? {
+        ControlResult::AcceptedReplies {receipts}=>receipts,
+        ControlResult::Rejected {code,..}=>return Err(OwnerConnectionError::RuntimeRejected(code)),
+        _=>return Err(OwnerConnectionError::InvalidState),
+    };
+    if offered.is_empty() {return Ok(());}
+    if offered.len()>100 || offered.iter().any(|receipt|receipt.random_id==0 || receipt.message_id<=0) {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let encoded=serde_json::to_string(&offered).map_err(|_|OwnerConnectionError::Storage)?;
+    let confirmed=bind(db,
+        "SELECT CAST(o.random_id AS TEXT) AS random_id,o.provider_message_id AS message_id \
+         FROM crm_telegram_outbox o JOIN json_each(?) j \
+           ON o.random_id=CAST(json_extract(j.value,'$.random_id') AS INTEGER) \
+           AND o.provider_message_id=json_extract(j.value,'$.message_id') \
+         WHERE o.tenant=? AND o.account_id=? AND o.session_generation=CAST(? AS INTEGER) \
+           AND o.state='accepted_by_telegram'",
+        &[JsValue::from_str(&encoded),JsValue::from_str(tenant),JsValue::from_str(&account.account_id),
+          JsValue::from_str(&account.generation)])
+        .map_err(|_|OwnerConnectionError::Storage)?.all().await.map_err(|_|OwnerConnectionError::Storage)?
+        .results::<AcceptedReply>().map_err(|_|OwnerConnectionError::Storage)?;
+    if confirmed.is_empty() {return Ok(());}
+    if !confirmed.iter().all(|receipt|offered.contains(receipt)) {return Err(OwnerConnectionError::InvalidState);}
+    match runtime.acknowledge_replies(&sync_request_id()?,confirmed.clone()).await? {
+        ControlResult::RepliesAcknowledged {receipts} if receipts==confirmed=>Ok(()),
+        ControlResult::Rejected {code,..}=>Err(OwnerConnectionError::RuntimeRejected(code)),
+        _=>Err(OwnerConnectionError::InvalidState),
+    }
+}
+
 async fn reconcile_dispatch(
     db: &D1Database,
     runtime: &RuntimeClient,
@@ -1821,7 +1858,9 @@ async fn dispatch_outbox_account(
     account_id: &str,
 ) -> Result<(), OwnerConnectionError> {
     let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
-    if account.status != "active" || !reconcile_dispatch(&db, &runtime, tenant, &account).await? {
+    if account.status != "active" {return Ok(());}
+    reclaim_accepted_replies(&db,&runtime,tenant,&account).await?;
+    if !reconcile_dispatch(&db, &runtime, tenant, &account).await? {
         return Ok(());
     }
     let now = now_nanos();
@@ -2065,6 +2104,7 @@ async fn sync_account_inner(
             _=>return Err(OwnerConnectionError::InvalidState),
         }
     }
+    reclaim_accepted_replies(&db,&runtime,tenant,&account).await?;
     let recovery_id = sync_request_id()?;
     let mut recovery = match runtime
         .execute(&recovery_id, RuntimeCommand::RecoverOnce)

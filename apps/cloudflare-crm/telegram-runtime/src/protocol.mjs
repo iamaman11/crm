@@ -8,7 +8,7 @@ export const MAX_PASSWORD_BYTES = 4096;
 export const MAX_CONTROL_BODY_BYTES = 20_000;
 const controlCommands = new Set([
   "start_qr", "poll_qr", "initialize_recovery", "recover_once", "revoke", "status",
-  "list_messages", "acknowledge_messages", "send_reply", "get_reply_outcome",
+  "list_messages", "acknowledge_messages", "list_accepted_replies", "acknowledge_replies", "send_reply", "get_reply_outcome",
 ]);
 
 export function parseControlMetadata(headers, scope) {
@@ -37,11 +37,19 @@ export function parseControlCommand(bytes) {
       value === null || typeof value !== "object" || Array.isArray(value) ||
       !Object.hasOwn(value, "command") || !controlCommands.has(value.command) ||
       Object.keys(value).some((key) => !new Set([
-        "command", "after", "limit", "peer_user_id", "inbound_message_id", "random_id", "text",
+        "command", "after", "limit", "peer_user_id", "inbound_message_id", "random_id", "text", "accepted_replies",
       ]).has(key))
     ) return null;
     if (["send_reply", "get_reply_outcome"].includes(value.command) &&
         !canonicalRandomId(value.random_id)) return null;
+    if (value.command === "acknowledge_replies") {
+      const receipts = value.accepted_replies;
+      if (!Array.isArray(receipts) || receipts.length < 1 || receipts.length > 100 ||
+          receipts.some(item => item === null || typeof item !== "object" || Array.isArray(item) ||
+            Object.keys(item).length !== 2 || !canonicalRandomId(item.random_id) ||
+            !Number.isInteger(item.message_id) || item.message_id <= 0 || item.message_id > 2147483647) ||
+          new Set(receipts.map(item => item.random_id)).size !== receipts.length) return null;
+    } else if (Object.hasOwn(value, "accepted_replies")) return null;
     return value.command;
   } catch {
     return null;
