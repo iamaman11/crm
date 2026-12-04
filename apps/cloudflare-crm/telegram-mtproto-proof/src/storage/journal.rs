@@ -353,6 +353,10 @@ pub struct JournalStatus {
 
 pub struct ProofJournal(pub(super) Arc<Store>);
 
+fn remaining_flood_wait(unix_seconds: i64, now: i64) -> u32 {
+    u32::try_from(unix_seconds.saturating_sub(now).max(0)).unwrap_or(u32::MAX)
+}
+
 impl ProofJournal {
     pub(crate) fn status(&self) -> Result<JournalStatus, ProviderError> {
         self.status_at(crate::runtime::unix_now()?)
@@ -380,15 +384,13 @@ impl ProofJournal {
                             PendingState::Unknown
                         }
                         ReplyState::Held(hold) => PendingState::Held(hold),
-                        ReplyState::FloodWaitUntil {
-                            seconds,
-                            unix_seconds,
-                        } => {
-                            if now >= unix_seconds {
+                        ReplyState::FloodWaitUntil { unix_seconds, .. } => {
+                            let remaining = remaining_flood_wait(unix_seconds, now);
+                            if remaining == 0 {
                                 continue;
                             }
                             PendingState::Held(ProviderHold::FloodWait {
-                                seconds: Some(seconds),
+                                seconds: Some(remaining),
                             })
                         }
                     };
@@ -593,6 +595,10 @@ impl ProofJournal {
 
     /// A persisted SENDING without a receipt is unknown after restart.
     pub fn outcome(&self, random_id: i64) -> Result<Option<SendOutcome>, ProviderError> {
+        self.outcome_at(random_id, crate::runtime::unix_now()?)
+    }
+
+    fn outcome_at(&self, random_id: i64, now: i64) -> Result<Option<SendOutcome>, ProviderError> {
         self.0
             .journal_read(|snapshot| {
                 Ok(snapshot
@@ -602,9 +608,9 @@ impl ProofJournal {
                         ReplyState::Accepted { message_id } => SendOutcome::Accepted { message_id },
                         ReplyState::Sending | ReplyState::Unknown => SendOutcome::Unknown,
                         ReplyState::Held(hold) => SendOutcome::Held(hold),
-                        ReplyState::FloodWaitUntil { seconds, .. } => {
+                        ReplyState::FloodWaitUntil { unix_seconds, .. } => {
                             SendOutcome::Held(ProviderHold::FloodWait {
-                                seconds: Some(seconds),
+                                seconds: Some(remaining_flood_wait(unix_seconds, now)),
                             })
                         }
                     }))
@@ -1315,13 +1321,28 @@ mod tests {
         let (_session, mut journal) = ProofStore::restore(directory.path(), scope, key())
             .unwrap()
             .into_parts();
-        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Held(hold)));
+        assert_eq!(journal.outcome_at(101, 100).unwrap(), None);
+        assert_eq!(
+            journal.outcome_at(91, 101).unwrap(),
+            Some(SendOutcome::Held(hold))
+        );
+        let remaining = ProviderHold::FloodWait { seconds: Some(1) };
+        assert_eq!(
+            journal.outcome_at(91, 131).unwrap(),
+            Some(SendOutcome::Held(remaining))
+        );
         assert_eq!(
             journal.status_at(131).unwrap().pending,
             Some(PendingReply {
                 random_id: 91,
-                state: PendingState::Held(hold),
+                state: PendingState::Held(remaining),
             })
+        );
+        assert_eq!(
+            journal.outcome_at(91, 132).unwrap(),
+            Some(SendOutcome::Held(ProviderHold::FloodWait {
+                seconds: Some(0),
+            }))
         );
         assert!(journal.observe_mapping(91, 42).is_err());
         let next = ReplyIntent::new(20, 18, 92, Zeroizing::new("fixture".into())).unwrap();

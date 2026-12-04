@@ -1482,7 +1482,7 @@ fn classify_dispatch_result(result: &ControlResult, expected: i64) -> DispatchRe
             RuntimeSendOutcome::Held {
                 code: FailureCode::FloodWait,
                 retry_after_seconds: Some(seconds),
-            } if *seconds > 0 => DispatchResult::FloodWait(*seconds),
+            } => DispatchResult::FloodWait(*seconds),
             RuntimeSendOutcome::Held { code, .. } => DispatchResult::Held(*code),
             _ => DispatchResult::Unknown,
         },
@@ -1518,7 +1518,11 @@ async fn finish_dispatch(
             JsValue::from_str("flood_wait"),
             JsValue::from_str(
                 &now.checked_add(i64::from(seconds) * 1_000_000_000)
-                    .and_then(|value| value.checked_add(1_000_000_000))
+                    .and_then(|value| {
+                        // A zero remaining hold is already elapsed. D1 requires
+                        // retry_after to be strictly later than updated_at.
+                        value.checked_add(if seconds == 0 { 1 } else { 1_000_000_000 })
+                    })
                     .ok_or(OwnerConnectionError::Storage)?
                     .to_string(),
             ),
@@ -1540,14 +1544,16 @@ async fn finish_dispatch(
     bind(
         db,
         "UPDATE crm_telegram_outbox SET state=?,provider_message_id=CAST(? AS INTEGER),\
-         error_code=?,lease_expires_at=NULL,retry_after=CAST(? AS INTEGER),version=version+1,\
-         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+         error_code=?,lease_expires_at=NULL,\
+         retry_after=CASE WHEN ? IS NULL THEN NULL ELSE MAX(CAST(? AS INTEGER),updated_at+2) END,\
+         version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
          AND outbox_id=? AND (state='sending' OR (state='unknown' AND ? IN ('accepted_by_telegram','retry_scheduled','failed')))",
         &[
             JsValue::from_str(state),
             provider_id,
             error,
+            retry_after.clone(),
             retry_after,
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(tenant),
@@ -1890,6 +1896,7 @@ async fn dispatch_claimed_intent(
     require_one_change(&sending)?;
     // Exactly one transport invocation after the D1 SENDING fence. A lost
     // response is reconciled by random_id; no second write is inferred.
+    let started_at = now_nanos();
     let response = runtime
         .send_reply(lease_owner, peer, inbound, random_id, text.to_string())
         .await;
@@ -1912,6 +1919,12 @@ async fn dispatch_claimed_intent(
         outcome,
     )
     .await?;
+    worker::console_log!(
+        "CRM_TELEGRAM_OUTBOX_RESULT request={} outcome={:?} elapsed_ms={}",
+        lease_owner,
+        outcome,
+        now_nanos().saturating_sub(started_at) / 1_000_000
+    );
     if outcome == DispatchResult::Held(FailureCode::ReauthRequired)
         || matches!(
             response,
@@ -2643,6 +2656,17 @@ mod tests {
             DispatchResult::FloodWait(31)
         );
         assert_eq!(classify_dispatch_result(&held, 91), DispatchResult::Unknown);
+        let expired = ControlResult::ReplyOutcome {
+            random_id: -91,
+            outcome: Some(RuntimeSendOutcome::Held {
+                code: FailureCode::FloodWait,
+                retry_after_seconds: Some(0),
+            }),
+        };
+        assert_eq!(
+            classify_dispatch_result(&expired, -91),
+            DispatchResult::FloodWait(0)
+        );
     }
 
     #[test]
