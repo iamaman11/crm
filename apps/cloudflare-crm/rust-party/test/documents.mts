@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {chromium} from "playwright";
+import {getDocument as readPdf} from "pdfjs-dist/legacy/build/pdf.mjs";
+import type {Page} from "playwright";
 import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
@@ -281,12 +283,13 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const corrected=(await fixtureRpc(dispatch,rpc.issueDocument,admin,{documentId:correctionId,precondition:pre(2n)})).body.document;
   assert.ok(corrected?.number&&corrected.status===DocumentStatus.ISSUED);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body.sha256,oldProposalFile.sha256);
-  await browserAcceptance(f,order,winner.documentId,template.title);
+  const actId=issuedIds[3];assert.ok(actId);
+  await browserAcceptance(f,order,winner.documentId,template.title,actId);
   const numbers=await sql("SELECT sequence,number FROM crm_document_events WHERE tenant=? AND action='issue' ORDER BY sequence","tenant-a");
   assert.equal(new Set(numbers.map(n=>n.number)).size,numbers.length);
   assert.deepEqual(numbers.map(n=>n.sequence),numbers.map((_,i)=>i+1));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-  console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true}));
+  console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true,direct_pdf_text_parity:true,template_preview:true}));
   return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
 }
 
@@ -326,7 +329,31 @@ export async function verifyDocumentSourceChange(f:Fixture,proof:Awaited<ReturnT
   console.log(JSON.stringify({event:"crm.documents.source-change",result:"PASS",source_sha:f.sourceSha,stale_draft_rejected:true,issued_bytes_preserved:true}));
 }
 
-async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateTitle:string){
+// Independently parse the actual application download, not Chromium's print output.
+async function assertDirectPdf(page:Page,expectedText:string[],multipage=false){
+  const pending=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Скачать PDF",exact:true}).click();
+  const downloaded=await pending;
+  assert.ok(downloaded.suggestedFilename().endsWith(".pdf"));
+  const path=await downloaded.path();assert.ok(path);
+  const bytes=readFileSync(path);
+  assert.equal(bytes.subarray(0,5).toString(),"%PDF-");
+  const loading=readPdf({data:Uint8Array.from(bytes),useSystemFonts:false});
+  try{
+    const pdf=await loading.promise;
+    if(multipage)assert.ok(pdf.numPages>1,"direct PDF should span multiple pages");
+    const fragments:string[]=[];
+    for(let i=1;i<=pdf.numPages;i++){
+      const text=await (await pdf.getPage(i)).getTextContent();
+      for(const item of text.items)if("str" in item)fragments.push(item.str);
+    }
+    const normalized=(value:string)=>value.normalize("NFC").replace(/\s+/gu,"");
+    const actual=normalized(fragments.join(""));
+    for(const value of expectedText)if(normalized(value))assert.ok(actual.includes(normalized(value)),"PDF text differs: "+value.slice(0,100));
+  }finally{await loading.destroy();}
+}
+
+async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateTitle:string,actId:string){
   const browser=await chromium.launch({headless:true});
   const route=f.base+"/#documents?"+new URLSearchParams({accountId:f.accountId,sourceKind:"order",sourceId:order.orderId}).toString();
   let replacementId="";
@@ -336,6 +363,13 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       const page=await context.newPage();
       await page.goto(route);
       await page.getByRole("heading",{name:"Документы",exact:true}).waitFor();
+      await page.getByRole("button",{name:"Новый шаблон",exact:true}).click();
+      await page.getByLabel("Название шаблона",{exact:true}).fill("Тест предпросмотра");
+      await page.getByLabel("Наименование поставщика",{exact:true}).fill("Поставщик предпросмотра");
+      const sample=page.getByRole("region",{name:"Образец оформления документа"});
+      await sample.getByText("Тест предпросмотра · Черновик",{exact:true}).waitFor();
+      await sample.getByText("Поставщик предпросмотра",{exact:true}).waitFor();
+      await page.getByRole("form",{name:"Шаблон документа"}).getByRole("button",{name:"Отмена",exact:true}).click();
       const picker=page.getByRole("combobox",{name:"Выбор источника документа",exact:true});
       await picker.waitFor();
       assert.equal(await picker.inputValue(),order.orderId);
@@ -397,7 +431,13 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       const pdf=await printable.pdf({preferCSSPageSize:true,printBackground:true});
       assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
       assert.ok(pdf.length>1000);
+      const expectedText=await printable.locator("body > h1, body > h2, body > p, table th, table td").allTextContents();
       await printable.close();
+      await assertDirectPdf(page,expectedText);
+      await page.getByRole("button",{name:"Открыть документ "+actId,exact:true}).click();
+      await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).click();
+      await page.getByRole("button",{name:"Скачать PDF",exact:true}).waitFor();
+      await assertDirectPdf(page,["Акт исполнения заказа","Строка для проверки печати 1","Строка для проверки печати 85","Итого:"],true);
     }finally{await context.close();}
     const viewer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"});
     try{
@@ -410,6 +450,7 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       assert.equal(await page.getByRole("button",{name:"Аннулировать документ",exact:true}).count(),0);
       await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).click();
       await page.getByRole("link",{name:"Скачать HTML",exact:true}).waitFor();
+      await assertDirectPdf(page,["Счёт на оплату",templateTitle]);
     }finally{await viewer.close();}
   }finally{await browser.close();}
 }

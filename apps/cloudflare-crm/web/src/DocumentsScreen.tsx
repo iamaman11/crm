@@ -7,6 +7,8 @@ import {moneyText} from "./money";
 import {enumValue} from "./enumFields";
 import {AccountPicker} from "./Pickers";
 import {DocumentSourcePicker} from "./DocumentSourcePicker";
+import {DocumentTemplatePreview} from "./DocumentTemplatePreview";
+import {DocumentPdfExport} from "./DocumentPdfExport";
 import {accountHref} from "./routes";
 import type {CommercialSourceKind} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -232,6 +234,8 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
           <Button type="button" variant="secondary" disabled={busy} onClick={()=>patchTemplate({accentColor:""})}>Стандартный цвет</Button>
           {draftTemplate.previous>0n&&<SelectField label="Доступность шаблона" value={draftTemplate.archived?"archived":"active"} onChange={e=>patchTemplate({archived:e.target.value==="archived"})}><option value="active">Доступен</option><option value="archived">Архивировать</option></SelectField>}
         </FormGrid>
+        <h3>Предпросмотр шаблона</h3>
+        <DocumentTemplatePreview title={draftTemplate.title} kindTitle={names[draftTemplate.kind]??""} name={draftTemplate.name} address={draftTemplate.address} registration={draftTemplate.registration} payment={draftTemplate.payment} intro={draftTemplate.intro} footer={draftTemplate.footer} logo={draftTemplate.logoPngBase64} accent={draftTemplate.accentColor} compact={draftTemplate.compactLayout}/>
         <p>Публикация создаёт новую неизменяемую редакцию {String(draftTemplate.previous+1n)}. Архив запрещает новые документы и выпуск черновиков по этому шаблону; исторические оригиналы сохраняются.</p>
         <Button type="submit" disabled={busy||logoLoading||!!logoError}>Опубликовать шаблон</Button>{" "}
         <Button variant="secondary" disabled={busy} onClick={()=>{resetLogoRead();setShowTemplate(false);}}>Отмена</Button>
@@ -312,7 +316,8 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
         {file.data.currentStatus===Status.CANCELLED&&<p role="status">Черновик отменён. Файл содержит исторический черновик, не выпущенный документ.</p>}
         <p>SHA-256: {file.data.sha256}</p>
         <p><a href={fileLink.url} download={fileLink.name}>Скачать HTML</a>{" · "}<a href={fileLink.url} target="_blank" rel="noopener noreferrer">Открыть для печати / PDF</a></p>
-        <p>Для PDF выберите «Сохранить как PDF» в штатном диалоге печати браузера. Выгружается зафиксированная версия документа.</p>
+        <DocumentPdfExport key={exportTarget.id+"/"+String(exportTarget.version)+"/"+file.data.sha256} content={file.data.content} filename={file.data.filename} sha256={file.data.sha256}/>
+        <p>PDF формируется из этой версии оригинала HTML на вашем устройстве. Для печати также доступен штатный диалог браузера.</p>
       </>}
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
