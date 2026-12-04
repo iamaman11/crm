@@ -525,9 +525,7 @@ async fn set_recovery_state(
 ) -> Result<(), OwnerConnectionError> {
     let next_status = match recovery {
         RecoveryOutcome::SyncGap => Some("gap"),
-        RecoveryOutcome::CaughtUp if state.status == "gap" => {
-            Some("current")
-        }
+        RecoveryOutcome::CaughtUp if state.status == "gap" => Some("current"),
         _ => None,
     };
     let Some(next_status) = next_status else {
@@ -784,8 +782,9 @@ async fn upsert_runtime_message(
     .map_err(|_| OwnerConnectionError::Storage)?;
     match existing {
         None => {
-            let optional_text =
-                |value: Option<String>| value.map_or(JsValue::NULL, |value| JsValue::from_str(&value));
+            let optional_text = |value: Option<String>| {
+                value.map_or(JsValue::NULL, |value| JsValue::from_str(&value))
+            };
             let optional_blob = |value: Option<Vec<u8>>| {
                 value.map_or(JsValue::NULL, |bytes| {
                     Uint8Array::from(bytes.as_slice()).buffer().into()
