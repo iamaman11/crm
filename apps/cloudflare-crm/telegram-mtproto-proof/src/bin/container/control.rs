@@ -10,7 +10,7 @@ use axum::{
 };
 use crm_telegram_mtproto_proof::{
     AuthProgress as NativeProgress, AuthState, ProofRuntime, ProviderError, ProviderHold,
-    RecoveryOutcome as NativeRecoveryOutcome, ReplyIntent, SendReadiness,
+    RecoveryCheckpoint, RecoveryOutcome as NativeRecoveryOutcome, ReplyIntent, SendReadiness,
     runtime_contract::{
         AuthPhase, AuthProgress, ControlMetadata, ControlRequest, ControlResponse, ControlResult,
         FailureCode, GENERATION_HEADER, MAX_PASSWORD_BYTES, REQUEST_ID_HEADER, RecoveryOutcome,
@@ -133,12 +133,20 @@ async fn run(runtime: &mut ProofRuntime, mut request: ControlRequest) -> Control
             Ok(None) => auth_state(runtime),
             Err(error) => rejected(error),
         },
-        RuntimeCommand::InitializeRecovery => match runtime.initialize_recovery().await {
-            Ok(()) => ControlResult::Recovery {
-                outcome: RecoveryOutcome::Initialized,
-            },
-            Err(error) => rejected(error),
-        },
+        RuntimeCommand::InitializeRecovery => {
+            let result = match runtime.checkpoint() {
+                Ok(RecoveryCheckpoint::Absent) => runtime.initialize_recovery().await,
+                Ok(RecoveryCheckpoint::Current(_)) => Ok(()),
+                Ok(RecoveryCheckpoint::Gap) => Err(ProviderError::RecoveryGapActive),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => ControlResult::Recovery {
+                    outcome: RecoveryOutcome::Initialized,
+                },
+                Err(error) => rejected(error),
+            }
+        }
         RuntimeCommand::RecoverOnce => match runtime.recover_once().await {
             Ok(value) => ControlResult::Recovery {
                 outcome: match value {

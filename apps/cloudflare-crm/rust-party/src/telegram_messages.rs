@@ -421,10 +421,6 @@ async fn read_sync_state(
     .ok_or(OwnerConnectionError::Storage)
 }
 
-fn may_initialize_recovery(state: &SyncStateRow) -> bool {
-    state.status == "current"
-}
-
 fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, OwnerConnectionError> {
     match (
         state.message_cursor_revision.as_deref(),
@@ -433,7 +429,9 @@ fn cursor_from_state(state: &SyncStateRow) -> Result<Option<MessageCursor>, Owne
     ) {
         (None, None, None) => Ok(None),
         (Some(revision), Some(peer_user_id), Some(message_id)) => Ok(Some(MessageCursor {
-            revision: revision.parse().map_err(|_| OwnerConnectionError::Storage)?,
+            revision: revision
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
             peer_user_id: peer_user_id
                 .parse()
                 .map_err(|_| OwnerConnectionError::Storage)?,
@@ -934,35 +932,11 @@ pub async fn sync_account(
         .await?
     {
         ControlResult::Recovery { outcome } => outcome,
+        // Never create a newer baseline for an already active account.
         ControlResult::Rejected {
-            code: FailureCode::RecoveryCheckpointAbsent,
+            code: FailureCode::RecoveryCheckpointAbsent | FailureCode::RecoveryGapActive,
             ..
-        } if may_initialize_recovery(&state) => {
-            let initialize_id = sync_request_id()?;
-            match runtime
-                .execute(&initialize_id, RuntimeCommand::InitializeRecovery)
-                .await?
-            {
-                ControlResult::Recovery {
-                    outcome: RecoveryOutcome::Initialized,
-                } => {}
-                ControlResult::Rejected { code, .. } => {
-                    return Err(OwnerConnectionError::RuntimeRejected(code));
-                }
-                _ => return Err(OwnerConnectionError::InvalidState),
-            }
-            let retry_id = sync_request_id()?;
-            match runtime
-                .execute(&retry_id, RuntimeCommand::RecoverOnce)
-                .await?
-            {
-                ControlResult::Recovery { outcome } => outcome,
-                ControlResult::Rejected { code, .. } => {
-                    return Err(OwnerConnectionError::RuntimeRejected(code));
-                }
-                _ => return Err(OwnerConnectionError::InvalidState),
-            }
-        }
+        } => RecoveryOutcome::SyncGap,
         ControlResult::Rejected { code, .. } => {
             return Err(OwnerConnectionError::RuntimeRejected(code));
         }
@@ -986,6 +960,14 @@ pub async fn sync_account(
     }
     let recovery_more = recovery == RecoveryOutcome::More;
     set_recovery_state(&db, actor, &account, &state, recovery, request_id).await?;
+    if recovery == RecoveryOutcome::SyncGap {
+        return Ok(SyncSummary {
+            synced_messages: 0,
+            has_more: false,
+            journal_revision: 0,
+            recovery,
+        });
+    }
     let state = read_sync_state(&db, actor, &account).await?;
     let cursor = cursor_from_state(&state)?;
     let list_id = sync_request_id()?;
@@ -1047,34 +1029,6 @@ mod tests {
             }),
             Ok(()),
         );
-    }
-
-    #[test]
-    fn missing_recovery_checkpoint_never_resets_a_detected_gap() {
-        let current = SyncStateRow {
-            message_cursor_revision: None,
-            message_cursor_peer_user_id: None,
-            message_cursor_message_id: None,
-            status: "current".into(),
-            version: "1".into(),
-        };
-        let gap = SyncStateRow {
-            message_cursor_revision: None,
-            message_cursor_peer_user_id: None,
-            message_cursor_message_id: None,
-            status: "gap".into(),
-            version: "2".into(),
-        };
-        let unknown = SyncStateRow {
-            message_cursor_revision: None,
-            message_cursor_peer_user_id: None,
-            message_cursor_message_id: None,
-            status: "unknown".into(),
-            version: "3".into(),
-        };
-        assert!(may_initialize_recovery(&current));
-        assert!(!may_initialize_recovery(&gap));
-        assert!(!may_initialize_recovery(&unknown));
     }
 
     #[test]

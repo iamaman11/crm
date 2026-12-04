@@ -837,6 +837,24 @@ pub async fn confirm_connection(
         _ => return Err(OwnerConnectionError::InvalidState),
     };
     let next_status = confirmed_status(&row, user_id)?;
+    // Establish a durable provider baseline before activating the account.
+    // Replayed confirmation may observe, but must never replace, that baseline.
+    if next_status == "active" {
+        let checkpoint_request =
+            super::native_request_id().map_err(|_| OwnerConnectionError::Storage)?;
+        match runtime
+            .execute(&checkpoint_request, RuntimeCommand::InitializeRecovery)
+            .await?
+        {
+            ControlResult::Recovery {
+                outcome: crate::telegram_runtime_contract::RecoveryOutcome::Initialized,
+            } => {}
+            ControlResult::Rejected { code, .. } => {
+                return Err(OwnerConnectionError::RuntimeRejected(code));
+            }
+            _ => return Err(OwnerConnectionError::InvalidState),
+        }
+    }
     let scope = runtime_name(&actor.tenant, id.as_str())?;
     let reference = format!("{scope}:{}", row.generation);
     let status = match row.status {
