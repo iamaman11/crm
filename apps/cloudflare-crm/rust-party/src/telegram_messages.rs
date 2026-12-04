@@ -369,6 +369,252 @@ fn stable_id(prefix: &str, parts: &[&str]) -> String {
     format!("{prefix}-{:x}", hash.finalize())
 }
 
+/// The exact committed enqueue receipt, independent of subsequent delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedReply {
+    pub outbox_id: String,
+    pub receipt: super::telegram_accounts::Confirmation,
+}
+
+#[derive(Deserialize)]
+struct QueueReceiptRow {
+    outbox_id: String,
+    digest: String,
+    actor_identity: String,
+    conversation_id: String,
+    original_request_id: String,
+    version: String,
+}
+
+fn validate_reply_input(key: &str, text: &str) -> Result<(), OwnerConnectionError> {
+    if !(8..=120).contains(&key.len())
+        || !key.bytes().all(|byte| byte.is_ascii_graphic())
+        || text.trim().is_empty()
+        || text.chars().count() > 4096
+    {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn reply_fingerprint(key: &[u8], fields: &[&str]) -> [u8; 32] {
+    let mut payload = Zeroizing::new(b"crm-telegram-queue-reply-v1".to_vec());
+    for field in fields {
+        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        payload.extend_from_slice(field.as_bytes());
+    }
+    hmac_sha256(key, &payload)
+}
+
+async fn queue_receipt(
+    db: &D1Database,
+    actor: &Actor,
+    conversation_id: &str,
+    key: &str,
+    digest: &str,
+    replayed: bool,
+) -> Result<Option<QueuedReply>, OwnerConnectionError> {
+    let row = bind(
+        db,
+        "SELECT o.outbox_id,hex(r.payload_digest) AS digest,o.actor_identity,o.conversation_id,\
+         r.original_request_id,CAST(r.resource_version AS TEXT) AS version \
+         FROM crm_telegram_mutation_receipts r JOIN crm_telegram_outbox o \
+         ON o.tenant=r.tenant AND o.outbox_id=r.resource_id \
+         WHERE r.tenant=? AND r.operation='outbox.queue_reply' AND r.idempotency_key=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(key),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<QueueReceiptRow>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    row.map(|row| {
+        if row.actor_identity != actor.identity
+            || row.conversation_id != conversation_id
+            || row.digest != digest
+        {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        Ok(QueuedReply {
+            outbox_id: row.outbox_id,
+            receipt: super::telegram_accounts::Confirmation {
+                version: row
+                    .version
+                    .parse()
+                    .map_err(|_| OwnerConnectionError::Storage)?,
+                original_request_id: row.original_request_id,
+                replayed,
+            },
+        })
+    })
+    .transpose()
+}
+
+/// Internal enqueue owner. Do not expose as a Connect method until the
+/// provider-key suppression policy and the pre-send owner check are wired.
+/// The existing D1 receipt trigger commits intent, receipt and audit together.
+pub async fn queue_reply(
+    env: &Env,
+    actor: &Actor,
+    conversation_id: &crm_communications::ConversationId,
+    idempotency_key: &str,
+    text: &str,
+    request_id: &str,
+) -> Result<QueuedReply, OwnerConnectionError> {
+    validate_reply_input(idempotency_key, text)?;
+    if request_id.trim().is_empty() {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let conversation = super::telegram_inbox::get_conversation(env, actor, conversation_id).await?;
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let secret = message_key(
+        env,
+        &actor.tenant,
+        &conversation.account_id,
+        MESSAGE_KEY_VERSION,
+    )
+    .await?;
+    let fingerprint = reply_fingerprint(
+        secret.as_ref(),
+        &[
+            &actor.tenant,
+            &actor.identity,
+            &conversation.account_id,
+            conversation_id.as_str(),
+            idempotency_key,
+            text,
+        ],
+    );
+    let digest: String = fingerprint.iter().map(|byte| format!("{byte:02X}")).collect();
+    if let Some(receipt) = queue_receipt(
+        &db,
+        actor,
+        conversation_id.as_str(),
+        idempotency_key,
+        &digest,
+        true,
+    )
+    .await?
+    {
+        return Ok(receipt);
+    }
+    // A linked customer's current Consent owner decision must not be bypassed
+    // by an inbound support permit. No applicable general grant is distinct
+    // from an explicit suppression or withdrawal.
+    if let Some(party_id) = conversation.party_id.clone() {
+        let decision = super::consents::evaluate_typed(
+            super::consents::ScopeInput {
+                party_id,
+                contact_point_id: conversation.contact_point_id.clone(),
+                purpose: "customer_support".to_owned(),
+                channel: super::consents::ChannelInput::Messaging,
+            },
+            &db,
+            &actor.tenant,
+        )
+        .await
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| OwnerConnectionError::NotAuthorized)?;
+        if !matches!(
+            decision.reason,
+            crm_consents::CommunicationAuthorizationReason::ActiveGrant
+                | crm_consents::CommunicationAuthorizationReason::NoApplicableGrant
+        ) {
+            return Err(OwnerConnectionError::NotAuthorized);
+        }
+    }
+    let (ciphertext, nonce, key_version) = encrypt_message(
+        env,
+        &actor.tenant,
+        &conversation.account_id,
+        conversation_id.as_str(),
+        text,
+    )
+    .await?;
+    let random_bytes = random_nonce()?;
+    let mut random_id = i64::from_be_bytes(
+        random_bytes[..8]
+            .try_into()
+            .map_err(|_| OwnerConnectionError::Storage)?,
+    );
+    if random_id == 0 {
+        random_id = 1;
+    }
+    let outbox_id = stable_id("telegram-outbox", &[&actor.tenant, idempotency_key]);
+    let now = now_nanos().to_string();
+    let grant = super::telegram_accounts::LIVE_GRANT_PREDICATE;
+    let sql = format!(
+        "INSERT INTO crm_telegram_outbox (tenant,outbox_id,account_id,conversation_id,\
+         reply_permit_id,reply_grant_id,reply_grant_version,reply_team_version,\
+         session_generation,idempotency_key,random_id,payload_digest,body_ciphertext,\
+         body_nonce,encryption_key_version,actor_identity,actor_membership_version,\
+         state,created_at,updated_at,request_id) \
+         SELECT c.tenant,?,c.account_id,c.conversation_id,p.permit_id,g.grant_id,g.version,\
+         CASE WHEN g.subject_kind='team' THEN tm.version ELSE NULL END,\
+         a.session_generation,?,CAST(? AS INTEGER),?,?,?,?,u.email,u.version,\
+         'queued',CAST(? AS INTEGER),CAST(? AS INTEGER),? \
+         FROM crm_telegram_conversations c \
+         JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
+         JOIN crm_telegram_reply_permits p ON p.tenant=c.tenant AND p.conversation_id=c.conversation_id \
+         JOIN crm_telegram_account_grants g ON g.tenant=a.tenant AND g.account_id=a.account_id \
+         JOIN crm_users u ON u.tenant_id=c.tenant AND u.email=? AND u.active=1 \
+         LEFT JOIN crm_access_teams tm ON tm.tenant=c.tenant AND tm.id=g.subject_id \
+         AND g.subject_kind='team' \
+         WHERE c.tenant=? AND c.conversation_id=? AND c.version=CAST(? AS INTEGER) \
+         AND c.status='open' AND a.status='active' AND g.permission='reply' \
+         AND p.status='active' AND p.issued_at<=CAST(? AS INTEGER) AND {grant} \
+         AND u.email NOT LIKE 'service:%' \
+         ORDER BY CASE g.subject_kind WHEN 'employee' THEN 0 ELSE 1 END,g.grant_id,p.permit_id LIMIT 1"
+    );
+    let result = bind(
+        &db,
+        &sql,
+        &[
+            JsValue::from_str(&outbox_id),
+            JsValue::from_str(idempotency_key),
+            JsValue::from_str(&random_id.to_string()),
+            Uint8Array::from(fingerprint.as_slice()).buffer().into(),
+            Uint8Array::from(ciphertext.as_slice()).buffer().into(),
+            Uint8Array::from(nonce.as_slice()).buffer().into(),
+            JsValue::from_f64(f64::from(key_version)),
+            JsValue::from_str(&now),
+            JsValue::from_str(&now),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(conversation_id.as_str()),
+            JsValue::from_str(&conversation.version),
+            JsValue::from_str(&now),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await;
+    let inserted = result.as_ref().is_ok_and(|value| {
+        value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1)
+    });
+    // The response can be lost after the D1 commit, and concurrent duplicate
+    // requests may race. Only the exact immutable receipt proves success.
+    if let Some(receipt) = queue_receipt(
+        &db,
+        actor,
+        conversation_id.as_str(),
+        idempotency_key,
+        &digest,
+        !inserted,
+    )
+    .await?
+    {
+        return Ok(receipt);
+    }
+    if result.is_err() || inserted {
+        return Err(OwnerConnectionError::CommitUnconfirmed);
+    }
+    Err(OwnerConnectionError::NotAuthorized)
+}
+
 async fn ensure_sync_state(
     db: &D1Database,
     tenant: &str,
@@ -1214,6 +1460,27 @@ async fn sync_account_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_reply_validation_and_fingerprint_are_exact() {
+        assert!(validate_reply_input("valid-key", "hello").is_ok());
+        assert!(validate_reply_input("bad key", "hello").is_err());
+        assert!(validate_reply_input("valid-key", "  ").is_err());
+        assert!(validate_reply_input("valid-key", &"a".repeat(4097)).is_err());
+        let key = [7; 32];
+        assert_eq!(
+            reply_fingerprint(&key, &["actor", "chat", "text"]),
+            reply_fingerprint(&key, &["actor", "chat", "text"])
+        );
+        assert_ne!(
+            reply_fingerprint(&key, &["actor", "chat", "text"]),
+            reply_fingerprint(&key, &["actor", "chat", "text "])
+        );
+        assert_ne!(
+            reply_fingerprint(&key, &["ab", "c"]),
+            reply_fingerprint(&key, &["a", "bc"])
+        );
+    }
 
     #[test]
     fn message_reads_require_an_explicit_read_capability() {
