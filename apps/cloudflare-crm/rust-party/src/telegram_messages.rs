@@ -1391,6 +1391,7 @@ enum DispatchResult {
     Accepted(i32),
     Unknown,
     Held(FailureCode),
+    FloodWait(u32),
 }
 
 fn classify_dispatch_result(result: &ControlResult, expected: i64) -> DispatchResult {
@@ -1403,6 +1404,10 @@ fn classify_dispatch_result(result: &ControlResult, expected: i64) -> DispatchRe
             RuntimeSendOutcome::Accepted { message_id } if *message_id > 0 => {
                 DispatchResult::Accepted(*message_id)
             }
+            RuntimeSendOutcome::Held {
+                code: FailureCode::FloodWait,
+                retry_after_seconds: Some(seconds),
+            } if *seconds > 0 => DispatchResult::FloodWait(*seconds),
             RuntimeSendOutcome::Held { code, .. } => DispatchResult::Held(*code),
             _ => DispatchResult::Unknown,
         },
@@ -1418,16 +1423,30 @@ async fn finish_dispatch(
     outbox_id: &str,
     outcome: DispatchResult,
 ) -> Result<(), OwnerConnectionError> {
-    let (state, provider_id, error) = match outcome {
+    let now = now_nanos();
+    let (state, provider_id, error, retry_after) = match outcome {
         DispatchResult::Accepted(id) => (
             "accepted_by_telegram",
             JsValue::from_str(&id.to_string()),
+            JsValue::NULL,
             JsValue::NULL,
         ),
         DispatchResult::Unknown => (
             "unknown",
             JsValue::NULL,
             JsValue::from_str("provider_outcome_unknown"),
+            JsValue::NULL,
+        ),
+        DispatchResult::FloodWait(seconds) => (
+            "retry_scheduled",
+            JsValue::NULL,
+            JsValue::from_str("flood_wait"),
+            JsValue::from_str(
+                &now.checked_add(i64::from(seconds) * 1_000_000_000)
+                    .and_then(|value| value.checked_add(1_000_000_000))
+                    .ok_or(OwnerConnectionError::Storage)?
+                    .to_string(),
+            ),
         ),
         DispatchResult::Held(code) => (
             "failed",
@@ -1438,22 +1457,24 @@ async fn finish_dispatch(
                 FailureCode::ReauthRequired => "reauth_required",
                 _ => "provider_held",
             }),
+            JsValue::NULL,
         ),
     };
-    // Only the exact random-id outcome is passed here. Unknown may advance
-    // to accepted, but must never become a retry or a guessed acceptance.
+    // Only an exact random-id outcome is passed here. An unknown may
+    // advance to acceptance or a confirmed timed rejection, never a guess.
     bind(
         db,
         "UPDATE crm_telegram_outbox SET state=?,provider_message_id=CAST(? AS INTEGER),\
-         error_code=?,lease_expires_at=NULL,retry_after=NULL,version=version+1,\
+         error_code=?,lease_expires_at=NULL,retry_after=CAST(? AS INTEGER),version=version+1,\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
-         AND outbox_id=? AND (state='sending' OR (state='unknown' AND ?='accepted_by_telegram'))",
+         AND outbox_id=? AND (state='sending' OR (state='unknown' AND ? IN ('accepted_by_telegram','retry_scheduled','failed')))",
         &[
             JsValue::from_str(state),
             provider_id,
             error,
-            JsValue::from_str(&now_nanos().to_string()),
+            retry_after,
+            JsValue::from_str(&now.to_string()),
             JsValue::from_str(tenant),
             JsValue::from_str(account_id),
             JsValue::from_str(generation),
@@ -1515,14 +1536,15 @@ async fn reconcile_dispatch(
             .parse::<i64>()
             .map_err(|_| OwnerConnectionError::Storage)?;
         let result = runtime.reply_outcome(&sync_request_id()?, random_id).await?;
-        if let DispatchResult::Accepted(id) = classify_dispatch_result(&result, random_id) {
+        let outcome = classify_dispatch_result(&result, random_id);
+        if outcome != DispatchResult::Unknown {
             finish_dispatch(
                 db,
                 tenant,
                 &account.account_id,
                 &account.generation,
                 &pending.outbox_id,
-                DispatchResult::Accepted(id),
+                outcome,
             )
             .await?;
         }
@@ -1732,12 +1754,14 @@ async fn dispatch_outbox_account(
            OR (o.state='retry_scheduled' AND o.retry_after<=CAST(? AS INTEGER))) \
          AND NOT EXISTS (SELECT 1 FROM crm_telegram_outbox pending WHERE pending.tenant=o.tenant \
            AND pending.account_id=o.account_id AND pending.session_generation=o.session_generation \
-           AND pending.state IN ('sending','unknown')) \
+           AND (pending.state IN ('sending','unknown') \
+             OR (pending.state='retry_scheduled' AND pending.retry_after>CAST(? AS INTEGER)))) \
          ORDER BY o.created_at,o.outbox_id LIMIT 1",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(account_id),
             JsValue::from_str(&account.generation),
+            JsValue::from_str(&now_text),
             JsValue::from_str(&now_text),
             JsValue::from_str(&now_text),
         ],
@@ -2055,6 +2079,15 @@ mod tests {
         assert_eq!(classify_dispatch_result(&invalid, -91), DispatchResult::Unknown);
         let absent = ControlResult::ReplyOutcome { random_id: -91, outcome: None };
         assert_eq!(classify_dispatch_result(&absent, -91), DispatchResult::Unknown);
+        let held = ControlResult::ReplyOutcome {
+            random_id: -91,
+            outcome: Some(RuntimeSendOutcome::Held {
+                code: FailureCode::FloodWait,
+                retry_after_seconds: Some(31),
+            }),
+        };
+        assert_eq!(classify_dispatch_result(&held, -91), DispatchResult::FloodWait(31));
+        assert_eq!(classify_dispatch_result(&held, 91), DispatchResult::Unknown);
     }
 
     #[test]

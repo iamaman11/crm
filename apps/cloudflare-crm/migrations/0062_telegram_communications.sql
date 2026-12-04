@@ -921,6 +921,10 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
     OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_IMMUTABLE_FIELDS') END;
 
+  SELECT CASE WHEN NEW.state='retry_scheduled' AND (
+      NEW.error_code IS NOT 'flood_wait' OR NEW.retry_after<=NEW.updated_at
+    ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_PROVIDER_RETRY_INVALID') END;
+
   SELECT CASE WHEN (NEW.state='retry_scheduled' AND NEW.retry_after IS NULL)
       OR (NEW.state<>'retry_scheduled' AND NEW.retry_after IS NOT NULL)
     THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_RETRY_TIME_INVALID') END;
@@ -1020,7 +1024,7 @@ BEFORE UPDATE ON crm_telegram_outbox BEGIN
     OR (OLD.state='sending' AND NEW.state IN ('accepted_by_telegram','unknown','failed','retry_scheduled'))
     OR (OLD.state='retry_scheduled' AND NEW.state IN ('claimed','cancelled')
         AND (NEW.state<>'claimed' OR NEW.lease_generation>OLD.lease_generation))
-    OR (OLD.state='unknown' AND NEW.state='accepted_by_telegram')
+    OR (OLD.state='unknown' AND NEW.state IN ('accepted_by_telegram','retry_scheduled','failed'))
   ) THEN RAISE(ABORT,'COMMUNICATIONS_OUTBOX_TRANSITION_INVALID') END;
 END;
 
