@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import { fixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Sql = (
   statement: string,
   ...bindings: (string | number | null | ArrayBuffer)[]
 ) => Promise<ReadonlyArray<Record<string, unknown>>>;
 
-export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
+export async function verifyTelegramAccountStorage({
+  sql, dispatch, admin,
+}: { sql: Sql; dispatch: RpcDispatch; admin: string }) {
   const accountId = "telegram-session-" + randomUUID();
   const identity = "native-" + accountId + "@example.test";
   const staffIdentity = "staff-" + accountId + "@example.test";
@@ -216,20 +222,54 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
       "WHERE tenant='tenant-a' AND conversation_id=?",
     inboundMessageId, runtime, requestId("conversation-inbound"), conversationId,
   );
-  await sql(
+  const assign = (actor: string) => sql(
     "UPDATE crm_telegram_conversations SET assigned_kind='employee'," +
       "assigned_id=?,version=3,updated_at=132,updated_by=?," +
       "updated_request_id=?,last_action='assign' " +
       "WHERE tenant='tenant-a' AND conversation_id=?",
-    staffIdentity, staffIdentity, requestId("conversation-assign"), conversationId,
+    staffIdentity, actor, requestId("conversation-assign"), conversationId,
   );
+  // Even an admin cannot assign a conversation to a subject without access.
+  await assert.rejects(() => assign(identity), /COMMUNICATIONS_CONVERSATION_ASSIGNMENT_INVALID/);
   await sql(
-    "UPDATE crm_telegram_conversations SET party_id='party-1'," +
-      "contact_point_id='contact-point-1',party_link_source='manual_review'," +
+    "INSERT INTO crm_telegram_account_grants (" +
+      "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
+      "created_at,updated_at,created_by,updated_by,request_id" +
+    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "tenant-a", grantId, accountId, "employee", staffIdentity, "reply",
+    "active", 1, 125, 125, identity, identity,
+    requestId("grant-create"),
+  );
+  await assert.rejects(() => assign(staffIdentity), /COMMUNICATIONS_CONVERSATION_ASSIGNMENT_INVALID/);
+  await assign(identity);
+
+  // The actual Party and ContactPoint owners create the identity records.
+  const partyId = "party-" + accountId;
+  const contactPointId = "contact-" + accountId;
+  const party = await fixtureRpc(dispatch, PartyService.method.createParty, admin, {
+    partyId, kind: 2, displayName: "Telegram fixture customer",
+    precondition: { idempotencyKey: requestId("party-create") },
+  });
+  assert.equal(party.status, 200);
+  assert.equal(party.body.party?.partyId, partyId);
+  const contact = await fixtureRpc(dispatch, ContactPointService.method.createContactPoint, admin, {
+    contactPointId, partyId, kind: 5, value: "telegram:8001", preferred: false,
+    precondition: { idempotencyKey: requestId("contact-create") },
+  });
+  assert.equal(contact.status, 200);
+  assert.equal(contact.body.contactPoint?.normalizedValue, "telegram:8001");
+  const link = (actor: string, contactId: string) => sql(
+    "UPDATE crm_telegram_conversations SET party_id=?," +
+      "contact_point_id=?,party_link_source='manual_review'," +
       "version=4,updated_at=133,updated_by=?,updated_request_id=?," +
       "last_action='link_party' WHERE tenant='tenant-a' AND conversation_id=?",
-    staffIdentity, requestId("conversation-link"), conversationId,
+    partyId, contactId, actor, requestId("conversation-link"), conversationId,
   );
+  await assert.rejects(() => link(identity, "missing-" + contactPointId),
+    /COMMUNICATIONS_CONVERSATION_PARTY_LINK_INVALID/);
+  await assert.rejects(() => link(staffIdentity, contactPointId),
+    /COMMUNICATIONS_CONVERSATION_PARTY_LINK_INVALID/);
+  await link(identity, contactPointId);
   await sql(
     "UPDATE crm_telegram_conversations SET unread_count=0,version=5," +
       "updated_at=134,updated_by=?,updated_request_id=?,last_action='mark_read' " +
@@ -292,15 +332,6 @@ export async function verifyTelegramAccountStorage({ sql }: { sql: Sql }) {
     "employee", "missing-member-" + accountId + "@example.test", "read",
     "active", 1, 144, 144, identity, identity, requestId("inactive-grant-subject"),
   ));
-  await sql(
-    "INSERT INTO crm_telegram_account_grants (" +
-      "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +
-      "created_at,updated_at,created_by,updated_by,request_id" +
-    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    "tenant-a", grantId, accountId, "employee", staffIdentity, "reply",
-    "active", 1, 145, 145, identity, identity,
-    requestId("grant-create"),
-  );
   await sql(
     "INSERT INTO crm_telegram_account_grants (" +
       "tenant,grant_id,account_id,subject_kind,subject_id,permission,status,version," +

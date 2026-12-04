@@ -102,7 +102,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
  await verifyIdentityResolution(rpcFetch,sql,id,pagingPersonId,admin,viewer,tenantB);
 
  const {r3Contact}=await verifyConsent({dispatch:rpcFetch,sql,id,contactId,pagingPersonId,admin,viewer,tenantB,knownService});
- await verifyTelegramAccountStorage({sql});
+ await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin});
  await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
