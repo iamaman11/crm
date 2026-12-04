@@ -143,7 +143,7 @@ async fn load_owner(
         account_id.as_str(),
         generation,
         key_version,
-        row.session_ref.is_some(),
+        row.session_ref.is_some() || row.status != AccountStatus::PendingQr,
     )?;
     Ok((row, runtime))
 }

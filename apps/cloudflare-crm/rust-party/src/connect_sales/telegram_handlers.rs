@@ -2,6 +2,7 @@
 //! Tenant and human identity come only from the verified Access actor.
 //! The domain owner remains crm-communications; Runtime is a private transport.
 use super::*;
+use crate::telegram_accounts;
 use crate::telegram_runtime_contract::{
     AuthPhase, AuthProgress, ControlMetadata, ControlResult, FailureCode,
 };
@@ -35,6 +36,7 @@ fn timestamp_nanos(value: &str) -> Option<Timestamp> {
     Some(Timestamp {
         seconds: value / 1_000_000_000,
         nanos: (value % 1_000_000_000) as i32,
+        ..Default::default()
     })
 }
 
@@ -42,6 +44,7 @@ fn timestamp_seconds(value: i64) -> Option<Timestamp> {
     (value >= 0).then_some(Timestamp {
         seconds: value,
         nanos: 0,
+        ..Default::default()
     })
 }
 
@@ -237,7 +240,10 @@ fn connection_projection(
             None,
             Some(runtime_failure_code(code).to_owned()),
         ),
-        ControlResult::Recovery { .. } => {
+        ControlResult::Recovery { .. }
+        | ControlResult::Messages { .. }
+        | ControlResult::SendOutcome { .. }
+        | ControlResult::ReplyOutcome { .. } => {
             return Err(ConnectError::internal("TELEGRAM_CONNECTION_RESULT_INVALID"));
         }
     };
@@ -668,7 +674,7 @@ impl telegram_wire::TelegramAccountService for TelegramV2Service {
         let input = req.to_owned_message();
         let id = account_id(&input.account_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let subject = grant_subject(input.subject.as_ref())?;
+        let subject = grant_subject(input.subject.as_option())?;
         let permission = grant_permission(input.permission)?;
         let saved = telegram_accounts::set_grant(
             &self.env,

@@ -371,7 +371,7 @@ async fn encrypt_message(
     let key = message_key(env, tenant, account_id, MESSAGE_KEY_VERSION).await?;
     let nonce = random_nonce()?;
     let aad = message_aad(tenant, account_id, conversation_id);
-    let ciphertext = aes_gcm_encrypt(key.as_ref(), &nonce, &aad, text.as_bytes()).await?;
+    let ciphertext = aes_gcm_encrypt(&key, &nonce, &aad, text.as_bytes()).await?;
     Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
 }
 
@@ -386,7 +386,7 @@ async fn decrypt_message(
 ) -> Result<Zeroizing<String>, OwnerConnectionError> {
     let key = message_key(env, tenant, account_id, version).await?;
     let aad = message_aad(tenant, account_id, conversation_id);
-    aes_gcm_decrypt(key.as_ref(), nonce, &aad, ciphertext).await
+    aes_gcm_decrypt(&key, nonce, &aad, ciphertext).await
 }
 
 fn stable_id(prefix: &str, parts: &[&str]) -> String {
@@ -785,7 +785,7 @@ async fn upsert_runtime_message(
     match existing {
         None => {
             let optional_text =
-                |value: Option<String>| value.map_or(JsValue::NULL, JsValue::from_str);
+                |value: Option<String>| value.map_or(JsValue::NULL, |value| JsValue::from_str(&value));
             let optional_blob = |value: Option<Vec<u8>>| {
                 value.map_or(JsValue::NULL, |bytes| {
                     Uint8Array::from(bytes.as_slice()).buffer().into()
@@ -923,6 +923,10 @@ async fn upsert_runtime_message(
     Ok(())
 }
 
+fn sync_request_id() -> Result<String, OwnerConnectionError> {
+    native_request_id().map_err(|_| OwnerConnectionError::Storage)
+}
+
 /// Recover Telegram updates, project one bounded page into D1, and persist the
 /// last journal cursor. Replayed pages are safe because provider message IDs
 /// are unique within each account/conversation.
@@ -935,7 +939,7 @@ pub async fn sync_account(
     let (account, runtime, db) = accessible_account(env, actor, account_id).await?;
     ensure_sync_state(&db, actor, &account, request_id).await?;
     let state = read_sync_state(&db, actor, &account).await?;
-    let recovery_id = native_request_id()?;
+    let recovery_id = sync_request_id()?;
     let mut recovery = match runtime
         .execute(&recovery_id, RuntimeCommand::RecoverOnce)
         .await?
@@ -945,7 +949,7 @@ pub async fn sync_account(
             code: FailureCode::RecoveryCheckpointAbsent,
             ..
         } if may_initialize_recovery(&state) => {
-            let initialize_id = native_request_id()?;
+            let initialize_id = sync_request_id()?;
             match runtime
                 .execute(&initialize_id, RuntimeCommand::InitializeRecovery)
                 .await?
@@ -958,7 +962,7 @@ pub async fn sync_account(
                 }
                 _ => return Err(OwnerConnectionError::InvalidState),
             }
-            let retry_id = native_request_id()?;
+            let retry_id = sync_request_id()?;
             match runtime
                 .execute(&retry_id, RuntimeCommand::RecoverOnce)
                 .await?
@@ -979,7 +983,7 @@ pub async fn sync_account(
         if recovery != RecoveryOutcome::More {
             break;
         }
-        let next_id = native_request_id()?;
+        let next_id = sync_request_id()?;
         recovery = match runtime
             .execute(&next_id, RuntimeCommand::RecoverOnce)
             .await?
@@ -995,7 +999,7 @@ pub async fn sync_account(
     set_recovery_state(&db, actor, &account, &state, recovery, request_id).await?;
     let state = read_sync_state(&db, actor, &account).await?;
     let cursor = cursor_from_state(&state)?;
-    let list_id = native_request_id()?;
+    let list_id = sync_request_id()?;
     let page = match runtime
         .list_messages(&list_id, cursor, MESSAGE_PAGE_SIZE)
         .await?
