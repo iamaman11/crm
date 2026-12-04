@@ -263,6 +263,43 @@ impl ProofJournal {
             })
             .map_err(|_| ProviderError::JournalUnconfirmed)
     }
+
+    /// Reconcile an updateMessageID observation with a tracked CRM send.
+    /// Provider messages created outside this runtime are ignored.
+    pub(crate) fn observe_mapping(
+        &mut self,
+        random_id: i64,
+        message_id: i32,
+    ) -> Result<(), ProviderError> {
+        if message_id <= 0 {
+            return Err(ProviderError::InvalidReply);
+        }
+        let state = self
+            .0
+            .journal_read(|snapshot| Ok(snapshot.replies.get(&random_id).map(|reply| reply.state)))
+            .map_err(|_| ProviderError::JournalUnconfirmed)?;
+        match state {
+            None => return Ok(()),
+            Some(ReplyState::Accepted { message_id: known }) if known == message_id => {
+                return Ok(());
+            }
+            Some(ReplyState::Accepted { .. } | ReplyState::Held(_)) => {
+                return Err(ProviderError::InvalidReply);
+            }
+            Some(ReplyState::Sending | ReplyState::Unknown) => {}
+        }
+        self.0
+            .journal_change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::AcceptedMapping {
+                        random_id,
+                        message_id,
+                    },
+                )
+            })
+            .map_err(|_| ProviderError::JournalUnconfirmed)
+    }
 }
 
 impl RecoveryJournal for ProofJournal {
@@ -659,18 +696,9 @@ mod tests {
             .into_parts();
         assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
         assert!(journal.mark_sending(10, inbound, &intent).is_err());
-        journal
-            .0
-            .change(|snapshot| {
-                apply_event(
-                    snapshot,
-                    &RecoveryEvent::AcceptedMapping {
-                        random_id: 91,
-                        message_id: 18,
-                    },
-                )
-            })
-            .unwrap();
+        journal.observe_mapping(999, 19).unwrap();
+        assert_eq!(journal.outcome(999).unwrap(), None);
+        journal.observe_mapping(91, 18).unwrap();
         assert_eq!(
             journal.outcome(91).unwrap(),
             Some(SendOutcome::Accepted { message_id: 18 })
