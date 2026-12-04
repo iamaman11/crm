@@ -57,16 +57,20 @@ export function validateWorkerConfig(productionValue: unknown,localValue: unknow
  if(containerAdapterMain){
   const adapter=read("apps/cloudflare-crm/worker-entrypoint.mjs");
   check(adapter.includes('import crmWorker from "./rust-party/build/index.js";')&&
-    adapter.includes("...crmWorker")&&
-    adapter.includes("await crmWorker.scheduled(controller, env, ctx)")&&
-    adapter.includes("await runStagingProbeIfRequested(controller, env, ctx)"),
-    "Container host adapter must forward the native Worker and add only the bounded scheduled probe");
+    adapter.includes("export default class extends crmWorker")&&
+    adapter.includes("await super.scheduled(controller)")&&
+    adapter.includes("await runStagingProbeIfRequested(controller, this.env)")&&
+    adapter.includes("export class TelegramProjection extends crmWorker")&&
+    adapter.includes("super.telegram_sync_wake(this.env, name, generation)"),
+    "Container host adapter must inherit the native Worker and forward only the internal projection and scheduled probe");
   check(!/\bfetch\s*\(/.test(adapter),
     "Container host adapter must not implement CRM request routing");
   const runtime=read("apps/cloudflare-crm/telegram-runtime/src/classes.mjs");
   check(runtime.includes("export class TelegramRuntime extends DurableObject")&&
-    runtime.includes("export class R2Gateway extends WorkerEntrypoint"),
-    "Container runtime must be a Durable Object plus internal R2 gateway");
+    runtime.includes("export class R2Gateway extends WorkerEntrypoint")&&
+    runtime.includes("export class UpdateGateway extends WorkerEntrypoint")&&
+    runtime.includes("this.ctx.exports.TelegramProjection.project("),
+    "Container runtime must use the internal gateways and the native projection");
   const containers=records(production.containers);
   const container=containers[0];
   check(containers.length===1&&container!==undefined&&

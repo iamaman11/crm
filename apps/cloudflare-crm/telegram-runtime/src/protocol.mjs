@@ -275,6 +275,33 @@ export function parseRuntimeScope(value) {
   return Object.freeze({ generation, keyVersion, mode });
 }
 
+// The wake marker is not a provider receipt. Fence the scope in the same
+// transaction as the marker so a retired generation cannot overwrite a
+// successor's pending work.
+export async function recordUpdateWake(storage, keys, generation, token) {
+  return storage.transaction(async txn => {
+    const scope = await txn.get(keys.scope);
+    if (!matchesRuntimeGeneration(scope, generation) ||
+        await txn.get(keys.revocation) ||
+        typeof await txn.get(keys.name) !== "string") return false;
+    await txn.put(keys.wake, { generation, token });
+    return true;
+  });
+}
+
+// Never erase a wake that arrived while the projection was in flight.
+export async function completeUpdateWake(storage, key, wake, more) {
+  return storage.transaction(async txn => {
+    const current = await txn.get(key);
+    if (current?.token !== wake.token || current?.generation !== wake.generation) {
+      return Boolean(current);
+    }
+    if (more) return true;
+    await txn.delete(key);
+    return false;
+  });
+}
+
 export function revocationMayRetry(retired) {
   // Older markers without an attempted flag are uncertain and stay fenced.
   return retired?.confirmed !== true && retired?.attempted === false;

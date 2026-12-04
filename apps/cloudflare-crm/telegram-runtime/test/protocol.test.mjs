@@ -8,6 +8,8 @@ import {
   matchesRuntimeGeneration,
   parseRuntimeScope,
   revocationMayRetry,
+  recordUpdateWake,
+  completeUpdateWake,
   parseControlCommand,
   canAdvanceRuntimeScope,
   claimControlAttempt,
@@ -79,6 +81,36 @@ test("TCP gateway generation rejects stale Container bindings", () => {
   assert.equal(matchesRuntimeGeneration(scope, 0), false);
   assert.equal(matchesRuntimeGeneration(scope, Number.NaN), false);
   assert.equal(matchesRuntimeGeneration(null, 4), false);
+});
+
+test("durable update wakes preserve newer notifications and fence retired generations", async () => {
+  const keys = { scope: "scope", name: "name", revocation: "revoked:4", wake: "wake" };
+  const data = new Map([
+    [keys.scope, parseRuntimeScope({ generation: 4, key_version: 1, mode: "account" })],
+    [keys.name, "crm-telegram-v1-" + "a".repeat(64)],
+  ]);
+  const storage = {
+    transaction: fn => fn({
+      get: async key => data.get(key),
+      put: async (key, value) => data.set(key, value),
+      delete: async key => data.delete(key),
+    }),
+  };
+  assert.equal(await recordUpdateWake(storage, keys, 3, "stale"), false);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "first"), true);
+  const processing = data.get(keys.wake);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "second"), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false), true);
+  assert.deepEqual(data.get(keys.wake), { generation: 4, token: "second" });
+  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), true), true);
+  data.set(keys.revocation, true);
+  assert.equal(await recordUpdateWake(storage, keys, 4, "retired"), false);
+  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), false), false);
+  assert.equal(data.has(keys.wake), false);
+  data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "account" }));
+  assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "successor"), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false), true);
+  assert.deepEqual(data.get(keys.wake), { generation: 5, token: "successor" });
 });
 
 test("R2 object key is opaque and generation/key-version isolated", () => {

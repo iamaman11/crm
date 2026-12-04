@@ -9,6 +9,8 @@ import {
   controlCompletion,
   replayControlResult,
   revocationMayRetry,
+  recordUpdateWake,
+  completeUpdateWake,
   CONTROL_PATH,
   MAX_CONTROL_BODY_BYTES,
   MAX_PASSWORD_BYTES,
@@ -283,14 +285,13 @@ export class TelegramRuntime extends DurableObject {
   async wakeUpdates(request) {
     if (request.method !== "POST" || request.body !== null) return empty(400);
     const generation = Number(request.headers.get("x-crm-telegram-generation"));
-    const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
-    if (scope?.mode !== "account" || !matchesRuntimeGeneration(scope, generation) ||
-        await this.ctx.storage.get(revocationKey(generation))) return empty(409);
-    const name = await this.ctx.storage.get(RUNTIME_NAME_KEY);
-    if (typeof name !== "string") return empty(409);
-    // Each event replaces only the wake marker, never the provider cursor.
-    // Alarm delivery is durable and duplicate events are safe.
-    await this.ctx.storage.put(UPDATE_WAKE_KEY, { generation, token: crypto.randomUUID() });
+    if (!Number.isSafeInteger(generation) || generation <= 0 ||
+        request.headers.get("x-crm-telegram-generation") !== String(generation)) return empty(400);
+    const recorded = await recordUpdateWake(this.ctx.storage, {
+      scope: RUNTIME_SCOPE_KEY, name: RUNTIME_NAME_KEY,
+      revocation: revocationKey(generation), wake: UPDATE_WAKE_KEY,
+    }, generation, crypto.randomUUID());
+    if (!recorded) return empty(409);
     await this.ctx.storage.setAlarm(Date.now());
     return empty(204);
   }
@@ -307,13 +308,7 @@ export class TelegramRuntime extends DurableObject {
       // the same DO's private control interface to recover and ACK pages.
       more = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
     }
-    const pending = await this.ctx.storage.transaction(async txn => {
-      const current = await txn.get(UPDATE_WAKE_KEY);
-      if (current?.token !== wake.token) return Boolean(current);
-      if (more) return true;
-      await txn.delete(UPDATE_WAKE_KEY);
-      return false;
-    });
+    const pending = await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, more);
     if (pending) await this.ctx.storage.setAlarm(Date.now());
   }
 
