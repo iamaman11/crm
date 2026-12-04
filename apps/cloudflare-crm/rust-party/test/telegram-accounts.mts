@@ -322,11 +322,15 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     conversationId, receiptIdempotencyKey: replyKey,
   });
   assert.equal(replyProof.body.confirmedMutation?.originalRequestId, queued.headers.get("x-request-id"));
-  const outboxRead = await fixtureRpc(dispatch, inbox.getMessage, viewer, {
-    target: { case: "outboxId", value: outboxId }, receiptIdempotencyKey: replyKey,
+  const outboxRead = await fixtureRpc(dispatch, inbox.listMessages, viewer, {
+    conversationId, page: { pageSize: 50 },
   });
   assert.equal(outboxRead.status, 200);
-  assert.equal(outboxRead.body.entry?.entry.case, "outboxItem");
+  const projected = outboxRead.body.entries.find(({ entry }) =>
+    entry.case === "outboxItem" && entry.value.outboxId === outboxId);
+  assert.ok(projected && projected.entry.case === "outboxItem");
+  assert.equal(projected.entry.value.bodyText, replyInput.text);
+  assert.equal(projected.entry.value.actorIdentity, "native-viewer@example.test");
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=? AND state='queued'", outboxId))[0]?.n, 1);
   assert.equal((await fixtureRpcError(dispatch, inbox.queueReply, tenantB, replyInput)).status, 403);
 
