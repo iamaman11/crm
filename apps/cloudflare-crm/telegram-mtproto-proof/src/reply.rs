@@ -188,16 +188,21 @@ where
         {
             return Err(ProviderError::InvalidTransition);
         }
-        let inbound = self
-            .verify_inbound(intent.peer_user_id(), intent.inbound_message_id())
-            .await?;
+        // The CRM owner authorizes the established conversation; the durable
+        // journal validates its original inbound identity before the write.
+        // Do not require the historical message to still exist on Telegram.
+        self.verify_current_account().await?;
+        let inbound = InboundIdentity {
+            peer_user_id: intent.peer_user_id(),
+            message_id: intent.inbound_message_id(),
+        };
         let account_id = self
             .account_id
             .and_then(|account| account.bare_id())
             .ok_or(ProviderError::IdentityMismatch)?;
         let peer_id =
             PeerId::user(intent.peer_user_id()).ok_or(ProviderError::InvalidPrivatePeer)?;
-        if inbound.peer_user_id != intent.peer_user_id() {
+        if inbound.peer_user_id == account_id {
             return Err(ProviderError::InvalidPrivatePeer);
         }
         let peer = self

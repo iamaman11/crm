@@ -79,14 +79,12 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
         return Err(StoreError::InvalidState);
     }
     let mut accepted = BTreeSet::new();
-    let mut inbound = BTreeSet::new();
     let mut pending = 0;
     for (random_id, reply) in &snapshot.replies {
         let inbound_key = message_key(reply.peer_user_id, reply.inbound_message_id);
         if *random_id == 0
             || reply.peer_user_id <= 0
             || reply.inbound_message_id <= 0
-            || !inbound.insert((reply.peer_user_id, reply.inbound_message_id))
             || !snapshot
                 .messages
                 .get(&inbound_key)
@@ -427,14 +425,13 @@ impl ReplyJournal for ProofJournal {
                         .messages
                         .get(&message_key(inbound.peer_user_id, inbound.message_id))
                         .is_some_and(|message| {
-                            !message.outgoing && !message.deleted && message.text.is_some()
+                            !message.outgoing && (message.deleted || message.text.is_some())
                         })
                     || snapshot.replies.contains_key(&intent.random_id())
-                    || snapshot.replies.values().any(|reply| {
-                        (reply.peer_user_id == inbound.peer_user_id
-                            && reply.inbound_message_id == inbound.message_id)
-                            || !matches!(reply.state, ReplyState::Accepted { .. })
-                    })
+                    || snapshot
+                        .replies
+                        .values()
+                        .any(|reply| !matches!(reply.state, ReplyState::Accepted { .. }))
                 {
                     return Err(StoreError::InvalidState);
                 }
@@ -729,6 +726,31 @@ mod tests {
         journal
             .record_outcome(10, 92, SendOutcome::Accepted { message_id: 20 })
             .unwrap();
+        // One established private conversation can have many independent
+        // replies, even after its original inbound text was deleted.
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Deleted {
+                        peer_user_id: 20,
+                        message_id: 17,
+                    },
+                )
+            })
+            .unwrap();
+        let followup =
+            ReplyIntent::new(20, 17, 93, Zeroizing::new("follow-up".into())).unwrap();
+        journal.mark_sending(10, inbound, &followup).unwrap();
+        journal
+            .record_outcome(10, 93, SendOutcome::Accepted { message_id: 21 })
+            .unwrap();
+        assert!(journal.mark_sending(10, inbound, &followup).is_err());
+        assert_eq!(
+            journal.outcome(93).unwrap(),
+            Some(SendOutcome::Accepted { message_id: 21 })
+        );
         journal.mark_gap(10, cursor, 30).unwrap();
         drop(session);
         drop(journal);
@@ -736,6 +758,10 @@ mod tests {
             .unwrap()
             .into_parts();
         assert_eq!(journal.checkpoint(10).unwrap(), RecoveryCheckpoint::Gap);
+        assert_eq!(
+            journal.outcome(93).unwrap(),
+            Some(SendOutcome::Accepted { message_id: 21 })
+        );
         assert!(journal.checkpoint(11).is_err());
     }
 
