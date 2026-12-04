@@ -1564,13 +1564,38 @@ async fn finish_dispatch(
     Ok(())
 }
 
+const ACCEPTED_REPLY_PAGE_LIMIT: usize = 100;
+
+/// Require every offered receipt to have an exact D1 counterpart before
+/// releasing it from the native journal or projecting message authorship.
+fn validate_accepted_reply_page(
+    offered: &[AcceptedReply],
+    confirmed: &[AcceptedReply],
+) -> Result<bool, OwnerConnectionError> {
+    if offered.len() > ACCEPTED_REPLY_PAGE_LIMIT
+        || offered.len() != confirmed.len()
+        || !offered.iter().enumerate().all(|(index, receipt)| {
+            receipt.random_id != 0
+                && receipt.message_id > 0
+                && !offered[..index]
+                    .iter()
+                    .any(|previous| previous.random_id == receipt.random_id)
+                && confirmed.contains(receipt)
+        })
+    {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    Ok(offered.len() == ACCEPTED_REPLY_PAGE_LIMIT)
+}
+
 /// Transfer only exact accepted outcomes already durably owned by D1.
+/// A full page requires another bounded wake before message projection.
 async fn reclaim_accepted_replies(
     db: &D1Database,
     runtime: &RuntimeClient,
     tenant: &str,
     account: &AccountSnapshot,
-) -> Result<(), OwnerConnectionError> {
+) -> Result<bool, OwnerConnectionError> {
     let offered = match runtime.list_accepted_replies(&sync_request_id()?).await? {
         ControlResult::AcceptedReplies { receipts } => receipts,
         ControlResult::Rejected { code, .. } => {
@@ -1579,15 +1604,9 @@ async fn reclaim_accepted_replies(
         _ => return Err(OwnerConnectionError::InvalidState),
     };
     if offered.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    if offered.len() > 100
-        || offered
-            .iter()
-            .any(|receipt| receipt.random_id == 0 || receipt.message_id <= 0)
-    {
-        return Err(OwnerConnectionError::InvalidState);
-    }
+    validate_accepted_reply_page(&offered, &offered)?;
     let encoded = serde_json::to_string(&offered).map_err(|_| OwnerConnectionError::Storage)?;
     // Commit exact provider receipts before projecting outgoing message bodies.
     // Never infer acceptance from the text, timestamp or peer alone.
@@ -1634,17 +1653,12 @@ async fn reclaim_accepted_replies(
     .map_err(|_| OwnerConnectionError::Storage)?
     .results::<AcceptedReply>()
     .map_err(|_| OwnerConnectionError::Storage)?;
-    if confirmed.is_empty() {
-        return Ok(());
-    }
-    if !confirmed.iter().all(|receipt| offered.contains(receipt)) {
-        return Err(OwnerConnectionError::InvalidState);
-    }
+    let more = validate_accepted_reply_page(&offered, &confirmed)?;
     match runtime
         .acknowledge_replies(&sync_request_id()?, confirmed.clone())
         .await?
     {
-        ControlResult::RepliesAcknowledged { receipts } if receipts == confirmed => Ok(()),
+        ControlResult::RepliesAcknowledged { receipts } if receipts == confirmed => Ok(more),
         ControlResult::Rejected { code, .. } => Err(OwnerConnectionError::RuntimeRejected(code)),
         _ => Err(OwnerConnectionError::InvalidState),
     }
@@ -1936,7 +1950,9 @@ async fn dispatch_outbox_account(
     if account.status != "active" || account.generation != expected_generation {
         return Ok(false);
     }
-    reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
+    if reclaim_accepted_replies(&db, &runtime, tenant, &account).await? {
+        return Ok(true);
+    }
     if let Some(outcome) = reconcile_dispatch(&db, &runtime, tenant, &account).await? {
         if outcome == DispatchResult::Held(FailureCode::ReauthRequired) {
             return Err(OwnerConnectionError::RuntimeRejected(
@@ -1998,6 +2014,10 @@ async fn dispatch_outbox_account(
         }
         _ => return Err(OwnerConnectionError::InvalidState),
     }
+    // Runtime status can include a cold start. Allocate the lease only
+    // after that work, not from the earlier candidate-selection timestamp.
+    let now = now_nanos();
+    let now_text = now.to_string();
     let lease_owner = sync_request_id()?;
     let expiry = now
         .checked_add(OUTBOX_LEASE_NANOS)
@@ -2189,7 +2209,7 @@ async fn next_outbox_deadline(
         "WITH deadlines(value) AS (\
          SELECT CASE WHEN state='retry_scheduled' THEN retry_after ELSE lease_expires_at END \
            FROM crm_telegram_outbox WHERE tenant=? AND account_id=? \
-           AND session_generation=CAST(? AS INTEGER) AND state IN ('retry_scheduled','sending') \
+           AND session_generation=CAST(? AS INTEGER) AND state IN ('retry_scheduled','claimed','sending') \
          UNION ALL SELECT lease_expires_at FROM crm_telegram_accounts \
            WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER)) \
          SELECT CAST(MAX(value) AS TEXT) AS retry_at FROM deadlines WHERE value>CAST(? AS INTEGER)",
@@ -2493,13 +2513,23 @@ async fn sync_account_inner(
     }
     // Recovery may have just observed exact updateMessageID receipts.
     // Transfer them before the corresponding message page reaches D1.
-    reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
+    let accepted_more = reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
     let recovery_more = recovery == RecoveryOutcome::More;
     set_recovery_state(&db, tenant, &account, &state, recovery, request_id).await?;
     if recovery == RecoveryOutcome::SyncGap {
         return Ok(Some(SyncSummary {
             synced_messages: 0,
             has_more: false,
+            journal_revision: 0,
+            recovery,
+        }));
+    }
+    if accepted_more {
+        // Do not advance the message cursor while accepted mappings may
+        // still be absent in D1. The existing alarm drains the next page.
+        return Ok(Some(SyncSummary {
+            synced_messages: 0,
+            has_more: true,
             journal_revision: 0,
             recovery,
         }));
@@ -2613,6 +2643,33 @@ mod tests {
             DispatchResult::FloodWait(31)
         );
         assert_eq!(classify_dispatch_result(&held, 91), DispatchResult::Unknown);
+    }
+
+    #[test]
+    fn accepted_reply_projection_requires_the_entire_exact_page() {
+        let offered: Vec<_> = (1..=100)
+            .map(|id| AcceptedReply {
+                random_id: -i64::from(id),
+                message_id: id,
+            })
+            .collect();
+        let mut confirmed = offered.clone();
+        confirmed.reverse();
+        assert_eq!(validate_accepted_reply_page(&offered, &confirmed), Ok(true));
+        confirmed.pop();
+        assert!(validate_accepted_reply_page(&offered, &confirmed).is_err());
+        assert_eq!(
+            validate_accepted_reply_page(&offered[..1], &offered[..1]),
+            Ok(false)
+        );
+        let wrong = [AcceptedReply {
+            random_id: offered[0].random_id,
+            message_id: 999,
+        }];
+        assert!(validate_accepted_reply_page(&offered[..1], &wrong).is_err());
+        let duplicate = [offered[0].clone(), offered[0].clone()];
+        assert!(validate_accepted_reply_page(&duplicate, &duplicate).is_err());
+        assert_eq!(validate_accepted_reply_page(&[], &[]), Ok(false));
     }
 
     #[test]
