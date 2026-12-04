@@ -9,13 +9,12 @@ use axum::{
     response::IntoResponse,
 };
 use crm_telegram_mtproto_proof::{
-    AuthProgress as NativeProgress, AuthState, ProofRuntime, ProviderError, ProviderHold, ReplyIntent,
-    RecoveryOutcome as NativeRecoveryOutcome, SendReadiness,
+    AuthProgress as NativeProgress, AuthState, ProofRuntime, ProviderError, ProviderHold,
+    RecoveryOutcome as NativeRecoveryOutcome, ReplyIntent, SendReadiness,
     runtime_contract::{
         AuthPhase, AuthProgress, ControlMetadata, ControlRequest, ControlResponse, ControlResult,
         FailureCode, GENERATION_HEADER, MAX_PASSWORD_BYTES, REQUEST_ID_HEADER, RecoveryOutcome,
-        RuntimeCommand, RuntimeSendOutcome, RuntimeStatus,
-        VERSION_HEADER,
+        RuntimeCommand, RuntimeSendOutcome, RuntimeStatus, VERSION_HEADER,
     },
 };
 use zeroize::Zeroizing;
@@ -230,7 +229,10 @@ fn runtime_send_outcome(outcome: crm_telegram_mtproto_proof::SendOutcome) -> Run
                 ProviderHold::PeerFlood => (FailureCode::PeerFlood, None),
                 ProviderHold::ReauthRequired => (FailureCode::ReauthRequired, None),
             };
-            RuntimeSendOutcome::Held { code, retry_after_seconds }
+            RuntimeSendOutcome::Held {
+                code,
+                retry_after_seconds,
+            }
         }
     }
 }

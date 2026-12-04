@@ -233,11 +233,13 @@ impl ProofJournal {
                 }
                 let has_more = items.len() > usize::from(limit);
                 items.truncate(usize::from(limit));
-                let next = items.last().map(|message| crate::runtime_contract::MessageCursor {
-                    sent_at: message.sent_at,
-                    peer_user_id: message.peer_user_id,
-                    message_id: message.message_id,
-                });
+                let next = items
+                    .last()
+                    .map(|message| crate::runtime_contract::MessageCursor {
+                        sent_at: message.sent_at,
+                        peer_user_id: message.peer_user_id,
+                        message_id: message.message_id,
+                    });
                 Ok((items, next, has_more, snapshot.revision))
             })
             .map_err(|_| ProviderError::RecoveryCommitUnconfirmed)

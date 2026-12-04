@@ -154,11 +154,7 @@ fn decode_hex<const N: usize>(name: &str) -> Result<Zeroizing<[u8; N]>, ()> {
 }
 
 fn validate_session_presence(required: bool, exists: bool) -> Result<(), ()> {
-    if required && !exists {
-        Err(())
-    } else {
-        Ok(())
-    }
+    if required && !exists { Err(()) } else { Ok(()) }
 }
 
 async fn start_account_runtime() -> Result<ProofRuntime, ()> {
@@ -311,7 +307,6 @@ async fn main() {
         }
     }
 }
-
 
 #[cfg(test)]
 mod session_presence_tests {
