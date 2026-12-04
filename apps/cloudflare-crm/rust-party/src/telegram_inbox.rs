@@ -530,6 +530,11 @@ pub async fn recover_conversation_mutation(
         .transpose()
 }
 
+pub struct PartyLink<'a> {
+    pub party_id: &'a str,
+    pub contact_id: &'a str,
+}
+
 /// Explicit administrative manual review, plus the same resource READ grant
 /// required by Inbox. A stable messaging ContactPoint must match the peer ID.
 /// A username, display name or arbitrary contact is not identity evidence.
@@ -537,12 +542,15 @@ pub async fn link_party(
     env: &Env,
     actor: &Actor,
     id: &ConversationId,
-    party_id: &str,
-    contact_id: &str,
+    link: PartyLink<'_>,
     expected_version: i64,
     key: &str,
     request_id: &str,
 ) -> Result<super::telegram_accounts::Confirmation> {
+    let PartyLink {
+        party_id,
+        contact_id,
+    } = link;
     use crm_contact_points::{ContactPointKind, ContactPointStatus};
     use sha2::{Digest, Sha256};
     if actor.role != "admin" || expected_version <= 0 || !(8..=120).contains(&key.len()) {

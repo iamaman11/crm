@@ -1714,6 +1714,11 @@ async fn cancel_unsent_intent(
     Ok(())
 }
 
+struct DispatchLease<'a> {
+    owner: &'a str,
+    expires_at: i64,
+}
+
 async fn dispatch_claimed_intent(
     env: &Env,
     db: &D1Database,
@@ -1721,9 +1726,12 @@ async fn dispatch_claimed_intent(
     tenant: &str,
     account: &AccountSnapshot,
     intent: &DispatchIntent,
-    lease_owner: &str,
-    lease_expiry: i64,
+    lease: DispatchLease<'_>,
 ) -> Result<(), OwnerConnectionError> {
+    let DispatchLease {
+        owner: lease_owner,
+        expires_at: lease_expiry,
+    } = lease;
     let policy =
         match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
             .await
@@ -1938,8 +1946,10 @@ async fn dispatch_outbox_account(
         tenant,
         &account,
         &intent,
-        &lease_owner,
-        expiry,
+        DispatchLease {
+            owner: &lease_owner,
+            expires_at: expiry,
+        },
     )
     .await;
     let release = bind(

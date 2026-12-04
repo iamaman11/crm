@@ -1218,8 +1218,10 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
             &self.env,
             &self.actor,
             &id,
-            &input.party_id,
-            &input.contact_point_id,
+            telegram_inbox::PartyLink {
+                party_id: &input.party_id,
+                contact_id: &input.contact_point_id,
+            },
             version.unwrap_or_default(),
             &key,
             &self.request_id,
