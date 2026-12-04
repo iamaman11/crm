@@ -247,6 +247,8 @@ export class TelegramRuntime extends DurableObject {
     super(ctx, env);
     this.sockets = new Map();
     this.startingContainer = null;
+    this.readyPort = null;
+    this.monitoring = null;
     this.lifecycleBusy = false;
     this.revokingGeneration = null;
 
@@ -263,6 +265,7 @@ export class TelegramRuntime extends DurableObject {
         await container.setInactivityTimeout(
           scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
         );
+        this.observeContainerExit(container);
       });
     }
   }
@@ -300,14 +303,14 @@ export class TelegramRuntime extends DurableObject {
     if (!wake) return;
     const scope = await this.ctx.storage.get(RUNTIME_SCOPE_KEY);
     const name = await this.ctx.storage.get(RUNTIME_NAME_KEY);
-    let more = false;
+    let nextAt = 0;
     if (scope?.mode === "account" && matchesRuntimeGeneration(scope, wake.generation) &&
         typeof name === "string" && !await this.ctx.storage.get(revocationKey(wake.generation))) {
       // No lifecycle mutex is held here: the Communications owner calls
       // the same DO's private control interface to recover and ACK pages.
-      more = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
+      nextAt = await this.ctx.exports.TelegramProjection.project(name, String(wake.generation));
     }
-    await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, more, Date.now());
+    await completeUpdateWake(this.ctx.storage, UPDATE_WAKE_KEY, wake, nextAt, Date.now());
   }
 
   async fetchLifecycle(request, url) {
@@ -445,6 +448,7 @@ export class TelegramRuntime extends DurableObject {
         headers: { "content-type": response.headers.get("content-type") ?? "application/json", ...noStore },
       });
     } catch {
+      this.readyPort = null;
       return empty(502);
     } finally {
       if (sensitiveBody) bytes?.fill(0);
@@ -456,6 +460,7 @@ export class TelegramRuntime extends DurableObject {
   }
 
   async stopRetiredContainer() {
+    this.readyPort = null;
     await Promise.all([...this.sockets].map(([id, state]) => this.closeTunnel(id, state)));
     const container = this.ctx.container;
     if (container?.running) await container.destroy();
@@ -505,7 +510,22 @@ export class TelegramRuntime extends DurableObject {
     return empty(204);
   }
 
+  observeContainerExit(container) {
+    if (this.monitoring) return;
+    this.monitoring = container.monitor()
+      .then(() => console.log("CRM_TELEGRAM_CONTAINER_EXIT"))
+      .catch(() => console.error("CRM_TELEGRAM_CONTAINER_FAILED"))
+      .finally(() => {
+        this.readyPort = null;
+        this.monitoring = null;
+      });
+    this.ctx.waitUntil(this.monitoring);
+  }
+
   async ensureContainer(scope) {
+    if (this.readyPort && this.ctx.container?.running &&
+        sameRuntimeScope(this.readyPort.scope, scope)) return this.readyPort.port;
+    this.readyPort = null;
     // Share an in-flight start, without blocking the TCP callbacks required
     // by the native process while it restores its Telegram connection.
     if (this.startingContainer) return this.startingContainer;
@@ -562,28 +582,34 @@ export class TelegramRuntime extends DurableObject {
     await container.setInactivityTimeout(
       scope.mode === "account" ? ACTIVE_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
     );
+    this.observeContainerExit(container);
 
     const port = container.getTcpPort(PORT);
     const deadline = Date.now() + 30_000;
-    let ready = false;
-    while (Date.now() < deadline) {
+    // Native start() returns before readiness. Only cold starts need this
+    // bounded health probe; do not spin or re-probe on every control call.
+    while (container.running && Date.now() < deadline) {
       try {
         const response = await port.fetch("http://container/health", {
           signal: AbortSignal.timeout(1_000),
         });
-        if (response.ok) {
-          if (scope.mode === "account") {
-            const health = await response.json();
-            if (!["ready", "busy"].includes(health.mtproto_runtime)) continue;
-          }
-          ready = true;
-          break;
+        const health = response.ok ? await response.json() : null;
+        if (!response.ok) await response.body?.cancel();
+        if (health?.status === "ready" &&
+            (scope.mode === "smoke" || ["ready", "busy"].includes(health.mtproto_runtime))) {
+          this.readyPort = { scope, port };
+          return port;
+        }
+        if (health?.mtproto_runtime === "failed") {
+          await container.destroy();
+          return null;
         }
       } catch {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        // Startup can temporarily refuse the health connection.
       }
+      if (container.running && Date.now() < deadline) await scheduler.wait(200);
     }
-    return ready ? port : null;
+    return null;
   }
 
   async configure(request) {

@@ -291,15 +291,18 @@ export async function recordUpdateWake(storage, keys, generation, token, now) {
 }
 
 // Never erase a wake that arrived while the projection was in flight.
-export async function completeUpdateWake(storage, key, wake, more, now) {
+export async function completeUpdateWake(storage, key, wake, nextAt, now) {
+  if (!Number.isSafeInteger(nextAt) || nextAt < 0) {
+    throw new TypeError("invalid account alarm deadline");
+  }
   return storage.transaction(async txn => {
     const current = await txn.get(key);
     if (current?.token !== wake.token || current?.generation !== wake.generation) {
       if (current) await txn.setAlarm(now);
       return Boolean(current);
     }
-    if (more) {
-      await txn.setAlarm(now);
+    if (nextAt > 0) {
+      await txn.setAlarm(Math.max(now, nextAt));
       return true;
     }
     await txn.delete(key);

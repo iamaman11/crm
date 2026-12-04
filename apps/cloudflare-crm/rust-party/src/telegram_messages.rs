@@ -2126,13 +2126,57 @@ pub(crate) async fn dispatch_scheduled(
     Ok(())
 }
 
-/// Internal DO wakeup: resolve the exact active generation from D1, not a
-/// synthetic employee or a tenant supplied by the Container.
+#[derive(Deserialize)]
+struct RetryDeadline {
+    retry_at: Option<String>,
+}
+
+/// The only delayed alarm is a real provider deadline (or a live lease).
+/// A nanosecond D1 deadline is rounded up to the next whole millisecond.
+async fn next_outbox_deadline(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    generation: &str,
+) -> Result<Option<i64>, OwnerConnectionError> {
+    let now = now_nanos();
+    let row = bind(
+        db,
+        "SELECT CAST(MAX(retry_after) AS TEXT) AS retry_at \
+         FROM crm_telegram_outbox WHERE tenant=? AND account_id=? \
+         AND session_generation=CAST(? AS INTEGER) AND state='retry_scheduled' \
+         AND retry_after>CAST(? AS INTEGER)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(generation),
+            JsValue::from_str(&now.to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<RetryDeadline>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    row.and_then(|row| row.retry_at)
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| OwnerConnectionError::Storage)
+        })
+        .transpose()
+}
+
+fn alarm_millis(nanos: i64) -> f64 {
+    nanos.div_euclid(1_000_000) as f64 + f64::from(nanos.rem_euclid(1_000_000) != 0)
+}
+
+/// Internal DO wakeup: return the next absolute alarm time in milliseconds,
+/// or zero when no work is due. No tenant comes from the Container.
 pub(crate) async fn dispatch_runtime_wake(
     env: &Env,
     name: &str,
     generation: &str,
-) -> Result<bool, OwnerConnectionError> {
+) -> Result<f64, OwnerConnectionError> {
     let hash = name
         .strip_prefix("crm-telegram-v1-")
         .ok_or(OwnerConnectionError::InvalidInput)?;
@@ -2163,7 +2207,7 @@ pub(crate) async fn dispatch_runtime_wake(
     .results::<ScheduledAccount>()
     .map_err(|_| OwnerConnectionError::Storage)?;
     let account = match accounts.as_slice() {
-        [] => return Ok(false),
+        [] => return Ok(0.0),
         [account] => account,
         _ => return Err(OwnerConnectionError::InvalidState),
     };
@@ -2192,10 +2236,23 @@ pub(crate) async fn dispatch_runtime_wake(
     if summary.recovery == RecoveryOutcome::CaughtUp && !summary.has_more {
         // Continue through the existing durable alarm after each committed
         // send/cancellation, even if no new Telegram update arrives.
-        return dispatch_outbox_account(env, &account.tenant, &account.account_id, generation)
-            .await;
+        if dispatch_outbox_account(env, &account.tenant, &account.account_id, generation).await? {
+            return Ok(alarm_millis(now_nanos()));
+        }
+        let deadline = next_outbox_deadline(
+            &db,
+            &account.tenant,
+            &account.account_id,
+            generation,
+        )
+        .await?;
+        return Ok(deadline.map_or(0.0, alarm_millis));
     }
-    Ok(summary.has_more)
+    Ok(if summary.has_more {
+        alarm_millis(now_nanos())
+    } else {
+        0.0
+    })
 }
 
 fn sync_request_id() -> Result<String, OwnerConnectionError> {
@@ -2403,6 +2460,12 @@ mod tests {
         assert!(!dispatch_should_continue(DispatchResult::Held(
             FailureCode::PeerFlood
         )));
+    }
+
+    #[test]
+    fn alarm_never_rounds_a_provider_deadline_down() {
+        assert_eq!(alarm_millis(100_000_000), 100.0);
+        assert_eq!(alarm_millis(100_000_001), 101.0);
     }
 
     #[test]

@@ -103,17 +103,17 @@ test("durable update wakes preserve newer notifications and fence retired genera
   assert.equal(data.get("alarm"), 101);
   const processing = data.get(keys.wake);
   assert.equal(await recordUpdateWake(storage, keys, 4, "second", 102), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false, 103), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, processing, 0, 103), true);
   assert.equal(data.get("alarm"), 103);
   assert.deepEqual(data.get(keys.wake), { generation: 4, token: "second" });
-  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), true, 104), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), 104, 104), true);
   data.set(keys.revocation, true);
   assert.equal(await recordUpdateWake(storage, keys, 4, "retired", 105), false);
-  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), false, 106), false);
+  assert.equal(await completeUpdateWake(storage, keys.wake, data.get(keys.wake), 0, 106), false);
   assert.equal(data.has(keys.wake), false);
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "account" }));
   assert.equal(await recordUpdateWake(storage, { ...keys, revocation: "revoked:5" }, 5, "successor", 107), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, processing, false, 108), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, processing, 0, 108), true);
   assert.deepEqual(data.get(keys.wake), { generation: 5, token: "successor" });
   assert.equal(data.get("alarm"), 108);
   data.set(keys.scope, parseRuntimeScope({ generation: 5, key_version: 1, mode: "smoke" }));
@@ -138,10 +138,11 @@ test("account alarm drains successive committed work without a new external wake
   };
   assert.equal(await recordUpdateWake(storage, keys, 4, "enqueue", 100), true);
   const marker = data.get(keys.wake);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, true, 101), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, true, 102), true);
-  assert.equal(await completeUpdateWake(storage, keys.wake, marker, false, 103), false);
-  assert.deepEqual(alarms, [100, 101, 102]);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 101, 101), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 102, 102), true);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 500, 103), true);
+  assert.deepEqual(alarms, [100, 101, 102, 500]);
+  assert.equal(await completeUpdateWake(storage, keys.wake, marker, 0, 500), false);
   assert.equal(data.has(keys.wake), false);
 });
 

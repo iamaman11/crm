@@ -2748,7 +2748,7 @@ pub async fn telegram_sync_wake(
     env: Env,
     name: String,
     generation: String,
-) -> std::result::Result<bool, JsValue> {
+) -> std::result::Result<f64, JsValue> {
     telegram_messages::dispatch_runtime_wake(&env, &name, &generation)
         .await
         .map_err(|error| JsValue::from_str(&format!("{error:?}")))
