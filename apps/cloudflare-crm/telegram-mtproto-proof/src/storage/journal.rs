@@ -1327,9 +1327,12 @@ mod tests {
         let directory = super::super::tests::private_directory();
         let scope = ProofScope::new(10, 1, 1).unwrap();
         let key = || Zeroizing::new([3; 32]);
-        let (session, journal) = ProofStore::create(directory.path(), scope, key())
+        let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
             .unwrap()
             .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
         for message_id in [17, 18] {
             journal
                 .0
