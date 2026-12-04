@@ -25,9 +25,11 @@ fn owner_error(error: telegram_accounts::OwnerConnectionError) -> ConnectError {
         }
         E::InvalidState => ConnectError::invalid_argument("TELEGRAM_STATE_CONFLICT"),
         E::VersionConflict => ConnectError::invalid_argument("TELEGRAM_VERSION_CONFLICT"),
-        E::Storage | E::CommitUnconfirmed | E::Runtime(_) | E::RuntimeRejected(_) => {
-            ConnectError::unavailable("TELEGRAM_OPERATION_UNAVAILABLE")
-        }
+        E::Storage
+        | E::CommitUnconfirmed
+        | E::Runtime(_)
+        | E::RuntimeRejected(_)
+        | E::ProviderWaitUntil(_) => ConnectError::unavailable("TELEGRAM_OPERATION_UNAVAILABLE"),
     }
 }
 

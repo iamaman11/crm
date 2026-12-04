@@ -38,6 +38,7 @@ struct SyncStateRow {
     message_cursor_revision: Option<String>,
     message_cursor_peer_user_id: Option<String>,
     message_cursor_message_id: Option<String>,
+    recovery_retry_at: Option<String>,
     status: String,
     version: String,
 }
@@ -847,6 +848,7 @@ async fn read_sync_state(
         "SELECT CAST(message_cursor_revision AS TEXT) AS message_cursor_revision,\
          CAST(message_cursor_peer_user_id AS TEXT) AS message_cursor_peer_user_id,\
          CAST(message_cursor_message_id AS TEXT) AS message_cursor_message_id,\
+         CAST(recovery_retry_at AS TEXT) AS recovery_retry_at,\
          status,CAST(version AS TEXT) AS version FROM crm_telegram_sync_state \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER)",
         &[
@@ -1412,11 +1414,13 @@ async fn claim_sync(
     let result = bind(
         db,
         "UPDATE crm_telegram_sync_state SET last_attempted_at=MAX(last_attempted_at,CAST(? AS INTEGER)),\
+         recovery_retry_at=CASE WHEN recovery_retry_at<=CAST(? AS INTEGER) THEN NULL ELSE recovery_retry_at END,\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),version=version+1 \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
          AND version=CAST(? AS INTEGER)",
         &[
             JsValue::from_str(&scheduled_at.to_string()),
+            JsValue::from_str(&now_nanos().to_string()),
             JsValue::from_str(&now_nanos().to_string()),
             JsValue::from_str(tenant),
             JsValue::from_str(&account.account_id),
@@ -1875,9 +1879,16 @@ async fn dispatch_claimed_intent(
     let response = runtime
         .send_reply(lease_owner, peer, inbound, random_id, text.to_string())
         .await;
-    let outcome = response.as_ref().map_or(DispatchResult::Unknown, |result| {
-        classify_dispatch_result(result, random_id)
-    });
+    let outcome = match response.as_ref() {
+        // A typed rejection from send_reply occurs before the provider write.
+        // The runtime reports actual write outcomes in SendOutcome instead.
+        Ok(ControlResult::Rejected {
+            code: FailureCode::FloodWait,
+            retry_after_seconds: Some(seconds),
+        }) if *seconds > 0 => DispatchResult::FloodWait(*seconds),
+        Ok(result) => classify_dispatch_result(result, random_id),
+        Err(_) => DispatchResult::Unknown,
+    };
     finish_dispatch(
         db,
         tenant,
@@ -2314,6 +2325,9 @@ pub(crate) async fn dispatch_runtime_wake(
             .await?;
             return Ok(0.0);
         }
+        Err(OwnerConnectionError::ProviderWaitUntil(deadline)) => {
+            return Ok(alarm_millis(deadline));
+        }
         result => result?.ok_or(OwnerConnectionError::VersionConflict)?,
     };
     worker::console_log!(
@@ -2341,6 +2355,9 @@ pub(crate) async fn dispatch_runtime_wake(
                 .await?;
                 return Ok(0.0);
             }
+            Err(OwnerConnectionError::ProviderWaitUntil(deadline)) => {
+                return Ok(alarm_millis(deadline));
+            }
             Err(error) => return Err(error),
         }
         let deadline = next_outbox_deadline(
@@ -2363,7 +2380,57 @@ fn sync_request_id() -> Result<String, OwnerConnectionError> {
     native_request_id().map_err(|_| OwnerConnectionError::Storage)
 }
 
-/// Recover Telegram updates, project one bounded page into D1, and persist the
+/// Recover one native page. Persist an exact Telegram read hold before
+/// releasing the alarm; a new enqueue/update cannot bypass that deadline.
+async fn recover_page(
+    db: &D1Database,
+    runtime: &RuntimeClient,
+    tenant: &str,
+    account: &AccountSnapshot,
+) -> Result<RecoveryOutcome, OwnerConnectionError> {
+    match runtime
+        .execute(&sync_request_id()?, RuntimeCommand::RecoverOnce)
+        .await?
+    {
+        ControlResult::Recovery { outcome } => Ok(outcome),
+        ControlResult::Rejected {
+            code: FailureCode::RecoveryCheckpointAbsent | FailureCode::RecoveryGapActive,
+            ..
+        } => Ok(RecoveryOutcome::SyncGap),
+        ControlResult::Rejected {
+            code: FailureCode::FloodWait,
+            retry_after_seconds: Some(seconds),
+        } if seconds > 0 => {
+            let now = now_nanos();
+            let deadline = now
+                .checked_add(i64::from(seconds) * 1_000_000_000)
+                .ok_or(OwnerConnectionError::Storage)?;
+            let result = bind(
+                db,
+                "UPDATE crm_telegram_sync_state SET recovery_retry_at=CAST(? AS INTEGER),\
+                 version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
+                 WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER)",
+                &[
+                    JsValue::from_str(&deadline.to_string()),
+                    JsValue::from_str(&now.to_string()),
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(&account.account_id),
+                    JsValue::from_str(&account.generation),
+                ],
+            )
+            .map_err(|_| OwnerConnectionError::Storage)?
+            .run()
+            .await
+            .map_err(|_| OwnerConnectionError::Storage)?;
+            require_one_change(&result)?;
+            Err(OwnerConnectionError::ProviderWaitUntil(deadline))
+        }
+        ControlResult::Rejected { code, .. } => Err(OwnerConnectionError::RuntimeRejected(code)),
+        _ => Err(OwnerConnectionError::InvalidState),
+    }
+}
+
+/// Recover Telegram updates, project bounded pages into D1, and persist the
 /// last journal cursor. Replayed pages are safe because provider message IDs
 /// are unique within each account/conversation.
 async fn sync_account_inner(
@@ -2378,76 +2445,30 @@ async fn sync_account_inner(
     if expected_generation.is_some_and(|generation| generation != account.generation) {
         return Err(OwnerConnectionError::VersionConflict);
     }
-    // A cold restore of an invalid provider session can report the phase
-    // before recovery or journal acknowledgement is possible.
-    match runtime
-        .execute(&sync_request_id()?, RuntimeCommand::Status)
-        .await?
-    {
-        ControlResult::Status { status } if status.auth_phase == AuthPhase::ReauthRequired => {
-            return Err(OwnerConnectionError::RuntimeRejected(
-                FailureCode::ReauthRequired,
-            ));
-        }
-        ControlResult::Status { .. } => {}
-        ControlResult::Rejected { code, .. } => {
-            return Err(OwnerConnectionError::RuntimeRejected(code));
-        }
-        _ => return Err(OwnerConnectionError::InvalidState),
-    }
     ensure_sync_state(&db, tenant, &account, request_id).await?;
     let state = read_sync_state(&db, tenant, &account).await?;
+    if let Some(deadline) = state.recovery_retry_at.as_deref() {
+        let deadline = deadline
+            .parse::<i64>()
+            .map_err(|_| OwnerConnectionError::Storage)?;
+        if deadline > now_nanos() {
+            return Err(OwnerConnectionError::ProviderWaitUntil(deadline));
+        }
+    }
     if let Some(scheduled_at) = scheduled_at
         && !claim_sync(&db, tenant, &account, &state, scheduled_at).await?
     {
         return Ok(None);
     }
     let state = read_sync_state(&db, tenant, &account).await?;
-    // Only the persisted D1 cursor authorizes removal of projected text.
-    if let Some(through) = cursor_from_state(&state)? {
-        match runtime
-            .acknowledge_messages(&sync_request_id()?, through)
-            .await?
-        {
-            ControlResult::MessagesAcknowledged { through: confirmed } if confirmed == through => {}
-            ControlResult::Rejected { code, .. } => {
-                return Err(OwnerConnectionError::RuntimeRejected(code));
-            }
-            _ => return Err(OwnerConnectionError::InvalidState),
-        }
-    }
-    reclaim_accepted_replies(&db, &runtime, tenant, &account).await?;
-    let recovery_id = sync_request_id()?;
-    let mut recovery = match runtime
-        .execute(&recovery_id, RuntimeCommand::RecoverOnce)
-        .await?
-    {
-        ControlResult::Recovery { outcome } => outcome,
-        // Never create a newer baseline for an already active account.
-        ControlResult::Rejected {
-            code: FailureCode::RecoveryCheckpointAbsent | FailureCode::RecoveryGapActive,
-            ..
-        } => RecoveryOutcome::SyncGap,
-        ControlResult::Rejected { code, .. } => {
-            return Err(OwnerConnectionError::RuntimeRejected(code));
-        }
-        _ => return Err(OwnerConnectionError::InvalidState),
-    };
+    // Recover first. A transient get_me failure can be reverified here,
+    // before commands that require a verified native runtime.
+    let mut recovery = recover_page(&db, &runtime, tenant, &account).await?;
     for _ in 0..7 {
         if recovery != RecoveryOutcome::More {
             break;
         }
-        let next_id = sync_request_id()?;
-        recovery = match runtime
-            .execute(&next_id, RuntimeCommand::RecoverOnce)
-            .await?
-        {
-            ControlResult::Recovery { outcome } => outcome,
-            ControlResult::Rejected { code, .. } => {
-                return Err(OwnerConnectionError::RuntimeRejected(code));
-            }
-            _ => return Err(OwnerConnectionError::InvalidState),
-        };
+        recovery = recover_page(&db, &runtime, tenant, &account).await?;
     }
     // Recovery may have just observed exact updateMessageID receipts.
     // Transfer them before the corresponding message page reaches D1.

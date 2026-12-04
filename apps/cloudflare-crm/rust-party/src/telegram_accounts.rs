@@ -26,6 +26,7 @@ pub enum OwnerConnectionError {
     CommitUnconfirmed,
     Runtime(RuntimeClientError),
     RuntimeRejected(FailureCode),
+    ProviderWaitUntil(i64),
 }
 
 impl From<RuntimeClientError> for OwnerConnectionError {
@@ -66,7 +67,9 @@ impl AccountRow {
             OwnerOperation::Start => {
                 matches!(
                     self.status,
-                    AccountStatus::PendingQr | AccountStatus::Active | AccountStatus::ReauthRequired
+                    AccountStatus::PendingQr
+                        | AccountStatus::Active
+                        | AccountStatus::ReauthRequired
                 )
             }
             OwnerOperation::Poll | OwnerOperation::Password => {

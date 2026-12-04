@@ -406,6 +406,7 @@ CREATE TABLE crm_telegram_sync_state (
   gap_detected_at INTEGER,
   updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
   last_attempted_at INTEGER NOT NULL DEFAULT 0 CHECK(last_attempted_at >= 0),
+  recovery_retry_at INTEGER CHECK(recovery_retry_at IS NULL OR recovery_retry_at > 0),
   message_cursor_revision INTEGER CHECK(message_cursor_revision IS NULL OR message_cursor_revision > 0),
   message_cursor_peer_user_id INTEGER,
   message_cursor_message_id INTEGER,

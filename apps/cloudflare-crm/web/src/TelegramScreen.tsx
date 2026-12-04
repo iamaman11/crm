@@ -172,7 +172,7 @@ function useForegroundRefresh(enabled:boolean,reload:()=>Promise<unknown>){
     return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
   },[enabled,reload]);
 }
-function Chat({conversationId}:{conversationId:string}){
+function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Promise<unknown>}){
   const [cursor,setCursor]=useState("");
   const [text,setText]=useState("");
   const conversation=useQuery(useCallback((signal:AbortSignal)=>
@@ -186,7 +186,7 @@ function Chat({conversationId}:{conversationId:string}){
     lookup:async({resourceId,key},signal)=>(await api.telegramInbox.getReplyReceipt({
       conversationId:resourceId,receiptIdempotencyKey:key
     },{signal})).confirmedMutation,
-    refresh:async()=>{setText("");setCursor("");await history.reload();}
+    refresh:async()=>{setText("");setCursor("");await Promise.all([history.reload(),onChanged()]);}
   });
   const reload=useCallback(async()=>{
     await Promise.all([conversation.reload(),history.reload()]);
@@ -215,7 +215,7 @@ function Chat({conversationId}:{conversationId:string}){
       if(!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096)return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramInbox.queueReply>[0])=>api.telegramInbox.queueReply(input),{
         conversationId,text,precondition:{idempotencyKey:mutation.key}
-      },conversationId),async()=>{setText("");setCursor("");await history.reload();});
+      },conversationId),async()=>{setText("");setCursor("");await Promise.all([history.reload(),onChanged()]);});
     }}>
       <label htmlFor="telegram-message">Сообщение</label>
       <textarea id="telegram-message" rows={3} value={text}
@@ -280,7 +280,7 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
         <Paging next={conversations.data?.pageInfo?.nextPageToken??""} busy={conversations.busy}
           onNext={()=>setCursor(conversations.data?.pageInfo?.nextPageToken??"")} onFirst={()=>setCursor("")}/>
       </Card>
-      {initialConversationId?<Chat key={initialConversationId} conversationId={initialConversationId}/>:
+      {initialConversationId?<Chat key={initialConversationId} conversationId={initialConversationId} onChanged={conversations.reload}/>:
         <FeedbackPanel tone="warning" title="Выберите диалог"/>}
     </div>}
   </>;

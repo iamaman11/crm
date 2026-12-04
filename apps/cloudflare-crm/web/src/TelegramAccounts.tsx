@@ -42,10 +42,10 @@ function LoginQr({uri}:{uri:string}){
       if(qr.isDark(row,col))paths.push("M"+(col+4)+" "+(row+4)+"h1v1h-1z");
     return {size:size+8,path:paths.join("")};
   },[uri]);
-  return matrix?<svg className={styles.loginQr} viewBox={"0 0 "+matrix.size+" "+matrix.size}
+  return matrix?<><svg className={styles.loginQr} viewBox={"0 0 "+matrix.size+" "+matrix.size}
     role="img" aria-label="QR для авторизации Telegram" shapeRendering="crispEdges">
     <rect width={matrix.size} height={matrix.size} fill="white"/><path d={matrix.path} fill="black"/>
-  </svg>:<FeedbackPanel tone="danger" title="Некорректный QR Telegram"/>;
+  </svg><a href={uri} rel="noreferrer">Подтвердить в приложении Telegram</a></>:<FeedbackPanel tone="danger" title="Некорректный QR Telegram"/>;
 }
 function CreateAccount({refresh}:{refresh:Refresh}){
   const members=useQuery(useCallback(allMembers,[]));
@@ -145,7 +145,7 @@ function AccountDetail({accountId,isAdmin,identity,refresh}:{accountId:string;is
         {projection?.loginUri&&phase===TelegramConnectionPhase.WAITING_FOR_QR&&<>
           <LoginQr uri={projection.loginUri}/>
           <p>Telegram → Настройки → Устройства → Подключить устройство. QR действует до {dateText(projection.loginUriExpiresAt)}.</p>
-          <p>На телефоне откройте QR на другом доверенном экране и подтвердите в официальном Telegram. Состояние обновляется автоматически.</p>
+          <p>На телефоне можно открыть подтверждение в Telegram. Если приложение не поддерживает ссылку, отсканируйте QR с другого доверенного экрана. Состояние обновляется автоматически.</p>
         </>}
         {phase===TelegramConnectionPhase.PASSWORD_REQUIRED&&<form className={styles.settingsForm} onSubmit={event=>{event.preventDefault();void command("password");}}>
           <label>Пароль Telegram 2FA<input ref={password} type="password" autoComplete="off" required disabled={unavailable}/></label>
