@@ -25,6 +25,7 @@ import {
   MAX_PASSWORD_BYTES,
   TWO_FACTOR_PATH,
   parseControlCommand,
+  isRuntimeWorkCommand,
   parseControlMetadata,
   readControlBody,
   deriveTelegramSessionKey,
@@ -303,24 +304,7 @@ export class TelegramRuntime extends DurableObject {
     if (url.pathname === "/internal/updates/wake") return this.wakeUpdates(request);
     // Serialize only lifecycle/control requests. Native TCP/R2/update
     // callbacks above must remain independent to complete a running command.
-    return this.commands.run(async () => {
-      try {
-        return await this.fetchLifecycle(request, url);
-      } finally {
-        // Metadata-only configure calls and invalid routes do not keep
-        // compute alive. Only actual runtime operations renew the deadline.
-        if (this.readyPort && this.ctx.container?.running &&
-            [CONTROL_PATH, TWO_FACTOR_PATH, "/health", "/internal/mtproto/status",
-              "/r2-probe", "/telegram-egress-probe"].includes(url.pathname)) {
-          try {
-            await this.armIdle(this.readyPort.scope);
-          } catch {
-            // Do not turn a committed provider result into a transport error.
-            console.error("CRM_TELEGRAM_IDLE_SCHEDULE_FAILED");
-          }
-        }
-      }
-    });
+    return this.commands.run(() => this.fetchLifecycle(request, url));
   }
 
   async wakeUpdates(request) {
@@ -399,7 +383,12 @@ export class TelegramRuntime extends DurableObject {
     if (scope.mode !== "smoke" && ["/r2-probe", "/telegram-egress-probe"].includes(url.pathname)) return empty(403);
     const port = await this.ensureContainer(scope);
     if (port === null) return empty(503);
-    return port.fetch(new Request(`http://container${url.pathname}`, request));
+    const probe = ["/r2-probe", "/telegram-egress-probe"].includes(url.pathname);
+    try {
+      return await port.fetch(new Request(`http://container${url.pathname}`, request));
+    } finally {
+      if (probe) await this.noteRuntimeActivity(scope);
+    }
   }
 
   async fetchControl(request, path) {
@@ -413,6 +402,7 @@ export class TelegramRuntime extends DurableObject {
     if (request.headers.get("content-type") !== contentType) return empty(415);
     let bytes;
     let sensitiveBody = secret;
+    let workForwarded = false;
     try {
       bytes = await readControlBody(request, secret ? MAX_PASSWORD_BYTES : MAX_CONTROL_BODY_BYTES);
       if (!bytes) return empty(413);
@@ -482,6 +472,7 @@ export class TelegramRuntime extends DurableObject {
           requestId: metadata.requestId, confirmed: false, attempted: true,
         });
       }
+      workForwarded = isRuntimeWorkCommand(command);
       const response = await port.fetch(new Request(`http://container${path}`, {
         method: "POST",
         headers: {
@@ -528,6 +519,10 @@ export class TelegramRuntime extends DurableObject {
       if (this.revokingGeneration === scope.generation) {
         this.revokingGeneration = null;
         await this.stopRetiredContainer();
+      } else if (workForwarded) {
+        // Renew after the actual operation, including uncertain transport
+        // outcomes. Rejected/replayed requests and status reads never renew.
+        await this.noteRuntimeActivity(scope);
       }
     }
   }
@@ -541,6 +536,19 @@ export class TelegramRuntime extends DurableObject {
     const now = Date.now();
     await recordIdleDeadline(this.ctx.storage, runtimeAlarmKeys(scope.generation), scope,
       crypto.randomUUID(), containerIdleDeadline(now, scope.mode), now);
+  }
+
+  async noteRuntimeActivity(scope, onlyIfMissing = false) {
+    if (!this.ctx.container?.running) return;
+    try {
+      if (onlyIfMissing &&
+          (await this.ctx.storage.get(IDLE_DEADLINE_KEY))?.generation === scope.generation) return;
+      await this.armIdle(scope);
+    } catch {
+      // Do not invalidate an already committed result. Native inactivity
+      // remains the safety net if the durable alarm cannot be written.
+      console.error("CRM_TELEGRAM_IDLE_SCHEDULE_FAILED");
+    }
   }
 
   async drainContainer(reason) {
@@ -715,6 +723,10 @@ export class TelegramRuntime extends DurableObject {
       scope.mode === "account" ? ACCOUNT_IDLE_TIMEOUT_MS : SMOKE_IDLE_TIMEOUT_MS,
     );
     this.observeContainerExit(container);
+    // Cold start establishes an idle deadline even when the first request
+    // is diagnostic or its transport fails. Warm readiness recovery must
+    // preserve a surviving generation's original deadline.
+    await this.noteRuntimeActivity(scope, !cold);
 
     const port = container.getTcpPort(PORT);
     const deadline = Date.now() + 30_000;

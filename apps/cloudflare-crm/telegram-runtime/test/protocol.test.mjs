@@ -17,6 +17,7 @@ import {
   completeIdleDeadline,
   markerDeadline,
   parseControlCommand,
+  isRuntimeWorkCommand,
   canAdvanceRuntimeScope,
   claimControlAttempt,
   canonicalRandomId,
@@ -189,6 +190,17 @@ test("one command queue orders control and idle without poisoning later work", a
   assert.equal(await idle, "stopped");
   assert.equal(await next, "ready");
   assert.deepEqual(events, ["control-start", "control-end", "idle", "next-control"]);
+});
+
+test("only native work commands can renew idle; status, retirement and unknown commands cannot", () => {
+  for (const command of [
+    "start_qr", "poll_qr", "complete_owner_password", "initialize_recovery", "recover_once",
+    "list_messages", "acknowledge_messages", "list_accepted_replies", "acknowledge_replies",
+    "send_reply", "get_reply_outcome",
+  ]) assert.equal(isRuntimeWorkCommand(command), true, command);
+  for (const command of ["status", "revoke", "/health", "/internal/mtproto/status", "configure", "", null, undefined]) {
+    assert.equal(isRuntimeWorkCommand(command), false, String(command));
+  }
 });
 
 test("one alarm preserves provider work and generation-scoped idle deadlines", async () => {

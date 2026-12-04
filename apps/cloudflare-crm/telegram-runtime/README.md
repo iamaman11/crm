@@ -31,10 +31,14 @@ The internal TCP gateway has bounded per-DO socket count, bounded queues,
 single-reader long polling, a 1 MiB backpressure ceiling and 64 KiB write
 chunks. There is no periodic heartbeat: real open/read/write/close requests
 keep the Durable Object active, and Cloudflare measures the configured
-Container inactivity timeout from the point the DO becomes inactive. Account
-mode uses a five-minute idle window, longer than the 55-second maximum
-long-poll interval, so active Telegram traffic keeps the Container alive while
-an idle Container can stop.
+Container inactivity timeout from the point the DO becomes inactive. Native
+inactivity is a safety net, not the account's business idle clock. The
+account DO also persists an explicit five-minute idle deadline: cold startup
+establishes it, forwarded runtime work renews it, and diagnostic status,
+health, invalid requests and replayed control attempts do not. TCP/R2
+callbacks do not renew it. The same account alarm schedules idle shutdown
+and the fixed ten-minute receive checks; committed outbound and live update
+work may wake immediately.
 The staging egress probe opens and immediately closes one allowlisted DC TCP
 connection; it does not authenticate or exchange Telegram messages.
 
@@ -72,8 +76,8 @@ retirement and successful stopping of the previous Container. The old R2
 namespace and TCP bindings remain inaccessible. The internal TCP gateway
 rejects stale Container bindings. Account-mode
 Containers use the Cloudflare `standard-1` instance with a five-minute idle
-timeout; actual tunnel requests renew it. The staging smoke uses `lite` and
-a 60-second timeout.
+timeout; the explicit durable deadline is renewed only by forwarded runtime
+work. The staging smoke uses `lite` and a 60-second timeout.
 
 Cloudflare's `durable_object` Container scheduling policy remains public
 beta as of 2026-12-03. This architecture is STAGING-only until a separate

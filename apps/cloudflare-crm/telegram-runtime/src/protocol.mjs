@@ -11,6 +11,13 @@ const controlCommands = new Set([
   "list_messages", "acknowledge_messages", "list_accepted_replies", "acknowledge_replies", "send_reply", "get_reply_outcome",
 ]);
 
+// Only a validated command actually forwarded to the native runtime can
+// renew the account idle deadline. Diagnostics and retirement are not work.
+export function isRuntimeWorkCommand(command) {
+  return command === "complete_owner_password" ||
+    (controlCommands.has(command) && command !== "status" && command !== "revoke");
+}
+
 export function parseControlMetadata(headers, scope) {
   const requestId = headers.get("x-crm-telegram-request-id");
   const generation = headers.get("x-crm-telegram-generation");
