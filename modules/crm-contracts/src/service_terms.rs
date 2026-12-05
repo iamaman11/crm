@@ -85,7 +85,11 @@ pub struct WarrantyTerms {
     pub timezone: String,
     pub covered_service_codes: Vec<String>,
     pub excluded_service_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub survives_contract_end: bool,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 impl WarrantyTerms {
     fn validate(&self) -> DomainResult<()> {
@@ -412,6 +416,15 @@ pub struct ServiceScopeRequest {
     pub contract_version: i64,
     pub line_index: u32,
     pub service_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<ServiceInstanceReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceInstanceReference {
+    pub instance_id: String,
+    pub version: i64,
 }
 
 impl ServiceScopeRequest {
@@ -420,6 +433,10 @@ impl ServiceScopeRequest {
         id(&self.service_code)?;
         if self.contract_version <= 0 {
             return Err(invalid("CONTRACTS_SERVICE_SCOPE_VERSION_INVALID"));
+        }
+        if let Some(instance) = &self.instance {
+            id(&instance.instance_id)?;
+            if instance.version <= 0 { return Err(invalid("CONTRACTS_SERVICE_INSTANCE_VERSION_INVALID")); }
         }
         Ok(())
     }
@@ -443,6 +460,21 @@ pub struct ResolvedServiceScope {
     pub sla: Option<ContractualSla>,
     pub warranty_source: TermsSource,
     pub warranty: Option<WarrantyTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_warranty: Option<InstanceWarrantyBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceWarrantyBinding {
+    pub instance_id: String,
+    pub version: i64,
+    pub registered_contract_version: i64,
+    pub contract_revision: i64,
+    pub serial: Option<String>,
+    pub warranty_source: TermsSource,
+    pub terms: Option<WarrantyTerms>,
+    pub evaluation: WarrantyEvaluation,
 }
 
 impl ResolvedServiceScope {
@@ -505,6 +537,7 @@ impl ResolvedServiceScope {
             sla,
             warranty_source: resolved.warranty.source,
             warranty: resolved.warranty.value.cloned(),
+            instance_warranty: None,
         })
     }
 }
@@ -604,6 +637,7 @@ pub enum WarrantyStatus {
     Expired,
     Excluded,
     Uncovered,
+    AgreementInactive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -856,6 +890,26 @@ impl RegisteredServiceInstance {
         Ok(())
     }
 
+    pub fn bind_warranty(&self, scope: &ResolvedServiceScope, reference: &ServiceInstanceReference) -> DomainResult<InstanceWarrantyBinding> {
+        if self.instance.instance_id != reference.instance_id || self.version != reference.version
+            || self.instance.contract_id != scope.contract_id || self.account_id != scope.account_id
+            || self.instance.line != scope.line || self.updated_at > scope.as_of {
+            return Err(conflict("CONTRACTS_SERVICE_INSTANCE_SCOPE_MISMATCH"));
+        }
+        let mut evaluation = self.evaluate(&scope.service_code, scope.as_of)?;
+        if self.warranty.as_ref().is_some_and(|terms| !terms.survives_contract_end)
+            && scope.contract_state != super::EffectiveState::Active
+            && !matches!(evaluation.status, WarrantyStatus::Excluded | WarrantyStatus::Uncovered | WarrantyStatus::Expired) {
+            evaluation.status = WarrantyStatus::AgreementInactive;
+        }
+        Ok(InstanceWarrantyBinding {
+            instance_id: self.instance.instance_id.clone(), version: self.version,
+            registered_contract_version: self.registered_contract_version,
+            contract_revision: self.instance.contract_revision, serial: self.instance.serial.clone(),
+            warranty_source: self.warranty_source, terms: self.warranty.clone(), evaluation,
+        })
+    }
+
     /// The original registered warranty template stays pinned even when the
     /// current commercial terms are amended. Coverage depends on individual
     /// evidence, not on the subscription balance.
@@ -941,6 +995,7 @@ mod tests {
             timezone: "Europe/Warsaw".into(),
             covered_service_codes: vec!["repair".into(), "parts".into()],
             excluded_service_codes: vec!["accidental-damage".into()],
+            survives_contract_end: false,
         }
     }
 

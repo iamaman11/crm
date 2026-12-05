@@ -108,6 +108,7 @@ fn commercial_scope_wire(
         sla: value.sla.as_ref().map(super::service_terms_wire::sla_wire).into(),
         warranty_source: source(value.warranty_source).into(),
         warranty: value.warranty.as_ref().map(super::service_terms_wire::warranty_wire).into(),
+        instance_warranty: value.instance_warranty.as_ref().map(super::service_terms_wire::instance_warranty_wire).into(),
         ..Default::default()
     }
 }
@@ -349,6 +350,7 @@ impl wire::CaseService for SupportV2Service {
                     contract_version: scope.contract_version,
                     line_index: scope.line_index.ok_or_else(|| ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED"))?,
                     service_code: scope.service_code.clone(),
+                    instance: scope.instance.as_option().map(|value|crm_contracts::service_terms::ServiceInstanceReference{instance_id:value.instance_id.clone(),version:value.version}),
                 })
             }).transpose()?,
         };

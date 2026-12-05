@@ -391,8 +391,13 @@ pub(super) async fn resolve_service_scope(
         ),
         None => None,
     };
-    ResolvedServiceScope::resolve(&contract, account_id, request, plan.as_ref(), at)
-        .map_err(domain)
+    let mut scope = ResolvedServiceScope::resolve(&contract, account_id, request, plan.as_ref(), at).map_err(domain)?;
+    if let Some(reference) = &request.instance {
+        let instance = get_instance(db, tenant, &reference.instance_id, None).await.map_err(read_failed)?
+            .ok_or_else(||rejected("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",ErrorCategory::NotFound))?;
+        scope.instance_warranty = Some(instance.bind_warranty(&scope,reference).map_err(domain)?);
+    }
+    Ok(scope)
 }
 
 pub(super) async fn create(
@@ -593,7 +598,7 @@ pub(super) async fn register_instance(
     let account=contract.source.account_id.as_deref()
         .ok_or_else(||invalid("CONTRACTS_SOURCE_ACCOUNT_MISMATCH"))?;
     let request=ServiceScopeRequest{contract_id:input.contract_id.clone(),
-        contract_version:input.contract_version,line_index:input.line_index,service_code:"warranty-registration".into()};
+        contract_version:input.contract_version,line_index:input.line_index,service_code:"warranty-registration".into(),instance:None};
     let scope=resolve_service_scope(ctx.db,tenant,account,&request,at).await?;
     let record=RegisteredServiceInstance::register(&contract,&scope,input,at).map_err(domain)?;
     let capacity=instance_capacity(&contract,input.line_index).map_err(domain)?;

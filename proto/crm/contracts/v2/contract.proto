@@ -47,6 +47,7 @@ message ServiceWarrantyTerms {
   string timezone = 5;
   repeated string covered_service_codes = 6;
   repeated string excluded_service_codes = 7;
+  bool survives_contract_end = 8;
 }
 
 // Absent payload and false disabled means inherit; true disabled explicitly
@@ -215,6 +216,32 @@ message ListContractHistoryRequest {
 message ListContractHistoryResponse {
   repeated ContractEvent events = 1;
   crm.core.v2.PageInfo page_info = 2;
+}
+message ServiceInstanceReference {
+  string instance_id = 1;
+  int64 version = 2;
+}
+enum WarrantyCoverageStatus {
+  WARRANTY_COVERAGE_STATUS_UNSPECIFIED = 0;
+  WARRANTY_COVERAGE_STATUS_AWAITING_EVIDENCE = 1;
+  WARRANTY_COVERAGE_STATUS_NOT_STARTED = 2;
+  WARRANTY_COVERAGE_STATUS_ACTIVE = 3;
+  WARRANTY_COVERAGE_STATUS_EXPIRED = 4;
+  WARRANTY_COVERAGE_STATUS_EXCLUDED = 5;
+  WARRANTY_COVERAGE_STATUS_UNCOVERED = 6;
+  WARRANTY_COVERAGE_STATUS_AGREEMENT_INACTIVE = 7;
+}
+message InstanceWarrantyBinding {
+  ServiceInstanceReference instance = 1;
+  int64 registered_contract_version = 2;
+  int64 contract_revision = 3;
+  optional string serial = 4;
+  ServiceWarrantyTerms terms = 5;
+  WarrantyCoverageStatus status = 6;
+  google.protobuf.Timestamp starts_at = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  google.protobuf.Timestamp as_of = 9;
+  string warranty_source = 10;
 }
 enum ServiceEvidenceKind {
   SERVICE_EVIDENCE_KIND_UNSPECIFIED = 0;

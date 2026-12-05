@@ -78,6 +78,7 @@ fn warranty_input(value: &wire::ServiceWarrantyTerms) -> Checked<WarrantyTerms> 
         timezone: value.timezone.clone(),
         covered_service_codes: value.covered_service_codes.clone(),
         excluded_service_codes: value.excluded_service_codes.clone(),
+        survives_contract_end: value.survives_contract_end,
     })
 }
 
@@ -106,6 +107,7 @@ pub(super) fn warranty_wire(value: &WarrantyTerms) -> wire::ServiceWarrantyTerms
         timezone: value.timezone.clone(),
         covered_service_codes: value.covered_service_codes.clone(),
         excluded_service_codes: value.excluded_service_codes.clone(),
+        survives_contract_end: value.survives_contract_end,
         ..Default::default()
     }
 }
@@ -213,6 +215,35 @@ pub(super) fn contract_wire(value: &ContractServiceTerms) -> wire::ContractServi
                 ..Default::default()
             })
             .collect(),
+        ..Default::default()
+    }
+}
+
+pub(super) fn instance_warranty_wire(value:&crm_contracts::service_terms::InstanceWarrantyBinding)->wire::InstanceWarrantyBinding {
+    use crm_contracts::service_terms::{WarrantyStatus,TermsSource};
+    use wire::WarrantyCoverageStatus as Status;
+    let status=match value.evaluation.status {
+        WarrantyStatus::AwaitingEvidence=>Status::WARRANTY_COVERAGE_STATUS_AWAITING_EVIDENCE,
+        WarrantyStatus::NotStarted=>Status::WARRANTY_COVERAGE_STATUS_NOT_STARTED,
+        WarrantyStatus::Active=>Status::WARRANTY_COVERAGE_STATUS_ACTIVE,
+        WarrantyStatus::Expired=>Status::WARRANTY_COVERAGE_STATUS_EXPIRED,
+        WarrantyStatus::Excluded=>Status::WARRANTY_COVERAGE_STATUS_EXCLUDED,
+        WarrantyStatus::Uncovered=>Status::WARRANTY_COVERAGE_STATUS_UNCOVERED,
+        WarrantyStatus::AgreementInactive=>Status::WARRANTY_COVERAGE_STATUS_AGREEMENT_INACTIVE,
+    };
+    let source=match value.warranty_source {
+        TermsSource::ContractLine=>"contract_line",
+        TermsSource::ContractDefault=>"contract_default",
+        TermsSource::AgreedPlan=>"agreed_plan",
+        TermsSource::Unspecified=>"unspecified",
+    };
+    wire::InstanceWarrantyBinding{
+        instance:Some(wire::ServiceInstanceReference{instance_id:value.instance_id.clone(),version:value.version,..Default::default()}).into(),
+        registered_contract_version:value.registered_contract_version,contract_revision:value.contract_revision,
+        serial:value.serial.clone(),terms:value.terms.as_ref().map(warranty_wire).into(),
+        status:status.into(),starts_at:value.evaluation.period.map(|p|ContactPointV2Service::timestamp(p.start)).into(),
+        expires_at:value.evaluation.period.map(|p|ContactPointV2Service::timestamp(p.end)).into(),
+        as_of:Some(ContactPointV2Service::timestamp(value.evaluation.as_of)).into(),warranty_source:source.into(),
         ..Default::default()
     }
 }
