@@ -149,6 +149,98 @@ class SlaMigrationTest(unittest.TestCase):
         event(db, version=2, kind='pause', key='pause-after-upgrade')
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_commercial_case_scope_fences_and_atomic_policy_binding(self):
+        db = setup(True)
+        migrate(db)
+        calendar(db)
+        policy(db)
+        event(db)
+        db.commit()
+        old_receipts = db.execute("SELECT * FROM crm_support_receipts ORDER BY key").fetchall()
+        old_sla = db.execute("SELECT * FROM crm_support_case_sla_events").fetchall()
+        db.executescript((MIGRATIONS / "0059_contracts_lifecycle.sql").read_text())
+        db.executescript((MIGRATIONS / "0071_contractual_sla_policy_scope.sql").read_text())
+        db.executescript((MIGRATIONS / "0072_case_commercial_scope.sql").read_text())
+        self.assertEqual(db.execute("SELECT * FROM crm_support_receipts ORDER BY key").fetchall(), old_receipts)
+        self.assertEqual(db.execute("SELECT * FROM crm_support_case_sla_events").fetchall(), old_sla)
+        self.assertIsNone(db.execute("SELECT commercial_scope FROM crm_support_cases WHERE id='case'").fetchone()[0])
+        db.execute("INSERT INTO crm_account_records VALUES('t','account',?)", ('{"status":"active"}',))
+        nanos = 1_000_000_000
+        price = {"catalog_item_id":"service","catalog_item_version_id":"service-v1",
+                 "price_book_version_id":"book-v1"}
+        source = {"order_id":"order","version":1,"account_id":"account","status":"confirmed",
+                  "quote":{"status":"accepted","quote":{"quote_id":"quote","revision":1,
+                           "calculation":{"lines":[{"price":price}]}}}}
+        snapshot = {"contract_id":"contract","version":1,"source":source,
+                    "revisions":[{"version":1,"terms":{"effective_from":100*nanos,
+                                                      "expires_at":300*nanos}}],
+                    "execution":None,"termination":None}
+        def append_contract(value, action, at):
+            version = value["version"]
+            db.execute("INSERT INTO crm_contract_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ('t','contract',version,'order',1,'account','quote',1,action,
+                        'admin@example.test',f'contract-request-{version}',at,json.dumps(value),
+                        f'contract-key-{version}','a'*64))
+        append_contract(snapshot, "create", 99*nanos)
+        executed = {**snapshot,"version":2,"execution":{"recorded_at":100*nanos}}
+        append_contract(executed, "execute", 100*nanos)
+        for identifier in ("premium","unrelated"):
+            db.execute("""INSERT INTO crm_support_sla_policy_versions
+                (tenant,id,version,active,queue_id,priority,calendar_id,calendar_version,
+                first_response_seconds,resolution_seconds,actor,occurred_at,idem_key,
+                idem_digest,request_id,contractual_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       ('t',identifier,1,1,'queue','normal','cal',1,900,3600,
+                        'admin@example.test',120,identifier+'-key',identifier+'-digest',
+                        identifier+'-request',1))
+        scope = {"contract_id":"contract","contract_version":2,"contract_revision":1,
+                 "contract_state":"active","account_id":"account",
+                 "as_of":150*nanos+123456789,"line":{"line_index":0,**price},
+                 "sla":{"normal":{"policy_id":"premium","version":1}}}
+
+        def insert_case(identifier, binding, account="account", at=150):
+            db.execute("""INSERT INTO crm_support_cases
+              (tenant,id,account_id,subject,description,priority,status,queue_id,team_id,
+               version,created_at,updated_at,event_kind,idem_key,idem_digest,request_id,
+               actor,commercial_scope)
+              VALUES('t',?,?,?,'','normal','open','queue','team',1,?,?,'create',?,?,?,
+                     'admin@example.test',?)""",
+                       (identifier,account,identifier,at,at,identifier+'-key',
+                        identifier+'-digest',identifier+'-request',
+                        None if binding is None else json.dumps(binding)))
+        def bind_sla(identifier, policy_id):
+            db.execute("INSERT INTO crm_support_case_sla_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ('t',identifier,1,1,policy_id,1,'cal',1,CALC,'create','',
+                        'admin@example.test',150,'{}',400,500,900,3600,'running',
+                        'running',None,None,identifier+'-request'))
+        db.commit()
+        for bad in ({**scope,"contract_version":1},{**scope,"contract_revision":2},
+                    {**scope,"account_id":"other"},{**scope,"contract_state":"expired"},
+                    {**scope,"line":{**scope["line"],"line_index":1}}):
+            with self.assertRaises(sqlite3.IntegrityError):
+                insert_case("invalid",bad)
+        with self.assertRaises(sqlite3.IntegrityError):
+            with db:
+                insert_case("rolled-back",scope)
+                bind_sla("rolled-back","unrelated")
+        self.assertEqual(db.execute("SELECT count(*) FROM crm_support_cases WHERE id='rolled-back'").fetchone(),(0,))
+        self.assertEqual(db.execute("SELECT count(*) FROM crm_support_receipts WHERE key='rolled-back-key'").fetchone(),(0,))
+        with db:
+            insert_case("bound",scope)
+            bind_sla("bound","premium")
+            insert_case("ordinary",None)
+            bind_sla("ordinary","policy")
+        receipt = json.loads(db.execute("SELECT state FROM crm_support_receipts WHERE key='bound-key'").fetchone()[0])
+        self.assertEqual(json.loads(receipt["commercial_scope"]),scope)
+        ordinary = json.loads(db.execute("SELECT state FROM crm_support_receipts WHERE key='ordinary-key'").fetchone()[0])
+        self.assertNotIn("commercial_scope",ordinary)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("UPDATE crm_support_cases SET commercial_scope=NULL WHERE id='bound'")
+        expired = {**scope,"as_of":300*nanos,"contract_state":"expired","sla":None}
+        insert_case("expired",expired,at=300)
+        with self.assertRaises(sqlite3.IntegrityError):
+            insert_case("expired-policy",{**expired,"sla":scope["sla"]},at=300)
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
     def test_versions_viewer_receipts_and_immutability(self):
         db = setup(True)
         migrate(db)
