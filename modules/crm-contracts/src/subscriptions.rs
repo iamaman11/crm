@@ -60,7 +60,13 @@ impl SubscriptionPlanRevision {
         id(&self.catalog_item_version_id)?;
         id(&self.price_book_version_id)?;
         self.label = required(&self.label, 254)?;
-        if self.version <= 0 || self.grants.is_empty() || self.grants.len() > 100 {
+        // A service-only plan can define SLA or warranty without a fabricated
+        // usage grant. An empty plan with no actual commitment stays invalid.
+        let commitment = self.service_terms.as_ref().is_some_and(|terms| {
+            matches!(&terms.sla, super::service_terms::TermOverride::Defined(_))
+                || matches!(&terms.warranty, super::service_terms::TermOverride::Defined(_))
+        });
+        if self.version <= 0 || self.grants.len() > 100 || (self.grants.is_empty() && !commitment) {
             return Err(invalid("SUBSCRIPTION_PLAN_INVALID"));
         }
         let mut codes = BTreeSet::new();
