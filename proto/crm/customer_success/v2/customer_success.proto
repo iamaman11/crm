@@ -641,6 +641,19 @@ message RenewalDealSnapshot {
   google.protobuf.Timestamp updated_at = 4;
 }
 
+// A caller selects a pinned subscription snapshot. The server verifies all
+// source fields against the original Contracts owner before committing.
+message RenewalCommercialPeriod {
+  string subscription_id = 1;
+  int64 subscription_version = 2;
+  string contract_id = 3;
+  int64 contract_version = 4;
+  int64 contract_revision = 5;
+  uint32 line_index = 6;
+  google.protobuf.Timestamp start = 7;
+  google.protobuf.Timestamp end = 8;
+}
+
 message RenewalCoordination {
   string record_id = 1;
   string plan_id = 2;
@@ -664,6 +677,7 @@ message RenewalCoordination {
   int64 version = 20;
   google.protobuf.Timestamp created_at = 21;
   google.protobuf.Timestamp updated_at = 22;
+  RenewalCommercialPeriod commercial_period = 23;
 }
 
 message RenewalQueueItem {
@@ -692,6 +706,7 @@ message CreateRenewalCoordinationRequest {
   optional int64 expected_deal_version = 15;
   optional string supersedes_record_id = 16;
   crm.core.v2.MutationPrecondition precondition = 17;
+  RenewalCommercialPeriod commercial_period = 18;
 }
 message CreateRenewalCoordinationResponse {
   RenewalQueueItem item = 1;

@@ -111,6 +111,57 @@ impl RenewalDealSnapshot {
     }
 }
 
+/// Pinned commercial obligation, independent of the signal which initiated
+/// coordination. Period boundaries are exact, half-open UTC Unix nanoseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewalCommercialPeriod {
+    pub subscription_id: String,
+    pub subscription_version: i64,
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub contract_revision: i64,
+    pub line_index: u32,
+    pub start_unix_nanos: i64,
+    pub end_unix_nanos: i64,
+}
+
+impl RenewalCommercialPeriod {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        renewal_id(
+            &self.subscription_id,
+            "CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_ID_INVALID",
+        )?;
+        renewal_id(
+            &self.contract_id,
+            "CUSTOMER_SUCCESS_RENEWAL_CONTRACT_ID_INVALID",
+        )?;
+        if self.subscription_version <= 0
+            || self.contract_version <= 0
+            || self.contract_revision <= 0
+            || self.start_unix_nanos <= 0
+            || self.end_unix_nanos <= self.start_unix_nanos
+        {
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_PERIOD_INVALID",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The queue uses UTC dates for presentation; they never define identity.
+    pub fn epoch_days(&self) -> Result<(i32, i32), SdkError> {
+        self.validate()?;
+        const DAY: i64 = 86_400_000_000_000;
+        let day = |nanos: i64| {
+            i32::try_from(nanos.div_euclid(DAY)).map_err(|_| {
+                renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_PERIOD_INVALID")
+            })
+        };
+        Ok((day(self.start_unix_nanos)?, day(self.end_unix_nanos)?))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenewalCoordination {
@@ -125,6 +176,8 @@ pub struct RenewalCoordination {
     pub source_version: i64,
     pub period_start_epoch_day: i32,
     pub period_end_epoch_day: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commercial_period: Option<RenewalCommercialPeriod>,
     pub due_date_epoch_day: i32,
     pub owner_identity: String,
     pub decision: RenewalDecision,
@@ -151,6 +204,7 @@ pub struct CreateRenewalCoordination {
     pub source_version: i64,
     pub period_start_epoch_day: i32,
     pub period_end_epoch_day: i32,
+    pub commercial_period: Option<RenewalCommercialPeriod>,
     pub due_date_epoch_day: i32,
     pub owner_identity: String,
     pub decision: RenewalDecision,
@@ -178,9 +232,9 @@ pub struct UpdateRenewalCoordination {
 }
 
 impl RenewalCoordination {
-    /// Stable source-period identity. Source version is deliberately part of
-    /// the key: a changed source version is a new signal and must explicitly
-    /// supersede the prior coordination record.
+    /// Unlinked signals retain their original source-version identity.
+    /// A commercial period has one identity per tenant, subscription, exact
+    /// period and kind, regardless of signal, plan or observed version.
     pub fn deterministic_id(command: &CreateRenewalCoordination) -> Result<String, SdkError> {
         let tenant = renewal_text(
             &command.tenant_id,
@@ -197,7 +251,24 @@ impl RenewalCoordination {
                 "CUSTOMER_SUCCESS_RENEWAL_SOURCE_PERIOD_INVALID",
             ));
         }
-        let identity = serde_json::to_vec(&(
+        let identity = if let Some(period) = &command.commercial_period {
+            if period.epoch_days()?
+                != (command.period_start_epoch_day, command.period_end_epoch_day)
+            {
+                return Err(renewal_invalid(
+                    "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_DATE_MISMATCH",
+                ));
+            }
+            serde_json::to_vec(&(
+                "commercial-period-v1",
+                tenant,
+                &period.subscription_id,
+                period.start_unix_nanos,
+                period.end_unix_nanos,
+                command.opportunity_kind,
+            ))
+        } else {
+            serde_json::to_vec(&(
             tenant,
             plan,
             command.opportunity_kind,
@@ -206,7 +277,8 @@ impl RenewalCoordination {
             command.source_version,
             command.period_start_epoch_day,
             command.period_end_epoch_day,
-        ))
+            ))
+        }
         .map_err(|_| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_IDENTITY_INVALID"))?;
         let digest = Sha256::digest(identity);
         let suffix = digest
@@ -270,6 +342,7 @@ impl RenewalCoordination {
             source_version: command.source_version,
             period_start_epoch_day: command.period_start_epoch_day,
             period_end_epoch_day: command.period_end_epoch_day,
+            commercial_period: command.commercial_period.clone(),
             due_date_epoch_day: command.due_date_epoch_day,
             owner_identity: owner_identity.clone(),
             decision: command.decision,
@@ -297,6 +370,7 @@ impl RenewalCoordination {
             source_version: command.source_version,
             period_start_epoch_day: command.period_start_epoch_day,
             period_end_epoch_day: command.period_end_epoch_day,
+            commercial_period: command.commercial_period.clone(),
             due_date_epoch_day: command.due_date_epoch_day,
             owner_identity,
             decision: command.decision,
@@ -325,6 +399,7 @@ impl RenewalCoordination {
             && self.source_version == other.source_version
             && self.period_start_epoch_day == other.period_start_epoch_day
             && self.period_end_epoch_day == other.period_end_epoch_day
+            && self.commercial_period == other.commercial_period
             && self.due_date_epoch_day == other.due_date_epoch_day
             && self.owner_identity == other.owner_identity
             && self.decision == other.decision
@@ -441,6 +516,13 @@ impl RenewalCoordination {
             || self.due_date_epoch_day < 0
         {
             return Err(renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_RECORD_INVALID"));
+        }
+        if let Some(period) = &self.commercial_period
+            && period.epoch_days()? != (self.period_start_epoch_day, self.period_end_epoch_day)
+        {
+            return Err(renewal_invalid(
+                "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_DATE_MISMATCH",
+            ));
         }
         if !decision_allowed(self.opportunity_kind, self.decision) {
             return Err(renewal_invalid(
@@ -587,6 +669,7 @@ mod tests {
             source_version,
             period_start_epoch_day: period_start,
             period_end_epoch_day: period_end,
+            commercial_period: None,
             due_date_epoch_day: period_end + 10,
             owner_identity: "owner@example.test".into(),
             decision: RenewalDecision::Open,
@@ -616,6 +699,54 @@ mod tests {
         );
         assert!(first.starts_with("renewal-"));
         assert_eq!(first.len(), 72);
+    }
+
+    #[test]
+    fn commercial_identity_ignores_signal_plan_and_snapshot_version() {
+        let mut input = command(1, 100, 150);
+        const DAY: i64 = 86_400_000_000_000;
+        input.commercial_period = Some(RenewalCommercialPeriod {
+            subscription_id: "subscription-a".into(),
+            subscription_version: 1,
+            contract_id: "contract-a".into(),
+            contract_version: 1,
+            contract_revision: 1,
+            line_index: 0,
+            start_unix_nanos: 100 * DAY + 1,
+            end_unix_nanos: 150 * DAY + 1,
+        });
+        let id = RenewalCoordination::deterministic_id(&input).unwrap();
+        let original = RenewalCoordination::create(input.clone()).unwrap();
+        input.source_kind = RenewalSourceKind::HealthSnapshot;
+        input.source_id = "snapshot-a".into();
+        input.source_version = 2;
+        input.plan_id = "plan-b".into();
+        input.plan_version = 3;
+        input.commercial_period.as_mut().unwrap().subscription_version = 7;
+        assert_eq!(id, RenewalCoordination::deterministic_id(&input).unwrap());
+        assert!(!original.same_create_intent(&RenewalCoordination::create(input.clone()).unwrap()));
+        input.commercial_period.as_mut().unwrap().start_unix_nanos += 1;
+        assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
+        input.commercial_period.as_mut().unwrap().start_unix_nanos -= 1;
+        input.commercial_period.as_mut().unwrap().subscription_id = "subscription-b".into();
+        assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
+        input.commercial_period.as_mut().unwrap().subscription_id = "subscription-a".into();
+        input.tenant_id = "tenant-b".into();
+        assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
+        input.tenant_id = "tenant-a".into();
+        input.opportunity_kind = RenewalOpportunityKind::Expansion;
+        assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
+        input.period_end_epoch_day += 1;
+        assert!(RenewalCoordination::deterministic_id(&input).is_err());
+    }
+
+    #[test]
+    fn manual_snapshot_serialization_preserves_existing_shape() {
+        let record = RenewalCoordination::create(command(1, 100, 150)).unwrap();
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json.get("commercial_period").is_none());
+        let restored: RenewalCoordination = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, record);
     }
 
     #[test]

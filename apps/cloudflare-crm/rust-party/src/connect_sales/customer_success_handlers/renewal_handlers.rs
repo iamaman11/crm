@@ -6,7 +6,8 @@ use super::*;
 use crate::customer_success as owner;
 use crm_customer_success as review_domain;
 use crm_customer_success::{
-    CreateRenewalCoordination, PlanStatus, RenewalCoordination, RenewalDealSnapshot,
+    CreateRenewalCoordination, PlanStatus, RenewalCommercialPeriod, RenewalCoordination,
+    RenewalDealSnapshot,
     RenewalDecision, RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind,
     SalesDealStatus, UpdateRenewalCoordination, evaluate_renewal_readiness,
 };
@@ -179,6 +180,42 @@ impl CustomerSuccessV2Service {
         }
     }
 
+    fn commercial_period_from_wire(
+        value: &wire::RenewalCommercialPeriod,
+    ) -> std::result::Result<RenewalCommercialPeriod, ConnectError> {
+        let timestamp = |value: Option<&Timestamp>| {
+            Self::nanos(value.ok_or_else(|| {
+                ConnectError::invalid_argument("CUSTOMER_SUCCESS_RENEWAL_PERIOD_REQUIRED")
+            })?)
+        };
+        let period = RenewalCommercialPeriod {
+            subscription_id: value.subscription_id.clone(),
+            subscription_version: value.subscription_version,
+            contract_id: value.contract_id.clone(),
+            contract_version: value.contract_version,
+            contract_revision: value.contract_revision,
+            line_index: value.line_index,
+            start_unix_nanos: timestamp(value.start.as_option())?,
+            end_unix_nanos: timestamp(value.end.as_option())?,
+        };
+        period.validate().map_err(Self::sdk_error)?;
+        Ok(period)
+    }
+
+    fn commercial_period_to_wire(value: &RenewalCommercialPeriod) -> wire::RenewalCommercialPeriod {
+        wire::RenewalCommercialPeriod {
+            subscription_id: value.subscription_id.clone(),
+            subscription_version: value.subscription_version,
+            contract_id: value.contract_id.clone(),
+            contract_version: value.contract_version,
+            contract_revision: value.contract_revision,
+            line_index: value.line_index,
+            start: Some(Self::timestamp(value.start_unix_nanos)).into(),
+            end: Some(Self::timestamp(value.end_unix_nanos)).into(),
+            ..Default::default()
+        }
+    }
+
     fn record_to_wire(value: &RenewalCoordination) -> wire::RenewalCoordination {
         wire::RenewalCoordination {
             record_id: value.record_id.clone(),
@@ -192,6 +229,11 @@ impl CustomerSuccessV2Service {
             source_version: value.source_version,
             period_start_epoch_day: value.period_start_epoch_day,
             period_end_epoch_day: value.period_end_epoch_day,
+            commercial_period: value
+                .commercial_period
+                .as_ref()
+                .map(Self::commercial_period_to_wire)
+                .into(),
             due_date_epoch_day: value.due_date_epoch_day,
             owner_identity: value.owner_identity.clone(),
             decision: Self::decision_to_wire(value.decision).into(),
@@ -481,6 +523,11 @@ impl CustomerSuccessV2Service {
         let decision = Self::parse_decision(input.decision)?;
         let plan_id = AccountV2Service::valid_id(&input.plan_id)?;
         let source_id = input.source_id.clone();
+        let commercial_period = input
+            .commercial_period
+            .as_option()
+            .map(Self::commercial_period_from_wire)
+            .transpose()?;
         let record_identity = CreateRenewalCoordination {
             tenant_id: self.actor.tenant.clone(),
             plan_id: plan_id.clone(),
@@ -493,6 +540,7 @@ impl CustomerSuccessV2Service {
             source_version: input.source_version,
             period_start_epoch_day: input.period_start_epoch_day,
             period_end_epoch_day: input.period_end_epoch_day,
+            commercial_period: commercial_period.clone(),
             due_date_epoch_day: input.due_date_epoch_day,
             owner_identity: input.owner_identity.clone(),
             decision,
@@ -525,9 +573,17 @@ impl CustomerSuccessV2Service {
             input.expected_deal_version,
             input.supersedes_record_id.clone(),
         );
-        let fingerprint =
+        let fingerprint = if let Some(period) = &commercial_period {
+            owner::command_digest(
+                &context,
+                "renewal.create",
+                &record_id,
+                &(&command_identity, period),
+            )
+        } else {
             owner::command_digest(&context, "renewal.create", &record_id, &command_identity)
-                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        }
+        .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id)
             .await
             .map_err(|failure| {
@@ -580,6 +636,7 @@ impl CustomerSuccessV2Service {
                 source_version: input.source_version,
                 period_start_epoch_day: input.period_start_epoch_day,
                 period_end_epoch_day: input.period_end_epoch_day,
+            commercial_period: commercial_period.clone(),
                 due_date_epoch_day: input.due_date_epoch_day,
                 owner_identity: input.owner_identity.clone(),
                 decision,
@@ -618,6 +675,35 @@ impl CustomerSuccessV2Service {
         self.ensure_plan_account_current(&plan).await?;
         self.validate_source(&db, &plan, source_kind, &source_id, input.source_version)
             .await?;
+        if let Some(period) = &commercial_period {
+            let subscription = crate::contract_subscriptions::get_version(
+                &db,
+                &self.actor.tenant,
+                &period.subscription_id,
+                period.subscription_version,
+            )
+            .await
+            .map_err(|_| {
+                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_READ_FAILED")
+            })?
+            .ok_or_else(|| {
+                ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_NOT_FOUND")
+            })?;
+            if subscription.source.account_id != plan.account_id
+                || subscription.subscription_id != period.subscription_id
+                || subscription.source.contract_id != period.contract_id
+                || subscription.source.contract_version != period.contract_version
+                || subscription.source.contract_revision != period.contract_revision
+                || subscription.source.line_index != period.line_index
+                || subscription.period.start != period.start_unix_nanos
+                || subscription.period.end != period.end_unix_nanos
+            {
+                return Err(ConnectError::new(
+                    connectrpc::error::ErrorCode::FailedPrecondition,
+                    "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_SCOPE_MISMATCH",
+                ));
+            }
+        }
         if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity)
             .await
             .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_OWNER_READ_FAILED"))?
@@ -677,6 +763,7 @@ impl CustomerSuccessV2Service {
             source_version: input.source_version,
             period_start_epoch_day: input.period_start_epoch_day,
             period_end_epoch_day: input.period_end_epoch_day,
+            commercial_period: commercial_period.clone(),
             due_date_epoch_day: input.due_date_epoch_day,
             owner_identity: input.owner_identity,
             decision,
