@@ -151,4 +151,26 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
         AND sc.idem_key=NEW.idem_key AND sc.idem_digest=NEW.idem_digest
         AND e.kind='commercial_correction' AND e.reason=NEW.reason))
  THEN RAISE(ABORT,'SUPPORT_CASE_SLA_CONFLICT') END;
+ -- A new event must retain the first recorded breached deadline. A legacy
+ -- current snapshot with negative remaining has an implicit breach at its due
+ -- date; do not rewrite old rows or infer an earlier lost breach.
+ SELECT CASE WHEN
+   (NEW.first_response_remaining<0 AND json_type(NEW.snapshot,'$.snapshot.first_response.first_breached_deadline') IS NOT 'integer')
+   OR (NEW.resolution_remaining<0 AND json_type(NEW.snapshot,'$.snapshot.resolution.first_breached_deadline') IS NOT 'integer')
+   OR EXISTS(SELECT 1 FROM crm_support_case_sla_current p
+      WHERE p.tenant=NEW.tenant AND p.case_id=NEW.case_id
+        AND (
+          (COALESCE(json_extract(p.snapshot,'$.snapshot.first_response.first_breached_deadline'),
+            CASE WHEN p.first_response_remaining<0 THEN p.first_response_due END) IS NOT NULL
+           AND json_extract(NEW.snapshot,'$.snapshot.first_response.first_breached_deadline') IS NOT
+             COALESCE(json_extract(p.snapshot,'$.snapshot.first_response.first_breached_deadline'),
+               CASE WHEN p.first_response_remaining<0 THEN p.first_response_due END))
+          OR
+          (COALESCE(json_extract(p.snapshot,'$.snapshot.resolution.first_breached_deadline'),
+            CASE WHEN p.resolution_remaining<0 THEN p.resolution_due END) IS NOT NULL
+           AND json_extract(NEW.snapshot,'$.snapshot.resolution.first_breached_deadline') IS NOT
+             COALESCE(json_extract(p.snapshot,'$.snapshot.resolution.first_breached_deadline'),
+               CASE WHEN p.resolution_remaining<0 THEN p.resolution_due END))
+        ))
+ THEN RAISE(ABORT,'SUPPORT_SLA_BREACH_HISTORY_CONFLICT') END;
 END;

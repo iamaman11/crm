@@ -192,6 +192,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
             <p>Экземпляр {record.commercialScope.instanceWarranty.instance?.instanceId} · v{record.commercialScope.instanceWarranty.instance?.version.toString()} · серийный номер {record.commercialScope.instanceWarranty.serial??"—"}</p>
             <p>{warrantyStatusLabel(record.commercialScope.instanceWarranty.status)} · {dateText(record.commercialScope.instanceWarranty.startsAt)} — {dateText(record.commercialScope.instanceWarranty.expiresAt)}</p>
             <p>Редакция при регистрации: {record.commercialScope.instanceWarranty.contractRevision.toString()} · проверено {dateText(record.commercialScope.instanceWarranty.asOf)}</p>
+            <p>Источник гарантии экземпляра: {instanceWarrantySourceLabel(record.commercialScope.instanceWarranty.warrantySource)}</p>
             {record.commercialScope.instanceWarranty.extension&&<p>Продление по редакции {record.commercialScope.instanceWarranty.extension.contractRevision.toString()} · до {dateText(record.commercialScope.instanceWarranty.extension.extendedEnd)} · {record.commercialScope.instanceWarranty.extension.reason}</p>}
           </section>:record.commercialScope.warranty&&<p>Согласованные гарантийные условия найдены. Наличие покрытия для конкретного экземпляра ещё не подтверждено.</p>}
         </section>}
@@ -378,6 +379,15 @@ function commercialSourceLabel(source:CommercialTermsSource){
     case CommercialTermsSource.CONTRACT_DEFAULT:return "Общие условия договора";
     case CommercialTermsSource.AGREED_PLAN:return "Согласованный тариф";
     case CommercialTermsSource.CATALOG_DEFAULT:return "Стандарт закреплённой версии каталога";
+    default:return "Не определён";
+  }
+}
+function instanceWarrantySourceLabel(source:string){
+  switch(source){
+    case "contract_line":return "Индивидуальные условия позиции";
+    case "contract_default":return "Общие условия договора";
+    case "agreed_plan":return "Согласованный тариф";
+    case "catalog_default":return "Стандарт закреплённой версии каталога";
     default:return "Не определён";
   }
 }

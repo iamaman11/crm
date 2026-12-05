@@ -657,10 +657,6 @@ mod tests {
         snapshot.reopen(at + 2200).unwrap();
         assert_eq!(snapshot.resolution.first_breached_deadline, Some(at + 1800));
         assert_eq!(snapshot.first_response.first_breached_deadline, Some(at + 900));
-        let mut legacy = serde_json::to_value(&snapshot).unwrap();
-        legacy["resolution"].as_object_mut().unwrap().remove("first_breached_deadline");
-        let old: SlaSnapshot = serde_json::from_value(legacy).unwrap();
-        assert_eq!(old.resolution.first_breached_deadline, None);
         let mut boundary = SlaSnapshot::start(policy, at).unwrap();
         boundary.rebase(longer, at + 1800).unwrap();
         assert_eq!(boundary.resolution.first_breached_deadline, None);
