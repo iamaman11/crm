@@ -2,6 +2,8 @@ import {contractStateLabel,sourceMoney} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {SubscriptionsPanel} from "./SubscriptionsPanel";
 import {ServiceInstancesPanel} from "./ServiceInstancesPanel";
+import {ServiceTermsEditor,ServiceTermsSummary,serviceDraft,serviceInput,serviceReady} from "./ServiceTermsEditor";
+import {ContractLineTermsEditor} from "./ContractLineTermsEditor";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {ContractState,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Contract} from "@ultimate-crm/client/cloudflare";
@@ -32,6 +34,7 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
   const [start,setStart]=useState("");
   const [end,setEnd]=useState("");
   const [terms,setTerms]=useState("");
+  const [createService,setCreateService]=useState(()=>serviceDraft());
   const [obligations,setObligations]=useState("");
   const [renewal,setRenewal]=useState("");
   const [evidence,setEvidence]=useState("");
@@ -93,9 +96,10 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         <TextField label="Версия заказа" value={orderVersion} onChange={e=>setOrderVersion(e.target.value)}/>
         <TextField label="Account ID" value={accountId} onChange={e=>setAccountId(e.target.value)}/>
       </FormGrid>
-      <Button disabled={busy||!completeTerms||!contractId.trim()||!orderId.trim()||!accountId.trim()||!/^\d+$/.test(orderVersion)}
+      <ServiceTermsEditor value={createService} disabled={busy} onChange={v=>{setCreateService(v);mutation.changed();}}/>
+      <Button disabled={busy||!serviceReady(createService)||!completeTerms||!contractId.trim()||!orderId.trim()||!accountId.trim()||!/^\d+$/.test(orderVersion)}
         onClick={()=>void mutation.runIntent(()=>prepareMutation(api.contracts.createContract,{
-          contractId,orderId,orderVersion:BigInt(orderVersion),accountId,terms:inputTerms(),
+          contractId,orderId,orderVersion:BigInt(orderVersion),accountId,terms:{...inputTerms(),serviceTerms:{defaults:serviceInput(createService)}},
           precondition:{idempotencyKey:mutation.key}
         },contractId),async()=>{await refresh(contractId);setContractId(newId());})}>Создать договор</Button>
     </Card>}
@@ -128,6 +132,8 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         <p>{revision.terms?.terms}</p>
         <p>Обязательства: {revision.terms?.obligations.join("; ")||"—"}</p>
         <p>Продление: {revision.terms?.renewalReference||"—"}</p>
+        <ServiceTermsSummary value={revision.terms?.serviceTerms?.defaults}/>
+        {revision.terms?.serviceTerms?.lines.map(l=><section key={l.line?.lineIndex}><h4>Позиция {(l.line?.lineIndex??0)+1}</h4>{l.agreedPlan&&<p>Тариф {l.agreedPlan.planId} v{l.agreedPlan.version.toString()}</p>}<ServiceTermsSummary value={l.terms}/></section>)}
       </Card>)}
       <FormGrid>
         <TextField label="Состояние на дату" type="datetime-local" value={asOf} onChange={e=>setAsOf(e.target.value)}/>
@@ -151,6 +157,13 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
           contractId:selected.contractId,effectiveAt:timestamp(termination),reason,precondition:pre()
         },selected.contractId),()=>refresh(selected.contractId))}>Расторгнуть договор</Button>
       </Card>}
+      {canWrite&&!historical&&selected?.execution&&!selected.termination&&selected.effectiveState!==ContractState.EXPIRED&&
+        <ContractLineTermsEditor key={selected.contractId+":"+selected.version.toString()} contract={selected} disabled={busy}
+          changed={mutation.changed} onSave={(serviceTerms,effectiveFrom,amendReason)=>void mutation.runIntent(()=>{
+            const previous=selected.revisions.at(-1)?.terms;
+            if(!previous)throw Error("Редакция договора отсутствует");
+            return prepareMutation(api.contracts.amendContract,{contractId:selected.contractId,terms:{...previous,effectiveFrom:timestamp(effectiveFrom),serviceTerms},reason:amendReason,precondition:pre()},selected.contractId);
+          },()=>refresh(selected.contractId))}/>}
       <Card title="История операций">
         <QueryNotice query={history}/>
         {history.data?.events.map(event=><p key={event.contract?.version.toString()??event.requestId}>

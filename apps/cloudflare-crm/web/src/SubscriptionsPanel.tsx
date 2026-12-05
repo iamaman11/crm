@@ -1,3 +1,4 @@
+import {ServiceTermsEditor,ServiceTermsSummary,serviceDraft,serviceInput,serviceReady,hasServiceCommitment} from "./ServiceTermsEditor";
 import {subscriptionStateLabel,entitlementStatusLabel} from "./businessPresentation";
 import {useCallback,useState} from "react";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
@@ -34,6 +35,7 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
   const [item,setItem]=useState("");
   const [itemVersion,setItemVersion]=useState("");
   const [bookVersion,setBookVersion]=useState("");
+  const [service,setService]=useState(()=>serviceDraft());
   const [grants,setGrants]=useState<Array<{code:string;unit:string;limit:string}>>([{code:"support",unit:"ticket",limit:"10"}]);
   const [subscriptionId,setSubscriptionId]=useState<string>(newId);
   const [contractId,setContractId]=useState("");
@@ -52,7 +54,7 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
   const setPlanForm=(p:SubscriptionPlanRevision)=>{
     setSelectedPlan(p);setPlanId(p.planId);setLabel(p.label);setItem(p.catalogItemId);
     setItemVersion(p.catalogItemVersionId);setBookVersion(p.priceBookVersionId);
-    setGrants(p.grants.map(g=>({code:g.code,unit:g.unit,limit:g.limit.toString()})));
+    setGrants(p.grants.map(g=>({code:g.code,unit:g.unit,limit:g.limit.toString()})));setService(serviceDraft(p.serviceTerms));
   };
   const refreshPlan=async(id:string)=>{
     const p=(await api.subscriptions.getSubscriptionPlan({planId:id})).plan;
@@ -83,7 +85,7 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
   };
   const resetPlan=()=>{
     setSelectedPlan(undefined);setPlanId(newId());setLabel("");setItem("");setItemVersion("");setBookVersion("");
-    setGrants([{code:"support",unit:"ticket",limit:"10"}]);mutation.changed();
+    setGrants([{code:"support",unit:"ticket",limit:"10"}]);setService(serviceDraft());mutation.changed();
   };
   const pickContract=()=>{
     if(!contract?.source)return;
@@ -91,10 +93,10 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
     if(!source)return;
     setContractId(contract.contractId);setContractVersion(contract.version.toString());
     setItem(source.catalogItemId);setItemVersion(source.catalogItemVersionId);setBookVersion(source.priceBookVersionId);
-    setSelectedPlan(undefined);setPlanId(newId());setLabel(source.itemName);
+    setSelectedPlan(undefined);setPlanId(newId());setLabel(source.itemName);setService(serviceDraft());mutation.changed();
   };
   const planReady=!!planId.trim()&&!!label.trim()&&!!item.trim()&&!!itemVersion.trim()&&!!bookVersion.trim()
-    &&grants.length>0&&grants.every(g=>g.code.trim()&&g.unit.trim()&&positive(g.limit));
+    &&(grants.length>0||hasServiceCommitment(service))&&serviceReady(service)&&grants.every(g=>g.code.trim()&&g.unit.trim()&&positive(g.limit));
   const pre=()=>({idempotencyKey:mutation.key,expectedVersion:selected?.version??0n});
   const visible=historical??selected;
   return <Card title="Подписки и права на обслуживание">
@@ -104,6 +106,7 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
       {plans.data?.plans.map(p=><p key={p.planId}>{p.label} · {p.planId} · v{p.version.toString()} <Button variant="secondary" disabled={busy||readBusy} onClick={()=>void read(()=>refreshPlan(p.planId))}>Выбрать тариф {p.planId}</Button></p>)}
       <Paging next={plans.data?.pageInfo?.nextPageToken??""} busy={plans.busy||busy} onFirst={()=>setPlanCursor("")} onNext={()=>setPlanCursor(plans.data?.pageInfo?.nextPageToken??"")}/>
       {selectedPlan&&<p>Выбран: {selectedPlan.label} · {selectedPlan.planId} · v{selectedPlan.version.toString()} · {selectedPlan.grants.map(g=>g.code+" "+g.limit.toString()+" "+g.unit).join("; ")}</p>}
+      {selectedPlan&&<ServiceTermsSummary value={selectedPlan.serviceTerms}/>}
       {canWrite&&<>
         <Button variant="secondary" disabled={busy} onClick={resetPlan}>Новый тариф</Button>
         <FormGrid>
@@ -117,12 +120,15 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
           <TextField label={"Код права "+(i+1)} value={g.code} disabled={busy} onChange={e=>setGrants(rows=>rows.map((r,j)=>i===j?{...r,code:e.target.value}:r))}/>
           <TextField label={"Единица "+(i+1)} value={g.unit} disabled={busy} onChange={e=>setGrants(rows=>rows.map((r,j)=>i===j?{...r,unit:e.target.value}:r))}/>
           <TextField label={"Лимит "+(i+1)} value={g.limit} disabled={busy} onChange={e=>setGrants(rows=>rows.map((r,j)=>i===j?{...r,limit:e.target.value}:r))}/>
-          <Button variant="secondary" disabled={busy||grants.length<=1} onClick={()=>setGrants(rows=>rows.filter((_,j)=>i!==j))}>Удалить право {i+1}</Button>
+          <Button variant="secondary" disabled={busy} onClick={()=>setGrants(rows=>rows.filter((_,j)=>i!==j))}>Удалить право {i+1}</Button>
         </FormGrid>)}
         <Button variant="secondary" disabled={busy||grants.length>=100} onClick={()=>setGrants(rows=>[...rows,{code:"",unit:"",limit:"1"}])}>Добавить право</Button>
+        <h3>Условия обслуживания тарифа</h3>
+        <ServiceTermsEditor value={service} onChange={v=>{setService(v);mutation.changed();}} disabled={busy}/>
+        <p>Тариф без количественных прав допустим, если содержит SLA или гарантию.</p>
         <Button disabled={busy||!planReady} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.subscriptions.publishSubscriptionPlan,{
           plan:{planId,version:(selectedPlan?.version??0n)+1n,label,catalogItemId:item,catalogItemVersionId:itemVersion,priceBookVersionId:bookVersion,
-            grants:grants.map(g=>({code:g.code,unit:g.unit,limit:BigInt(g.limit)}))},
+            grants:grants.map(g=>({code:g.code,unit:g.unit,limit:BigInt(g.limit)})),serviceTerms:serviceInput(service)},
           precondition:{idempotencyKey:mutation.key,...(selectedPlan?{expectedVersion:selectedPlan.version}:{})}
         },"plan:"+planId),()=>refreshPlan(planId))}>Опубликовать версию тарифа</Button>
       </>}
