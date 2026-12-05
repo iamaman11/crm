@@ -16,7 +16,11 @@ type DocumentSeed={
   events:ReadonlyArray<Record<string,unknown>>;templates:ReadonlyArray<Record<string,unknown>>;
   orderEvents:ReadonlyArray<Record<string,unknown>>;account:Record<string,unknown>;party:Record<string,unknown>;
 };
-export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:ReadonlyArray<Record<string,unknown>>,contractEvents:ReadonlyArray<Record<string,unknown>>,documentSeed:DocumentSeed){
+type UsageSeed={
+  events:ReadonlyArray<Record<string,unknown>>;plans:ReadonlyArray<Record<string,unknown>>;
+  contracts:ReadonlyArray<Record<string,unknown>>;orders:ReadonlyArray<Record<string,unknown>>;
+};
+export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:ReadonlyArray<Record<string,unknown>>,contractEvents:ReadonlyArray<Record<string,unknown>>,documentSeed:DocumentSeed,usageSeed:UsageSeed){
   const root=mkdtempSync(join(tmpdir(),"crm-553-d1-"));
   const migrations=join(root,"migrations"),source=join(cwd,"../migrations");
   const names=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)).sort();
@@ -189,5 +193,42 @@ export async function verifySubscriptionsUpgrade(cwd:string,orderEvents:Readonly
       preserved_tables:existing.length,order_events:orderEvents.length,contract_events:contractEvents.length,
       four_new_tables:true,receipt_audit_preserved:true,foreign_key_check:true,reapply:true,
       lower_number_ledger:reserved?"actual_reserved_migration":"synthetic_ledger_probe_only",lower}));
+
+    // Upgrade the populated F1 ledger to explicit Case usage. Preserve all
+    // old snapshots, request keys, receipt identities and audit rows.
+    for(const row of usageSeed.orders){
+      if(!(await sql("SELECT 1 FROM crm_order_events WHERE tenant=? AND order_id=? AND version=?",field(row,"tenant"),field(row,"order_id"),field(row,"version"))).length)
+        await copyRows("crm_order_events",[row]);
+    }
+    for(const row of usageSeed.contracts){
+      if(!(await sql("SELECT 1 FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=?",field(row,"tenant"),field(row,"contract_id"),field(row,"version"))).length)
+        await copyRows("crm_contract_events",[row]);
+    }
+    await copyRows("crm_subscription_plan_revisions",usageSeed.plans);
+    // The supplied old events all observed the same executed contract head;
+    // a later termination is intentionally excluded from this old ledger.
+    assert.equal(usageSeed.events.length,9);
+    await copyRows("crm_subscription_events",usageSeed.events);
+    for(const name of names.filter(n=>Number(n.slice(0,4))>=68&&Number(n.slice(0,4))<=69))
+      copyFileSync(join(source,name),join(migrations,name));
+    await worker.applyD1Migrations("DB");
+    const pre0070Tables=await tableNames();
+    const stableTables=pre0070Tables.filter(name=>name!=="crm_subscription_events");
+    const before0070=await snapshot(stableTables);
+    const beforeEvents=await sql("SELECT * FROM crm_subscription_events ORDER BY tenant,subscription_id,version");
+    const target0070="0070_service_case_usage.sql";
+    assert.ok(names.includes(target0070));
+    copyFileSync(join(source,target0070),join(migrations,target0070));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await tableNames(),pre0070Tables);
+    assert.deepEqual(await snapshot(stableTables),before0070);
+    const afterEvents=await sql("SELECT * FROM crm_subscription_events ORDER BY tenant,subscription_id,version");
+    assert.deepEqual(afterEvents.map(({usage_case_id,...row})=>{assert.equal(usage_case_id,null);return row;}),beforeEvents);
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    assert.ok((await ledger()).includes(target0070));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await snapshot(stableTables),before0070);
+    assert.deepEqual(await sql("SELECT * FROM crm_subscription_events ORDER BY tenant,subscription_id,version"),afterEvents);
+    console.log(JSON.stringify({event:"crm.service.usage.populated-d1-upgrade",result:"PASS",preserved_tables:pre0070Tables.length,legacy_events:beforeEvents.length,receipt_audit_preserved:true,foreign_key_check:true,reapply:true}));
   }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }

@@ -1,5 +1,5 @@
 // Shared presentation labels and exact-money formatting for original owner records.
-import {OrderStatus,ContractState,SubscriptionState,DocumentStatus,CaseStatus,CasePriority,
+import {OrderStatus,ContractState,SubscriptionState,EntitlementStatus,DocumentStatus,CaseStatus,CasePriority,
   SuccessPlanStatus,RenewalStage,RenewalRisk} from "@ultimate-crm/client/cloudflare";
 import type {Order,Contract} from "@ultimate-crm/client/cloudflare";
 import {moneyText} from "./money";
@@ -39,6 +39,13 @@ export const subscriptionStateLabel=(v:SubscriptionState)=>({
   [SubscriptionState.DRAFT]:"Черновик",[SubscriptionState.ACTIVE]:"Активна",
   [SubscriptionState.SUSPENDED]:"Приостановлена",[SubscriptionState.TERMINATED]:"Прекращена",
   [SubscriptionState.UNSPECIFIED]:"Не определено"
+}[v]??"Неизвестно");
+
+export const entitlementStatusLabel=(v:EntitlementStatus)=>({
+  [EntitlementStatus.AVAILABLE]:"Доступно",[EntitlementStatus.SUBSCRIPTION_INACTIVE]:"Подписка не активна",
+  [EntitlementStatus.OUTSIDE_PERIOD]:"Вне периода",[EntitlementStatus.CONTRACT_INELIGIBLE]:"Договор не даёт права",
+  [EntitlementStatus.GRANT_MISSING]:"Право отсутствует",[EntitlementStatus.EXHAUSTED]:"Лимит исчерпан",
+  [EntitlementStatus.UNSPECIFIED]:"Не определено"
 }[v]??"Неизвестно");
 
 export const documentStatusLabels:Partial<Record<DocumentStatus,string>>={

@@ -1,18 +1,12 @@
-import {subscriptionStateLabel} from "./businessPresentation";
+import {subscriptionStateLabel,entitlementStatusLabel} from "./businessPresentation";
 import {useCallback,useState} from "react";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
-import {EntitlementStatus,SubscriptionState,SubscriptionTransition} from "@ultimate-crm/client/cloudflare";
+import {SubscriptionState,SubscriptionTransition} from "@ultimate-crm/client/cloudflare";
 import type {Contract,Subscription,SubscriptionPlanRevision,CheckEntitlementResponse} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 const positive=(v:string)=>/^\d+$/.test(v)&&BigInt(v)>0n;
-const decisionLabel=(v:EntitlementStatus)=>({
-  [EntitlementStatus.AVAILABLE]:"Доступно",[EntitlementStatus.SUBSCRIPTION_INACTIVE]:"Подписка не активна",
-  [EntitlementStatus.OUTSIDE_PERIOD]:"Вне периода",[EntitlementStatus.CONTRACT_INELIGIBLE]:"Договор не даёт права",
-  [EntitlementStatus.GRANT_MISSING]:"Право отсутствует",[EntitlementStatus.EXHAUSTED]:"Лимит исчерпан",
-  [EntitlementStatus.UNSPECIFIED]:"Не определено"
-}[v]??"Неизвестно");
 function period(start:string,end:string){
   const from=timestamp(start),to=timestamp(end);
   if(!from||!to||Date.parse(start)>=Date.parse(end))throw Error("Некорректный период подписки");
@@ -179,7 +173,7 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
         setHistorical((await api.subscriptions.getSubscription({subscriptionId:visible.subscriptionId,asOf:at})).subscription);
       })}>Открыть историческую версию</Button>
       {historical&&<Button variant="secondary" onClick={()=>setHistorical(undefined)}>Вернуться к текущей версии</Button>}
-      {decision&&<p>{decisionLabel(decision.status)} · остаток {decision.remaining?.toString()??"—"} · {dateText(decision.asOf)}</p>}
+      {decision&&<p>{entitlementStatusLabel(decision.status)} · остаток {decision.remaining?.toString()??"—"} · {dateText(decision.asOf)}</p>}
       {canWrite&&!historical&&selected&&<>
         {([
           [SubscriptionTransition.ACTIVATE,"Активировать подписку",selected.state===SubscriptionState.DRAFT],
@@ -207,7 +201,7 @@ export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canW
       </>}
       <Card title="История подписки">
         <QueryNotice query={history}/>
-        {history.data?.events.map(event=><p key={event.requestId}>v{event.subscription?.version.toString()} · {event.action} · {event.actor} · {dateText(event.occurredAt)} · {event.usage&&event.usage.grantCode+" "+event.usage.amount.toString()+" "+event.usage.sourceReference} · Request: {event.requestId}</p>)}
+        {history.data?.events.map(event=><p key={event.requestId}>v{event.subscription?.version.toString()} · {event.action} · {event.actor} · {dateText(event.occurredAt)} · {event.usage&&event.usage.grantCode+" "+event.usage.amount.toString()+" "+event.usage.sourceReference}{event.usage?.caseId&&<> · <a href={"#service?caseId="+encodeURIComponent(event.usage.caseId)}>Обращение</a></>} · Request: {event.requestId}</p>)}
         <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy||busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
       </Card>
     </Card>}

@@ -96,6 +96,7 @@ message SubscriptionUsage {
   string unit = 2;
   int64 amount = 3;
   string source_reference = 4;
+  optional string case_id = 5;
 }
 
 message SubscriptionEvent {
@@ -197,6 +198,8 @@ message RecordSubscriptionUsageRequest {
   int64 amount = 3;
   string source_reference = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // When present, source_reference must equal this Support Case ID.
+  optional string case_id = 6;
 }
 
 message RecordSubscriptionUsageResponse {
@@ -229,6 +232,9 @@ message ListSubscriptionsResponse {
 message ListSubscriptionHistoryRequest {
   string subscription_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Filter to explicitly linked usage. With case_id and empty subscription_id,
+  // page all subscriptions for this Case, ordered by unique grant code.
+  optional string case_id = 3;
 }
 
 message ListSubscriptionHistoryResponse {
@@ -247,6 +253,7 @@ message CheckEntitlementResponse {
   EntitlementStatus status = 2;
   optional int64 remaining = 3;
   google.protobuf.Timestamp as_of = 4;
+  optional int64 observed_contract_version = 5;
 }
 
 service SubscriptionService {

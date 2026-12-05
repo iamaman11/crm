@@ -7,6 +7,7 @@ import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflar
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
 import {ServiceRouting} from "./ServiceRouting";
+import {CaseCoveragePanel} from "./CaseCoveragePanel";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
 import {enumValue} from "./enumFields";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -176,6 +177,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           {record.status===CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"reopen",record})}>Открыть повторно</Button>}{" "}
           <Button disabled={locked} onClick={()=>open({kind:"note",record})}>Добавить внутреннюю заметку</Button>
         </>}
+        <CaseCoveragePanel key={record.caseId} record={record} canWrite={canWrite&&!detail.stale}
+          parentLocked={locked||detail.stale}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
           parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>

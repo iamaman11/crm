@@ -49,6 +49,7 @@ pub(crate) struct EventRow {
     pub usage_unit: Option<String>,
     pub usage_amount: Option<String>,
     pub usage_reference: Option<String>,
+    pub usage_case_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -352,13 +353,35 @@ pub(crate) async fn history(
     id: &str,
     cursor: i64,
     size: usize,
+    case_id: Option<&str>,
 ) -> Result<(Vec<EventRow>, Option<String>)> {
     let mut rows = bind(db,
-        "SELECT version,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,usage_code,usage_unit,CAST(usage_amount AS TEXT) usage_amount,usage_reference FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND version>? ORDER BY version LIMIT ?",
-        &[text(tenant),text(id),number(cursor),number((size+1) as i64)])?.all().await?.results::<EventRow>()?;
+        "SELECT version,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,usage_code,usage_unit,CAST(usage_amount AS TEXT) usage_amount,usage_reference,usage_case_id FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND version>? AND (? IS NULL OR usage_case_id=?) ORDER BY version LIMIT ?",
+        &[text(tenant),text(id),number(cursor),optional_text(case_id),optional_text(case_id),number((size+1) as i64)])?.all().await?.results::<EventRow>()?;
     let next = if rows.len() > size {
         rows.pop();
         rows.last().map(|r| r.version.to_string())
+    } else {
+        None
+    };
+    Ok((rows, next))
+}
+
+// Read linked usage across lineages using the unique Case/grant index.
+pub(crate) async fn case_history(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    case_id: &str,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<EventRow>, Option<String>)> {
+    let mut rows = bind(db,
+        "SELECT version,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,usage_code,usage_unit,CAST(usage_amount AS TEXT) usage_amount,usage_reference,usage_case_id FROM crm_subscription_events WHERE tenant=? AND usage_case_id=? AND usage_case_id IS NOT NULL AND account_id=? AND usage_code>? ORDER BY usage_code LIMIT ?",
+        &[text(tenant),text(case_id),text(account_id),text(cursor),number((size+1) as i64)])?.all().await?.results::<EventRow>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().and_then(|row| row.usage_code.clone())
     } else {
         None
     };
@@ -396,6 +419,9 @@ pub(crate) enum Command {
         grant_code: String,
         amount: i64,
         source_reference: String,
+        // Preserve the digest of already committed F1 commands without a Case.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        case_id: Option<String>,
     },
 }
 
@@ -433,6 +459,7 @@ struct Append<'a> {
     action: &'static str,
     hash: &'a str,
     usage: Option<&'a SubscriptionUsage>,
+    usage_case_id: Option<&'a str>,
 }
 
 async fn append(
@@ -447,15 +474,15 @@ async fn append(
     // persist the exact event, receipt and audit or roll everything back.
     // All i64 bindings are decimal strings, avoiding JS precision loss.
     let write = bind(ctx.db,
-        "INSERT INTO crm_subscription_events(tenant,subscription_id,version,contract_id,contract_version,observed_contract_version,account_id,line_index,plan_id,plan_version,period_start,period_end,action,usage_code,usage_unit,usage_amount,usage_reference,snapshot,actor,request_id,occurred_at,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_subscription_events WHERE tenant=? AND subscription_id=?),0)=CAST(? AS INTEGER) AND (SELECT MAX(version) FROM crm_contract_events WHERE tenant=? AND contract_id=?)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_subscription_receipts WHERE tenant=? AND key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_subscription_events WHERE tenant=? AND contract_id=? AND line_index=CAST(? AS INTEGER) AND version=1)) AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND usage_code=? AND usage_reference=? AND action='record_usage'))",
+        "INSERT INTO crm_subscription_events(tenant,subscription_id,version,contract_id,contract_version,observed_contract_version,account_id,line_index,plan_id,plan_version,period_start,period_end,action,usage_code,usage_unit,usage_amount,usage_reference,usage_case_id,snapshot,actor,request_id,occurred_at,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_subscription_events WHERE tenant=? AND subscription_id=?),0)=CAST(? AS INTEGER) AND (SELECT MAX(version) FROM crm_contract_events WHERE tenant=? AND contract_id=?)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_subscription_receipts WHERE tenant=? AND key=?) AND (CAST(? AS INTEGER)>0 OR NOT EXISTS(SELECT 1 FROM crm_subscription_events WHERE tenant=? AND contract_id=? AND line_index=CAST(? AS INTEGER) AND version=1)) AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND usage_code=? AND usage_reference=? AND action='record_usage')) AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM crm_subscription_events WHERE tenant=? AND usage_case_id=? AND usage_code=? AND usage_case_id IS NOT NULL))",
         &[text(&ctx.actor.tenant),text(&value.subscription_id),number(value.version),text(&source.contract_id),number(source.contract_version),
           number(input.observed_contract_version),text(&source.account_id),number(i64::from(source.line_index)),text(&value.plan.plan_id),number(value.plan.version),
           number(value.period.start),number(value.period.end),text(input.action),optional_text(u.map(|v|v.grant_code.as_str())),optional_text(u.map(|v|v.unit.as_str())),
-          optional_number(u.map(|v|v.amount)),optional_text(u.map(|v|v.source_reference.as_str())),text(&snapshot),text(&ctx.actor.identity),text(ctx.request_id),
+          optional_number(u.map(|v|v.amount)),optional_text(u.map(|v|v.source_reference.as_str())),optional_text(input.usage_case_id),text(&snapshot),text(&ctx.actor.identity),text(ctx.request_id),
           number(value.updated_at),text(ctx.key),text(input.hash),text(&ctx.actor.tenant),text(&value.subscription_id),number(input.expected),text(&ctx.actor.tenant),
           text(&source.contract_id),number(input.observed_contract_version),text(&ctx.actor.tenant),text(ctx.key),number(input.expected),text(&ctx.actor.tenant),
           text(&source.contract_id),number(i64::from(source.line_index)),optional_text(u.map(|v|v.source_reference.as_str())),text(&ctx.actor.tenant),
-          text(&value.subscription_id),optional_text(u.map(|v|v.grant_code.as_str())),optional_text(u.map(|v|v.source_reference.as_str()))])
+          text(&value.subscription_id),optional_text(u.map(|v|v.grant_code.as_str())),optional_text(u.map(|v|v.source_reference.as_str())),optional_text(input.usage_case_id),text(&ctx.actor.tenant),optional_text(input.usage_case_id),optional_text(u.map(|v|v.grant_code.as_str()))])
         .map_err(preparation_failed)?.run().await;
     confirm(
         ctx,
@@ -506,6 +533,7 @@ pub(crate) async fn create(
             action: "create",
             hash: &hash,
             usage: None,
+            usage_case_id: None,
         },
     )
     .await
@@ -542,6 +570,7 @@ pub(crate) async fn mutate(
         .map_err(read_failed)?
         .ok_or_else(|| missing("SUBSCRIPTION_CONTRACT_NOT_FOUND"))?;
     let mut usage = None;
+    let mut usage_case_id = None;
     if matches!(command, Command::Activate) && value.state != SubscriptionState::Draft
         || matches!(command, Command::Resume) && value.state != SubscriptionState::Suspended
     {
@@ -578,16 +607,34 @@ pub(crate) async fn mutate(
             grant_code,
             amount,
             source_reference,
-        } => value
-            .record_usage(
-                expected,
-                &contract,
-                grant_code,
-                *amount,
-                source_reference,
-                now,
-            )
-            .map(|event| usage = Some(event)),
+            case_id,
+        } => {
+            if let Some(case_id) = case_id.as_deref() {
+                if source_reference.as_str() != case_id {
+                    return Err(invalid("SUBSCRIPTION_CASE_REFERENCE_MISMATCH"));
+                }
+                // Case account linkage is immutable; use the original Support
+                // owner read rather than trusting a client-supplied Account.
+                let case = crate::support_cases::get_case(ctx.db, &ctx.actor.tenant, case_id)
+                    .await
+                    .map_err(read_failed)?
+                    .ok_or_else(|| missing("SUBSCRIPTION_CASE_NOT_FOUND"))?;
+                if case.account_id.as_deref() != Some(value.source.account_id.as_str()) {
+                    return Err(invalid("SUBSCRIPTION_CASE_ACCOUNT_MISMATCH"));
+                }
+                usage_case_id = Some(case_id);
+            }
+            value
+                .record_usage(
+                    expected,
+                    &contract,
+                    grant_code,
+                    *amount,
+                    source_reference,
+                    now,
+                )
+                .map(|event| usage = Some(event))
+        }
     }
     .map_err(domain)?;
     append(
@@ -599,6 +646,7 @@ pub(crate) async fn mutate(
             action,
             hash: &hash,
             usage: usage.as_ref(),
+            usage_case_id,
         },
     )
     .await
@@ -610,7 +658,7 @@ pub(crate) async fn check(
     id: &str,
     code: &str,
     at: i64,
-) -> Result<Option<(Subscription, EntitlementDecision)>> {
+) -> Result<Option<(Subscription, EntitlementDecision, Option<i64>)>> {
     let Some(value) = get(db, tenant, id, Some(at)).await? else {
         return Ok(None);
     };
@@ -622,9 +670,10 @@ pub(crate) async fn check(
     let contract = row
         .map(|r| decode::<crm_contracts::Contract>(&r.snapshot))
         .transpose()?;
+    let observed_contract_version = contract.as_ref().map(|value| value.version);
     let decision = match contract {
         Some(contract) => value.check(&contract, code, at),
         None => EntitlementDecision::ContractIneligible,
     };
-    Ok(Some((value, decision)))
+    Ok(Some((value, decision, observed_contract_version)))
 }

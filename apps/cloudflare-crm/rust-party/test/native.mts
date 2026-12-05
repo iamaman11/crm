@@ -336,7 +336,21 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(documentAccount&&typeof documentAccount.primary_party==="string");
  const documentParty=(await sql("SELECT * FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",documentAccount.primary_party))[0];
  assert.ok(documentParty);
- await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents,{events:documentEvents,templates:documentTemplates,orderEvents:documentOrderEvents,account:documentAccount,party:documentParty});
+ // Reuse actual pre-Case F1 events from the just-proven native usage scenario.
+ const usageSeed=(await sql("SELECT subscription_id,contract_id FROM crm_subscription_events WHERE tenant=? AND usage_case_id IS NOT NULL LIMIT 1","tenant-a"))[0];
+ assert.ok(typeof usageSeed?.subscription_id==="string"&&typeof usageSeed.contract_id==="string");
+ const oldSubscriptionEvents=await sql("SELECT tenant,subscription_id,version,contract_id,contract_version,observed_contract_version,account_id,line_index,plan_id,plan_version,CAST(period_start AS TEXT) period_start,CAST(period_end AS TEXT) period_end,action,usage_code,usage_unit,usage_amount,usage_reference,snapshot,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,idempotency_key,idempotency_digest FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND version<10 ORDER BY version","tenant-a",usageSeed.subscription_id);
+ assert.equal(oldSubscriptionEvents.length,9);
+ const oldSubscriptionPlans=await sql("SELECT DISTINCT p.tenant,p.plan_id,p.version,p.catalog_item_id,p.catalog_item_version_id,p.price_book_version_id,p.snapshot,p.actor,p.request_id,CAST(p.occurred_at AS TEXT) occurred_at,p.idempotency_key,p.idempotency_digest FROM crm_subscription_plan_revisions p JOIN crm_subscription_events e ON e.tenant=p.tenant AND e.plan_id=p.plan_id AND e.plan_version=p.version WHERE e.tenant=? AND e.subscription_id=? AND e.version<10 ORDER BY p.version","tenant-a",usageSeed.subscription_id);
+ const observedHeads=new Set(oldSubscriptionEvents.map(row=>row.observed_contract_version));
+ assert.equal(observedHeads.size,1,"legacy subscription fixture uses one executed contract head");
+ const observedHead=oldSubscriptionEvents[0]?.observed_contract_version;
+ assert.equal(typeof observedHead,"number");
+ const usageContracts=await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version<=CAST(? AS INTEGER) ORDER BY version","tenant-a",usageSeed.contract_id,String(observedHead));
+ assert.ok(typeof usageContracts[0]?.order_id==="string");
+ const usageOrders=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",usageContracts[0].order_id);
+ await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents,{events:documentEvents,templates:documentTemplates,orderEvents:documentOrderEvents,account:documentAccount,party:documentParty},
+   {events:oldSubscriptionEvents,plans:oldSubscriptionPlans,contracts:usageContracts,orders:usageOrders});
 
  await verifyAccountBusinessOverview({dispatch:rpcFetch,sql,admin,viewer,tenantB,base,
    commercialAccountId:quoteAccountId,successAccountId:accountId,

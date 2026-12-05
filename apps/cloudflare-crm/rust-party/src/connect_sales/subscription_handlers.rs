@@ -481,10 +481,14 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
         let input = req.to_owned_message();
         id(&input.grant_code)?;
         id(&input.source_reference)?;
+        if let Some(case_id) = input.case_id.as_deref() {
+            id(case_id)?;
+        }
         let command = owner::Command::RecordUsage {
             grant_code: input.grant_code,
             amount: input.amount,
             source_reference: input.source_reference,
+            case_id: input.case_id,
         };
         let (subscription, receipt) = self
             .mutate(
@@ -571,35 +575,72 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
         req: ServiceRequest<'_, wire::ListSubscriptionHistoryRequest>,
     ) -> ServiceResult<wire::ListSubscriptionHistoryResponse> {
         let input = req.to_owned_message();
-        id(&input.subscription_id)?;
         let db = self.db()?;
-        if owner::get(&db, &self.actor.tenant, &input.subscription_id, None)
+        let linked_case = if let Some(case_id) = input.case_id.as_deref() {
+            id(case_id)?;
+            Some(
+                crate::support_cases::get_case(&db, &self.actor.tenant, case_id)
+                    .await
+                    .map_err(|e| self.read_error(e))?
+                    .ok_or_else(|| ConnectError::not_found("SUBSCRIPTION_CASE_NOT_FOUND"))?,
+            )
+        } else {
+            None
+        };
+        let (cursor, size) = page(input.page.as_option())?;
+        let (rows, next) = if input.subscription_id.is_empty() {
+            let case = linked_case
+                .ok_or_else(|| ConnectError::invalid_argument("SUBSCRIPTION_ID_INVALID"))?;
+            if !cursor.is_empty() {
+                id(cursor)?;
+            }
+            match case.account_id.as_deref() {
+                Some(account_id) => owner::case_history(
+                    &db,
+                    &self.actor.tenant,
+                    account_id,
+                    &case.id,
+                    cursor,
+                    size,
+                )
+                .await
+                .map_err(|e| self.read_error(e))?,
+                None => (Vec::new(), None),
+            }
+        } else {
+            id(&input.subscription_id)?;
+            let subscription = owner::get(&db, &self.actor.tenant, &input.subscription_id, None)
+                .await
+                .map_err(|e| self.read_error(e))?
+                .ok_or_else(|| ConnectError::not_found("SUBSCRIPTION_NOT_FOUND"))?;
+            if linked_case.as_ref().is_some_and(|case| {
+                case.account_id.as_deref() != Some(subscription.source.account_id.as_str())
+            }) {
+                return Err(ConnectError::invalid_argument(
+                    "SUBSCRIPTION_CASE_ACCOUNT_MISMATCH",
+                ));
+            }
+            let cursor = if cursor.is_empty() {
+                0
+            } else {
+                cursor
+                    .parse::<i64>()
+                    .map_err(|_| ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"))?
+            };
+            if cursor < 0 {
+                return Err(ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"));
+            }
+            owner::history(
+                &db,
+                &self.actor.tenant,
+                &input.subscription_id,
+                cursor,
+                size,
+                input.case_id.as_deref(),
+            )
             .await
             .map_err(|e| self.read_error(e))?
-            .is_none()
-        {
-            return Err(ConnectError::not_found("SUBSCRIPTION_NOT_FOUND"));
-        }
-        let (cursor, size) = page(input.page.as_option())?;
-        let cursor = if cursor.is_empty() {
-            0
-        } else {
-            cursor
-                .parse::<i64>()
-                .map_err(|_| ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"))?
         };
-        if cursor < 0 {
-            return Err(ConnectError::invalid_argument("SUBSCRIPTION_PAGE_INVALID"));
-        }
-        let (rows, next) = owner::history(
-            &db,
-            &self.actor.tenant,
-            &input.subscription_id,
-            cursor,
-            size,
-        )
-        .await
-        .map_err(|e| self.read_error(e))?;
         let events = rows
             .into_iter()
             .map(|row| {
@@ -620,6 +661,7 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
                             unit,
                             amount: integer(&amount)?,
                             source_reference,
+                            case_id: row.usage_case_id,
                             ..Default::default()
                         })
                     }
@@ -659,7 +701,7 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             .map(|v| time(Some(v)))
             .transpose()?
             .unwrap_or_else(now_nanos);
-        let (value, decision) = owner::check(
+        let (value, decision, observed_contract_version) = owner::check(
             &self.db()?,
             &self.actor.tenant,
             &input.subscription_id,
@@ -700,6 +742,7 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
             status: status.into(),
             remaining,
             as_of: Some(instant(at)).into(),
+            observed_contract_version,
             ..Default::default()
         })
     }
