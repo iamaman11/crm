@@ -502,7 +502,8 @@ impl CustomerSuccessV2Service {
         db: &D1Database,
         record: &RenewalCoordination,
         now: i64,
-    ) -> std::result::Result<(CommercialRenewalStatus, wire::CommercialRenewalOutcome), ConnectError> {
+    ) -> std::result::Result<(CommercialRenewalStatus, wire::CommercialRenewalOutcome), ConnectError>
+    {
         let proof = if let Some(period) = &record.commercial_period {
             crate::contract_subscriptions::renewal_evidence(
                 db,
@@ -553,8 +554,8 @@ impl CustomerSuccessV2Service {
         if let Some(proof) = proof {
             let renewed = &proof.renewed;
             outcome.previous_subscription_version = Some(proof.previous.version);
-            outcome.renewed_period = Some(Self::commercial_period_to_wire(
-                &RenewalCommercialPeriod {
+            outcome.renewed_period =
+                Some(Self::commercial_period_to_wire(&RenewalCommercialPeriod {
                     subscription_id: renewed.subscription_id.clone(),
                     subscription_version: renewed.version,
                     contract_id: renewed.source.contract_id.clone(),
@@ -563,9 +564,8 @@ impl CustomerSuccessV2Service {
                     line_index: renewed.source.line_index,
                     start_unix_nanos: renewed.period.start,
                     end_unix_nanos: renewed.period.end,
-                },
-            ))
-            .into();
+                }))
+                .into();
             outcome.recorded_at = Some(Self::timestamp(renewed.updated_at)).into();
             outcome.original_request_id = Some(proof.request_id);
         }
@@ -789,7 +789,9 @@ impl CustomerSuccessV2Service {
                 }
                 let requested_plan = owner::get_plan(&db, &self.actor.tenant, &plan_id)
                     .await
-                    .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED"))?
+                    .map_err(|_| {
+                        ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_PLAN_READ_FAILED")
+                    })?
                     .ok_or_else(|| ConnectError::not_found("CUSTOMER_SUCCESS_PLAN_NOT_FOUND"))?;
                 if requested_plan.account_id != original.account_id {
                     return Err(ConnectError::new(
@@ -797,10 +799,17 @@ impl CustomerSuccessV2Service {
                         "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_SCOPE_MISMATCH",
                     ));
                 }
-                self.validate_source(&db, &requested_plan, source_kind, &source_id, input.source_version)
-                    .await?;
+                self.validate_source(
+                    &db,
+                    &requested_plan,
+                    source_kind,
+                    &source_id,
+                    input.source_version,
+                )
+                .await?;
                 if let Some(period) = &commercial_period {
-                    self.read_commercial_period(&db, &requested_plan.account_id, period).await?;
+                    self.read_commercial_period(&db, &requested_plan.account_id, period)
+                        .await?;
                 }
             }
             let saved = owner::save_renewal(&context, &duplicate, true, &fingerprint)
@@ -831,7 +840,8 @@ impl CustomerSuccessV2Service {
         self.validate_source(&db, &plan, source_kind, &source_id, input.source_version)
             .await?;
         if let Some(period) = &commercial_period {
-            self.read_commercial_period(&db, &plan.account_id, period).await?;
+            self.read_commercial_period(&db, &plan.account_id, period)
+                .await?;
         }
         if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity)
             .await
@@ -1003,7 +1013,8 @@ impl CustomerSuccessV2Service {
         }
         if plan.account_id != record.account_id
             || (record.commercial_period.is_none()
-                && (plan.version != record.plan_version || plan.account_version != record.account_version))
+                && (plan.version != record.plan_version
+                    || plan.account_version != record.account_version))
         {
             return Err(ConnectError::new(
                 connectrpc::error::ErrorCode::Aborted,

@@ -381,9 +381,7 @@ pub(crate) async fn renewal_evidence(
     }
     SubscriptionRenewalEvidence::from_renew_period(previous, renewed, row.request_id)
         .map(Some)
-        .map_err(|_| {
-            worker::Error::RustError("SUBSCRIPTION_RENEWAL_EVIDENCE_INVALID".to_owned())
-        })
+        .map_err(|_| worker::Error::RustError("SUBSCRIPTION_RENEWAL_EVIDENCE_INVALID".to_owned()))
 }
 
 pub(crate) async fn list(
