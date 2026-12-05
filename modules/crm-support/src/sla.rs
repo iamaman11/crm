@@ -242,6 +242,9 @@ pub struct SlaClock {
     pub paused_at: Option<i64>,
     pub completed_at: Option<i64>,
     pub deadline: i64,
+    /// Original deadline at the first observed breach; never reset by rebase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_breached_deadline: Option<i64>,
 }
 
 impl SlaClock {
@@ -256,6 +259,7 @@ impl SlaClock {
             paused_at: None,
             completed_at: None,
             deadline: calendar.deadline(at, target)?,
+            first_breached_deadline: None,
         })
     }
 
@@ -270,12 +274,25 @@ impl SlaClock {
             .ok_or(SlaError::InvalidTime)
     }
 
+    /// A read may observe a breach before a mutation persists it. Keep the
+    /// existing strict negative-remaining boundary (zero is not a breach).
+    pub fn breached_deadline(&self, remaining: i64) -> Option<i64> {
+        self.first_breached_deadline
+            .or_else(|| (remaining < 0).then_some(self.deadline))
+    }
+
+    fn capture_breach(&mut self, calendar: &BusinessCalendar, at: i64) -> Result<(), SlaError> {
+        self.first_breached_deadline = self.breached_deadline(self.remaining(calendar, at)?);
+        Ok(())
+    }
+
     pub fn pause(&mut self, calendar: &BusinessCalendar, at: i64) -> Result<(), SlaError> {
         let start = self.running_since.ok_or(SlaError::InvalidTransition)?;
         let consumed = self
             .consumed_seconds
             .checked_add(calendar.elapsed(start, at)?)
             .ok_or(SlaError::InvalidTime)?;
+        self.first_breached_deadline = self.breached_deadline(self.target_seconds - consumed);
         self.consumed_seconds = consumed;
         self.running_since = None;
         self.paused_at = Some(at);
@@ -288,10 +305,9 @@ impl SlaClock {
             return Err(SlaError::InvalidTransition);
         }
         let remaining = self.target_seconds - self.consumed_seconds;
-        // Once breached, retain the original deadline instead of erasing it.
-        if remaining > 0 {
-            self.deadline = calendar.deadline(at, remaining)?;
-        }
+        let deadline = if remaining > 0 { calendar.deadline(at, remaining)? } else { self.deadline };
+        self.first_breached_deadline = self.breached_deadline(remaining);
+        self.deadline = deadline;
         self.paused_at = None;
         self.running_since = Some(at);
         Ok(())
@@ -308,6 +324,7 @@ impl SlaClock {
         } else {
             self.pause(calendar, at)?;
         }
+        self.capture_breach(calendar, at)?;
         self.paused_at = None;
         self.completed_at = Some(at);
         Ok(())
@@ -393,16 +410,30 @@ impl SlaSnapshot {
         if at < completed {
             return Err(SlaError::InvalidTransition);
         }
+        let mut clock = self.resolution.clone();
+        clock.capture_breach(&self.policy.calendar, at)?;
         let target = self.policy.resolution_seconds;
-        let consumed = self.resolution.consumed_seconds;
+        let consumed = clock.consumed_seconds;
         if consumed < target {
-            self.resolution.deadline = self.policy.calendar.deadline(at, target - consumed)?;
-        } else if self.resolution.target_seconds != target {
-            self.resolution.deadline = at;
+            clock.deadline = self.policy.calendar.deadline(at, target - consumed)?;
+        } else if clock.target_seconds != target {
+            clock.deadline = at;
         }
-        self.resolution.target_seconds = target;
-        self.resolution.completed_at = None;
-        self.resolution.running_since = Some(at);
+        clock.target_seconds = target;
+        clock.completed_at = None;
+        clock.running_since = Some(at);
+        clock.capture_breach(&self.policy.calendar, at)?;
+        self.resolution = clock;
+        Ok(())
+    }
+
+    /// Persist observed breaches on every new event, including a same-policy
+    /// queue move or a correction that otherwise leaves the clocks unchanged.
+    pub fn capture_breaches(&mut self, at: i64) -> Result<(), SlaError> {
+        let mut next = self.clone();
+        next.first_response.capture_breach(&next.policy.calendar, at)?;
+        next.resolution.capture_breach(&next.policy.calendar, at)?;
+        *self = next;
         Ok(())
     }
 
@@ -415,6 +446,7 @@ impl SlaSnapshot {
             (&mut next.first_response, policy.first_response_seconds),
             (&mut next.resolution, policy.resolution_seconds),
         ] {
+            clock.capture_breach(&self.policy.calendar, at)?;
             if clock.completed_at.is_some() {
                 continue;
             }
@@ -431,10 +463,11 @@ impl SlaSnapshot {
                 clock.deadline = policy
                     .calendar
                     .deadline(at, target - clock.consumed_seconds)?;
-            } else if clock.consumed_seconds < clock.target_seconds {
+            } else if clock.consumed_seconds <= clock.target_seconds {
                 clock.deadline = at;
             }
             clock.target_seconds = target;
+            clock.capture_breach(&policy.calendar, at)?;
         }
         next.policy = policy;
         *self = next;
@@ -593,6 +626,44 @@ mod tests {
         assert_eq!(snapshot.resolution.consumed_seconds, 3600);
         assert_eq!(snapshot.resolution.deadline, reopened + 7200);
         assert_eq!(snapshot.first_response.completed_at, Some(at + 900));
+    }
+
+    #[test]
+    fn longer_policy_cannot_erase_breach_or_completed_milestone() {
+        let policy = SlaPolicy {
+            id: "original".into(),
+            version: 1,
+            queue_id: "q".into(),
+            priority: super::super::Priority::Normal,
+            first_response_seconds: 900,
+            resolution_seconds: 1800,
+            calendar: calendar(),
+            contractual_only: false,
+        };
+        let at = ts("2026-04-07T07:00:00Z");
+        let mut snapshot = SlaSnapshot::start(policy.clone(), at).unwrap();
+        snapshot.respond(at + 901).unwrap();
+        assert_eq!(snapshot.first_response.first_breached_deadline, Some(at + 900));
+        let mut longer = policy.clone();
+        longer.version = 2;
+        longer.resolution_seconds = 7200;
+        snapshot.rebase(longer.clone(), at + 1801).unwrap();
+        assert_eq!(snapshot.resolution.first_breached_deadline, Some(at + 1800));
+        assert_eq!(snapshot.resolution.remaining(&longer.calendar, at + 1801), Ok(5399));
+        assert_eq!(snapshot.first_response.completed_at, Some(at + 901));
+        snapshot.pause(at + 1900).unwrap();
+        snapshot.resume(at + 2000).unwrap();
+        snapshot.resolve(at + 2100).unwrap();
+        snapshot.reopen(at + 2200).unwrap();
+        assert_eq!(snapshot.resolution.first_breached_deadline, Some(at + 1800));
+        assert_eq!(snapshot.first_response.first_breached_deadline, Some(at + 900));
+        let mut legacy = serde_json::to_value(&snapshot).unwrap();
+        legacy["resolution"].as_object_mut().unwrap().remove("first_breached_deadline");
+        let old: SlaSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.resolution.first_breached_deadline, None);
+        let mut boundary = SlaSnapshot::start(policy, at).unwrap();
+        boundary.rebase(longer, at + 1800).unwrap();
+        assert_eq!(boundary.resolution.first_breached_deadline, None);
     }
 
     #[test]

@@ -161,7 +161,8 @@ fn clock_wire(clock: &SlaClock, snapshot: &SlaSnapshot, at: i64) -> Checked<wire
         running_since: clock.running_since.map(time).into(),
         paused_at: clock.paused_at.map(time).into(),
         completed_at: clock.completed_at.map(time).into(),
-        breached: remaining < 0,
+        breached: clock.breached_deadline(remaining).is_some(),
+        first_breached_deadline: clock.breached_deadline(remaining).map(time).into(),
         ..Default::default()
     })
 }

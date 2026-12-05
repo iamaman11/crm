@@ -104,7 +104,7 @@ export {
 export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
-export { CasePriority, CaseStatus } from "../gen/crm/support/v2/case_pb";
+export { CasePriority, CaseStatus, CommercialTermsSource } from "../gen/crm/support/v2/case_pb";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb";
 export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb";
 export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb";

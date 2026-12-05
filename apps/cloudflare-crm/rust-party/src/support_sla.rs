@@ -563,6 +563,10 @@ fn event_statement(
     reason: &str,
     fingerprint: Option<&str>,
 ) -> Result<WriteResult<D1PreparedStatement>> {
+    let mut record = record.clone();
+    if let Err(error) = record.snapshot.capture_breaches(record.evaluated_at) {
+        return Ok(Err(domain(error)));
+    }
     let s = &record.snapshot;
     let first = match remaining(&s.first_response, s, record.evaluated_at) {
         Ok(v) => v,
@@ -589,7 +593,7 @@ fn event_statement(
             text(reason),
             text(ctx.actor),
             number(record.evaluated_at),
-            text(&json(record)?),
+            text(&json(&record)?),
             number(s.first_response.deadline),
             number(s.resolution.deadline),
             number(first),

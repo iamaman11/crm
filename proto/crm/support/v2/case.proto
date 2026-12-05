@@ -373,7 +373,9 @@ message SlaClock {
   google.protobuf.Timestamp running_since = 5;
   google.protobuf.Timestamp paused_at = 6;
   google.protobuf.Timestamp completed_at = 7;
+  // True if the clock has ever breached an applicable deadline.
   bool breached = 8;
+  google.protobuf.Timestamp first_breached_deadline = 9;
 }
 
 message CaseSlaSnapshot {

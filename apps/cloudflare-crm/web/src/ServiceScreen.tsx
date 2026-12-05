@@ -2,7 +2,7 @@ import {contractStateLabel,caseStatusLabels as statusLabels,casePriorityLabels a
 import {useCallback,useEffect,useState} from "react";
 import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
-import {CasePriority,CaseStatus,MemberRole,WarrantyCoverageStatus} from "@ultimate-crm/client/cloudflare";
+import {CasePriority,CaseStatus,MemberRole,WarrantyCoverageStatus,CommercialTermsSource} from "@ultimate-crm/client/cloudflare";
 import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
@@ -184,6 +184,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           <p><a href={"#contracts?accountId="+encodeURIComponent(record.commercialScope.accountId)+"&contractId="+encodeURIComponent(record.commercialScope.contractId)}>Договор {record.commercialScope.contractId}</a> · версия {record.commercialScope.contractVersion.toString()} · редакция {record.commercialScope.contractRevision?.toString()??"—"}</p>
           <p>Позиция {(record.commercialScope.line?.lineIndex??0)+1} · {record.commercialScope.line?.catalogItemId} · {record.commercialScope.serviceCode} · {contractStateLabel(record.commercialScope.contractState)}</p>
           <p>{record.commercialScope.sla?"Применяются договорные политики SLA":"Договорной SLA не применяется: обычная политика очереди, если настроена."} · на {dateText(record.commercialScope.asOf)}</p>
+          <p>Источник SLA: {commercialSourceLabel(record.commercialScope.slaSource)} · источник гарантийных условий: {commercialSourceLabel(record.commercialScope.warrantySource)}</p>
+          <p>Версия каталога: {record.commercialScope.line?.catalogItemVersionId??"—"} · версия прайс-листа: {record.commercialScope.line?.priceBookVersionId??"—"}</p>
           {record.commercialScope.agreedPlan&&<p>Согласованный тариф {record.commercialScope.agreedPlan.planId} · версия {record.commercialScope.agreedPlan.version.toString()}</p>}
           {record.commercialScope.instanceWarranty?<section aria-label="Гарантийное покрытие">
             <h4>Гарантия на дату проверки привязки</h4>
@@ -370,6 +372,15 @@ function CommercialSelection({accountId,changed}:{accountId:string;changed:()=>v
   </section>;
 }
 
+function commercialSourceLabel(source:CommercialTermsSource){
+  switch(source){
+    case CommercialTermsSource.CONTRACT_LINE:return "Индивидуальные условия позиции";
+    case CommercialTermsSource.CONTRACT_DEFAULT:return "Общие условия договора";
+    case CommercialTermsSource.AGREED_PLAN:return "Согласованный тариф";
+    case CommercialTermsSource.CATALOG_DEFAULT:return "Стандарт закреплённой версии каталога";
+    default:return "Не определён";
+  }
+}
 function warrantyStatusLabel(status:WarrantyCoverageStatus){
   switch(status){
     case WarrantyCoverageStatus.AWAITING_EVIDENCE:return "Ожидает подтверждения начала гарантии";
@@ -603,7 +614,8 @@ function ClockProjection({label,clock}:{label:string;clock:SlaClockRecord|undefi
   if(!clock)return null;
   return <div>
     <strong>{label}</strong> · срок {dateText(clock.dueAt)}
-    <p>{clock.breached?"Просрочено":clock.completedAt?"Завершено":clock.pausedAt?"Пауза":"В работе"} · остаток (рабочие секунды): {clock.remainingSeconds.toString()}</p>
+    <p>{clock.completedAt?"Завершено":clock.pausedAt?"Пауза":clock.remainingSeconds<0n?"Просрочено":"В работе"} · остаток (рабочие секунды): {clock.remainingSeconds.toString()}</p>
+    {clock.breached&&<p>Нарушение SLA зафиксировано: первоначальный нарушенный срок {dateText(clock.firstBreachedDeadline)}</p>}
     {clock.completedAt&&<p>Завершено: {dateText(clock.completedAt)}</p>}
     {clock.pausedAt&&<p>Пауза с: {dateText(clock.pausedAt)}</p>}
   </div>;
@@ -661,6 +673,8 @@ function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
       {e.kind} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.requestId}
       {e.reason&&<p>{e.reason}</p>}
       <p>Политика {e.snapshot?.policy?.policyId}, версия {e.snapshot?.policy?.version.toString()} · решение до {dateText(e.snapshot?.resolution?.dueAt)}</p>
+      {e.snapshot?.firstResponse?.breached&&<p>Первый ответ: нарушенный срок {dateText(e.snapshot.firstResponse.firstBreachedDeadline)}</p>}
+      {e.snapshot?.resolution?.breached&&<p>Решение: нарушенный срок {dateText(e.snapshot.resolution.firstBreachedDeadline)}</p>}
     </li>)}</ol>
     <Paging next={query.data?.history.pageInfo?.nextPageToken??""} busy={query.busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.history.pageInfo?.nextPageToken??"")}/>
