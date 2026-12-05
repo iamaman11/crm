@@ -2307,6 +2307,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.contracts.v2.ContractService/RegisterServiceInstance",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/RecordServiceInstanceEvidence",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/GetServiceInstance",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.contracts.v2.ContractService/ListServiceInstances",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.contracts.v2.ContractService/CreateContract",
         RpcPolicy {
             permission: RpcPermission::Write,

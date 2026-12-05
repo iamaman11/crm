@@ -71,8 +71,8 @@ export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRouting
 export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb";
 export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { Order } from "../gen/crm/orders/v2/order_pb";
-export type { Contract, ContractTerms } from "../gen/crm/contracts/v2/contract_pb";
-export { ContractState } from "../gen/crm/contracts/v2/contract_pb";
+export type { Contract, ContractTerms, RegisteredServiceInstance } from "../gen/crm/contracts/v2/contract_pb";
+export { ContractState, ServiceEvidenceKind } from "../gen/crm/contracts/v2/contract_pb";
 export type { Subscription, SubscriptionPlanRevision, SubscriptionEvent, CheckEntitlementResponse } from "../gen/crm/contracts/v2/subscription_pb";
 export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "../gen/crm/contracts/v2/subscription_pb";
 export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome } from "../gen/crm/orders/v2/order_pb";

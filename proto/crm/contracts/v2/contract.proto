@@ -216,7 +216,84 @@ message ListContractHistoryResponse {
   repeated ContractEvent events = 1;
   crm.core.v2.PageInfo page_info = 2;
 }
+enum ServiceEvidenceKind {
+  SERVICE_EVIDENCE_KIND_UNSPECIFIED = 0;
+  SERVICE_EVIDENCE_KIND_DELIVERY = 1;
+  SERVICE_EVIDENCE_KIND_INSTALLATION = 2;
+  SERVICE_EVIDENCE_KIND_ACCEPTANCE = 3;
+}
+message ServiceInstanceEvidence {
+  google.protobuf.Timestamp occurred_at = 1;
+  google.protobuf.Timestamp recorded_at = 2;
+  string reference = 3;
+}
+message RegisteredServiceInstance {
+  string instance_id = 1;
+  int64 version = 2;
+  string contract_id = 3;
+  int64 contract_revision = 4;
+  int64 registered_contract_version = 5;
+  string account_id = 6;
+  CommercialServiceLine line = 7;
+  optional string serial = 8;
+  ServiceInstanceEvidence delivery = 9;
+  ServiceInstanceEvidence installation = 10;
+  ServiceInstanceEvidence acceptance = 11;
+  ServiceWarrantyTerms warranty = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+  AgreedServicePlanReference agreed_plan = 15;
+}
+message RegisterServiceInstanceRequest {
+  string instance_id = 1;
+  string contract_id = 2;
+  int64 contract_version = 3;
+  optional uint32 line_index = 4;
+  optional string serial = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message RecordServiceInstanceEvidenceRequest {
+  string instance_id = 1;
+  ServiceEvidenceKind kind = 2;
+  google.protobuf.Timestamp occurred_at = 3;
+  string reference = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ServiceInstanceMutationResponse {
+  RegisteredServiceInstance instance = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetServiceInstanceRequest {
+  string instance_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetServiceInstanceResponse {
+  RegisteredServiceInstance instance = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListServiceInstancesRequest {
+  string contract_id = 1;
+  optional uint32 line_index = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListServiceInstancesResponse {
+  repeated RegisteredServiceInstance instances = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
 service ContractService {
+  rpc RegisterServiceInstance(RegisterServiceInstanceRequest) returns (ServiceInstanceMutationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordServiceInstanceEvidence(RecordServiceInstanceEvidenceRequest) returns (ServiceInstanceMutationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetServiceInstance(GetServiceInstanceRequest) returns (GetServiceInstanceResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListServiceInstances(ListServiceInstancesRequest) returns (ListServiceInstancesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreateContract(CreateContractRequest) returns (CreateContractResponse) {
     option idempotency_level = IDEMPOTENT;
   }
