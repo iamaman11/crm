@@ -157,9 +157,8 @@ impl RenewalCommercialPeriod {
         self.validate()?;
         const DAY: i64 = 86_400_000_000_000;
         let day = |nanos: i64| {
-            i32::try_from(nanos.div_euclid(DAY)).map_err(|_| {
-                renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_PERIOD_INVALID")
-            })
+            i32::try_from(nanos.div_euclid(DAY))
+                .map_err(|_| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_PERIOD_INVALID"))
         };
         Ok((day(self.start_unix_nanos)?, day(self.end_unix_nanos)?))
     }
@@ -827,7 +826,11 @@ mod tests {
         input.source_version = 2;
         input.plan_id = "plan-b".into();
         input.plan_version = 3;
-        input.commercial_period.as_mut().unwrap().subscription_version = 7;
+        input
+            .commercial_period
+            .as_mut()
+            .unwrap()
+            .subscription_version = 7;
         assert_eq!(id, RenewalCoordination::deterministic_id(&input).unwrap());
         let repeated = RenewalCoordination::create(input.clone()).unwrap();
         assert!(!original.same_create_intent(&repeated));
@@ -885,7 +888,10 @@ mod tests {
         record.apply_update(update.clone()).unwrap();
         assert_eq!(record.record_id, initial.record_id);
         assert_eq!(record.commercial_period, initial.commercial_period);
-        assert_eq!((record.plan_version, record.account_version, record.version), (3, 2, 2));
+        assert_eq!(
+            (record.plan_version, record.account_version, record.version),
+            (3, 2, 2)
+        );
         let mut stale = update;
         stale.expected_version = 2;
         stale.current_plan_version = 2;

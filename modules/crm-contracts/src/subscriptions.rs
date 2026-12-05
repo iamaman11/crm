@@ -716,12 +716,8 @@ mod tests {
         candidate.add_usage("support", 1).unwrap();
         rejects(candidate);
         assert!(
-            SubscriptionRenewalEvidence::from_renew_period(
-                previous,
-                renewed,
-                String::new(),
-            )
-            .is_err()
+            SubscriptionRenewalEvidence::from_renew_period(previous, renewed, String::new(),)
+                .is_err()
         );
     }
 
