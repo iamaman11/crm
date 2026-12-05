@@ -476,9 +476,19 @@ impl wire::OrderService for OrdersV2Service {
             }
             _ => return Err(ConnectError::invalid_argument("ORDERS_STATUS_INVALID")),
         };
-        let (values, next) = owner::list(&self.db()?, &self.actor.tenant, cursor, size, status)
-            .await
-            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+        if let Some(account) = input.account_id.as_deref() {
+            id(account)?;
+        }
+        let (values, next) = owner::list(
+            &self.db()?,
+            &self.actor.tenant,
+            cursor,
+            size,
+            status,
+            input.account_id.as_deref(),
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         let orders = values
             .iter()
             .map(order_wire)

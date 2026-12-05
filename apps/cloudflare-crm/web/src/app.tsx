@@ -69,8 +69,8 @@ function App() {
     route.screen==="team"?<MemberScreen key={route.reportId??""} reportId={route.reportId??""} scorecard={route.scorecard}/>:
     route.screen==="quality"?<QualityScreen initialPartyId={route.partyId} dataQuality={api.dataQualityGovernance}/>:
     route.screen==="catalog"?<CatalogScreen/>:
-    route.screen==="orders"?<OrdersScreen/>:
-    route.screen==="contracts"?<ContractsScreen/>:
+    route.screen==="orders"?<OrdersScreen key={route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""}/>:
+    route.screen==="contracts"?<ContractsScreen key={route.accountId+"/"+(route.contractId??"")} initialAccountId={route.accountId} initialContractId={route.contractId??""}/>:
     route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")} initialAccountId={route.accountId} initialSource={route.documentSource}/>:
     route.screen==="leads"?<LeadScreen/>:
     route.screen==="sales"?<SalesScreen
@@ -84,7 +84,7 @@ function App() {
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
     route.screen==="knowledge"?<KnowledgeScreen/>:
-    route.screen==="customer-success"?<CustomerSuccessScreen initialAccountId={route.accountId}/>:unreachable(route.screen);
+    route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>

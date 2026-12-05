@@ -5,9 +5,15 @@ package crm.customer_360.v2;
 import "crm/accounts/v2/account.proto";
 import "crm/activities/v2/task.proto";
 import "crm/contact_points/v2/contact_point.proto";
+import "crm/contracts/v2/contract.proto";
+import "crm/contracts/v2/subscription.proto";
+import "crm/customer_success/v2/customer_success.proto";
+import "crm/documents/v2/document.proto";
+import "crm/orders/v2/order.proto";
 import "crm/parties/v3/party.proto";
 import "crm/party_relationships/v2/relationship.proto";
 import "crm/sales/v2/deal.proto";
+import "crm/support/v2/case.proto";
 
 // Read-only composition. Every aggregate and D1 row remains owned by its
 // original module; tenant-scoped card NEVER grants consent or writes copies.
@@ -16,6 +22,30 @@ message CollectionTruncation {
   bool relationships = 2;
   bool deals = 3;
   bool tasks = 4;
+}
+
+// Original typed owner records, not another authoritative business state.
+// Each collection is a bounded first page. Open the owner's scoped register
+// to continue. Subscription balances are recorded usage, not an entitlement
+// decision as of now; the SubscriptionService owns that decision.
+message BusinessCollectionTruncation {
+  bool orders = 1;
+  bool contracts = 2;
+  bool subscriptions = 3;
+  bool documents = 4;
+  bool cases = 5;
+  bool success_plans = 6;
+}
+
+message AccountBusinessOverview {
+  repeated crm.orders.v2.Order orders = 1;
+  repeated crm.contracts.v2.Contract contracts = 2;
+  repeated crm.contracts.v2.Subscription subscriptions = 3;
+  repeated crm.documents.v2.CommercialDocument documents = 4;
+  repeated crm.support.v2.Case cases = 5;
+  repeated crm.customer_success.v2.SuccessPlan success_plans = 6;
+  BusinessCollectionTruncation truncated = 7;
+  uint32 per_collection_limit = 8;
 }
 
 message AccountOverview {
@@ -27,10 +57,14 @@ message AccountOverview {
   repeated crm.activities.v2.Task tasks = 6;
   CollectionTruncation truncated = 7;
   uint32 per_collection_limit = 8;
+  AccountBusinessOverview business = 9;
 }
 
 message GetAccountOverviewRequest {
   string account_id = 1;
+  // Interactive card opts in. Existing narrow consumers need not load the
+  // commercial/service collections merely to read identity or tasks.
+  bool include_business = 2;
 }
 
 message GetAccountOverviewResponse {

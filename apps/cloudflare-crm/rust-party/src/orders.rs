@@ -163,14 +163,27 @@ pub(super) async fn list(
     cursor: &str,
     size: usize,
     status: Option<OrderStatus>,
+    account_id: Option<&str>,
 ) -> Result<(Vec<Order>, Option<String>)> {
-    let mut rows = if let Some(status) = status {
-        bind(db,"SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id>? AND status=? ORDER BY order_id LIMIT ?",
-            &[text(tenant),text(cursor),text(status_name(status)),number((size+1) as i64)])?.all().await?.results::<SnapshotRow>()?
-    } else {
-        bind(db,"SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id>? ORDER BY order_id LIMIT ?",
-            &[text(tenant),text(cursor),number((size+1) as i64)])?.all().await?.results::<SnapshotRow>()?
+    let (sql, args) = match (account_id, status) {
+        (Some(account), Some(status)) => (
+            "SELECT snapshot FROM crm_order_records WHERE tenant=? AND account_id=? AND order_id>? AND status=? ORDER BY order_id LIMIT ?",
+            vec![text(tenant), text(account), text(cursor), text(status_name(status)), number((size + 1) as i64)],
+        ),
+        (Some(account), None) => (
+            "SELECT snapshot FROM crm_order_records WHERE tenant=? AND account_id=? AND order_id>? ORDER BY order_id LIMIT ?",
+            vec![text(tenant), text(account), text(cursor), number((size + 1) as i64)],
+        ),
+        (None, Some(status)) => (
+            "SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id>? AND status=? ORDER BY order_id LIMIT ?",
+            vec![text(tenant), text(cursor), text(status_name(status)), number((size + 1) as i64)],
+        ),
+        (None, None) => (
+            "SELECT snapshot FROM crm_order_records WHERE tenant=? AND order_id>? ORDER BY order_id LIMIT ?",
+            vec![text(tenant), text(cursor), number((size + 1) as i64)],
+        ),
     };
+    let mut rows = bind(db, sql, &args)?.all().await?.results::<SnapshotRow>()?;
     let next = if rows.len() > size {
         rows.pop();
         rows.last()

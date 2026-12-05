@@ -125,6 +125,7 @@ message GetContractResponse {
 }
 message ListContractsRequest {
   crm.core.v2.PageRequest page = 1;
+  optional string account_id = 2;
 }
 message ListContractsResponse {
   repeated Contract contracts = 1;

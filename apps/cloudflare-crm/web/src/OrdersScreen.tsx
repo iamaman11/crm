@@ -1,4 +1,4 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {
   MemberRole,OrderOperationKind,OrderOperationOutcome,OrderOperationStatus,OrderStatus
@@ -6,10 +6,10 @@ import {
 import type {Order} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {moneyText} from "./money";
-import {documentsHref} from "./routes";
+import {accountHref,documentsHref,ordersHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-function statusLabel(status:OrderStatus):string {
+export function orderStatusLabel(status:OrderStatus):string {
   switch(status){
     case OrderStatus.CONFIRMED:return "Подтверждён";
     case OrderStatus.FULFILLMENT_PENDING:return "Ожидает подтверждения исполнения";
@@ -31,16 +31,25 @@ function operationStatusLabel(status:OrderOperationStatus):string {
   }
 }
 // Display the immutable Quote snapshot using its own authoritative currency precision.
-function orderMoney(calculation:Order["quoteCalculation"],amount:NonNullable<Order["quoteCalculation"]>["netAmount"]):string {
+export function orderMoney(calculation:Order["quoteCalculation"],amount:NonNullable<Order["quoteCalculation"]>["netAmount"]):string {
   return calculation?moneyText(amount,new Map([[calculation.currencyCode,calculation.currencyPrecision]])):"—";
 }
-export function OrdersScreen() {
-  const list=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.orders.listOrders({page:{pageSize:50,pageToken:""}},{signal}),[]));
+export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAccountId?:string;initialOrderId?:string}={}) {
+  const [cursor,setCursor]=useState("");
+  const list=useQuery(useCallback((signal:AbortSignal)=>
+    api.orders.listOrders({page:{pageSize:50,pageToken:cursor},
+      ...(initialAccountId?{accountId:initialAccountId}:{})},{signal}),[initialAccountId,cursor]));
+  const focused=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!initialOrderId)return undefined;
+    const value=(await api.orders.getOrder({orderId:initialOrderId},{signal})).order;
+    if(!value||(initialAccountId&&value.accountId!==initialAccountId))throw Error("Заказ не найден у этого клиента");
+    return value;
+  },[initialAccountId,initialOrderId]));
   const membership=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({},{signal})).member,[]));
   const canWrite=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
   const [selected,setSelected]=useState<Order>();
+  useEffect(()=>{if(focused.data)setSelected(focused.data);},[focused.data]);
   const [orderId,setOrderId]=useState<string>(newId);
   const [quoteId,setQuoteId]=useState("");
   const [quoteRevision,setQuoteRevision]=useState("1");
@@ -72,7 +81,9 @@ export function OrdersScreen() {
   const refreshSelected=()=>selected?refreshOrder(selected.orderId):list.reload();
   return <>
     <PageHeader title="Заказы" description="Заказ создаётся только из принятой клиентом редакции Quote. Исполнение и отмена сверяются по явным подтверждениям."/>
-    {canWrite&&<Card title="Создать заказ из принятого предложения">
+    {initialAccountId&&<p><a href={accountHref(initialAccountId)}>Карточка клиента</a> · <a href={ordersHref("")}>Все заказы</a></p>}
+    {initialOrderId&&<QueryNotice query={focused}/>}
+    {canWrite&&!initialAccountId&&<Card title="Создать заказ из принятого предложения">
       <FormGrid>
         <TextField label="Order ID" value={orderId} onChange={e=>setOrderId(e.target.value)}/>
         <TextField label="Quote ID" value={quoteId} onChange={e=>setQuoteId(e.target.value)}/>
@@ -87,14 +98,17 @@ export function OrdersScreen() {
       </Button>
     </Card>}
     <QueryNotice query={list}/>
-    {list.data?.orders.map(order=><Card key={order.orderId} title={order.orderId}>
-      <p>{statusLabel(order.status)} · версия {order.version.toString()} · Quote {order.quoteId} / редакция {order.quoteRevision.toString()}</p>
+    {!list.error&&list.data?.orders.length===0&&<p>Заказов нет.</p>}
+    {!list.error&&list.data?.orders.map(order=><Card key={order.orderId} title={order.orderId}>
+      <p>{orderStatusLabel(order.status)} · версия {order.version.toString()} · Quote {order.quoteId} / редакция {order.quoteRevision.toString()}</p>
       <p>Клиент: {order.accountId||"—"} · Сумма: {orderMoney(order.quoteCalculation,order.quoteCalculation?.netAmount)}</p>
       <Button variant="secondary" disabled={busy} onClick={()=>void open(order.orderId)}>Открыть заказ {order.orderId}</Button>
     </Card>)}
+    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница заказов</Button>}
+    {!list.error&&list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница заказов</Button>}
     {selected&&<Card title={"Заказ "+selected.orderId}>
       <p><a href={documentsHref(selected.accountId,{kind:"order",id:selected.orderId})}>Документы и счета заказа</a></p>
-      <p>{statusLabel(selected.status)} · версия {selected.version.toString()}</p>
+      <p>{orderStatusLabel(selected.status)} · версия {selected.version.toString()}</p>
       <p>Клиент: {selected.accountId||"—"} · Сделка: {selected.dealId}</p>
       <p>Принятый Quote: {selected.quoteId}, редакция {selected.quoteRevision.toString()}, событие принятия v{selected.quoteAcceptedEventVersion.toString()}</p>
       <p>Доказательство: {selected.quoteAcceptance?.source} / {selected.quoteAcceptance?.evidenceRef} · {selected.quoteAcceptance?.recordedBy}</p>

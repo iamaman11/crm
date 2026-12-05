@@ -379,9 +379,18 @@ impl wire::ContractService for ContractsV2Service {
     ) -> ServiceResult<wire::ListContractsResponse> {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option())?;
-        let (values, next) = owner::list(&self.db()?, &self.actor.tenant, cursor, size)
-            .await
-            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+        if let Some(account) = input.account_id.as_deref() {
+            id(account)?;
+        }
+        let (values, next) = owner::list(
+            &self.db()?,
+            &self.actor.tenant,
+            cursor,
+            size,
+            input.account_id.as_deref(),
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         let at = now_nanos();
         let contracts = values
             .iter()

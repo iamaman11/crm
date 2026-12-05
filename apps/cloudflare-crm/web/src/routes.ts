@@ -42,7 +42,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string}}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -186,6 +186,16 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"automation",partyId:"",accountId:"",
       ...(id?{interactionId:id}:{})};
+  }
+  if(path==="orders"||path==="contracts"){
+    const key=path==="orders"?"orderId":"contractId";
+    const accounts=params.getAll("accountId"),records=params.getAll(key);
+    const accountId=accounts[0]??"",id=records[0]??"";
+    if([...params.keys()].some(k=>k!=="accountId"&&k!==key)||
+      accounts.length>1||records.length>1||(accounts.length>0&&!validTeamId(accountId))||
+      (records.length>0&&!validTeamId(id)))return {kind:"not-found",path:source};
+    return {kind:"section",screen:path,partyId:"",accountId,
+      ...(id?(path==="orders"?{orderId:id}:{contractId:id}):{})};
   }
   if(path==="documents"){
     const accountId=params.get("accountId")??"",id=params.get("sourceId")??"",kind=params.get("sourceKind");
@@ -427,4 +437,21 @@ export function telegramHref({conversationId,partyId}:{conversationId?:string;pa
   if(conversationId)params.set("conversationId",conversationId);
   if(partyId)params.set("partyId",partyId);
   return "#telegram"+(params.size?"?"+params.toString():"");
+}
+
+/** Account-scoped owner registers and exact source drill-down. */
+export function ordersHref(accountId:string,orderId=""):string {
+  const params=new URLSearchParams();
+  if(accountId)params.set("accountId",accountId);
+  if(orderId)params.set("orderId",orderId);
+  return "#orders"+(params.size?"?"+params.toString():"");
+}
+export function contractsHref(accountId:string,contractId=""):string {
+  const params=new URLSearchParams();
+  if(accountId)params.set("accountId",accountId);
+  if(contractId)params.set("contractId",contractId);
+  return "#contracts"+(params.size?"?"+params.toString():"");
+}
+export function customerSuccessHref(accountId:string):string {
+  return "#customer-success"+(accountId?"?"+new URLSearchParams({accountId}).toString():"");
 }

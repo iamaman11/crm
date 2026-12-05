@@ -20,7 +20,7 @@ const names:Partial<Record<Kind,string>>={
   [Kind.CONTRACT]:"Договор",[Kind.PAYMENT_REQUEST]:"Счёт на оплату",
   [Kind.FULFILLMENT_ACT]:"Акт исполнения заказа",[Kind.CONTRACT_ADDENDUM]:"Дополнительное соглашение"
 };
-const statusNames:Partial<Record<Status,string>>={
+export const statusNames:Partial<Record<Status,string>>={
   [Status.DRAFT]:"Черновик",[Status.ISSUED]:"Выпущен",[Status.VOID]:"Аннулирован",[Status.CANCELLED]:"Отменён"
 };
 const sourceLabel=(kind:CommercialSourceKind)=>kind==="quote"?"Коммерческое предложение":kind==="order"?"Заказ":"Договор";

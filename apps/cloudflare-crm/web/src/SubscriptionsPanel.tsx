@@ -6,7 +6,7 @@ import {api,dateText,newId,timestamp} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 const positive=(v:string)=>/^\d+$/.test(v)&&BigInt(v)>0n;
-const stateLabel=(v:SubscriptionState)=>({
+export const subscriptionStateLabel=(v:SubscriptionState)=>({
   [SubscriptionState.DRAFT]:"Черновик",[SubscriptionState.ACTIVE]:"Активна",
   [SubscriptionState.SUSPENDED]:"Приостановлена",[SubscriptionState.TERMINATED]:"Прекращена",
   [SubscriptionState.UNSPECIFIED]:"Не определено"
@@ -23,10 +23,10 @@ function period(start:string,end:string){
   return {start:from,end:to};
 }
 
-export function SubscriptionsPanel({canWrite,contract}:{canWrite:boolean;contract:Contract|undefined}){
+export function SubscriptionsPanel({canWrite,contract,initialAccountId=""}:{canWrite:boolean;contract:Contract|undefined;initialAccountId?:string}){
   const [planCursor,setPlanCursor]=useState("");
   const [subCursor,setSubCursor]=useState("");
-  const [account,setAccount]=useState("");
+  const [account,setAccount]=useState(initialAccountId);
   const [scope,setScope]=useState("");
   const [selectedPlan,setSelectedPlan]=useState<SubscriptionPlanRevision>();
   const [selected,setSelected]=useState<Subscription>();
@@ -164,11 +164,11 @@ export function SubscriptionsPanel({canWrite,contract}:{canWrite:boolean;contrac
         <TextField label="Фильтр по договору" value={scope} onChange={e=>{setScope(e.target.value);setSubCursor("");}}/>
       </FormGrid>
       <QueryNotice query={subs}/>
-      {subs.data?.subscriptions.map(s=><p key={s.subscriptionId}>{s.subscriptionId} · {stateLabel(s.state)} · {s.plan?.label} <Button variant="secondary" disabled={busy||readBusy} onClick={()=>void read(()=>refreshSub(s.subscriptionId))}>Открыть подписку {s.subscriptionId}</Button></p>)}
+      {subs.data?.subscriptions.map(s=><p key={s.subscriptionId}>{s.subscriptionId} · {subscriptionStateLabel(s.state)} · {s.plan?.label} <Button variant="secondary" disabled={busy||readBusy} onClick={()=>void read(()=>refreshSub(s.subscriptionId))}>Открыть подписку {s.subscriptionId}</Button></p>)}
       <Paging next={subs.data?.pageInfo?.nextPageToken??""} busy={subs.busy||busy} onFirst={()=>setSubCursor("")} onNext={()=>setSubCursor(subs.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
     {visible&&<Card title={"Подписка "+visible.subscriptionId}>
-      <p>{stateLabel(visible.state)} · v{visible.version.toString()} · {dateText(visible.period?.start)} — {dateText(visible.period?.end)}</p>
+      <p>{subscriptionStateLabel(visible.state)} · v{visible.version.toString()} · {dateText(visible.period?.start)} — {dateText(visible.period?.end)}</p>
       <p>Договор {visible.source?.contractId} / v{visible.source?.contractVersion.toString()} · клиент {visible.source?.accountId} · тариф {visible.plan?.label} / v{visible.plan?.version.toString()}</p>
       {visible.plan?.grants.map(g=><p key={g.code}>{g.code}: использовано {visible.balances.find(b=>b.grantCode===g.code)?.used.toString()??"0"} из {g.limit.toString()} {g.unit}</p>)}
       <FormGrid>

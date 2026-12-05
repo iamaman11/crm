@@ -3,9 +3,12 @@ use super::super::account_overview;
 use super::*;
 use crm_customer_360_query_adapter::account_overview::COLLECTION_LIMIT;
 
+mod business;
+
+
 pub(super) struct Customer360V2Service {
     pub(super) env: Arc<Env>,
-    pub(super) tenant: String,
+    pub(super) actor: access::Actor,
     pub(super) request_id: String,
 }
 
@@ -24,12 +27,17 @@ impl overview_wire::Customer360Service for Customer360V2Service {
             .env
             .d1("DB")
             .map_err(|_| ConnectError::internal("D1 unavailable"))?;
-        let overview = account_overview::overview(&db, &self.tenant, &id)
+        let overview = account_overview::overview(&db, &self.actor.tenant, &id)
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_ACCOUNTS_NOT_FOUND"))?;
         let values = overview.sources();
         let truncated = overview.truncation();
+        let business = if req.include_business {
+            Some(self.business(&id).await?)
+        } else {
+            None
+        };
         RpcResponse::ok(overview_wire::GetAccountOverviewResponse {
             overview: Some(overview_wire::AccountOverview {
                 account: Some(AccountV2Service::convert(&values.account)?).into(),
@@ -63,6 +71,7 @@ impl overview_wire::Customer360Service for Customer360V2Service {
                 })
                 .into(),
                 per_collection_limit: COLLECTION_LIMIT as u32,
+                business: business.into(),
                 ..Default::default()
             })
             .into(),

@@ -90,6 +90,7 @@ message GetOrderResponse {
 message ListOrdersRequest {
   crm.core.v2.PageRequest page = 1;
   OrderStatus status = 2;
+  optional string account_id = 3;
 }
 message ListOrdersResponse {
   repeated Order orders = 1;

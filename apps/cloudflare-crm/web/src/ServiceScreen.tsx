@@ -13,11 +13,11 @@ import {allTeams} from "./teamCatalog";
 
 const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
 const priorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
-const statusLabels:Record<CaseStatus,string>={
+export const statusLabels:Record<CaseStatus,string>={
   [CaseStatus.UNSPECIFIED]:"—",[CaseStatus.OPEN]:"Открыто",
   [CaseStatus.IN_PROGRESS]:"В работе",[CaseStatus.RESOLVED]:"Решено",
 };
-const priorityLabels:Record<CasePriority,string>={
+export const priorityLabels:Record<CasePriority,string>={
   [CasePriority.UNSPECIFIED]:"—",[CasePriority.LOW]:"Низкий",[CasePriority.NORMAL]:"Обычный",
   [CasePriority.HIGH]:"Высокий",[CasePriority.URGENT]:"Срочный",
 };

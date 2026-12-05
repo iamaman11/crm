@@ -5,10 +5,11 @@ import type {Account,AccountOverview,Deal,Party} from "@ultimate-crm/client/clou
 import {api,field,dateText,newId} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
-import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref,serviceHref,documentsHref} from "./routes";
+import {scopeHref,partyHref,dealHref,taskHref,contactHref,relationshipHref,serviceHref} from "./routes";
 import {PartyPicker,PartyName} from "./Pickers";
 import {allPipelines,stageName} from "./salesPipelineCatalog";
 import {InteractionTimeline} from "./InteractionTimeline";
+import {AccountBusinessSections} from "./AccountBusinessSections";
 import {telegramHref} from "./routes";
 import {allOwners,ownerLabel} from "./ownerCatalog";
 import {AccountSalesAssignment} from "./SalesCoverage";
@@ -44,7 +45,7 @@ function AccountDeals({deals,choices}:{deals:readonly Deal[];choices:ReadonlyArr
 }
 /** Both inline and full-page views use precisely the same read-only Customer360 projection. */
 export function AccountDetails({accountId}:{accountId:string}) {
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.overview.getAccountOverview({accountId},{signal}),[accountId]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.overview.getAccountOverview({accountId,includeBusiness:true},{signal}),[accountId]));
   const card:AccountOverview|undefined=query.error?undefined:query.data?.overview;
   const owners=useQuery(useCallback(allOwners,[]));
   const choices=owners.data?.choices??[];
@@ -72,7 +73,7 @@ export function AccountDetails({accountId}:{accountId:string}) {
       <span>{" · Ответственный: "+ownerLabel(t.owner,choices)}</span></li>)}</ul>
     {card.truncated?.tasks&&<p>Показаны первые {card.perCollectionLimit} задач.</p>}
     <a href={scopeHref("tasks",accountId)}>Все задачи клиента</a>
-    <a href={documentsHref(accountId)}>Документы клиента</a>
+    {card.business?<AccountBusinessSections accountId={accountId} business={card.business}/>:<p>Коммерческие данные недоступны.</p>}
     {card.primaryParty&&<p><a href={telegramHref({partyId:card.primaryParty.partyId})}>Переписка Telegram</a></p>}
     <InteractionTimeline accountId={accountId}/>
   </>}</div>;

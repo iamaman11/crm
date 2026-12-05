@@ -568,7 +568,7 @@ impl CustomerSuccessV2Service {
     ) -> std::result::Result<Option<overview_wire::AccountOverview>, ConnectError> {
         let service = Customer360V2Service {
             env: Arc::clone(&self.env),
-            tenant: self.actor.tenant.clone(),
+            actor: self.actor.clone(),
             request_id: self.request_id.clone(),
         };
         let message = overview_wire::GetAccountOverviewRequest {

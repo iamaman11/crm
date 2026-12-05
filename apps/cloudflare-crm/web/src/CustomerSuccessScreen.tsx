@@ -20,7 +20,7 @@ function epochDay(value:string):number|undefined {
   if(!Number.isFinite(time))throw Error("Некорректная дата продления.");
   return Math.floor(time/86_400_000);
 }
-function epochDayText(value:number|undefined):string {
+export function epochDayText(value:number|undefined):string {
   return value===undefined?"":new Date(value*86_400_000).toISOString().slice(0,10);
 }
 function timestampInput(value?:{seconds:bigint|number,nanos:number}):string {
@@ -31,7 +31,7 @@ function timestampInput(value?:{seconds:bigint|number,nanos:number}):string {
   return date.getFullYear()+"-"+pad(date.getMonth()+1)+"-"+pad(date.getDate())+
     "T"+pad(date.getHours())+":"+pad(date.getMinutes());
 }
-function planStatusLabel(value:SuccessPlanStatus):string {
+export function planStatusLabel(value:SuccessPlanStatus):string {
   switch(value){
     case SuccessPlanStatus.DRAFT:return "Черновик";
     case SuccessPlanStatus.ACTIVE:return "Активен";
@@ -82,7 +82,7 @@ function renewalLabel(value:RenewalReadinessStatus|undefined):string {
     default:return "Не рассчитано";
   }
 }
-function renewalStageLabel(value:RenewalStage):string {
+export function renewalStageLabel(value:RenewalStage):string {
   switch(value){
     case RenewalStage.PLANNING:return "Планирование";
     case RenewalStage.REVIEW:return "Проверка";
@@ -92,7 +92,7 @@ function renewalStageLabel(value:RenewalStage):string {
     default:return "Не задано";
   }
 }
-function renewalRiskLabel(value:RenewalRisk):string {
+export function renewalRiskLabel(value:RenewalRisk):string {
   switch(value){
     case RenewalRisk.NONE:return "Нет известного риска";
     case RenewalRisk.LOW:return "Низкий";

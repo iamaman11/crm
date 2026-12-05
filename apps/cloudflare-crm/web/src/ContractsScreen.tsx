@@ -1,14 +1,14 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {SubscriptionsPanel} from "./SubscriptionsPanel";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {ContractState,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Contract} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {moneyText} from "./money";
-import {accountHref,dealHref,documentsHref} from "./routes";
+import {accountHref,contractsHref,dealHref,documentsHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-function stateLabel(state:ContractState):string{
+export function contractStateLabel(state:ContractState):string{
   switch(state){
     case ContractState.DRAFT:return "Черновик";
     case ContractState.SCHEDULED:return "Ожидает вступления в силу";
@@ -18,18 +18,26 @@ function stateLabel(state:ContractState):string{
     default:return "Неизвестный статус";
   }
 }
-function sourceMoney(source:Contract["source"],minor:bigint):string{
+export function sourceMoney(source:Contract["source"],minor:bigint):string{
   return source?moneyText({minorUnits:minor,currencyCode:source.currencyCode},
     new Map([[source.currencyCode,source.currencyPrecision]])):"—";
 }
-export function ContractsScreen(){
+export function ContractsScreen({initialAccountId="",initialContractId=""}:{initialAccountId?:string;initialContractId?:string}={}){
   const [cursor,setCursor]=useState("");
-  const list=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.contracts.listContracts({page:{pageSize:50,pageToken:cursor}},{signal}),[cursor]));
+  const list=useQuery(useCallback((signal:AbortSignal)=>
+    api.contracts.listContracts({page:{pageSize:50,pageToken:cursor},
+      ...(initialAccountId?{accountId:initialAccountId}:{})},{signal}),[initialAccountId,cursor]));
+  const focused=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!initialContractId)return undefined;
+    const value=(await api.contracts.getContract({contractId:initialContractId},{signal})).contract;
+    if(!value||(initialAccountId&&value.source?.accountId!==initialAccountId))throw Error("Договор не найден у этого клиента");
+    return value;
+  },[initialAccountId,initialContractId]));
   const membership=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({},{signal})).member,[]));
   const canWrite=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
   const [selected,setSelected]=useState<Contract>();
+  useEffect(()=>{if(focused.data)setSelected(focused.data);},[focused.data]);
   const [contractId,setContractId]=useState<string>(newId);
   const [orderId,setOrderId]=useState("");
   const [orderVersion,setOrderVersion]=useState("1");
@@ -79,6 +87,8 @@ export function ContractsScreen(){
   const visible=historical??selected;
   return <>
     <PageHeader title="Договоры" description="Договор фиксирует точную редакцию заказа и принятого предложения. Даты действия и история условий принадлежат договору."/>
+    {initialAccountId&&<p><a href={accountHref(initialAccountId)}>Карточка клиента</a> · <a href={contractsHref("")}>Все договоры</a></p>}
+    {initialContractId&&<QueryNotice query={focused}/>}
     {canWrite&&<Card title="Условия договора / поправки">
       <FormGrid>
         <TextField label="Начало действия" type="datetime-local" value={start} onChange={e=>setStart(e.target.value)}/>
@@ -89,7 +99,7 @@ export function ContractsScreen(){
       </FormGrid>
       <p>Даты вводятся в локальном часовом поясе. Сервер проверяет интервалы и версию.</p>
     </Card>}
-    {canWrite&&<Card title="Создать из заказа">
+    {canWrite&&!initialAccountId&&<Card title="Создать из заказа">
       <FormGrid>
         <TextField label="Contract ID" value={contractId} onChange={e=>setContractId(e.target.value)}/>
         <TextField label="Order ID" value={orderId} onChange={e=>setOrderId(e.target.value)}/>
@@ -103,16 +113,17 @@ export function ContractsScreen(){
         },contractId),async()=>{await refresh(contractId);setContractId(newId());})}>Создать договор</Button>
     </Card>}
     <QueryNotice query={list}/>
-    {list.data?.contracts.map(contract=><Card key={contract.contractId} title={contract.contractId}>
-      <p>{stateLabel(contract.effectiveState)} · версия {contract.version.toString()}</p>
+    {!list.error&&list.data?.contracts.length===0&&<p>Договоров нет.</p>}
+    {!list.error&&list.data?.contracts.map(contract=><Card key={contract.contractId} title={contract.contractId}>
+      <p>{contractStateLabel(contract.effectiveState)} · версия {contract.version.toString()}</p>
       <p>Заказ: {contract.source?.orderId} · клиент: {contract.source?.accountId} · сумма: {sourceMoney(contract.source,contract.source?.netMinor??0n)}</p>
       <Button variant="secondary" disabled={busy} onClick={()=>void open(contract.contractId)}>Открыть договор {contract.contractId}</Button>
     </Card>)}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница договоров</Button>}
-    {list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница договоров</Button>}
+    {!list.error&&list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница договоров</Button>}
     {visible&&<Card title={"Договор "+visible.contractId}>
       {visible.source&&<p><a href={documentsHref(visible.source.accountId,{kind:"contract",id:visible.contractId})}>Документы договора</a></p>}
-      <p>{stateLabel(visible.effectiveState)} · версия {visible.version.toString()}</p>
+      <p>{contractStateLabel(visible.effectiveState)} · версия {visible.version.toString()}</p>
       <p>На дату: {dateText(visible.asOf)} · действующая редакция: {visible.effectiveRevision?.toString()??"—"}</p>
       {visible.source&&<>
         <p>Клиент: <a href={accountHref(visible.source.accountId)}>{visible.source.accountId}</a> · Сделка: <a href={dealHref(visible.source.dealId)}>{visible.source.dealId}</a></p>
@@ -163,6 +174,6 @@ export function ContractsScreen(){
       </Card>
     </Card>}
     <MutationNotice state={mutation}/>
-    <SubscriptionsPanel canWrite={canWrite} contract={selected}/>
+    <SubscriptionsPanel canWrite={canWrite} contract={selected} initialAccountId={initialAccountId}/>
   </>;
 }

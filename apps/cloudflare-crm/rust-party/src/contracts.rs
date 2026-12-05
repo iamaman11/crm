@@ -154,10 +154,19 @@ pub(super) async fn list(
     tenant: &str,
     cursor: &str,
     size: usize,
+    account_id: Option<&str>,
 ) -> Result<(Vec<Contract>, Option<String>)> {
-    let mut rows = bind(db,
-        "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
-        &[text(tenant),text(cursor),number((size+1) as i64)])?.all().await?.results::<SnapshotRow>()?;
+    let (sql, args) = match account_id {
+        Some(account) => (
+            "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.account_id=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
+            vec![text(tenant), text(account), text(cursor), number((size + 1) as i64)],
+        ),
+        None => (
+            "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
+            vec![text(tenant), text(cursor), number((size + 1) as i64)],
+        ),
+    };
+    let mut rows = bind(db, sql, &args)?.all().await?.results::<SnapshotRow>()?;
     let more = rows.len() > size;
     if more {
         rows.pop();

@@ -1943,7 +1943,7 @@ pub(super) fn router(
     }))
     .add_service(Arc::new(Customer360V2Service {
         env: Arc::clone(&env),
-        tenant: tenant.to_owned(),
+        actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(PartyCsvV2Service {
