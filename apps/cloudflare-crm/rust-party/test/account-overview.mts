@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {chromium} from "playwright";
 import {OrderService} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
@@ -189,8 +190,20 @@ function comparableBusiness(business:AccountBusinessOverview){
 export async function verifyAccountBusinessOverview(f:BusinessFixture){
   const {dispatch,sql,admin,viewer,tenantB,commercialAccountId,successAccountId,documentAccountId,emptyAccountId,base}=f;
   const [account]=await sql("SELECT primary_party FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",commercialAccountId);
-  const [queue]=await sql("SELECT id FROM crm_support_queues WHERE tenant=? AND active=1 ORDER BY id LIMIT 1","tenant-a");
-  const partyId=string(account?.primary_party),queueId=string(queue?.id);
+  const partyId=string(account?.primary_party);
+  // An unrelated active queue may have an unavailable team or routing policy.
+  // Create a dedicated team/queue through the real owners for this fixture.
+  const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+  assert.ok(identity);
+  const teamId=randomUUID(),queueId=randomUUID();
+  await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{
+    teamId,name:"Customer360 fixture "+teamId,description:"Isolated overview boundary",
+    roster:{memberEmails:[identity]},precondition:{idempotencyKey:randomUUID()},
+  });
+  const {body:{queue}}=await fixtureRpc(dispatch,CaseService.method.createQueue,admin,{
+    queueId,teamId,name:"Customer360 fixture "+queueId,precondition:{idempotencyKey:randomUUID()},
+  });
+  assert.equal(queue?.queueId,queueId);
   // Add real owner-created cases to force an account-scoped first-page boundary.
   // Existing commercial fixtures are retained and other owners are not copied.
   for(let i=0;i<11;i++){
