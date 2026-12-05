@@ -1264,7 +1264,7 @@ pub(crate) async fn save_renewal(
         && let Some(original) =
             get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await?
     {
-        if !original.same_create_intent(record) {
+        if !original.equivalent_create_intent(record) {
             return Ok(Err(conflict("CUSTOMER_SUCCESS_RENEWAL_DEDUP_CONFLICT")));
         }
         let Some(original_request_id) = bind(ctx.db,
@@ -1335,7 +1335,7 @@ pub(crate) async fn save_renewal(
     } else {
         let expected = record.version - 1;
         bind(ctx.db,
-            "UPDATE crm_customer_success_renewal_records SET due_date_epoch_day=?3,owner_identity=?4,decision=?5,next_action=?6,reason=?7,evidence=?8,linked_deal_id=?9,linked_deal_version=?10,linked_deal_status_snapshot=?11,linked_deal_updated_at=?12,version=?13,state=?14,updated_at=?16,idem_key=?17,idem_digest=?18,request_id=?19,actor=?20 WHERE tenant=?1 AND id=?2 AND version=CAST(?21 AS INTEGER)",
+            "UPDATE crm_customer_success_renewal_records SET due_date_epoch_day=?3,owner_identity=?4,decision=?5,next_action=?6,reason=?7,evidence=?8,linked_deal_id=?9,linked_deal_version=?10,linked_deal_status_snapshot=?11,linked_deal_updated_at=?12,version=?13,state=?14,updated_at=?16,idem_key=?17,idem_digest=?18,request_id=?19,actor=?20,plan_version=?22,account_version=?23 WHERE tenant=?1 AND id=?2 AND version=CAST(?21 AS INTEGER)",
             &[text(ctx.tenant), text(&record.record_id),
               number(i64::from(record.due_date_epoch_day)), text(&record.owner_identity),
               text(record.decision.as_str()), text(&record.next_action),
@@ -1346,14 +1346,15 @@ pub(crate) async fn save_renewal(
               link.map(|value| number(value.updated_at_unix_nanos)).unwrap_or(JsValue::NULL),
               number(record.version), text(&state), number(record.created_at_unix_nanos),
               number(record.updated_at_unix_nanos), text(ctx.key), text(fingerprint),
-              text(ctx.request_id), text(ctx.actor), number(expected)])?.run().await
+              text(ctx.request_id), text(ctx.actor), number(expected),
+              number(record.plan_version), number(record.account_version)])?.run().await
     };
 
     match renewal_finish(ctx, fingerprint, &record.record_id, write).await {
         Ok(saved) => Ok(Ok(saved)),
         Err(error) if create => {
             match get_renewal_version(ctx.db, ctx.tenant, &record.record_id, 1).await {
-                Ok(Some(original)) if original.same_create_intent(record) => {
+                Ok(Some(original)) if original.equivalent_create_intent(record) => {
                     let Some(original_request_id) = bind(ctx.db,
                     "SELECT request_id FROM crm_customer_success_renewal_versions WHERE tenant=? AND record_id=? AND version=1",
                     &[text(ctx.tenant), text(&record.record_id)])?

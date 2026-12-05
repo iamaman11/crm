@@ -413,14 +413,46 @@ impl RenewalCoordination {
             && self.supersedes_record_id == other.supersedes_record_id
     }
 
+    /// A newly validated signal for the same commercial obligation can
+    /// resolve to the original create receipt, but must not silently change
+    /// the original action, assignment, decision or deal linkage.
+    pub fn equivalent_create_intent(&self, other: &Self) -> bool {
+        if self.same_create_intent(other) {
+            return true;
+        }
+        let (Some(a), Some(b)) = (&self.commercial_period, &other.commercial_period) else {
+            return false;
+        };
+        self.record_id == other.record_id
+            && self.account_id == other.account_id
+            && self.opportunity_kind == other.opportunity_kind
+            && a.subscription_id == b.subscription_id
+            && a.contract_id == b.contract_id
+            && a.line_index == b.line_index
+            && a.start_unix_nanos == b.start_unix_nanos
+            && a.end_unix_nanos == b.end_unix_nanos
+            && self.due_date_epoch_day == other.due_date_epoch_day
+            && self.owner_identity == other.owner_identity
+            && self.decision == other.decision
+            && self.next_action == other.next_action
+            && self.reason == other.reason
+            && self.evidence == other.evidence
+            && self.linked_deal_snapshot == other.linked_deal_snapshot
+            && self.supersedes_record_id == other.supersedes_record_id
+    }
+
     pub fn apply_update(&mut self, command: UpdateRenewalCoordination) -> Result<(), SdkError> {
         if command.expected_version != self.version {
             return Err(renewal_conflict(
                 "CUSTOMER_SUCCESS_RENEWAL_VERSION_CONFLICT",
             ));
         }
-        if command.current_plan_version != self.plan_version
-            || command.current_account_version != self.account_version
+        let plan_stale = command.current_plan_version != self.plan_version
+            || command.current_account_version != self.account_version;
+        if plan_stale
+            && (self.commercial_period.is_none()
+                || command.current_plan_version < self.plan_version
+                || command.current_account_version < self.account_version)
         {
             return Err(renewal_conflict(
                 "CUSTOMER_SUCCESS_RENEWAL_PLAN_VERSION_STALE",
@@ -467,6 +499,8 @@ impl RenewalCoordination {
                 "CUSTOMER_SUCCESS_RENEWAL_DECISION_TRANSITION_INVALID",
             ));
         }
+        self.plan_version = command.current_plan_version;
+        self.account_version = command.current_account_version;
         self.due_date_epoch_day = command.due_date_epoch_day;
         self.owner_identity = owner_identity;
         self.decision = command.decision;
@@ -787,7 +821,15 @@ mod tests {
         input.plan_version = 3;
         input.commercial_period.as_mut().unwrap().subscription_version = 7;
         assert_eq!(id, RenewalCoordination::deterministic_id(&input).unwrap());
-        assert!(!original.same_create_intent(&RenewalCoordination::create(input.clone()).unwrap()));
+        let repeated = RenewalCoordination::create(input.clone()).unwrap();
+        assert!(!original.same_create_intent(&repeated));
+        assert!(original.equivalent_create_intent(&repeated));
+        let mut changed = repeated.clone();
+        changed.next_action = "different action".into();
+        assert!(!original.equivalent_create_intent(&changed));
+        let mut changed = repeated;
+        changed.account_id = "account-b".into();
+        assert!(!original.equivalent_create_intent(&changed));
         input.commercial_period.as_mut().unwrap().start_unix_nanos += 1;
         assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
         input.commercial_period.as_mut().unwrap().start_unix_nanos -= 1;
@@ -801,6 +843,45 @@ mod tests {
         assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
         input.period_end_epoch_day += 1;
         assert!(RenewalCoordination::deterministic_id(&input).is_err());
+    }
+
+    #[test]
+    fn commercial_update_rebinds_only_current_plan_versions_in_place() {
+        let mut input = command(1, 100, 150);
+        const DAY: i64 = 86_400_000_000_000;
+        input.commercial_period = Some(RenewalCommercialPeriod {
+            subscription_id: "subscription-a".into(),
+            subscription_version: 1,
+            contract_id: "contract-a".into(),
+            contract_version: 1,
+            contract_revision: 1,
+            line_index: 0,
+            start_unix_nanos: 100 * DAY,
+            end_unix_nanos: 150 * DAY,
+        });
+        let mut record = RenewalCoordination::create(input).unwrap();
+        let initial = record.clone();
+        let update = UpdateRenewalCoordination {
+            expected_version: 1,
+            current_plan_version: 3,
+            current_account_version: 2,
+            due_date_epoch_day: 160,
+            owner_identity: "owner@example.test".into(),
+            decision: RenewalDecision::Proceed,
+            next_action: "confirm".into(),
+            reason: None,
+            evidence: None,
+            linked_deal_snapshot: None,
+            occurred_at_unix_nanos: 220,
+        };
+        record.apply_update(update.clone()).unwrap();
+        assert_eq!(record.record_id, initial.record_id);
+        assert_eq!(record.commercial_period, initial.commercial_period);
+        assert_eq!((record.plan_version, record.account_version, record.version), (3, 2, 2));
+        let mut stale = update;
+        stale.expected_version = 2;
+        stale.current_plan_version = 2;
+        assert!(record.apply_update(stale).is_err());
     }
 
     #[test]

@@ -310,6 +310,7 @@ BEFORE INSERT ON crm_customer_success_renewal_records BEGIN
     WHERE previous.tenant=NEW.tenant AND previous.id=NEW.supersedes_record_id
       AND previous.plan_id=NEW.plan_id AND previous.account_id=NEW.account_id
       AND previous.opportunity_kind=NEW.opportunity_kind
+      AND json_type(previous.state,'$.commercial_period') IS NULL
   ) THEN RAISE(ABORT,'CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_SCOPE_MISMATCH') END;
   SELECT CASE WHEN NEW.supersedes_record_id IS NOT NULL AND EXISTS(
     SELECT 1 FROM crm_customer_success_renewal_records child
@@ -345,8 +346,11 @@ CREATE TRIGGER crm_customer_success_renewal_record_update_guard
 BEFORE UPDATE ON crm_customer_success_renewal_records BEGIN
   SELECT CASE WHEN
     NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.plan_id IS NOT OLD.plan_id OR
-    NEW.account_id IS NOT OLD.account_id OR NEW.account_version IS NOT OLD.account_version OR
-    NEW.plan_version IS NOT OLD.plan_version OR NEW.opportunity_kind IS NOT OLD.opportunity_kind OR
+    NEW.account_id IS NOT OLD.account_id OR
+    ((NEW.account_version IS NOT OLD.account_version OR NEW.plan_version IS NOT OLD.plan_version)
+      AND (json_type(OLD.state,'$.commercial_period') IS NOT 'object'
+        OR NEW.account_version<OLD.account_version OR NEW.plan_version<OLD.plan_version)) OR
+    NEW.opportunity_kind IS NOT OLD.opportunity_kind OR
     NEW.source_kind IS NOT OLD.source_kind OR NEW.source_id IS NOT OLD.source_id OR
     NEW.source_version IS NOT OLD.source_version OR
     NEW.period_start_epoch_day IS NOT OLD.period_start_epoch_day OR
