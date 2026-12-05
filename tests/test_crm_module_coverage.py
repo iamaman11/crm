@@ -116,7 +116,38 @@ lifecycle:
             "/crm.support.v2.SupportRoutingService/ListCaseRoutingHistory",
             "/crm.support.v2.SupportRoutingService/GetRoutingReceipt",
         }
-        self.assertEqual(len(support_paths), 26 + len(depth_paths) + len(routing_paths))
+        case_paths = {
+            "/crm.support.v2.CaseService/CreateQueue",
+            "/crm.support.v2.CaseService/UpdateQueue",
+            "/crm.support.v2.CaseService/CreateCase",
+            "/crm.support.v2.CaseService/AssignCase",
+            "/crm.support.v2.CaseService/CorrectCaseCommercialScope",
+            "/crm.support.v2.CaseService/ChangeCasePriority",
+            "/crm.support.v2.CaseService/StartCase",
+            "/crm.support.v2.CaseService/ResolveCase",
+            "/crm.support.v2.CaseService/ReopenCase",
+            "/crm.support.v2.CaseService/AddInternalNote",
+            "/crm.support.v2.CaseService/GetQueue",
+            "/crm.support.v2.CaseService/ListQueues",
+            "/crm.support.v2.CaseService/GetCase",
+            "/crm.support.v2.CaseService/ListCases",
+            "/crm.support.v2.CaseService/ListCaseEvents",
+        }
+        sla_paths = {
+            "/crm.support.v2.SlaService/SaveBusinessCalendar",
+            "/crm.support.v2.SlaService/GetBusinessCalendar",
+            "/crm.support.v2.SlaService/ListBusinessCalendars",
+            "/crm.support.v2.SlaService/SaveSlaPolicy",
+            "/crm.support.v2.SlaService/GetSlaPolicy",
+            "/crm.support.v2.SlaService/ListSlaPolicies",
+            "/crm.support.v2.SlaService/GetCaseSla",
+            "/crm.support.v2.SlaService/ListCaseSlaEvents",
+            "/crm.support.v2.SlaService/AttachCaseSla",
+            "/crm.support.v2.SlaService/PauseCaseSla",
+            "/crm.support.v2.SlaService/ResumeCaseSla",
+            "/crm.support.v2.SlaService/EscalateCase",
+        }
+        self.assertEqual(support_paths, case_paths | sla_paths | depth_paths | routing_paths)
         self.assertEqual({p for p in support_paths
                           if p.startswith("/crm.support.v2.CaseDepthService/")},
                          depth_paths)
@@ -125,6 +156,24 @@ lifecycle:
                          routing_paths)
         self.assertIn("/crm.support.v2.SlaService/EscalateCase", support_paths)
         self.assertIn("/crm.support.v2.CaseService/ListCaseEvents", support_paths)
+
+    def test_service_instance_operations_belong_to_contracts(self) -> None:
+        report = coverage.build_report()
+        owner = next(row for row in report["modules"] if row["module_id"] == "crm.contracts")
+        self.assertTrue(owner["linked"])
+        paths = {binding["path"] for binding in owner["rpc_bindings"]}
+        instance_paths = {
+            "/crm.contracts.v2.ContractService/RegisterServiceInstance",
+            "/crm.contracts.v2.ContractService/RecordServiceInstanceEvidence",
+            "/crm.contracts.v2.ContractService/ExtendServiceInstanceWarranty",
+            "/crm.contracts.v2.ContractService/GetServiceInstance",
+            "/crm.contracts.v2.ContractService/ListServiceInstances",
+        }
+        self.assertEqual({p for p in paths if "ServiceInstance" in p}, instance_paths)
+        for row in report["modules"]:
+            if row["module_id"] != "crm.contracts":
+                self.assertTrue(instance_paths.isdisjoint(
+                    binding["path"] for binding in row["rpc_bindings"]))
 
     def test_active_rpc_without_manifest_binding_is_not_accepted(self) -> None:
         self.assertEqual(
