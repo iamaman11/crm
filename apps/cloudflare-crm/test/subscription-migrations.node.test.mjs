@@ -124,7 +124,7 @@ test("0070 preserves populated F1 history and protects explicit Case usage",()=>
     const audit=db.prepare("SELECT * FROM crm_audit ORDER BY id").all();
     db.exec(migration("0070_service_case_usage.sql"));
     const after=db.prepare("SELECT * FROM crm_subscription_events ORDER BY version").all();
-    assert.deepEqual(after.map(({usage_case_id,...row})=>{assert.equal(usage_case_id,null);return row;}),before);
+    assert.deepEqual(after.map(({usage_case_id,...row})=>{assert.equal(usage_case_id,null);return row;}),before.map(row=>({...row})));
     assert.deepEqual(db.prepare("SELECT * FROM crm_subscription_receipts ORDER BY version").all(),receipts);
     assert.deepEqual(db.prepare("SELECT * FROM crm_audit ORDER BY id").all(),audit);
     // Verify the exact unique key independently of other aggregate fences.
