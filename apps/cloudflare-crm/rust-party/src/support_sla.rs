@@ -362,7 +362,7 @@ pub(super) async fn validate_service_terms(
                 Some(reference.version),
             )
             .await
-            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::Unavailable})?
+            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::ReadFailed})?
             .ok_or_else(|| {
                 missing("CONTRACTS_SERVICE_POLICY_NOT_FOUND")
             })?;
@@ -379,7 +379,7 @@ pub(super) async fn validate_service_terms(
                 Some(policy.calendar_version),
             )
             .await
-            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::Unavailable})?
+            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::ReadFailed})?
             .ok_or_else(|| {
                 missing("CONTRACTS_SERVICE_CALENDAR_NOT_FOUND")
             })?;

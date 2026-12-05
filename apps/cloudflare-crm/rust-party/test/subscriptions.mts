@@ -227,7 +227,32 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal(initial.resolution?.targetSeconds,3600n);
   const unscopedId=randomUUID();
   await fixtureRpc(dispatch,c.createCase,admin,{...request,caseId:unscopedId,subject:"Unscoped "+unscopedId,commercialScope:undefined,precondition:key()});
-  assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:unscopedId})).body.snapshot?.policy?.policyId,normalDefault);
+  const beforeCorrection=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:unscopedId})).body.snapshot;
+  assert.equal(beforeCorrection?.policy?.policyId,normalDefault);
+  const correction={caseId:unscopedId,selection:scope,reason:"Correct selected commercial line",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,c.correctCaseCommercialScope,viewer,correction)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.correctCaseCommercialScope,admin,{...correction,clearScope:true})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.correctCaseCommercialScope,admin,{...correction,precondition:pre(999n)})).status,409);
+  await delay(1100);
+  const corrected=(await fixtureRpc(dispatch,c.correctCaseCommercialScope,admin,correction)).body;
+  assert.equal(corrected.case?.version,2n);
+  assert.equal(corrected.case?.commercialScope?.contractId,contractId);
+  assert.equal((await fixtureRpc(dispatch,c.correctCaseCommercialScope,admin,correction)).body.receipt?.replayed,true);
+  const correctionSla=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:unscopedId})).body.snapshot;
+  assert.equal(correctionSla?.policy?.policyId,specific.normal.policyId);
+  assert.ok(correctionSla?.resolution&&correctionSla.resolution.consumedSeconds>0n);
+  const correctionHistory=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId:unscopedId,page:{pageSize:25}})).body.events;
+  assert.equal(correctionHistory.length,2);
+  assert.equal(correctionHistory[0]?.snapshot?.commercialScope,undefined);
+  assert.equal(correctionHistory[1]?.kind,"commercial_correction");
+  assert.equal(correctionHistory[1]?.reason,correction.reason);
+  assert.deepEqual(correctionHistory[1]?.snapshot?.commercialScope,corrected.case?.commercialScope);
+  const cleared=(await fixtureRpc(dispatch,c.correctCaseCommercialScope,admin,{caseId:unscopedId,clearScope:true,reason:"Remove incorrect agreement",precondition:pre(2n)})).body;
+  assert.equal(cleared.case?.commercialScope,undefined);
+  const clearedSla=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:unscopedId})).body.snapshot;
+  assert.equal(clearedSla?.policy?.policyId,normalDefault);
+  assert.ok(clearedSla?.resolution&&clearedSla.resolution.consumedSeconds>=correctionSla.resolution.consumedSeconds);
+  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:unscopedId})).body.case,cleared.case);
   // New policy revisions and queue moves cannot rewrite the pinned agreement.
   await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...base,policyId:specific.normal.policyId,priority:CasePriority.NORMAL,
     contractualOnly:true,firstResponseSeconds:300n,resolutionSeconds:1200n,precondition:pre(1n)});
