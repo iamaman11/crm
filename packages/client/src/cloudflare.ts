@@ -69,7 +69,7 @@ export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, Confi
 export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback } from "../gen/crm/support/v2/case_pb";
 export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb";
 export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb";
-export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan } from "../gen/crm/customer_success/v2/customer_success_pb";
+export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan, RenewalCommercialPeriod, CommercialRenewalOutcome } from "../gen/crm/customer_success/v2/customer_success_pb";
 export type { Order } from "../gen/crm/orders/v2/order_pb";
 export type { Contract, ContractTerms, RegisteredServiceInstance, CommercialServiceTerms, ContractServiceTerms, ContractSourceLine, ServiceSlaPolicyReference } from "../gen/crm/contracts/v2/contract_pb";
 export { ContractState, ServiceEvidenceKind, WarrantyCoverageStatus, WarrantyStartKind, WarrantyDurationUnit } from "../gen/crm/contracts/v2/contract_pb";
@@ -112,7 +112,7 @@ export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
   StakeholderRole, CustomerReviewKind, RiskDecision,
-  RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter,
+  RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter, CommercialRenewalStatus,
 } from "../gen/crm/customer_success/v2/customer_success_pb";
 
 // One generated binary Connect client for the single Rust Worker.

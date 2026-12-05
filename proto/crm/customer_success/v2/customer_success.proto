@@ -771,6 +771,8 @@ message ListRenewalCoordinationsRequest {
   RenewalQueueSort sort = 9;
   crm.core.v2.PageRequest page = 10;
   RenewalLinkFilter link_filter = 11;
+  optional string subscription_id = 12;
+  optional string contract_id = 13;
 }
 message ListRenewalCoordinationsResponse {
   repeated RenewalQueueItem items = 1;

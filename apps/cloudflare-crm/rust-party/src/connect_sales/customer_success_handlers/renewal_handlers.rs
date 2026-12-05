@@ -441,6 +441,7 @@ impl CustomerSuccessV2Service {
         if previous.plan_id != plan.plan_id
             || previous.account_id != plan.account_id
             || previous.opportunity_kind != kind
+            || previous.commercial_period.is_some()
         {
             return Err(ConnectError::invalid_argument(
                 "CUSTOMER_SUCCESS_RENEWAL_SUPERSESSION_SCOPE_MISMATCH",
@@ -1157,6 +1158,10 @@ impl CustomerSuccessV2Service {
         }
         let sort = Self::parse_sort(input.sort)?;
         let link_filter = Self::parse_link_filter(input.link_filter)?;
+        let subscription_id = input.subscription_id.as_deref()
+            .map(AccountV2Service::valid_id).transpose()?;
+        let contract_id = input.contract_id.as_deref()
+            .map(AccountV2Service::valid_id).transpose()?;
         let (records, next) = owner::list_renewals(
             &db,
             &self.actor.tenant,
@@ -1173,6 +1178,8 @@ impl CustomerSuccessV2Service {
                 due_from_epoch_day: due_from,
                 due_to_epoch_day: due_to,
                 link_filter,
+                subscription_id: subscription_id.as_deref(),
+                contract_id: contract_id.as_deref(),
                 include_superseded: input.include_superseded,
                 sort,
                 offset,
