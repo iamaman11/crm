@@ -406,6 +406,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   const [includeSuperseded,setIncludeSuperseded]=useState(false);
   const [subscriptionFilter,setSubscriptionFilter]=useState("");
   const [contractFilter,setContractFilter]=useState("");
+  const [exactFilter,setExactFilter]=useState<ReturnType<typeof commercialPeriodInput>>();
   const [subscriptionId,setSubscriptionId]=useState("");
   const [subscriptionPages,setSubscriptionPages]=useState<string[]>([""]);
   const subscriptionPageToken=subscriptionPages[subscriptionPages.length-1]??"";
@@ -437,8 +438,8 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   useEffect(()=>{setDealPages([""]);setDealId("");setSubscriptionPages([""]);setSubscriptionId("");setSubscriptionFilter("");setContractFilter("");setSelectedRecordId("");},[accountId]);
 
   useEffect(()=>{
-    setPageTokens([""]);
-  },[accountId,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,sort,linkFilter,includeSuperseded,subscriptionFilter,contractFilter]);
+    setPageTokens([""]);setSelectedRecordId("");
+  },[accountId,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,sort,linkFilter,includeSuperseded,subscriptionFilter,contractFilter,exactFilter]);
 
   const queueQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!accountId.trim())return undefined;
@@ -453,8 +454,9 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       includeSuperseded,linkFilter,
       ...(subscriptionFilter?{subscriptionId:subscriptionFilter}:{}),
       ...(contractFilter?{contractId:contractFilter}:{}),
+      ...(exactFilter?{commercialPeriodStart:exactFilter.start,commercialPeriodEnd:exactFilter.end}:{}),
     },{signal});
-  },[accountId,sort,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,includeSuperseded,linkFilter,pageToken,subscriptionFilter,contractFilter]));
+  },[accountId,sort,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,includeSuperseded,linkFilter,pageToken,subscriptionFilter,contractFilter,exactFilter]));
   const items=queueQuery.data?.items??[];
   const nextPageToken=queueQuery.data?.pageInfo?.nextPageToken;
   const dealsQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -573,14 +575,17 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       ...(supersedesId.trim()?{supersedesRecordId:supersedesId.trim()}:{}),
       precondition:{idempotencyKey:createMutation.key},
     };
+    let committedRecordId="";
     void createMutation.runIntent(
       ()=>prepareMutation(async (input:Parameters<typeof api.customerSuccess.createRenewalCoordination>[0])=>{
         const result=await api.customerSuccess.createRenewalCoordination(input);
-        const id=result.item?.coordination?.recordId;
-        if(id){setSelectedRecordId(id);setMode("edit");}
+        committedRecordId=result.item?.coordination?.recordId??"";
         return result;
       },request,plan.planId+"|"+sourceId.trim()),
-      async()=>{await queueQuery.reload();}
+      async()=>{
+        if(committedRecordId){setSelectedRecordId(committedRecordId);setMode("edit");}
+        await queueQuery.reload();
+      }
     );
   };
   const update=()=>{
@@ -651,7 +656,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
         <option value="false">Скрыть</option><option value="true">Показать историю</option>
       </SelectField>
     </FormGrid>
-    {(subscriptionFilter||contractFilter)?<p>Фильтр по коммерческому обязательству активен. <Button variant="secondary" onClick={()=>{setSubscriptionFilter("");setContractFilter("");setSelectedRecordId("");}}>Все подписки и договоры</Button></p>:null}
+    {(subscriptionFilter||contractFilter)?<p>Фильтр по коммерческому обязательству активен. <Button variant="secondary" onClick={()=>{setSubscriptionFilter("");setContractFilter("");setExactFilter(undefined);setSelectedRecordId("");}}>Все подписки и договоры</Button></p>:null}
     <QueryNotice query={queueQuery}/>
     {items.length===0&&!queueQuery.busy?<p>В очереди пока нет записей.</p>:null}
     <div className="crm-renewal-queue" role="list">
@@ -673,9 +678,9 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     </div>
     <div className="crm-renewal-pagination">
       {pageTokens.length>1?<Button variant="secondary"
-        onClick={()=>setPageTokens(tokens=>tokens.slice(0,-1))}>Предыдущая страница</Button>:null}
+        onClick={()=>{setSelectedRecordId("");setPageTokens(tokens=>tokens.slice(0,-1));}}>Предыдущая страница</Button>:null}
       {nextPageToken?<Button variant="secondary"
-        onClick={()=>setPageTokens(tokens=>[...tokens,nextPageToken])}>Следующая страница</Button>:null}
+        onClick={()=>{setSelectedRecordId("");setPageTokens(tokens=>[...tokens,nextPageToken]);}}>Следующая страница</Button>:null}
       <span>Страница {pageTokens.length}</span>
     </div>
     <QueryNotice query={detailQuery}/>
@@ -685,8 +690,8 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       <p>Период {epochDayText(coordination.periodStartEpochDay)} — {epochDayText(coordination.periodEndEpochDay)} · срок {epochDayText(coordination.dueDateEpochDay)}</p>
       <p>Решение сотрудника: {renewalDecisionLabel(coordination.decision)}. Следующее действие: {coordination.nextAction}</p>
       {coordination.commercialPeriod?<><CommercialPeriodDetails period={coordination.commercialPeriod} accountId={coordination.accountId} outcome={detailQuery.data?.item?.subscriptionRenewal}/>
-        <Button variant="secondary" onClick={()=>{setSubscriptionFilter(coordination.commercialPeriod?.subscriptionId??"");setContractFilter("");}}>Продления этой подписки</Button>
-        <Button variant="secondary" onClick={()=>{setContractFilter(coordination.commercialPeriod?.contractId??"");setSubscriptionFilter("");}}>Продления по договору</Button></>:null}
+        <Button variant="secondary" onClick={()=>{setSubscriptionFilter(coordination.commercialPeriod?.subscriptionId??"");setContractFilter("");setExactFilter(undefined);}}>Продления этой подписки</Button>
+        <Button variant="secondary" onClick={()=>{setContractFilter(coordination.commercialPeriod?.contractId??"");setSubscriptionFilter("");setExactFilter(undefined);}}>Продления по договору</Button></>:null}
       {coordination.reason?<p>Причина: {coordination.reason}</p>:null}
       {coordination.evidence?<p>Доказательство: {coordination.evidence}</p>:null}
       {coordination.linkedDealSnapshot?<p>
@@ -740,11 +745,15 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
           <QueryNotice query={subscriptionsQuery}/>
           {subscriptionPages.length>1?<Button variant="secondary" onClick={()=>{setSubscriptionId("");setSubscriptionPages(tokens=>tokens.slice(0,-1));}}>Предыдущая страница подписок</Button>:null}
           {nextSubscriptionPage?<Button variant="secondary" onClick={()=>{setSubscriptionId("");setSubscriptionPages(tokens=>[...tokens,nextSubscriptionPage]);}}>Следующая страница подписок</Button>:null}
-          {selectedPeriod?<p>Период из договора: {exactUtc(selectedPeriod.start)} — {exactUtc(selectedPeriod.end)}</p>:<>
+          {selectedPeriod?<><p>Период из договора: {exactUtc(selectedPeriod.start)} — {exactUtc(selectedPeriod.end)}</p>
+            <Button variant="secondary" onClick={()=>{setSubscriptionFilter(selectedPeriod.subscriptionId);setContractFilter(selectedPeriod.contractId);setExactFilter(selectedPeriod);}}>
+              Найти координации этого периода
+            </Button>
+          </>:<>
             <TextField label="Период с (UTC)" value={periodStart} onChange={event=>setPeriodStart(event.target.value)}/>
             <TextField label="Период по (UTC)" value={periodEnd} onChange={event=>setPeriodEnd(event.target.value)}/>
           </>}
-          <TextField label="Заменяет запись (необязательно)" value={supersedesId} onChange={event=>setSupersedesId(event.target.value)}/>
+          <TextField label="Заменяет ручной сигнал (необязательно)" value={supersedesId} onChange={event=>setSupersedesId(event.target.value)}/>
         </>:null}
         <TextField label="Срок решения (UTC)" value={dueDate} onChange={event=>setDueDate(event.target.value)}/>
         <TextField label="Ответственный за координацию (identity)" value={ownerIdentity} onChange={event=>setOwnerIdentity(event.target.value)}/>

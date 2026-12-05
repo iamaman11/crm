@@ -773,6 +773,8 @@ message ListRenewalCoordinationsRequest {
   RenewalLinkFilter link_filter = 11;
   optional string subscription_id = 12;
   optional string contract_id = 13;
+  google.protobuf.Timestamp commercial_period_start = 14;
+  google.protobuf.Timestamp commercial_period_end = 15;
 }
 message ListRenewalCoordinationsResponse {
   repeated RenewalQueueItem items = 1;

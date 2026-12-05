@@ -1162,6 +1162,19 @@ impl CustomerSuccessV2Service {
             .map(AccountV2Service::valid_id).transpose()?;
         let contract_id = input.contract_id.as_deref()
             .map(AccountV2Service::valid_id).transpose()?;
+        let commercial_period_start = input.commercial_period_start.as_option()
+            .map(Self::nanos).transpose()?;
+        let commercial_period_end = input.commercial_period_end.as_option()
+            .map(Self::nanos).transpose()?;
+        if match (commercial_period_start, commercial_period_end) {
+            (None, None) => false,
+            (Some(start), Some(end)) => subscription_id.is_none() || start <= 0 || end <= start,
+            _ => true,
+        } {
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_FILTER_INVALID",
+            ));
+        }
         let (records, next) = owner::list_renewals(
             &db,
             &self.actor.tenant,
@@ -1180,6 +1193,8 @@ impl CustomerSuccessV2Service {
                 link_filter,
                 subscription_id: subscription_id.as_deref(),
                 contract_id: contract_id.as_deref(),
+                commercial_period_start,
+                commercial_period_end,
                 include_superseded: input.include_superseded,
                 sort,
                 offset,

@@ -1392,6 +1392,8 @@ pub(crate) struct RenewalListQuery<'a> {
     pub link_filter: Option<bool>,
     pub subscription_id: Option<&'a str>,
     pub contract_id: Option<&'a str>,
+    pub commercial_period_start: Option<i64>,
+    pub commercial_period_end: Option<i64>,
     pub include_superseded: bool,
     pub sort: &'a str,
     pub offset: i64,
@@ -1414,6 +1416,8 @@ pub(crate) async fn list_renewals(
         link_filter,
         subscription_id,
         contract_id,
+        commercial_period_start,
+        commercial_period_end,
         include_superseded,
         sort,
         offset,
@@ -1426,7 +1430,7 @@ pub(crate) async fn list_renewals(
         _ => "due_date_epoch_day ASC,updated_at DESC",
     };
     let sql = format!(
-        "SELECT state FROM crm_customer_success_renewal_records r WHERE tenant=?1 AND (?2 IS NULL OR account_id=?2) AND (?3 IS NULL OR plan_id=?3) AND (?4 IS NULL OR opportunity_kind=?4) AND (?5 IS NULL OR decision=?5) AND (?6 IS NULL OR owner_identity=?6) AND (?7 IS NULL OR due_date_epoch_day>=?7) AND (?8 IS NULL OR due_date_epoch_day<=?8) AND (?9 IS NULL OR (CAST(?9 AS INTEGER)=1 AND r.linked_deal_id IS NOT NULL) OR (CAST(?9 AS INTEGER)=0 AND r.linked_deal_id IS NULL)) AND (CAST(?10 AS INTEGER)=1 OR NOT EXISTS(SELECT 1 FROM crm_customer_success_renewal_records child WHERE child.tenant=r.tenant AND child.supersedes_record_id=r.id)) AND (?11 IS NULL OR json_extract(r.state,'$.commercial_period.subscription_id')=?11) AND (?12 IS NULL OR json_extract(r.state,'$.commercial_period.contract_id')=?12) ORDER BY {order},id ASC LIMIT ?13 OFFSET ?14"
+        "SELECT state FROM crm_customer_success_renewal_records r WHERE tenant=?1 AND (?2 IS NULL OR account_id=?2) AND (?3 IS NULL OR plan_id=?3) AND (?4 IS NULL OR opportunity_kind=?4) AND (?5 IS NULL OR decision=?5) AND (?6 IS NULL OR owner_identity=?6) AND (?7 IS NULL OR due_date_epoch_day>=?7) AND (?8 IS NULL OR due_date_epoch_day<=?8) AND (?9 IS NULL OR (CAST(?9 AS INTEGER)=1 AND r.linked_deal_id IS NOT NULL) OR (CAST(?9 AS INTEGER)=0 AND r.linked_deal_id IS NULL)) AND (CAST(?10 AS INTEGER)=1 OR NOT EXISTS(SELECT 1 FROM crm_customer_success_renewal_records child WHERE child.tenant=r.tenant AND child.supersedes_record_id=r.id)) AND (?11 IS NULL OR json_extract(r.state,'$.commercial_period.subscription_id')=?11) AND (?12 IS NULL OR json_extract(r.state,'$.commercial_period.contract_id')=?12) AND (?13 IS NULL OR json_extract(r.state,'$.commercial_period.start_unix_nanos')=CAST(?13 AS INTEGER)) AND (?14 IS NULL OR json_extract(r.state,'$.commercial_period.end_unix_nanos')=CAST(?14 AS INTEGER)) ORDER BY {order},id ASC LIMIT ?15 OFFSET ?16"
     );
     let mut rows = bind(
         db,
@@ -1450,6 +1454,8 @@ pub(crate) async fn list_renewals(
             number(if include_superseded { 1 } else { 0 }),
             optional(subscription_id),
             optional(contract_id),
+            commercial_period_start.map(number).unwrap_or(JsValue::NULL),
+            commercial_period_end.map(number).unwrap_or(JsValue::NULL),
             number((size + 1) as i64),
             number(offset),
         ],

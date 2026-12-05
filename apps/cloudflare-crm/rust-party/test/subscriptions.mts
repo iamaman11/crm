@@ -179,7 +179,8 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const cs=CustomerSuccessService.method;
   const successPlanId="cs-commercial-"+randomUUID();
-  const ownerIdentity="native-a@example.test";
+  const ownerIdentity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+  assert.ok(ownerIdentity);
   const planInput={planId:successPlanId,accountId,name:"Commercial renewal evidence",
     desiredOutcome:"Continue contracted service",ownerIdentity,
     renewalStage:RenewalStage.REVIEW,renewalRisk:RenewalRisk.NONE,
@@ -283,6 +284,12 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
     return {items:body.items,nextPageToken:body.pageInfo?.nextPageToken};
   },1);
   assert.deepEqual(queue.map(item=>item.coordination?.recordId).sort(),[record.recordId,secondId].sort());
+  const exact=(await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,{
+    accountId,subscriptionId:previous.subscriptionId,commercialPeriodStart:newPeriod.start,
+    commercialPeriodEnd:newPeriod.end,page:{pageSize:1},
+  })).body;
+  assert.deepEqual(exact.items.map(item=>item.coordination?.recordId),[secondId]);
+  assert.ok(!exact.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,{
     accountId,subscriptionId:"unrelated-"+randomUUID(),page:{pageSize:1},
   })).body.items.length,0);
@@ -291,9 +298,53 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_success.renewal.create'",
     "tenant-a",record.recordId),[{n:1}]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  await verifyCommercialRenewalBrowser(f,successPlanId,previous.subscriptionId);
   console.log(JSON.stringify({event:"crm.customer-success.commercial-renewal.native",result:"PASS",
     source_sha:f.sourceSha,explicit_period_evidence:true,won_not_renewed:true,cross_signal_dedup:true,
-    plan_revision_in_place:true,server_paging:true,role_and_tenant:true,receipt:true}));
+    plan_revision_in_place:true,server_paging:true,role_and_tenant:true,receipt:true,browser_reload:true}));
+}
+
+// Read and select through the existing React route with real Connect requests.
+async function verifyCommercialRenewalBrowser(f:Fixture,planId:string,subscriptionId:string){
+  const browser=await chromium.launch({headless:true});
+  const route=f.base+"/#customer-success?accountId="+encodeURIComponent(f.accountId);
+  try{
+    for(const [role,jwt] of [["admin",f.admin],["viewer",f.viewer]] as const){
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":jwt},timezoneId:"UTC"});
+      try{
+        const page=await context.newPage();
+        await page.goto(route);
+        const queue=page.locator(".crm-renewal-queue");
+        const confirmed=queue.getByRole("listitem").filter({hasText:"Фактическое продление подтверждено"});
+        await confirmed.waitFor();
+        await confirmed.getByRole("button").click();
+        const detail=page.locator(".crm-renewal-detail");
+        await detail.getByText("Фактическое состояние: Фактическое продление подтверждено",{exact:true}).waitFor();
+        await detail.getByText(/Новый период:/).waitFor();
+        await detail.getByRole("link",{name:"Открыть исходный договор и подписки",exact:true}).waitFor();
+        await page.reload();
+        await confirmed.getByRole("button").click();
+        await detail.getByText("Фактическое состояние: Фактическое продление подтверждено",{exact:true}).waitFor();
+        // Awaiting and ended both have an explicit independent fact label.
+        const unconfirmed=queue.getByRole("listitem").filter({hasText:/Продление пока не подтверждено|Период завершён, продление не подтверждено/});
+        await unconfirmed.getByRole("button").click();
+        await detail.getByText(/Текущее состояние Sales: Выиграна/).waitFor();
+        if(role==="viewer"){
+          assert.equal(await page.getByLabel("Подписка клиента",{exact:true}).count(),0);
+          assert.equal(await page.getByRole("button",{name:"Сохранить изменения",exact:true}).count(),0);
+        }else{
+          await page.getByLabel("План успеха",{exact:true}).selectOption(planId);
+          await page.getByRole("button",{name:"Новая координация",exact:true}).click();
+          await page.getByLabel("Подписка клиента",{exact:true}).selectOption(subscriptionId);
+          await page.getByText(/Период из договора:/).waitFor();
+          assert.equal(await page.getByLabel("Период с (UTC)",{exact:true}).count(),0);
+          await page.getByRole("button",{name:"Найти координации этого периода",exact:true}).click();
+          await unconfirmed.waitFor();
+          await confirmed.waitFor({state:"detached"});
+        }
+      }finally{await context.close();}
+    }
+  }finally{await browser.close();}
 }
 
 // Independent contractual SLA fixture after existing usage assertions. The
