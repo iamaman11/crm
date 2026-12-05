@@ -82,6 +82,8 @@ pub struct CatalogItemVersion {
     pub lifecycle: CatalogLifecycle,
     pub created_at_unix_nanos: i64,
     pub published_at_unix_nanos: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_terms: Option<crate::service_terms::ServiceTerms>,
 }
 
 impl CatalogItemVersion {
@@ -133,6 +135,7 @@ impl CatalogItemVersion {
             lifecycle,
             created_at_unix_nanos,
             published_at_unix_nanos: None,
+            service_terms: None,
         })
     }
 
@@ -160,6 +163,9 @@ impl CatalogItemVersion {
                 ErrorCategory::InvalidArgument,
                 "Published time cannot precede creation time.",
             ));
+        }
+        if let Some(terms) = &self.service_terms {
+            terms.validate()?;
         }
         let _ = rebuilt;
         Ok(())

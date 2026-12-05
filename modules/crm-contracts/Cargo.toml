@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 crm-module-sdk = { path = "../../crates/crm-module-sdk" }
 crm-orders = { path = "../crm-orders" }
+crm-catalog = { path = "../crm-catalog" }
 serde = { workspace = true }
 jiff = { workspace = true }
 

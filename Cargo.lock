@@ -180,6 +180,7 @@ version = "0.1.0"
 dependencies = [
  "crm-core-contracts",
  "crm-module-sdk",
+ "jiff",
  "serde",
 ]
 
@@ -222,6 +223,7 @@ dependencies = [
 name = "crm-contracts"
 version = "0.1.0"
 dependencies = [
+ "crm-catalog",
  "crm-module-sdk",
  "crm-orders",
  "jiff",

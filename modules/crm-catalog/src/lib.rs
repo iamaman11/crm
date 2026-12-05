@@ -2,6 +2,7 @@
 
 pub mod configuration;
 pub mod domain;
+pub mod service_terms;
 
 pub use configuration::*;
 pub use domain::*;
