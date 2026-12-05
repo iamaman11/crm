@@ -7,10 +7,13 @@ use crate::{
     diagnostics::{MutationFailure, ReceiptUncertainty},
     orders,
 };
-use crm_contracts::{Contract, Terms, service_terms::{
-    RegisterServiceInstance, RegisteredServiceInstance, RecordWarrantyEvidence,
-    ServiceScopeRequest, WarrantyEvidenceKind, instance_capacity,
-}};
+use crm_contracts::{
+    Contract, Terms,
+    service_terms::{
+        RecordWarrantyEvidence, RegisterServiceInstance, RegisteredServiceInstance,
+        ServiceScopeRequest, WarrantyEvidenceKind, instance_capacity,
+    },
+};
 use crm_module_sdk::ErrorCategory;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -267,7 +270,7 @@ pub(super) async fn validate_service_terms(
     ctx: &Context<'_>,
     terms: &crm_contracts::service_terms::ServiceTerms,
 ) -> WriteResult<()> {
-    crate::support_sla::validate_service_terms(ctx.db,&ctx.actor.tenant,terms).await
+    crate::support_sla::validate_service_terms(ctx.db, &ctx.actor.tenant, terms).await
 }
 
 async fn validate_contract_service_terms(ctx: &Context<'_>, value: &Contract) -> WriteResult<()> {
@@ -287,9 +290,7 @@ async fn validate_contract_service_terms(ctx: &Context<'_>, value: &Contract) ->
             )
             .await
             .map_err(read_failed)?
-            .ok_or_else(|| {
-                rejected("CONTRACTS_SERVICE_PLAN_NOT_FOUND", ErrorCategory::NotFound)
-            })?;
+            .ok_or_else(|| rejected("CONTRACTS_SERVICE_PLAN_NOT_FOUND", ErrorCategory::NotFound))?;
             let agreed = AgreedServiceTerms::from_plan(&entry.line, &plan).map_err(domain)?;
             validate_service_terms(ctx, &agreed.terms).await?;
         }
@@ -342,21 +343,47 @@ pub(super) async fn resolve_service_scope(
             )
             .await
             .map_err(read_failed)?
-            .ok_or_else(|| {
-                rejected("CONTRACTS_SERVICE_PLAN_NOT_FOUND", ErrorCategory::NotFound)
-            })?,
+            .ok_or_else(|| rejected("CONTRACTS_SERVICE_PLAN_NOT_FOUND", ErrorCategory::NotFound))?,
         ),
         None => None,
     };
-    let line = crm_contracts::service_terms::ServiceLine::from_contract(&contract, request.line_index).map_err(domain)?;
-    let catalog = crate::catalog::get_item_version(db,tenant,&line.catalog_item_id,&line.catalog_item_version_id)
-        .await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_SERVICE_CATALOG_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
-    let mut scope = ResolvedServiceScope::resolve(&contract, account_id, request, plan.as_ref(), Some(&catalog), at).map_err(domain)?;
+    let line =
+        crm_contracts::service_terms::ServiceLine::from_contract(&contract, request.line_index)
+            .map_err(domain)?;
+    let catalog = crate::catalog::get_item_version(
+        db,
+        tenant,
+        &line.catalog_item_id,
+        &line.catalog_item_version_id,
+    )
+    .await
+    .map_err(read_failed)?
+    .ok_or_else(|| {
+        rejected(
+            "CONTRACTS_SERVICE_CATALOG_VERSION_NOT_FOUND",
+            ErrorCategory::NotFound,
+        )
+    })?;
+    let mut scope = ResolvedServiceScope::resolve(
+        &contract,
+        account_id,
+        request,
+        plan.as_ref(),
+        Some(&catalog),
+        at,
+    )
+    .map_err(domain)?;
     if let Some(reference) = &request.instance {
-        let instance = get_instance(db, tenant, &reference.instance_id, None).await.map_err(read_failed)?
-            .ok_or_else(||rejected("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",ErrorCategory::NotFound))?;
-        scope.instance_warranty = Some(instance.bind_warranty(&scope,reference).map_err(domain)?);
+        let instance = get_instance(db, tenant, &reference.instance_id, None)
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| {
+                rejected(
+                    "CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",
+                    ErrorCategory::NotFound,
+                )
+            })?;
+        scope.instance_warranty = Some(instance.bind_warranty(&scope, reference).map_err(domain)?);
     }
     Ok(scope)
 }
@@ -448,7 +475,6 @@ where
     append(ctx, contract, expected, action, &digest).await
 }
 
-
 // The serviced-unit ledger is part of Contracts. It does not increment a
 // commercial agreement's version when physical delivery facts are recorded.
 const INSTANCE_UNCONFIRMED: &str = "CONTRACTS_SERVICE_INSTANCE_COMMIT_UNCONFIRMED";
@@ -464,39 +490,83 @@ fn instance_decode(raw: &str) -> Result<RegisteredServiceInstance> {
 }
 
 pub(super) async fn get_instance(
-    db: &D1Database, tenant: &str, id: &str, version: Option<i64>,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: Option<i64>,
 ) -> Result<Option<RegisteredServiceInstance>> {
-    let (sql,args) = match version {
-        Some(version) => ("SELECT snapshot FROM crm_service_instance_events WHERE tenant=? AND instance_id=? AND version=?",
-            vec![text(tenant),text(id),number(version)]),
-        None => ("SELECT snapshot FROM crm_service_instances_current WHERE tenant=? AND instance_id=?",
-            vec![text(tenant),text(id)]),
+    let (sql, args) = match version {
+        Some(version) => (
+            "SELECT snapshot FROM crm_service_instance_events WHERE tenant=? AND instance_id=? AND version=?",
+            vec![text(tenant), text(id), number(version)],
+        ),
+        None => (
+            "SELECT snapshot FROM crm_service_instances_current WHERE tenant=? AND instance_id=?",
+            vec![text(tenant), text(id)],
+        ),
     };
-    bind(db,sql,&args)?.first::<SnapshotRow>(None).await?
-        .map(|row|instance_decode(&row.snapshot)).transpose()
+    bind(db, sql, &args)?
+        .first::<SnapshotRow>(None)
+        .await?
+        .map(|row| instance_decode(&row.snapshot))
+        .transpose()
 }
 
 pub(super) async fn list_instances(
-    db: &D1Database, tenant: &str, contract_id: &str, line_index: Option<u32>,
-    cursor: &str, size: usize,
-) -> Result<(Vec<RegisteredServiceInstance>,Option<String>)> {
-    let (sql,args) = match line_index {
-        Some(index) => ("SELECT snapshot FROM crm_service_instances_current WHERE tenant=? AND contract_id=? AND line_index=? AND instance_id>? ORDER BY instance_id LIMIT ?",
-            vec![text(tenant),text(contract_id),number(i64::from(index)),text(cursor),number((size+1) as i64)]),
-        None => ("SELECT snapshot FROM crm_service_instances_current WHERE tenant=? AND contract_id=? AND instance_id>? ORDER BY instance_id LIMIT ?",
-            vec![text(tenant),text(contract_id),text(cursor),number((size+1) as i64)]),
+    db: &D1Database,
+    tenant: &str,
+    contract_id: &str,
+    line_index: Option<u32>,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<RegisteredServiceInstance>, Option<String>)> {
+    let (sql, args) = match line_index {
+        Some(index) => (
+            "SELECT snapshot FROM crm_service_instances_current WHERE tenant=? AND contract_id=? AND line_index=? AND instance_id>? ORDER BY instance_id LIMIT ?",
+            vec![
+                text(tenant),
+                text(contract_id),
+                number(i64::from(index)),
+                text(cursor),
+                number((size + 1) as i64),
+            ],
+        ),
+        None => (
+            "SELECT snapshot FROM crm_service_instances_current WHERE tenant=? AND contract_id=? AND instance_id>? ORDER BY instance_id LIMIT ?",
+            vec![
+                text(tenant),
+                text(contract_id),
+                text(cursor),
+                number((size + 1) as i64),
+            ],
+        ),
     };
-    let mut rows = bind(db,sql,&args)?.all().await?.results::<SnapshotRow>()?;
-    let more = rows.len()>size;
-    if more { rows.pop(); }
-    let records=rows.into_iter().map(|row|instance_decode(&row.snapshot)).collect::<Result<Vec<_>>>()?;
-    let next=if more {records.last().map(|r|r.instance.instance_id.clone())} else {None};
-    Ok((records,next))
+    let mut rows = bind(db, sql, &args)?
+        .all()
+        .await?
+        .results::<SnapshotRow>()?;
+    let more = rows.len() > size;
+    if more {
+        rows.pop();
+    }
+    let records = rows
+        .into_iter()
+        .map(|row| instance_decode(&row.snapshot))
+        .collect::<Result<Vec<_>>>()?;
+    let next = if more {
+        records.last().map(|r| r.instance.instance_id.clone())
+    } else {
+        None
+    };
+    Ok((records, next))
 }
 
 pub(super) async fn instance_evidence(
-    db: &D1Database, tenant: &str, id: &str, key: &str,
-) -> Result<Option<(i64,String)>> {
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
     bind(db,"SELECT version,original_request_id FROM crm_service_instance_receipts WHERE tenant=? AND instance_id=? AND key=?",
         &[text(tenant),text(id),text(key)])?.first::<EvidenceRow>(None).await
         .map(|r|r.map(|e|(e.version,e.original_request_id)))
@@ -508,111 +578,185 @@ async fn instance_prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
 }
 
 fn replay_instance(receipt: Receipt, fingerprint: &str) -> WriteResult<SavedInstance> {
-    if receipt.digest!=fingerprint {
+    if receipt.digest != fingerprint {
         return Err(conflict("CONTRACTS_SERVICE_INSTANCE_IDEMPOTENCY_CONFLICT"));
     }
     Ok(SavedInstance {
-        instance: instance_decode(&receipt.state).map_err(|_|decode_failed())?,
-        replayed:true,
-        original_request_id:receipt.original_request_id,
+        instance: instance_decode(&receipt.state).map_err(|_| decode_failed())?,
+        replayed: true,
+        original_request_id: receipt.original_request_id,
     })
 }
 
 async fn append_instance(
-    ctx: &Context<'_>, value: RegisteredServiceInstance, expected: i64,
-    action: &str, fingerprint: &str,
+    ctx: &Context<'_>,
+    value: RegisteredServiceInstance,
+    expected: i64,
+    action: &str,
+    fingerprint: &str,
 ) -> WriteResult<SavedInstance> {
-    let snapshot=serde_json::to_string(&value).map_err(|_|decode_failed())?;
-    let i=&value.instance;
-    let serial=i.serial.as_deref().map(text).unwrap_or(JsValue::NULL);
+    let snapshot = serde_json::to_string(&value).map_err(|_| decode_failed())?;
+    let i = &value.instance;
+    let serial = i.serial.as_deref().map(text).unwrap_or(JsValue::NULL);
     let write=bind(ctx.db,
         "INSERT INTO crm_service_instance_events(tenant,instance_id,version,contract_id,registered_contract_version,contract_revision,account_id,line_index,serial,action,actor,request_id,occurred_at,snapshot,idempotency_key,idempotency_digest) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16 WHERE COALESCE((SELECT MAX(version) FROM crm_service_instance_events WHERE tenant=?1 AND instance_id=?2),0)=CAST(?17 AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_service_instance_receipts WHERE tenant=?1 AND key=?15) AND (CAST(?17 AS INTEGER)>0 OR (SELECT MAX(version) FROM crm_contract_events WHERE tenant=?1 AND contract_id=?4)=CAST(?5 AS INTEGER))",
         &[text(&ctx.actor.tenant),text(&i.instance_id),number(value.version),text(&i.contract_id),number(value.registered_contract_version),number(i.contract_revision),text(&value.account_id),number(i64::from(i.line.line_index)),serial,text(action),text(&ctx.actor.identity),text(ctx.request_id),number(value.updated_at),text(&snapshot),text(ctx.key),text(fingerprint),number(expected)])
         .map_err(write_preparation_failed)?.run().await;
-    match d1_write::confirm(write,instance_prior(ctx),"CONTRACTS_SERVICE_INSTANCE_VERSION_CONFLICT",INSTANCE_UNCONFIRMED).await? {
-        Confirmation::Replayed(receipt)=>replay_instance(receipt,fingerprint),
-        Confirmation::Applied=>{
-            let receipt=instance_prior(ctx).await.map_err(read_failed)?.ok_or(
-                MutationFailure::CommitUnconfirmed {code:INSTANCE_UNCONFIRMED,reason:ReceiptUncertainty::NotFound})?;
-            if receipt.digest!=fingerprint || receipt.state!=snapshot || receipt.original_request_id.as_deref()!=Some(ctx.request_id){
+    match d1_write::confirm(
+        write,
+        instance_prior(ctx),
+        "CONTRACTS_SERVICE_INSTANCE_VERSION_CONFLICT",
+        INSTANCE_UNCONFIRMED,
+    )
+    .await?
+    {
+        Confirmation::Replayed(receipt) => replay_instance(receipt, fingerprint),
+        Confirmation::Applied => {
+            let receipt = instance_prior(ctx).await.map_err(read_failed)?.ok_or(
+                MutationFailure::CommitUnconfirmed {
+                    code: INSTANCE_UNCONFIRMED,
+                    reason: ReceiptUncertainty::NotFound,
+                },
+            )?;
+            if receipt.digest != fingerprint
+                || receipt.state != snapshot
+                || receipt.original_request_id.as_deref() != Some(ctx.request_id)
+            {
                 return Err(decode_failed());
             }
-            Ok(SavedInstance{instance:value,replayed:false,original_request_id:None})
+            Ok(SavedInstance {
+                instance: value,
+                replayed: false,
+                original_request_id: None,
+            })
         }
     }
 }
 
 #[derive(Deserialize)]
-struct InstanceCount { count: i64 }
+struct InstanceCount {
+    count: i64,
+}
 
 pub(super) async fn register_instance(
-    ctx: &Context<'_>, input: &RegisterServiceInstance, at: i64,
+    ctx: &Context<'_>,
+    input: &RegisterServiceInstance,
+    at: i64,
 ) -> WriteResult<SavedInstance> {
-    validate(ctx,&input.instance_id)?;
-    let fingerprint=digest(ctx,&input.instance_id,0,"register_instance",input)?;
-    if let Some(receipt)=instance_prior(ctx).await.map_err(read_failed)? {
-        return replay_instance(receipt,&fingerprint);
+    validate(ctx, &input.instance_id)?;
+    let fingerprint = digest(ctx, &input.instance_id, 0, "register_instance", input)?;
+    if let Some(receipt) = instance_prior(ctx).await.map_err(read_failed)? {
+        return replay_instance(receipt, &fingerprint);
     }
-    let tenant=&ctx.actor.tenant;
-    let contract=get(ctx.db,tenant,&input.contract_id).await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_NOT_FOUND",ErrorCategory::NotFound))?;
-    let account=contract.source.account_id.as_deref()
-        .ok_or_else(||invalid("CONTRACTS_SOURCE_ACCOUNT_MISMATCH"))?;
-    let request=ServiceScopeRequest{contract_id:input.contract_id.clone(),
-        contract_version:input.contract_version,line_index:input.line_index,service_code:"warranty-registration".into(),instance:None};
-    let scope=resolve_service_scope(ctx.db,tenant,account,&request,at).await?;
-    let record=RegisteredServiceInstance::register(&contract,&scope,input,at).map_err(domain)?;
-    let capacity=instance_capacity(&contract,input.line_index).map_err(domain)?;
+    let tenant = &ctx.actor.tenant;
+    let contract = get(ctx.db, tenant, &input.contract_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("CONTRACTS_NOT_FOUND", ErrorCategory::NotFound))?;
+    let account = contract
+        .source
+        .account_id
+        .as_deref()
+        .ok_or_else(|| invalid("CONTRACTS_SOURCE_ACCOUNT_MISMATCH"))?;
+    let request = ServiceScopeRequest {
+        contract_id: input.contract_id.clone(),
+        contract_version: input.contract_version,
+        line_index: input.line_index,
+        service_code: "warranty-registration".into(),
+        instance: None,
+    };
+    let scope = resolve_service_scope(ctx.db, tenant, account, &request, at).await?;
+    let record =
+        RegisteredServiceInstance::register(&contract, &scope, input, at).map_err(domain)?;
+    let capacity = instance_capacity(&contract, input.line_index).map_err(domain)?;
     let count=bind(ctx.db,"SELECT COUNT(*) AS count FROM crm_service_instance_events WHERE tenant=? AND contract_id=? AND line_index=? AND version=1",
         &[text(tenant),text(&input.contract_id),number(i64::from(input.line_index))])
         .map_err(read_failed)?.first::<InstanceCount>(None).await.map_err(read_failed)?
         .ok_or_else(decode_failed)?;
-    if count.count>=capacity {
+    if count.count >= capacity {
         return Err(conflict("CONTRACTS_SERVICE_INSTANCE_CAPACITY_EXCEEDED"));
     }
-    if let Some(serial)=record.instance.serial.as_deref() {
+    if let Some(serial) = record.instance.serial.as_deref() {
         let count=bind(ctx.db,"SELECT COUNT(*) AS count FROM crm_service_instance_events WHERE tenant=? AND contract_id=? AND line_index=? AND serial=? AND version=1",
             &[text(tenant),text(&input.contract_id),number(i64::from(input.line_index)),text(serial)])
             .map_err(read_failed)?.first::<InstanceCount>(None).await.map_err(read_failed)?
             .ok_or_else(decode_failed)?;
-        if count.count>0 { return Err(conflict("CONTRACTS_SERVICE_INSTANCE_SERIAL_EXISTS")); }
+        if count.count > 0 {
+            return Err(conflict("CONTRACTS_SERVICE_INSTANCE_SERIAL_EXISTS"));
+        }
     }
-    append_instance(ctx,record,0,"register",&fingerprint).await
+    append_instance(ctx, record, 0, "register", &fingerprint).await
 }
 
 pub(super) async fn record_instance_evidence(
-    ctx: &Context<'_>, id: &str, expected: i64, input: &RecordWarrantyEvidence, at: i64,
+    ctx: &Context<'_>,
+    id: &str,
+    expected: i64,
+    input: &RecordWarrantyEvidence,
+    at: i64,
 ) -> WriteResult<SavedInstance> {
-    validate(ctx,id)?;
-    let fingerprint=digest(ctx,id,expected,"record_instance_evidence",input)?;
-    if let Some(receipt)=instance_prior(ctx).await.map_err(read_failed)? {
-        return replay_instance(receipt,&fingerprint);
+    validate(ctx, id)?;
+    let fingerprint = digest(ctx, id, expected, "record_instance_evidence", input)?;
+    if let Some(receipt) = instance_prior(ctx).await.map_err(read_failed)? {
+        return replay_instance(receipt, &fingerprint);
     }
-    let mut value=get_instance(ctx.db,&ctx.actor.tenant,id,None).await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",ErrorCategory::NotFound))?;
-    value.record(expected,input,at).map_err(domain)?;
-    let action=match input.kind {
-        WarrantyEvidenceKind::Delivery=>"delivery",
-        WarrantyEvidenceKind::Installation=>"installation",
-        WarrantyEvidenceKind::Acceptance=>"acceptance",
+    let mut value = get_instance(ctx.db, &ctx.actor.tenant, id, None)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| {
+            rejected(
+                "CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",
+                ErrorCategory::NotFound,
+            )
+        })?;
+    value.record(expected, input, at).map_err(domain)?;
+    let action = match input.kind {
+        WarrantyEvidenceKind::Delivery => "delivery",
+        WarrantyEvidenceKind::Installation => "installation",
+        WarrantyEvidenceKind::Acceptance => "acceptance",
     };
-    append_instance(ctx,value,expected,action,&fingerprint).await
+    append_instance(ctx, value, expected, action, &fingerprint).await
 }
 
 pub(super) async fn extend_instance_warranty(
-    ctx: &Context<'_>, id: &str, expected: i64, contract_version: i64, reason: &str, at: i64,
+    ctx: &Context<'_>,
+    id: &str,
+    expected: i64,
+    contract_version: i64,
+    reason: &str,
+    at: i64,
 ) -> WriteResult<SavedInstance> {
-    validate(ctx,id)?;
-    let fingerprint=digest(ctx,id,expected,"extend_instance_warranty",&(contract_version,reason))?;
-    if let Some(receipt)=instance_prior(ctx).await.map_err(read_failed)? {
-        return replay_instance(receipt,&fingerprint);
+    validate(ctx, id)?;
+    let fingerprint = digest(
+        ctx,
+        id,
+        expected,
+        "extend_instance_warranty",
+        &(contract_version, reason),
+    )?;
+    if let Some(receipt) = instance_prior(ctx).await.map_err(read_failed)? {
+        return replay_instance(receipt, &fingerprint);
     }
-    let tenant=&ctx.actor.tenant;
-    let mut value=get_instance(ctx.db,tenant,id,None).await.map_err(read_failed)?
-        .ok_or_else(||rejected("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",ErrorCategory::NotFound))?;
-    let request=ServiceScopeRequest{contract_id:value.instance.contract_id.clone(),
-        contract_version,line_index:value.instance.line.line_index,service_code:"warranty-extension".into(),instance:None};
-    let scope=resolve_service_scope(ctx.db,tenant,&value.account_id,&request,at).await?;
-    value.extend_warranty(expected,&scope,reason,at).map_err(domain)?;
-    append_instance(ctx,value,expected,"extend",&fingerprint).await
+    let tenant = &ctx.actor.tenant;
+    let mut value = get_instance(ctx.db, tenant, id, None)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| {
+            rejected(
+                "CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",
+                ErrorCategory::NotFound,
+            )
+        })?;
+    let request = ServiceScopeRequest {
+        contract_id: value.instance.contract_id.clone(),
+        contract_version,
+        line_index: value.instance.line.line_index,
+        service_code: "warranty-extension".into(),
+        instance: None,
+    };
+    let scope = resolve_service_scope(ctx.db, tenant, &value.account_id, &request, at).await?;
+    value
+        .extend_warranty(expected, &scope, reason, at)
+        .map_err(domain)?;
+    append_instance(ctx, value, expected, "extend", &fingerprint).await
 }

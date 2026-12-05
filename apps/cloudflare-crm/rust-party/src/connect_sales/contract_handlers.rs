@@ -236,148 +236,239 @@ impl ContractsV2Service {
         saved(result, &self.request_id)
     }
 }
-fn instance_wire(value: &crm_contracts::service_terms::RegisteredServiceInstance) -> wire::RegisteredServiceInstance {
+fn instance_wire(
+    value: &crm_contracts::service_terms::RegisteredServiceInstance,
+) -> wire::RegisteredServiceInstance {
     use crm_contracts::service_terms::WarrantyEvidence;
-    let i=&value.instance;
-    let evidence=|v:&WarrantyEvidence|wire::ServiceInstanceEvidence{
-        occurred_at:Some(instant(v.occurred_at)).into(),
-        recorded_at:Some(instant(v.recorded_at)).into(),
-        reference:v.reference.clone(),
+    let i = &value.instance;
+    let evidence = |v: &WarrantyEvidence| wire::ServiceInstanceEvidence {
+        occurred_at: Some(instant(v.occurred_at)).into(),
+        recorded_at: Some(instant(v.recorded_at)).into(),
+        reference: v.reference.clone(),
         ..Default::default()
     };
-    wire::RegisteredServiceInstance{
-        instance_id:i.instance_id.clone(),
-        version:value.version,
-        contract_id:i.contract_id.clone(),
-        contract_revision:i.contract_revision,
-        registered_contract_version:value.registered_contract_version,
-        account_id:value.account_id.clone(),
-        line:Some(wire::CommercialServiceLine{
-            line_index:i.line.line_index,
-            catalog_item_id:i.line.catalog_item_id.clone(),
-            catalog_item_version_id:i.line.catalog_item_version_id.clone(),
-            price_book_version_id:i.line.price_book_version_id.clone(),
+    wire::RegisteredServiceInstance {
+        instance_id: i.instance_id.clone(),
+        version: value.version,
+        contract_id: i.contract_id.clone(),
+        contract_revision: i.contract_revision,
+        registered_contract_version: value.registered_contract_version,
+        account_id: value.account_id.clone(),
+        line: Some(wire::CommercialServiceLine {
+            line_index: i.line.line_index,
+            catalog_item_id: i.line.catalog_item_id.clone(),
+            catalog_item_version_id: i.line.catalog_item_version_id.clone(),
+            price_book_version_id: i.line.price_book_version_id.clone(),
             ..Default::default()
-        }).into(),
-        serial:i.serial.clone(),
-        extensions:value.extensions.iter().map(super::service_terms_wire::extension_wire).collect(),
-        delivery:i.evidence.delivery.as_ref().map(evidence).into(),
-        installation:i.evidence.installation.as_ref().map(evidence).into(),
-        acceptance:i.evidence.acceptance.as_ref().map(evidence).into(),
-        warranty:value.warranty.as_ref().map(super::service_terms_wire::warranty_wire).into(),
-        created_at:Some(instant(value.created_at)).into(),
-        updated_at:Some(instant(value.updated_at)).into(),
-        agreed_plan:value.agreed_plan.as_ref().map(|plan|wire::AgreedServicePlanReference{
-            plan_id:plan.plan_id.clone(),version:plan.version,..Default::default()
-        }).into(),
+        })
+        .into(),
+        serial: i.serial.clone(),
+        extensions: value
+            .extensions
+            .iter()
+            .map(super::service_terms_wire::extension_wire)
+            .collect(),
+        delivery: i.evidence.delivery.as_ref().map(evidence).into(),
+        installation: i.evidence.installation.as_ref().map(evidence).into(),
+        acceptance: i.evidence.acceptance.as_ref().map(evidence).into(),
+        warranty: value
+            .warranty
+            .as_ref()
+            .map(super::service_terms_wire::warranty_wire)
+            .into(),
+        created_at: Some(instant(value.created_at)).into(),
+        updated_at: Some(instant(value.updated_at)).into(),
+        agreed_plan: value
+            .agreed_plan
+            .as_ref()
+            .map(|plan| wire::AgreedServicePlanReference {
+                plan_id: plan.plan_id.clone(),
+                version: plan.version,
+                ..Default::default()
+            })
+            .into(),
         ..Default::default()
     }
 }
-fn saved_instance(value:owner::SavedInstance,request_id:&str)->wire::ServiceInstanceMutationResponse{
-    wire::ServiceInstanceMutationResponse{
-        instance:Some(instance_wire(&value.instance)).into(),
-        receipt:Some(core_v2::MutationReceipt{
-            request_id:request_id.into(),resource_version:value.instance.version,
-            replayed:value.replayed,original_request_id:value.original_request_id,..Default::default()
-        }).into(),
+fn saved_instance(
+    value: owner::SavedInstance,
+    request_id: &str,
+) -> wire::ServiceInstanceMutationResponse {
+    wire::ServiceInstanceMutationResponse {
+        instance: Some(instance_wire(&value.instance)).into(),
+        receipt: Some(core_v2::MutationReceipt {
+            request_id: request_id.into(),
+            resource_version: value.instance.version,
+            replayed: value.replayed,
+            original_request_id: value.original_request_id,
+            ..Default::default()
+        })
+        .into(),
         ..Default::default()
     }
 }
 impl wire::ContractService for ContractsV2Service {
     #[worker::send]
     async fn extend_service_instance_warranty(
-        &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ExtendServiceInstanceWarrantyRequest>,
-    )->ServiceResult<wire::ServiceInstanceMutationResponse>{
-        let input=req.to_owned_message();
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ExtendServiceInstanceWarrantyRequest>,
+    ) -> ServiceResult<wire::ServiceInstanceMutationResponse> {
+        let input = req.to_owned_message();
         id(&input.instance_id)?;
-        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
-        let expected=expected.ok_or_else(||ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"))?;
-        let db=self.db()?;
-        let value=owner::extend_instance_warranty(&self.context(&db,&key),&input.instance_id,expected,input.contract_version,&input.reason,now_nanos())
-            .await.map_err(|e|self.write_error("ExtendServiceInstanceWarranty",e))?;
-        RpcResponse::ok(saved_instance(value,&self.request_id))
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let expected =
+            expected.ok_or_else(|| ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"))?;
+        let db = self.db()?;
+        let value = owner::extend_instance_warranty(
+            &self.context(&db, &key),
+            &input.instance_id,
+            expected,
+            input.contract_version,
+            &input.reason,
+            now_nanos(),
+        )
+        .await
+        .map_err(|e| self.write_error("ExtendServiceInstanceWarranty", e))?;
+        RpcResponse::ok(saved_instance(value, &self.request_id))
     }
     #[worker::send]
     async fn register_service_instance(
-        &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RegisterServiceInstanceRequest>,
-    )->ServiceResult<wire::ServiceInstanceMutationResponse>{
-        let input=req.to_owned_message();
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RegisterServiceInstanceRequest>,
+    ) -> ServiceResult<wire::ServiceInstanceMutationResponse> {
+        let input = req.to_owned_message();
         id(&input.instance_id)?;
         id(&input.contract_id)?;
-        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
-        let db=self.db()?;
-        let command=crm_contracts::service_terms::RegisterServiceInstance{
-            instance_id:input.instance_id,contract_id:input.contract_id,
-            contract_version:input.contract_version,
-            line_index:input.line_index.ok_or_else(||ConnectError::invalid_argument("CONTRACTS_SERVICE_LINE_REQUIRED"))?,
-            serial:input.serial,
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let db = self.db()?;
+        let command = crm_contracts::service_terms::RegisterServiceInstance {
+            instance_id: input.instance_id,
+            contract_id: input.contract_id,
+            contract_version: input.contract_version,
+            line_index: input
+                .line_index
+                .ok_or_else(|| ConnectError::invalid_argument("CONTRACTS_SERVICE_LINE_REQUIRED"))?,
+            serial: input.serial,
         };
-        let value=owner::register_instance(&self.context(&db,&key),&command,now_nanos())
-            .await.map_err(|e|self.write_error("RegisterServiceInstance",e))?;
-        RpcResponse::ok(saved_instance(value,&self.request_id))
+        let value = owner::register_instance(&self.context(&db, &key), &command, now_nanos())
+            .await
+            .map_err(|e| self.write_error("RegisterServiceInstance", e))?;
+        RpcResponse::ok(saved_instance(value, &self.request_id))
     }
     #[worker::send]
     async fn record_service_instance_evidence(
-        &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RecordServiceInstanceEvidenceRequest>,
-    )->ServiceResult<wire::ServiceInstanceMutationResponse>{
-        use crm_contracts::service_terms::{RecordWarrantyEvidence,WarrantyEvidenceKind};
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RecordServiceInstanceEvidenceRequest>,
+    ) -> ServiceResult<wire::ServiceInstanceMutationResponse> {
+        use crm_contracts::service_terms::{RecordWarrantyEvidence, WarrantyEvidenceKind};
         use wire::ServiceEvidenceKind as Kind;
-        let input=req.to_owned_message();
+        let input = req.to_owned_message();
         id(&input.instance_id)?;
-        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
-        let expected=expected.ok_or_else(||ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"))?;
-        let kind=match input.kind{
-            k if k==Kind::SERVICE_EVIDENCE_KIND_DELIVERY=>WarrantyEvidenceKind::Delivery,
-            k if k==Kind::SERVICE_EVIDENCE_KIND_INSTALLATION=>WarrantyEvidenceKind::Installation,
-            k if k==Kind::SERVICE_EVIDENCE_KIND_ACCEPTANCE=>WarrantyEvidenceKind::Acceptance,
-            _=>return Err(ConnectError::invalid_argument("CONTRACTS_EVIDENCE_KIND_INVALID")),
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let expected =
+            expected.ok_or_else(|| ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"))?;
+        let kind = match input.kind {
+            k if k == Kind::SERVICE_EVIDENCE_KIND_DELIVERY => WarrantyEvidenceKind::Delivery,
+            k if k == Kind::SERVICE_EVIDENCE_KIND_INSTALLATION => {
+                WarrantyEvidenceKind::Installation
+            }
+            k if k == Kind::SERVICE_EVIDENCE_KIND_ACCEPTANCE => WarrantyEvidenceKind::Acceptance,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "CONTRACTS_EVIDENCE_KIND_INVALID",
+                ));
+            }
         };
-        let command=RecordWarrantyEvidence{kind,occurred_at:time(input.occurred_at.as_option())?,reference:input.reference};
-        let db=self.db()?;
-        let value=owner::record_instance_evidence(&self.context(&db,&key),&input.instance_id,expected,&command,now_nanos())
-            .await.map_err(|e|self.write_error("RecordServiceInstanceEvidence",e))?;
-        RpcResponse::ok(saved_instance(value,&self.request_id))
+        let command = RecordWarrantyEvidence {
+            kind,
+            occurred_at: time(input.occurred_at.as_option())?,
+            reference: input.reference,
+        };
+        let db = self.db()?;
+        let value = owner::record_instance_evidence(
+            &self.context(&db, &key),
+            &input.instance_id,
+            expected,
+            &command,
+            now_nanos(),
+        )
+        .await
+        .map_err(|e| self.write_error("RecordServiceInstanceEvidence", e))?;
+        RpcResponse::ok(saved_instance(value, &self.request_id))
     }
     #[worker::send]
     async fn get_service_instance(
-        &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetServiceInstanceRequest>,
-    )->ServiceResult<wire::GetServiceInstanceResponse>{
-        let input=req.to_owned_message();
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetServiceInstanceRequest>,
+    ) -> ServiceResult<wire::GetServiceInstanceResponse> {
+        let input = req.to_owned_message();
         id(&input.instance_id)?;
-        if input.version.is_some_and(|v|v<=0){return Err(ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"));}
-        let db=self.db()?;
-        let value=owner::get_instance(&db,&self.actor.tenant,&input.instance_id,input.version)
-            .await.map_err(|e|diagnostics::read_error(&self.request_id,&e))?
-            .ok_or_else(||ConnectError::not_found("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND"))?;
-        let evidence=match receipt_key(input.receipt_idempotency_key.as_deref())?{
-            Some(key)=>owner::instance_evidence(&db,&self.actor.tenant,&input.instance_id,key)
-                .await.map_err(|e|diagnostics::read_error(&self.request_id,&e))?
-                .map(|(version,original_request_id)|core_v2::MutationCommitEvidence{
-                    request_id:self.request_id.clone(),resource_version:version,original_request_id,..Default::default()
-                }),
-            None=>None,
+        if input.version.is_some_and(|v| v <= 0) {
+            return Err(ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"));
+        }
+        let db = self.db()?;
+        let value = owner::get_instance(&db, &self.actor.tenant, &input.instance_id, input.version)
+            .await
+            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+            .ok_or_else(|| ConnectError::not_found("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND"))?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            Some(key) => owner::instance_evidence(&db, &self.actor.tenant, &input.instance_id, key)
+                .await
+                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                ),
+            None => None,
         };
-        RpcResponse::ok(wire::GetServiceInstanceResponse{
-            instance:Some(instance_wire(&value)).into(),confirmed_mutation:evidence.into(),..Default::default()
+        RpcResponse::ok(wire::GetServiceInstanceResponse {
+            instance: Some(instance_wire(&value)).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
         })
     }
     #[worker::send]
     async fn list_service_instances(
-        &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListServiceInstancesRequest>,
-    )->ServiceResult<wire::ListServiceInstancesResponse>{
-        let input=req.to_owned_message();
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListServiceInstancesRequest>,
+    ) -> ServiceResult<wire::ListServiceInstancesResponse> {
+        let input = req.to_owned_message();
         id(&input.contract_id)?;
-        let (cursor,size)=page(input.page.as_option())?;
-        if !cursor.is_empty(){id(cursor)?;}
-        let db=self.db()?;
-        if owner::get(&db,&self.actor.tenant,&input.contract_id).await
-            .map_err(|e|diagnostics::read_error(&self.request_id,&e))?.is_none(){
+        let (cursor, size) = page(input.page.as_option())?;
+        if !cursor.is_empty() {
+            id(cursor)?;
+        }
+        let db = self.db()?;
+        if owner::get(&db, &self.actor.tenant, &input.contract_id)
+            .await
+            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+            .is_none()
+        {
             return Err(ConnectError::not_found("CONTRACTS_NOT_FOUND"));
         }
-        let (instances,next)=owner::list_instances(&db,&self.actor.tenant,&input.contract_id,input.line_index,cursor,size)
-            .await.map_err(|e|diagnostics::read_error(&self.request_id,&e))?;
-        RpcResponse::ok(wire::ListServiceInstancesResponse{
-            instances:instances.iter().map(instance_wire).collect(),page_info:Some(page_info(next)).into(),..Default::default()
+        let (instances, next) = owner::list_instances(
+            &db,
+            &self.actor.tenant,
+            &input.contract_id,
+            input.line_index,
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+        RpcResponse::ok(wire::ListServiceInstancesResponse {
+            instances: instances.iter().map(instance_wire).collect(),
+            page_info: Some(page_info(next)).into(),
+            ..Default::default()
         })
     }
 

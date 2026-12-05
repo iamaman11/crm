@@ -1174,7 +1174,9 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.support.v2.CaseService/CorrectCaseCommercialScope",
-        RpcPolicy { permission: RpcPermission::Write },
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
     ),
     (
         "/crm.support.v2.CaseService/ChangeCasePriority",
@@ -2312,7 +2314,9 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.contracts.v2.ContractService/ExtendServiceInstanceWarranty",
-        RpcPolicy { permission: RpcPermission::Write },
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
     ),
     (
         "/crm.contracts.v2.ContractService/RegisterServiceInstance",

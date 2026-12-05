@@ -419,11 +419,18 @@ pub(super) async fn create_case(
                     ctx,
                     &fingerprint,
                     invalid("SUPPORT_COMMERCIAL_ACCOUNT_REQUIRED"),
-                ).await);
+                )
+                .await);
             };
             match crate::contracts::resolve_service_scope(
-                ctx.db, ctx.tenant, account, scope, captured_at,
-            ).await {
+                ctx.db,
+                ctx.tenant,
+                account,
+                scope,
+                captured_at,
+            )
+            .await
+            {
                 Ok(scope) => Some(scope),
                 Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
             }
@@ -446,8 +453,11 @@ pub(super) async fn create_case(
         updated_at: at,
         commercial_scope,
     };
-    let scope_json = planned.commercial_scope.as_ref()
-        .map(serde_json::to_string).transpose()
+    let scope_json = planned
+        .commercial_scope
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
         .map_err(|e| worker::Error::RustError(e.to_string()))?;
     let sla = match super::support_sla::prepare_case_lifecycle(ctx, None, &planned, "create", "")
         .await?
@@ -610,64 +620,118 @@ pub(super) async fn correct_commercial_scope(
     selection: Option<ServiceScopeRequest>,
     reason: &str,
 ) -> Result<WriteResult<Saved<Case>>> {
-    let fingerprint = digest(ctx, ("correct_commercial_scope",case_id,expected,&selection,reason))?;
-    match existing(ctx,&fingerprint).await {
+    let fingerprint = digest(
+        ctx,
+        (
+            "correct_commercial_scope",
+            case_id,
+            expected,
+            &selection,
+            reason,
+        ),
+    )?;
+    match existing(ctx, &fingerprint).await {
         Ok(Some(saved)) => return Ok(Ok(saved)),
         Ok(None) => (),
         Err(e) => return Ok(Err(e)),
     }
-    let Some(mut case)=get_case(ctx.db,ctx.tenant,case_id).await? else {
-        return Ok(reject_or_replay(ctx,&fingerprint,not_found("SUPPORT_CASE_NOT_FOUND")).await);
+    let Some(mut case) = get_case(ctx.db, ctx.tenant, case_id).await? else {
+        return Ok(reject_or_replay(ctx, &fingerprint, not_found("SUPPORT_CASE_NOT_FOUND")).await);
     };
-    if case.status==CaseStatus::Resolved || case.version!=expected {
-        return Ok(reject_or_replay(ctx,&fingerprint,conflict("SUPPORT_COMMERCIAL_CORRECTION_VERSION_OR_STATUS_CONFLICT")).await);
+    if case.status == CaseStatus::Resolved || case.version != expected {
+        return Ok(reject_or_replay(
+            ctx,
+            &fingerprint,
+            conflict("SUPPORT_COMMERCIAL_CORRECTION_VERSION_OR_STATUS_CONFLICT"),
+        )
+        .await);
     }
-    let Some(account)=case.account_id.as_deref() else {
-        return Ok(reject_or_replay(ctx,&fingerprint,invalid("SUPPORT_COMMERCIAL_ACCOUNT_REQUIRED")).await);
+    let Some(account) = case.account_id.as_deref() else {
+        return Ok(reject_or_replay(
+            ctx,
+            &fingerprint,
+            invalid("SUPPORT_COMMERCIAL_ACCOUNT_REQUIRED"),
+        )
+        .await);
     };
-    let reason=match crm_support::required_text(reason,4000) {
-        Ok(reason)=>reason,
-        Err(e)=>return Ok(reject_or_replay(ctx,&fingerprint,domain(e)).await),
+    let reason = match crm_support::required_text(reason, 4000) {
+        Ok(reason) => reason,
+        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, domain(e)).await),
     };
-    let at=now_nanos();
-    if at/1_000_000_000 < case.updated_at {
+    let at = now_nanos();
+    if at / 1_000_000_000 < case.updated_at {
         return Ok(Err(conflict("SUPPORT_COMMERCIAL_CORRECTION_TIME_CONFLICT")));
     }
-    let scope=match selection {
-        None=>None,
-        Some(selection)=>match crate::contracts::resolve_service_scope(ctx.db,ctx.tenant,account,&selection,at).await {
-            Ok(scope)=>Some(scope),
-            Err(e)=>return Ok(reject_or_replay(ctx,&fingerprint,e).await),
+    let scope = match selection {
+        None => None,
+        Some(selection) => match crate::contracts::resolve_service_scope(
+            ctx.db, ctx.tenant, account, &selection, at,
+        )
+        .await
+        {
+            Ok(scope) => Some(scope),
+            Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
         },
     };
-    if scope==case.commercial_scope {
+    if scope == case.commercial_scope {
         return Ok(Err(invalid("SUPPORT_COMMERCIAL_SCOPE_UNCHANGED")));
     }
-    if !crate::contract_subscriptions::case_usage_matches_scope(ctx.db,ctx.tenant,case_id,scope.as_ref()).await? {
-        return Ok(Err(conflict("SUPPORT_COMMERCIAL_CORRECTION_USAGE_CONFLICT")));
+    if !crate::contract_subscriptions::case_usage_matches_scope(
+        ctx.db,
+        ctx.tenant,
+        case_id,
+        scope.as_ref(),
+    )
+    .await?
+    {
+        return Ok(Err(conflict(
+            "SUPPORT_COMMERCIAL_CORRECTION_USAGE_CONFLICT",
+        )));
     }
-    case.version=match crm_support::next_version(case.version,expected) {
-        Ok(version)=>version,
-        Err(e)=>return Ok(Err(domain(e))),
+    case.version = match crm_support::next_version(case.version, expected) {
+        Ok(version) => version,
+        Err(e) => return Ok(Err(domain(e))),
     };
-    case.updated_at=at/1_000_000_000;
-    case.commercial_scope=scope;
-    let (sla,sla_version)=match crate::support_sla::prepare_scope_correction(ctx,&case,&reason,&fingerprint).await? {
-        Ok(result)=>result,
-        Err(e)=>return Ok(reject_or_replay(ctx,&fingerprint,e).await),
-    };
-    let scope_json=case.commercial_scope.as_ref().map(serde_json::to_string).transpose()
-        .map_err(|e|worker::Error::RustError(e.to_string()))?;
+    case.updated_at = at / 1_000_000_000;
+    case.commercial_scope = scope;
+    let (sla, sla_version) =
+        match crate::support_sla::prepare_scope_correction(ctx, &case, &reason, &fingerprint)
+            .await?
+        {
+            Ok(result) => result,
+            Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+        };
+    let scope_json = case
+        .commercial_scope
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| worker::Error::RustError(e.to_string()))?;
     // The deployed Case CHECK already admits an internal note. The migration
     // projects this envelope as a distinct commercial_correction history
     // event and audit action only when the structured scope changes.
-    let statement=bind(ctx.db,
+    let statement = bind(
+        ctx.db,
         "UPDATE crm_support_cases SET commercial_scope=?,version=?,updated_at=?,event_kind='note',reason='',note_text=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND COALESCE((SELECT MAX(version) FROM crm_support_case_sla_events WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER)",
-        &[optional(scope_json.as_deref()),number(case.version),number(case.updated_at),text(&reason),text(ctx.key),
-          text(&fingerprint),text(ctx.request_id),text(ctx.actor),text(ctx.tenant),text(case_id),number(expected),
-          text(ctx.tenant),text(case_id),number(sla_version)])?;
-    let write=write_case(ctx,statement,sla).await;
-    Ok(finish(ctx,&fingerprint,write).await)
+        &[
+            optional(scope_json.as_deref()),
+            number(case.version),
+            number(case.updated_at),
+            text(&reason),
+            text(ctx.key),
+            text(&fingerprint),
+            text(ctx.request_id),
+            text(ctx.actor),
+            text(ctx.tenant),
+            text(case_id),
+            number(expected),
+            text(ctx.tenant),
+            text(case_id),
+            number(sla_version),
+        ],
+    )?;
+    let write = write_case(ctx, statement, sla).await;
+    Ok(finish(ctx, &fingerprint, write).await)
 }
 
 async fn write_case(

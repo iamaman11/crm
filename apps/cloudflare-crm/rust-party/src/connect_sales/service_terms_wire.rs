@@ -9,7 +9,8 @@ use proto::crm::contracts::v2 as wire;
 type Checked<T> = std::result::Result<T, ConnectError>;
 
 fn policy_input(value: Option<&wire::ServiceSlaPolicyReference>) -> Checked<SlaPolicyReference> {
-    let value = value.ok_or_else(|| ConnectError::invalid_argument("SERVICE_SLA_POLICY_REQUIRED"))?;
+    let value =
+        value.ok_or_else(|| ConnectError::invalid_argument("SERVICE_SLA_POLICY_REQUIRED"))?;
     Ok(SlaPolicyReference {
         policy_id: value.policy_id.clone(),
         version: value.version,
@@ -55,9 +56,17 @@ fn warranty_input(value: &wire::ServiceWarrantyTerms) -> Checked<WarrantyTerms> 
             k if k == Start::WARRANTY_START_KIND_DELIVERY => WarrantyStart::Delivery,
             k if k == Start::WARRANTY_START_KIND_INSTALLATION => WarrantyStart::Installation,
             k if k == Start::WARRANTY_START_KIND_ACCEPTANCE => WarrantyStart::Acceptance,
-            _ => return Err(ConnectError::invalid_argument("SERVICE_WARRANTY_START_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SERVICE_WARRANTY_START_INVALID",
+                ));
+            }
         },
-        _ => return Err(ConnectError::invalid_argument("SERVICE_WARRANTY_START_INVALID")),
+        _ => {
+            return Err(ConnectError::invalid_argument(
+                "SERVICE_WARRANTY_START_INVALID",
+            ));
+        }
     };
     let duration = match value.duration_unit {
         unit if unit == Unit::WARRANTY_DURATION_UNIT_CALENDAR_DAYS => {
@@ -126,7 +135,9 @@ pub(super) fn terms_input(value: &wire::CommercialServiceTerms) -> Checked<Servi
         (true, None) => TermOverride::None,
         (false, Some(warranty)) => TermOverride::Defined(warranty_input(warranty)?),
         (true, Some(_)) => {
-            return Err(ConnectError::invalid_argument("SERVICE_WARRANTY_CONTRADICTORY"));
+            return Err(ConnectError::invalid_argument(
+                "SERVICE_WARRANTY_CONTRADICTORY",
+            ));
         }
     };
     Ok(ServiceTerms { sla, warranty })
@@ -161,9 +172,10 @@ pub(super) fn contract_input(value: &wire::ContractServiceTerms) -> Checked<Cont
         .lines
         .iter()
         .map(|entry| {
-            let line = entry.line.as_option().ok_or_else(|| {
-                ConnectError::invalid_argument("SERVICE_CONTRACT_LINE_REQUIRED")
-            })?;
+            let line = entry
+                .line
+                .as_option()
+                .ok_or_else(|| ConnectError::invalid_argument("SERVICE_CONTRACT_LINE_REQUIRED"))?;
             Ok(LineServiceTerms {
                 line: ServiceLine {
                     line_index: line.line_index,
@@ -177,10 +189,13 @@ pub(super) fn contract_input(value: &wire::ContractServiceTerms) -> Checked<Cont
                     .map(terms_input)
                     .transpose()?
                     .unwrap_or_default(),
-                agreed_plan: entry.agreed_plan.as_option().map(|plan| AgreedPlanReference {
-                    plan_id: plan.plan_id.clone(),
-                    version: plan.version,
-                }),
+                agreed_plan: entry
+                    .agreed_plan
+                    .as_option()
+                    .map(|plan| AgreedPlanReference {
+                        plan_id: plan.plan_id.clone(),
+                        version: plan.version,
+                    }),
             })
         })
         .collect::<Checked<Vec<_>>>()?;
@@ -219,55 +234,85 @@ pub(super) fn contract_wire(value: &ContractServiceTerms) -> wire::ContractServi
     }
 }
 
-pub(super) fn instance_warranty_wire(value:&crm_contracts::service_terms::InstanceWarrantyBinding)->wire::InstanceWarrantyBinding {
-    use crm_contracts::service_terms::{WarrantyStatus,TermsSource};
+pub(super) fn instance_warranty_wire(
+    value: &crm_contracts::service_terms::InstanceWarrantyBinding,
+) -> wire::InstanceWarrantyBinding {
+    use crm_contracts::service_terms::{TermsSource, WarrantyStatus};
     use wire::WarrantyCoverageStatus as Status;
-    let status=match value.evaluation.status {
-        WarrantyStatus::AwaitingEvidence=>Status::WARRANTY_COVERAGE_STATUS_AWAITING_EVIDENCE,
-        WarrantyStatus::NotStarted=>Status::WARRANTY_COVERAGE_STATUS_NOT_STARTED,
-        WarrantyStatus::Active=>Status::WARRANTY_COVERAGE_STATUS_ACTIVE,
-        WarrantyStatus::Expired=>Status::WARRANTY_COVERAGE_STATUS_EXPIRED,
-        WarrantyStatus::Excluded=>Status::WARRANTY_COVERAGE_STATUS_EXCLUDED,
-        WarrantyStatus::Uncovered=>Status::WARRANTY_COVERAGE_STATUS_UNCOVERED,
-        WarrantyStatus::AgreementInactive=>Status::WARRANTY_COVERAGE_STATUS_AGREEMENT_INACTIVE,
+    let status = match value.evaluation.status {
+        WarrantyStatus::AwaitingEvidence => Status::WARRANTY_COVERAGE_STATUS_AWAITING_EVIDENCE,
+        WarrantyStatus::NotStarted => Status::WARRANTY_COVERAGE_STATUS_NOT_STARTED,
+        WarrantyStatus::Active => Status::WARRANTY_COVERAGE_STATUS_ACTIVE,
+        WarrantyStatus::Expired => Status::WARRANTY_COVERAGE_STATUS_EXPIRED,
+        WarrantyStatus::Excluded => Status::WARRANTY_COVERAGE_STATUS_EXCLUDED,
+        WarrantyStatus::Uncovered => Status::WARRANTY_COVERAGE_STATUS_UNCOVERED,
+        WarrantyStatus::AgreementInactive => Status::WARRANTY_COVERAGE_STATUS_AGREEMENT_INACTIVE,
     };
-    let source=match value.warranty_source {
-        TermsSource::ContractLine=>"contract_line",
-        TermsSource::ContractDefault=>"contract_default",
-        TermsSource::AgreedPlan=>"agreed_plan",
-        TermsSource::CatalogDefault=>"catalog_default",
-        TermsSource::Unspecified=>"unspecified",
+    let source = match value.warranty_source {
+        TermsSource::ContractLine => "contract_line",
+        TermsSource::ContractDefault => "contract_default",
+        TermsSource::AgreedPlan => "agreed_plan",
+        TermsSource::CatalogDefault => "catalog_default",
+        TermsSource::Unspecified => "unspecified",
     };
-    wire::InstanceWarrantyBinding{
-        instance:Some(wire::ServiceInstanceReference{instance_id:value.instance_id.clone(),version:value.version,..Default::default()}).into(),
-        registered_contract_version:value.registered_contract_version,contract_revision:value.contract_revision,
-        serial:value.serial.clone(),terms:value.terms.as_ref().map(warranty_wire).into(),
-        status:status.into(),starts_at:value.evaluation.period.map(|p|ContactPointV2Service::timestamp(p.start)).into(),
-        expires_at:value.evaluation.period.map(|p|ContactPointV2Service::timestamp(p.end)).into(),
-        as_of:Some(ContactPointV2Service::timestamp(value.evaluation.as_of)).into(),warranty_source:source.into(),
-        extension:value.extension.as_ref().map(extension_wire).into(),
+    wire::InstanceWarrantyBinding {
+        instance: Some(wire::ServiceInstanceReference {
+            instance_id: value.instance_id.clone(),
+            version: value.version,
+            ..Default::default()
+        })
+        .into(),
+        registered_contract_version: value.registered_contract_version,
+        contract_revision: value.contract_revision,
+        serial: value.serial.clone(),
+        terms: value.terms.as_ref().map(warranty_wire).into(),
+        status: status.into(),
+        starts_at: value
+            .evaluation
+            .period
+            .map(|p| ContactPointV2Service::timestamp(p.start))
+            .into(),
+        expires_at: value
+            .evaluation
+            .period
+            .map(|p| ContactPointV2Service::timestamp(p.end))
+            .into(),
+        as_of: Some(ContactPointV2Service::timestamp(value.evaluation.as_of)).into(),
+        warranty_source: source.into(),
+        extension: value.extension.as_ref().map(extension_wire).into(),
         ..Default::default()
     }
 }
 
-pub(super) fn extension_wire(value:&crm_contracts::service_terms::WarrantyExtension)->wire::ServiceWarrantyExtension{
+pub(super) fn extension_wire(
+    value: &crm_contracts::service_terms::WarrantyExtension,
+) -> wire::ServiceWarrantyExtension {
     use crm_contracts::service_terms::TermsSource;
-    let source=match value.warranty_source{
-        TermsSource::ContractLine=>"contract_line",
-        TermsSource::ContractDefault=>"contract_default",
-        TermsSource::AgreedPlan=>"agreed_plan",
-        TermsSource::CatalogDefault=>"catalog_default",
-        TermsSource::Unspecified=>"unspecified",
+    let source = match value.warranty_source {
+        TermsSource::ContractLine => "contract_line",
+        TermsSource::ContractDefault => "contract_default",
+        TermsSource::AgreedPlan => "agreed_plan",
+        TermsSource::CatalogDefault => "catalog_default",
+        TermsSource::Unspecified => "unspecified",
     };
-    wire::ServiceWarrantyExtension{
-        contract_version:value.contract_version,contract_revision:value.contract_revision,
-        agreed_plan:value.agreed_plan.as_ref().map(|plan|wire::AgreedServicePlanReference{
-            plan_id:plan.plan_id.clone(),version:plan.version,..Default::default()
-        }).into(),
-        warranty_source:source.into(),terms:Some(warranty_wire(&value.terms)).into(),
-        previous_end:Some(ContactPointV2Service::timestamp(value.previous_end)).into(),
-        extended_end:Some(ContactPointV2Service::timestamp(value.extended_end)).into(),
-        recorded_at:Some(ContactPointV2Service::timestamp(value.recorded_at)).into(),
-        reason:value.reason.clone(),..Default::default()
+    wire::ServiceWarrantyExtension {
+        contract_version: value.contract_version,
+        contract_revision: value.contract_revision,
+        agreed_plan: value
+            .agreed_plan
+            .as_ref()
+            .map(|plan| wire::AgreedServicePlanReference {
+                plan_id: plan.plan_id.clone(),
+                version: plan.version,
+                ..Default::default()
+            })
+            .into(),
+        warranty_source: source.into(),
+        terms: Some(warranty_wire(&value.terms)).into(),
+        previous_end: Some(ContactPointV2Service::timestamp(value.previous_end)).into(),
+        extended_end: Some(ContactPointV2Service::timestamp(value.extended_end)).into(),
+        recorded_at: Some(ContactPointV2Service::timestamp(value.recorded_at)).into(),
+        reason: value.reason.clone(),
+        ..Default::default()
     }
 }

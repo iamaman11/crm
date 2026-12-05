@@ -357,8 +357,13 @@ fn item_from_row(row: ItemVersionRow) -> worker::Result<CatalogItemVersion> {
         lifecycle,
         created_at_unix_nanos: created,
         published_at_unix_nanos: published,
-        service_terms: row.service_terms.map(|raw| serde_json::from_str(&raw)
-            .map_err(|error| worker::Error::RustError(error.to_string()))).transpose()?,
+        service_terms: row
+            .service_terms
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map_err(|error| worker::Error::RustError(error.to_string()))
+            })
+            .transpose()?,
     };
     item.validate_persisted()
         .map_err(|error| worker::Error::RustError(error.code))?;
@@ -928,8 +933,9 @@ pub(crate) async fn create_item(
     );
     let digest = match &item.service_terms {
         None => hash_input("create_item", &item.item_id, &intent),
-        Some(terms) => hash_input("create_item", &item.item_id, &(intent,terms)),
-    }.map_err(storage_failure)?;
+        Some(terms) => hash_input("create_item", &item.item_id, &(intent, terms)),
+    }
+    .map_err(storage_failure)?;
     if let Some(receipt) = prior(db, &actor.tenant, key)
         .await
         .map_err(storage_failure)?
@@ -937,7 +943,7 @@ pub(crate) async fn create_item(
         return replay(receipt, &digest, &item.item_id);
     }
     if let Some(terms) = &item.service_terms {
-        crate::support_sla::validate_service_terms(db,&actor.tenant,terms).await?;
+        crate::support_sla::validate_service_terms(db, &actor.tenant, terms).await?;
     }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
@@ -1032,12 +1038,16 @@ pub(crate) async fn update_item(
     // Explicit all-inherit terms remove the previous standard commitments.
     item.service_terms = match draft.service_terms {
         Some(terms) => Some(terms),
-        None => get_item_version(db,&actor.tenant,item_id,&identity.current_version_id)
-            .await.map_err(storage_failure)?
-            .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?.service_terms,
+        None => {
+            get_item_version(db, &actor.tenant, item_id, &identity.current_version_id)
+                .await
+                .map_err(storage_failure)?
+                .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?
+                .service_terms
+        }
     };
     if let Some(terms) = &item.service_terms {
-        crate::support_sla::validate_service_terms(db,&actor.tenant,terms).await?;
+        crate::support_sla::validate_service_terms(db, &actor.tenant, terms).await?;
     }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(

@@ -79,11 +79,19 @@ fn commercial_scope_wire(
         EffectiveState::Terminated => contract::ContractState::CONTRACT_STATE_TERMINATED,
     };
     let source = |value| match value {
-        TermsSource::ContractLine => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_LINE,
-        TermsSource::ContractDefault => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_DEFAULT,
+        TermsSource::ContractLine => {
+            wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_LINE
+        }
+        TermsSource::ContractDefault => {
+            wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_DEFAULT
+        }
         TermsSource::AgreedPlan => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_AGREED_PLAN,
-        TermsSource::CatalogDefault => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CATALOG_DEFAULT,
-        TermsSource::Unspecified => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_UNSPECIFIED,
+        TermsSource::CatalogDefault => {
+            wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CATALOG_DEFAULT
+        }
+        TermsSource::Unspecified => {
+            wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_UNSPECIFIED
+        }
     };
     wire::CaseCommercialScope {
         contract_id: value.contract_id.clone(),
@@ -97,19 +105,36 @@ fn commercial_scope_wire(
             catalog_item_version_id: value.line.catalog_item_version_id.clone(),
             price_book_version_id: value.line.price_book_version_id.clone(),
             ..Default::default()
-        }).into(),
+        })
+        .into(),
         service_code: value.service_code.clone(),
         as_of: Some(ContactPointV2Service::timestamp(value.as_of)).into(),
-        agreed_plan: value.agreed_plan.as_ref().map(|plan| contract::AgreedServicePlanReference {
-            plan_id: plan.plan_id.clone(),
-            version: plan.version,
-            ..Default::default()
-        }).into(),
+        agreed_plan: value
+            .agreed_plan
+            .as_ref()
+            .map(|plan| contract::AgreedServicePlanReference {
+                plan_id: plan.plan_id.clone(),
+                version: plan.version,
+                ..Default::default()
+            })
+            .into(),
         sla_source: source(value.sla_source).into(),
-        sla: value.sla.as_ref().map(super::service_terms_wire::sla_wire).into(),
+        sla: value
+            .sla
+            .as_ref()
+            .map(super::service_terms_wire::sla_wire)
+            .into(),
         warranty_source: source(value.warranty_source).into(),
-        warranty: value.warranty.as_ref().map(super::service_terms_wire::warranty_wire).into(),
-        instance_warranty: value.instance_warranty.as_ref().map(super::service_terms_wire::instance_warranty_wire).into(),
+        warranty: value
+            .warranty
+            .as_ref()
+            .map(super::service_terms_wire::warranty_wire)
+            .into(),
+        instance_warranty: value
+            .instance_warranty
+            .as_ref()
+            .map(super::service_terms_wire::instance_warranty_wire)
+            .into(),
         ..Default::default()
     }
 }
@@ -135,7 +160,11 @@ pub(super) fn case_wire(c: owner::Case) -> wire::Case {
         version: c.version,
         created_at: time(c.created_at).into(),
         updated_at: time(c.updated_at).into(),
-        commercial_scope: c.commercial_scope.as_ref().map(commercial_scope_wire).into(),
+        commercial_scope: c
+            .commercial_scope
+            .as_ref()
+            .map(commercial_scope_wire)
+            .into(),
         ..Default::default()
     }
 }
@@ -345,15 +374,26 @@ impl wire::CaseService for SupportV2Service {
             priority: parse_priority(input.priority)?,
             queue_id: input.queue_id,
             assignee: input.assignee_identity,
-            commercial_scope: input.commercial_scope.as_option().map(|scope| {
-                Ok::<_, ConnectError>(crm_contracts::service_terms::ServiceScopeRequest {
-                    contract_id: scope.contract_id.clone(),
-                    contract_version: scope.contract_version,
-                    line_index: scope.line_index.ok_or_else(|| ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED"))?,
-                    service_code: scope.service_code.clone(),
-                    instance: scope.instance.as_option().map(|value|crm_contracts::service_terms::ServiceInstanceReference{instance_id:value.instance_id.clone(),version:value.version}),
+            commercial_scope: input
+                .commercial_scope
+                .as_option()
+                .map(|scope| {
+                    Ok::<_, ConnectError>(crm_contracts::service_terms::ServiceScopeRequest {
+                        contract_id: scope.contract_id.clone(),
+                        contract_version: scope.contract_version,
+                        line_index: scope.line_index.ok_or_else(|| {
+                            ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED")
+                        })?,
+                        service_code: scope.service_code.clone(),
+                        instance: scope.instance.as_option().map(|value| {
+                            crm_contracts::service_terms::ServiceInstanceReference {
+                                instance_id: value.instance_id.clone(),
+                                version: value.version,
+                            }
+                        }),
+                    })
                 })
-            }).transpose()?,
+                .transpose()?,
         };
         let (record, receipt) = self.write_result(
             "CreateCase",
@@ -418,30 +458,55 @@ impl wire::CaseService for SupportV2Service {
 
     #[worker::send]
     async fn correct_case_commercial_scope(
-        &self,_ctx:RequestContext,
-        req:ServiceRequest<'_,wire::CorrectCaseCommercialScopeRequest>,
-    )->ServiceResult<wire::CorrectCaseCommercialScopeResponse>{
-        let input=req.to_owned_message();
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::CorrectCaseCommercialScopeRequest>,
+    ) -> ServiceResult<wire::CorrectCaseCommercialScopeResponse> {
+        let input = req.to_owned_message();
         checked_id(&input.case_id)?;
-        if input.clear_scope==input.selection.as_option().is_some() {
-            return Err(ConnectError::invalid_argument("SUPPORT_COMMERCIAL_CORRECTION_SELECTION_REQUIRED"));
+        if input.clear_scope == input.selection.as_option().is_some() {
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_COMMERCIAL_CORRECTION_SELECTION_REQUIRED",
+            ));
         }
-        let selection=input.selection.as_option().map(|scope|{
-            Ok::<_,ConnectError>(crm_contracts::service_terms::ServiceScopeRequest {
-                contract_id:scope.contract_id.clone(),contract_version:scope.contract_version,
-                line_index:scope.line_index.ok_or_else(||ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED"))?,
-                service_code:scope.service_code.clone(),
-                instance:scope.instance.as_option().map(|value|crm_contracts::service_terms::ServiceInstanceReference{
-                    instance_id:value.instance_id.clone(),version:value.version}),
+        let selection = input
+            .selection
+            .as_option()
+            .map(|scope| {
+                Ok::<_, ConnectError>(crm_contracts::service_terms::ServiceScopeRequest {
+                    contract_id: scope.contract_id.clone(),
+                    contract_version: scope.contract_version,
+                    line_index: scope.line_index.ok_or_else(|| {
+                        ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED")
+                    })?,
+                    service_code: scope.service_code.clone(),
+                    instance: scope.instance.as_option().map(|value| {
+                        crm_contracts::service_terms::ServiceInstanceReference {
+                            instance_id: value.instance_id.clone(),
+                            version: value.version,
+                        }
+                    }),
+                })
             })
-        }).transpose()?;
-        let (key,version)=wire_precondition(input.precondition.as_option(),false)?;
-        let db=self.0.d1()?;
-        let (record,receipt)=self.write_result("CorrectCaseCommercialScope",
-            owner::correct_commercial_scope(&self.context(&db,&key),&input.case_id,version.unwrap_or_default(),selection,&input.reason).await,
-            |record|record.version)?;
+            .transpose()?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let db = self.0.d1()?;
+        let (record, receipt) = self.write_result(
+            "CorrectCaseCommercialScope",
+            owner::correct_commercial_scope(
+                &self.context(&db, &key),
+                &input.case_id,
+                version.unwrap_or_default(),
+                selection,
+                &input.reason,
+            )
+            .await,
+            |record| record.version,
+        )?;
         RpcResponse::ok(wire::CorrectCaseCommercialScopeResponse {
-            case:case_wire(record).into(),receipt:receipt.into(),..Default::default()
+            case: case_wire(record).into(),
+            receipt: receipt.into(),
+            ..Default::default()
         })
     }
 

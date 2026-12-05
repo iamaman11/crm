@@ -317,7 +317,10 @@ pub(super) async fn save_calendar(
     Ok(finish(ctx, &fingerprint, write).await)
 }
 
-pub(super) fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevision) -> WriteResult<SlaPolicy> {
+pub(super) fn domain_policy(
+    revision: &PolicyRevision,
+    calendar: CalendarRevision,
+) -> WriteResult<SlaPolicy> {
     if !revision.active
         || !calendar.calendar.active
         || calendar.calculation_version != CALCULATION_VERSION
@@ -346,8 +349,10 @@ pub(super) async fn validate_service_terms(
     terms: &crm_catalog::service_terms::ServiceTerms,
 ) -> WriteResult<()> {
     use crm_catalog::service_terms::TermOverride;
-    
-    terms.validate().map_err(|error|MutationFailure::Rejected(Box::new(error)))?;
+
+    terms
+        .validate()
+        .map_err(|error| MutationFailure::Rejected(Box::new(error)))?;
     if let TermOverride::Defined(sla) = &terms.sla {
         for (reference, priority) in [
             (&sla.low, Priority::Low),
@@ -355,17 +360,13 @@ pub(super) async fn validate_service_terms(
             (&sla.high, Priority::High),
             (&sla.urgent, Priority::Urgent),
         ] {
-            let policy = get_policy(
-                db,
-                tenant,
-                &reference.policy_id,
-                Some(reference.version),
-            )
-            .await
-            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::ReadFailed})?
-            .ok_or_else(|| {
-                missing("CONTRACTS_SERVICE_POLICY_NOT_FOUND")
-            })?;
+            let policy = get_policy(db, tenant, &reference.policy_id, Some(reference.version))
+                .await
+                .map_err(|_| MutationFailure::CommitUnconfirmed {
+                    code: "SUPPORT_SLA_REFERENCE_READ_FAILED",
+                    reason: ReceiptUncertainty::ReadFailed,
+                })?
+                .ok_or_else(|| missing("CONTRACTS_SERVICE_POLICY_NOT_FOUND"))?;
             if policy.priority != priority {
                 return Err(invalid("CONTRACTS_SERVICE_POLICY_PRIORITY_MISMATCH"));
             }
@@ -379,10 +380,11 @@ pub(super) async fn validate_service_terms(
                 Some(policy.calendar_version),
             )
             .await
-            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::ReadFailed})?
-            .ok_or_else(|| {
-                missing("CONTRACTS_SERVICE_CALENDAR_NOT_FOUND")
-            })?;
+            .map_err(|_| MutationFailure::CommitUnconfirmed {
+                code: "SUPPORT_SLA_REFERENCE_READ_FAILED",
+                reason: ReceiptUncertainty::ReadFailed,
+            })?
+            .ok_or_else(|| missing("CONTRACTS_SERVICE_CALENDAR_NOT_FOUND"))?;
             domain_policy(&policy, calendar)?;
         }
     }
@@ -413,14 +415,11 @@ pub(super) async fn save_policy(
     if current.as_ref().map_or(0, |p| p.version) != expected {
         return Ok(Err(conflict("SUPPORT_SLA_POLICY_VERSION_CONFLICT")));
     }
-    if current
-        .as_ref()
-        .is_some_and(|p| {
-            p.queue_id != revision.queue_id
-                || p.priority != revision.priority
-                || p.contractual_only != revision.contractual_only
-        })
-    {
+    if current.as_ref().is_some_and(|p| {
+        p.queue_id != revision.queue_id
+            || p.priority != revision.priority
+            || p.contractual_only != revision.contractual_only
+    }) {
         return Ok(Err(invalid("SUPPORT_SLA_POLICY_SCOPE_IMMUTABLE")));
     }
     let Some(queue) = support_cases::get_queue(ctx.db, ctx.tenant, &revision.queue_id).await?
@@ -481,7 +480,11 @@ async fn active_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Opt
 
 /// Use only the immutable, owner-resolved policy reference for this Case.
 async fn case_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Option<SlaPolicy>>> {
-    let Some(sla) = case.commercial_scope.as_ref().and_then(|scope| scope.sla.as_ref()) else {
+    let Some(sla) = case
+        .commercial_scope
+        .as_ref()
+        .and_then(|scope| scope.sla.as_ref())
+    else {
         return active_policy(ctx, case).await;
     };
     let reference = match case.priority {
@@ -491,16 +494,26 @@ async fn case_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Optio
         Priority::Urgent => &sla.urgent,
     };
     let Some(policy) = get_policy(
-        ctx.db, ctx.tenant, &reference.policy_id, Some(reference.version),
-    ).await? else {
+        ctx.db,
+        ctx.tenant,
+        &reference.policy_id,
+        Some(reference.version),
+    )
+    .await?
+    else {
         return Ok(Err(missing("SUPPORT_CONTRACTUAL_POLICY_NOT_FOUND")));
     };
     if !policy.contractual_only || policy.priority != case.priority {
         return Ok(Err(conflict("SUPPORT_CONTRACTUAL_POLICY_SCOPE_MISMATCH")));
     }
     let Some(calendar) = get_calendar(
-        ctx.db, ctx.tenant, &policy.calendar_id, Some(policy.calendar_version),
-    ).await? else {
+        ctx.db,
+        ctx.tenant,
+        &policy.calendar_id,
+        Some(policy.calendar_version),
+    )
+    .await?
+    else {
         return Ok(Err(missing("SUPPORT_CALENDAR_NOT_FOUND")));
     };
     Ok(domain_policy(&policy, calendar).map(Some))
@@ -633,47 +646,67 @@ pub(super) async fn prepare_case_lifecycle(
 /// If no SLA previously existed, use the existing prospective attach
 /// semantics instead of claiming historical measurement that never existed.
 pub(super) async fn prepare_scope_correction(
-    ctx:&Context<'_>, case:&Case, reason:&str, fingerprint:&str,
-) -> Result<WriteResult<(Option<D1PreparedStatement>,i64)>> {
-    let current=get_case_sla(ctx.db,ctx.tenant,&case.id).await?;
-    let prior_version=current.as_ref().map_or(0,|s|s.version);
-    let at=case.updated_at;
-    let selected=match case_policy(ctx,case).await? {
-        Ok(policy)=>policy,
-        Err(e)=>return Ok(Err(e)),
+    ctx: &Context<'_>,
+    case: &Case,
+    reason: &str,
+    fingerprint: &str,
+) -> Result<WriteResult<(Option<D1PreparedStatement>, i64)>> {
+    let current = get_case_sla(ctx.db, ctx.tenant, &case.id).await?;
+    let prior_version = current.as_ref().map_or(0, |s| s.version);
+    let at = case.updated_at;
+    let selected = match case_policy(ctx, case).await? {
+        Ok(policy) => policy,
+        Err(e) => return Ok(Err(e)),
     };
-    let record=match (current,selected) {
-        (None,None)=>return Ok(Ok((None,0))),
-        (Some(_),None)=>return Ok(Err(conflict("SUPPORT_COMMERCIAL_CORRECTION_REPLACEMENT_SLA_REQUIRED"))),
-        (Some(mut record),Some(policy))=>{
-            if record.snapshot.calculation_version!=CALCULATION_VERSION || at<record.evaluated_at {
+    let record = match (current, selected) {
+        (None, None) => return Ok(Ok((None, 0))),
+        (Some(_), None) => {
+            return Ok(Err(conflict(
+                "SUPPORT_COMMERCIAL_CORRECTION_REPLACEMENT_SLA_REQUIRED",
+            )));
+        }
+        (Some(mut record), Some(policy)) => {
+            if record.snapshot.calculation_version != CALCULATION_VERSION
+                || at < record.evaluated_at
+            {
                 return Ok(Err(conflict("SUPPORT_SLA_CALCULATION_OR_TIME_CONFLICT")));
             }
-            if policy!=record.snapshot.policy
-                && let Err(e)=record.snapshot.rebase(policy,at) {
+            if policy != record.snapshot.policy
+                && let Err(e) = record.snapshot.rebase(policy, at)
+            {
                 return Ok(Err(domain(e)));
             }
-            record.version=match next(record.version) {
-                Ok(version)=>version,
-                Err(e)=>return Ok(Err(e)),
+            record.version = match next(record.version) {
+                Ok(version) => version,
+                Err(e) => return Ok(Err(e)),
             };
-            record.case_version=case.version;
-            record.evaluated_at=at;
+            record.case_version = case.version;
+            record.evaluated_at = at;
             record
         }
-        (None,Some(policy))=>{
-            let mut snapshot=match SlaSnapshot::start(policy,at) {
-                Ok(snapshot)=>snapshot,
-                Err(e)=>return Ok(Err(domain(e))),
+        (None, Some(policy)) => {
+            let mut snapshot = match SlaSnapshot::start(policy, at) {
+                Ok(snapshot) => snapshot,
+                Err(e) => return Ok(Err(domain(e))),
             };
-            if case.status==CaseStatus::InProgress
-                && let Err(e)=snapshot.respond(at) {
+            if case.status == CaseStatus::InProgress
+                && let Err(e) = snapshot.respond(at)
+            {
                 return Ok(Err(domain(e)));
             }
-            StoredSnapshot{case_id:case.id.clone(),version:1,case_version:case.version,evaluated_at:at,snapshot}
+            StoredSnapshot {
+                case_id: case.id.clone(),
+                version: 1,
+                case_version: case.version,
+                evaluated_at: at,
+                snapshot,
+            }
         }
     };
-    Ok(event_statement(ctx,&record,"attach",reason,Some(fingerprint))?.map(|statement|(Some(statement),prior_version)))
+    Ok(
+        event_statement(ctx, &record, "attach", reason, Some(fingerprint))?
+            .map(|statement| (Some(statement), prior_version)),
+    )
 }
 
 async fn prepare_snapshot(
