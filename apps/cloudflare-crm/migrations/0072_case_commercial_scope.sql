@@ -24,7 +24,17 @@ WHEN NEW.commercial_scope IS NOT NULL BEGIN
     AND json_extract(NEW.commercial_scope,'$.contract_revision') IS (
       SELECT json_extract(revision.value,'$.version') FROM json_each(e.snapshot,'$.revisions') revision
       WHERE json_extract(revision.value,'$.terms.effective_from')<=json_extract(NEW.commercial_scope,'$.as_of')
-      ORDER BY revision.key DESC LIMIT 1))
+      ORDER BY revision.key DESC LIMIT 1)
+    AND json_extract(NEW.commercial_scope,'$.contract_state') IS CASE
+      WHEN json_extract(e.snapshot,'$.execution.recorded_at') IS NULL
+        OR json_extract(e.snapshot,'$.execution.recorded_at')>json_extract(NEW.commercial_scope,'$.as_of') THEN 'draft'
+      WHEN json_extract(e.snapshot,'$.termination.effective_at')<=json_extract(NEW.commercial_scope,'$.as_of') THEN 'terminated'
+      WHEN json_extract(NEW.commercial_scope,'$.contract_revision') IS NULL THEN 'scheduled'
+      WHEN json_extract(NEW.commercial_scope,'$.as_of') >= (
+        SELECT json_extract(revision.value,'$.terms.expires_at') FROM json_each(e.snapshot,'$.revisions') revision
+        WHERE json_extract(revision.value,'$.version')=json_extract(NEW.commercial_scope,'$.contract_revision')
+      ) THEN 'expired'
+      ELSE 'active' END)
   OR (json_type(NEW.commercial_scope,'$.sla')='object'
       AND json_extract(NEW.commercial_scope,'$.contract_state') IS NOT 'active')
  THEN RAISE(ABORT,'SUPPORT_COMMERCIAL_SCOPE_CONFLICT') END;

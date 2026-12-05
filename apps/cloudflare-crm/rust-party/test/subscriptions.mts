@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {setTimeout as delay} from "node:timers/promises";
-import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
+import {ContractService,ContractState} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -144,8 +144,9 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   await verifySubscriptionBrowser(f,subscriptionId);
   assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,9n);
   await verifyCaseUsage(f,subscriptionId);
+  const contractVersion=await verifyContractualCase(f,contractId);
   const stop=Date.now()+60_000;
-  await fixtureRpc(dispatch,ContractService.method.terminateContract,admin,{contractId,effectiveAt:ts(stop),reason:"Subscription fixture end",precondition:pre(contract.version)});
+  await fixtureRpc(dispatch,ContractService.method.terminateContract,admin,{contractId,effectiveAt:ts(stop),reason:"Subscription fixture end",precondition:pre(contractVersion)});
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,{...grant,asOf:ts(stop)})).body.status,EntitlementStatus.CONTRACT_INELIGIBLE);
   await fixtureRpc(dispatch,rpc.transitionSubscription,admin,{subscriptionId,transition:SubscriptionTransition.TERMINATE,precondition:pre(10n)});
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,grant)).body.status,EntitlementStatus.SUBSCRIPTION_INACTIVE);
@@ -155,6 +156,104 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.subscriptions.native",result:"PASS",source_sha:f.sourceSha,
     all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true,browser_reload_recovery:true}));
+}
+
+// Independent contractual SLA fixture after existing usage assertions. The
+// previous lifecycle is unchanged; only the real Contract owner may amend.
+async function verifyContractualCase(f:Fixture,contractId:string){
+  const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
+  const c=CaseService.method,s=SlaService.method,k=ContractService.method;
+  const current=(await fixtureRpc(dispatch,k.getContract,viewer,{contractId})).body.contract;
+  assert.ok(current&&current.effectiveState===ContractState.ACTIVE);
+  const line=current.source?.lines[0],terms=current.revisions.at(-1)?.terms;
+  assert.ok(line&&terms?.expiresAt);
+  const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+  assert.ok(identity);
+  const teamId=randomUUID(),queueId=randomUUID(),nextQueue=randomUUID(),calendarId=randomUUID();
+  await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{
+    teamId,name:"Contract service "+teamId,description:"Contractual policy test",roster:{memberEmails:[identity]},precondition:key(),
+  });
+  for(const id of [queueId,nextQueue])await fixtureRpc(dispatch,c.createQueue,admin,{queueId:id,teamId,name:"Contract service "+id,precondition:key()});
+  await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{
+    calendarId,active:true,timezone:"UTC",weekly:Array.from({length:7},(_,i)=>({weekday:i+1,windows:[{startMinute:0,endMinute:1440}]})),precondition:key(),
+  });
+  const base={active:true,queueId,calendarId,calendarVersion:1n};
+  const normalDefault=randomUUID();
+  await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...base,policyId:normalDefault,priority:CasePriority.NORMAL,
+    firstResponseSeconds:3600n,resolutionSeconds:14400n,precondition:key()});
+  const savePolicies=async(seconds:bigint)=>{
+    const result=[];
+    for(const priority of [CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT]){
+      const policyId=randomUUID();
+      const saved=(await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...base,policyId,priority,contractualOnly:true,
+        firstResponseSeconds:seconds,resolutionSeconds:seconds*4n,precondition:key()})).body.policy;
+      assert.ok(saved?.contractualOnly);
+      result.push({policyId,version:saved.version});
+    }
+    const [low,normal,high,urgent]=result;
+    assert.ok(low&&normal&&high&&urgent);
+    return {low,normal,high,urgent};
+  };
+  const defaults=await savePolicies(1800n),specific=await savePolicies(900n);
+  const effectiveAt=Date.now()+1800;
+  const amendment={contractId,terms:{...terms,effectiveFrom:ts(effectiveAt),serviceTerms:{
+    defaults:{sla:defaults},lines:[{line:{lineIndex:0,catalogItemId:line.catalogItemId,
+      catalogItemVersionId:line.catalogItemVersionId,priceBookVersionId:line.priceBookVersionId},terms:{sla:specific}}]
+  }},reason:"Contractual service fixture",precondition:pre(current.version)};
+  const amended=(await fixtureRpc(dispatch,k.amendContract,admin,amendment)).body.contract;
+  assert.ok(amended);
+  assert.equal(amended.revisions.at(-1)?.terms?.serviceTerms?.lines[0]?.terms?.sla?.normal?.policyId,specific.normal.policyId);
+  assert.equal((await fixtureRpc(dispatch,k.amendContract,admin,amendment)).body.receipt?.replayed,true);
+  await delay(Math.max(0,effectiveAt-Date.now()+30));
+  const caseId=randomUUID();
+  const scope={contractId,contractVersion:amended.version,lineIndex:0,serviceCode:"support"};
+  const request={caseId,accountId,subject:"Contract SLA "+caseId,description:"Synthetic contractual service",priority:CasePriority.NORMAL,queueId,commercialScope:scope,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,viewer,request)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,commercialScope:{...scope,contractVersion:current.version}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,commercialScope:{...scope,lineIndex:999999}})).status,400);
+  const created=(await fixtureRpc(dispatch,c.createCase,admin,request)).body;
+  assert.equal(created.case?.commercialScope?.contractVersion,amended.version);
+  assert.equal(created.case?.commercialScope?.contractRevision,amended.revisions.at(-1)?.version);
+  assert.equal(created.case?.commercialScope?.sla?.normal?.policyId,specific.normal.policyId);
+  assert.equal(created.case?.commercialScope?.contractState,ContractState.ACTIVE);
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,request)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
+  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
+  const read=async()=>(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId})).body.snapshot;
+  const initial=await read();
+  assert.ok(initial?.policy?.contractualOnly);
+  assert.equal(initial.policy.policyId,specific.normal.policyId);
+  assert.equal(initial.firstResponse?.targetSeconds,900n);
+  assert.equal(initial.resolution?.targetSeconds,3600n);
+  const unscopedId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{...request,caseId:unscopedId,subject:"Unscoped "+unscopedId,commercialScope:undefined,precondition:key()});
+  assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:unscopedId})).body.snapshot?.policy?.policyId,normalDefault);
+  // New policy revisions and queue moves cannot rewrite the pinned agreement.
+  await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...base,policyId:specific.normal.policyId,priority:CasePriority.NORMAL,
+    contractualOnly:true,firstResponseSeconds:300n,resolutionSeconds:1200n,precondition:pre(1n)});
+  await fixtureRpc(dispatch,c.assignCase,admin,{caseId,queueId:nextQueue,precondition:pre(1n)});
+  const moved=await read();
+  assert.equal(moved?.policy?.version,1n);
+  assert.equal(moved?.policy?.policyId,specific.normal.policyId);
+  assert.deepEqual(moved?.resolution?.dueAt,initial.resolution?.dueAt);
+  await fixtureRpc(dispatch,c.changeCasePriority,admin,{caseId,priority:CasePriority.URGENT,precondition:pre(2n)});
+  assert.equal((await read())?.policy?.policyId,specific.urgent.policyId);
+  await fixtureRpc(dispatch,c.startCase,admin,{caseId,precondition:pre(3n)});
+  await fixtureRpc(dispatch,c.resolveCase,admin,{caseId,resolutionReason:"Contract service delivered",precondition:pre(4n)});
+  assert.ok((await read())?.resolution?.completedAt);
+  const history=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId,page:{pageSize:25}})).body.events;
+  assert.equal(history.length,5);
+  for(const event of history)assert.deepEqual(event.snapshot?.commercialScope,created.case?.commercialScope);
+  const rows=await sql("SELECT commercial_scope FROM crm_support_cases WHERE tenant=? AND id=?","tenant-a",caseId);
+  assert.equal(rows.length,1);
+  const stored=JSON.parse(String(rows[0]?.commercial_scope)) as {contract_id:string;line:{line_index:number};sla:{normal:{policy_id:string}}};
+  assert.equal(stored.contract_id,contractId);
+  assert.equal(stored.line.line_index,0);
+  assert.equal(stored.sla.normal.policy_id,specific.normal.policyId);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.service.contractual-sla",result:"PASS",source_sha:f.sourceSha,
+    owner_line_precedence:true,immutable_case_scope:true,queue_move:true,priority_change:true,ordinary_fallback:true}));
+  return amended.version;
 }
 
 async function verifySubscriptionBrowser(f:Fixture,subscriptionId:string){

@@ -625,6 +625,12 @@ pub(crate) async fn mutate(
                 if case.account_id.as_deref() != Some(value.source.account_id.as_str()) {
                     return Err(invalid("SUBSCRIPTION_CASE_ACCOUNT_MISMATCH"));
                 }
+                if case.commercial_scope.as_ref().is_some_and(|scope| {
+                    scope.contract_id != value.source.contract_id
+                        || scope.line.line_index != value.source.line_index
+                }) {
+                    return Err(invalid("SUBSCRIPTION_CASE_COMMERCIAL_LINE_MISMATCH"));
+                }
                 usage_case_id = Some(case_id);
             }
             value
