@@ -177,11 +177,11 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           {record.status===CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"reopen",record})}>Открыть повторно</Button>}{" "}
           <Button disabled={locked} onClick={()=>open({kind:"note",record})}>Добавить внутреннюю заметку</Button>
         </>}
-        <CaseCoveragePanel key={record.caseId} record={record} canWrite={canWrite&&!detail.stale}
+        <CaseCoveragePanel key={"coverage:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale}
           parentLocked={locked||detail.stale}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
           parentLocked={locked} refreshCase={refresh}/>
-        <CaseDepthPanel key={record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
+        <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
         <h3>История обращения</h3>
         <ol>{detail.data?.history.events.map(e=><li key={e.version.toString()}>
           <strong>{eventLabels[e.kind]??e.kind}</strong>{" · "}{dateText(e.occurredAt)}{" · "}{e.actor}
