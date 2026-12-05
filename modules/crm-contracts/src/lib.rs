@@ -255,9 +255,14 @@ impl Contract {
         now: i64,
     ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
-        let terms = terms.validate()?;
-        self.validate_service_terms(&terms)?;
+        let mut terms = terms.validate()?;
         let previous = self.latest_terms()?;
+        // Older clients omit the additive field. Only a supplied structure
+        // changes existing structured commitments.
+        if terms.service_terms.is_none() {
+            terms.service_terms = previous.service_terms.clone();
+        }
+        self.validate_service_terms(&terms)?;
         if self.execution.is_none()
             || self.termination.is_some()
             || now >= previous.expires_at

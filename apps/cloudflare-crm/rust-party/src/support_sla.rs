@@ -311,7 +311,7 @@ pub(super) async fn save_calendar(
     Ok(finish(ctx, &fingerprint, write).await)
 }
 
-fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevision) -> WriteResult<SlaPolicy> {
+pub(super) fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevision) -> WriteResult<SlaPolicy> {
     if !revision.active
         || !calendar.calendar.active
         || calendar.calculation_version != CALCULATION_VERSION

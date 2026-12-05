@@ -260,6 +260,80 @@ async fn append(
     }
 }
 
+/// Validate exact immutable policy and calendar revisions by their original
+/// Support owner. Do not query another owner's table directly or rebind latest.
+pub(super) async fn validate_service_terms(
+    ctx: &Context<'_>,
+    terms: &crm_contracts::service_terms::ServiceTerms,
+) -> WriteResult<()> {
+    use crm_contracts::service_terms::TermOverride;
+    use crm_support::Priority;
+    terms.validate().map_err(domain)?;
+    if let TermOverride::Defined(sla) = &terms.sla {
+        for (reference, priority) in [
+            (&sla.low, Priority::Low),
+            (&sla.normal, Priority::Normal),
+            (&sla.high, Priority::High),
+            (&sla.urgent, Priority::Urgent),
+        ] {
+            let policy = crate::support_sla::get_policy(
+                ctx.db,
+                &ctx.actor.tenant,
+                &reference.policy_id,
+                Some(reference.version),
+            )
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| {
+                rejected("CONTRACTS_SERVICE_POLICY_NOT_FOUND", ErrorCategory::NotFound)
+            })?;
+            if policy.priority != priority {
+                return Err(invalid("CONTRACTS_SERVICE_POLICY_PRIORITY_MISMATCH"));
+            }
+            let calendar = crate::support_sla::get_calendar(
+                ctx.db,
+                &ctx.actor.tenant,
+                &policy.calendar_id,
+                Some(policy.calendar_version),
+            )
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| {
+                rejected("CONTRACTS_SERVICE_CALENDAR_NOT_FOUND", ErrorCategory::NotFound)
+            })?;
+            crate::support_sla::domain_policy(&policy, calendar)?;
+        }
+    }
+    Ok(())
+}
+
+async fn validate_contract_service_terms(ctx: &Context<'_>, value: &Contract) -> WriteResult<()> {
+    use crm_contracts::service_terms::AgreedServiceTerms;
+    let Some(terms) = &value.latest_terms().map_err(domain)?.service_terms else {
+        return Ok(());
+    };
+    validate_service_terms(ctx, &terms.defaults).await?;
+    for entry in &terms.lines {
+        validate_service_terms(ctx, &entry.terms).await?;
+        if let Some(reference) = &entry.agreed_plan {
+            let plan = crate::contract_subscriptions::get_plan(
+                ctx.db,
+                &ctx.actor.tenant,
+                &reference.plan_id,
+                Some(reference.version),
+            )
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| {
+                rejected("CONTRACTS_SERVICE_PLAN_NOT_FOUND", ErrorCategory::NotFound)
+            })?;
+            let agreed = AgreedServiceTerms::from_plan(&entry.line, &plan).map_err(domain)?;
+            validate_service_terms(ctx, &agreed.terms).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn create(
     ctx: &Context<'_>,
     id: &str,
@@ -296,6 +370,7 @@ pub(super) async fn create(
     }
     let value =
         Contract::create(id, source, order_version, account_id, terms, now).map_err(domain)?;
+    validate_contract_service_terms(ctx, &value).await?;
     append(ctx, value, 0, "create", &digest).await
 }
 
@@ -340,5 +415,8 @@ where
         .map_err(domain)?;
     }
     apply(&mut contract, expected).map_err(domain)?;
+    if matches!(action, "amend" | "execute") {
+        validate_contract_service_terms(ctx, &contract).await?;
+    }
     append(ctx, contract, expected, action, &digest).await
 }

@@ -9,6 +9,7 @@ publish = false
 crm-module-sdk = { path = "../../crates/crm-module-sdk" }
 crm-orders = { path = "../crm-orders" }
 serde = { workspace = true }
+jiff = { workspace = true }
 
 [lints]
 workspace = true

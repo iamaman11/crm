@@ -288,6 +288,9 @@ pub(crate) async fn publish_plan(
         return replay(receipt, &hash);
     }
     let plan = plan.validate().map_err(domain)?;
+    if let Some(terms) = &plan.service_terms {
+        contracts::validate_service_terms(ctx, terms).await?;
+    }
     let snapshot = serde_json::to_string(&plan).map_err(|_| decode_failed())?;
     let write = bind(ctx.db,
         "INSERT INTO crm_subscription_plan_revisions(tenant,plan_id,version,catalog_item_id,catalog_item_version_id,price_book_version_id,snapshot,actor,request_id,occurred_at,idempotency_key,idempotency_digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_subscription_plan_revisions WHERE tenant=? AND plan_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_subscription_plan_receipts WHERE tenant=? AND key=?)",

@@ -105,6 +105,9 @@ impl WarrantyTerms {
         {
             return Err(invalid("CONTRACTS_WARRANTY_TERMS_INVALID"));
         }
+        jiff::tz::TimeZoneDatabase::bundled()
+            .get(&self.timezone)
+            .map_err(|_| invalid("CONTRACTS_WARRANTY_TIMEZONE_INVALID"))?;
         let mut codes = BTreeSet::new();
         for code in self
             .covered_service_codes
@@ -399,6 +402,190 @@ impl ContractServiceTerms {
     }
 }
 
+/// A recorded fact is not inferred from a fulfilled Order. Its reference is
+/// an operator-recorded evidence identifier, not a claim of external verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WarrantyEvidence {
+    pub occurred_at: i64,
+    pub recorded_at: i64,
+    pub reference: String,
+}
+
+impl WarrantyEvidence {
+    pub fn validate(&self) -> DomainResult<()> {
+        super::required(&self.reference, 254)?;
+        if self.occurred_at <= 0 || self.recorded_at < self.occurred_at {
+            return Err(invalid("CONTRACTS_WARRANTY_EVIDENCE_TIME_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct WarrantyInstanceEvidence {
+    pub delivery: Option<WarrantyEvidence>,
+    pub installation: Option<WarrantyEvidence>,
+    pub acceptance: Option<WarrantyEvidence>,
+}
+
+impl WarrantyInstanceEvidence {
+    pub fn validate(&self) -> DomainResult<()> {
+        for evidence in [&self.delivery, &self.installation, &self.acceptance]
+            .into_iter()
+            .flatten()
+        {
+            evidence.validate()?;
+        }
+        Ok(())
+    }
+
+    fn start_as_of(&self, start: WarrantyStart, at: i64) -> Option<i64> {
+        let evidence = match start {
+            WarrantyStart::Fixed { at } => return Some(at),
+            WarrantyStart::Delivery => &self.delivery,
+            WarrantyStart::Installation => &self.installation,
+            WarrantyStart::Acceptance => &self.acceptance,
+        };
+        evidence
+            .as_ref()
+            .filter(|value| value.recorded_at <= at)
+            .map(|value| value.occurred_at)
+    }
+}
+
+/// Immutable source identity of one serviced or installed instance. The
+/// persistence adapter must validate tenant/account, revision, quantity and
+/// uniqueness before committing any such record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceInstance {
+    pub instance_id: String,
+    pub contract_id: String,
+    pub contract_revision: i64,
+    pub line: ServiceLine,
+    pub serial: Option<String>,
+    pub evidence: WarrantyInstanceEvidence,
+}
+
+impl ServiceInstance {
+    pub fn validate_against(&self, contract: &Contract) -> DomainResult<()> {
+        id(&self.instance_id)?;
+        if self.contract_id != contract.contract_id
+            || !contract
+                .revisions
+                .iter()
+                .any(|revision| revision.version == self.contract_revision)
+        {
+            return Err(conflict("CONTRACTS_SERVICE_INSTANCE_SOURCE_MISMATCH"));
+        }
+        self.line.validate_against(contract)?;
+        if let Some(serial) = &self.serial {
+            super::required(serial, 254)?;
+        }
+        self.evidence.validate()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarrantyStatus {
+    AwaitingEvidence,
+    NotStarted,
+    Active,
+    Expired,
+    Excluded,
+    Uncovered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WarrantyPeriod {
+    pub start: i64,
+    pub end: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WarrantyEvaluation {
+    pub status: WarrantyStatus,
+    pub period: Option<WarrantyPeriod>,
+    pub as_of: i64,
+}
+
+impl WarrantyTerms {
+    /// Add calendar days/months in the agreed timezone, preserving local time
+    /// and clamping month-end. For an ambiguous/skipped expiry choose the later
+    /// instant explicitly (never shorten the recorded warranty at a DST change).
+    /// The caller pins the result alongside the accepted evidence/revision.
+    pub fn period_from(&self, start: i64) -> DomainResult<WarrantyPeriod> {
+        self.validate()?;
+        if start <= 0 {
+            return Err(invalid("CONTRACTS_WARRANTY_START_INVALID"));
+        }
+        let zone = jiff::tz::TimeZoneDatabase::bundled()
+            .get(&self.timezone)
+            .map_err(|_| invalid("CONTRACTS_WARRANTY_TIMEZONE_INVALID"))?;
+        let timestamp = jiff::Timestamp::from_nanosecond(i128::from(start))
+            .map_err(|_| invalid("CONTRACTS_WARRANTY_START_INVALID"))?;
+        let local = timestamp.to_zoned(zone.clone()).datetime();
+        let span = match self.duration {
+            WarrantyDuration::CalendarDays(days) => jiff::Span::new().days(i64::from(days)),
+            WarrantyDuration::CalendarMonths(months) => jiff::Span::new().months(i64::from(months)),
+        };
+        let expiry = local
+            .checked_add(span)
+            .map_err(|_| invalid("CONTRACTS_WARRANTY_EXPIRY_INVALID"))?;
+        let end = zone
+            .to_ambiguous_timestamp(expiry)
+            .later()
+            .map_err(|_| invalid("CONTRACTS_WARRANTY_EXPIRY_INVALID"))?;
+        let end = i64::try_from(end.as_nanosecond())
+            .map_err(|_| invalid("CONTRACTS_WARRANTY_EXPIRY_INVALID"))?;
+        if end <= start {
+            return Err(invalid("CONTRACTS_WARRANTY_EXPIRY_INVALID"));
+        }
+        Ok(WarrantyPeriod { start, end })
+    }
+
+    /// Warranty coverage is independent of payment and subscription usage.
+    /// Agreement/instance selection and validity of the original commitment
+    /// are checked by the owner before calling this pure calculation.
+    pub fn evaluate(
+        &self,
+        evidence: &WarrantyInstanceEvidence,
+        service_code: &str,
+        at: i64,
+    ) -> DomainResult<WarrantyEvaluation> {
+        self.validate()?;
+        evidence.validate()?;
+        id(service_code)?;
+        if at <= 0 {
+            return Err(invalid("CONTRACTS_WARRANTY_AS_OF_INVALID"));
+        }
+        let period = evidence
+            .start_as_of(self.start, at)
+            .map(|start| self.period_from(start))
+            .transpose()?;
+        let status = match self.service_scope(service_code) {
+            WarrantyServiceScope::Excluded => WarrantyStatus::Excluded,
+            WarrantyServiceScope::Uncovered => WarrantyStatus::Uncovered,
+            WarrantyServiceScope::Covered => match period {
+                None => WarrantyStatus::AwaitingEvidence,
+                Some(p) if at < p.start => WarrantyStatus::NotStarted,
+                Some(p) if at >= p.end => WarrantyStatus::Expired,
+                Some(_) => WarrantyStatus::Active,
+            },
+        };
+        Ok(WarrantyEvaluation {
+            status,
+            period,
+            as_of: at,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +680,71 @@ mod tests {
         let mut value = warranty();
         value.start = WarrantyStart::Fixed { at: 0 };
         assert!(value.validate().is_err());
+    }
+
+
+    fn nanos(value: &str) -> i64 {
+        let timestamp: jiff::Timestamp = value.parse().unwrap();
+        i64::try_from(timestamp.as_nanosecond()).unwrap()
+    }
+
+    #[test]
+    fn individual_evidence_and_half_open_calendar_month_warranty() {
+        let mut terms = warranty();
+        terms.duration = WarrantyDuration::CalendarMonths(1);
+        let start = nanos("2024-01-31T12:00:00Z");
+        let later = nanos("2024-02-01T12:00:00Z");
+        let evidence = WarrantyInstanceEvidence {
+            installation: Some(WarrantyEvidence {
+                occurred_at: start,
+                recorded_at: later,
+                reference: "installation-1".into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            terms.evaluate(&evidence, "repair", start).unwrap().status,
+            WarrantyStatus::AwaitingEvidence
+        );
+        let period = terms.period_from(start).unwrap();
+        assert_eq!(period.end, nanos("2024-02-29T12:00:00Z"));
+        assert_eq!(
+            terms.evaluate(&evidence, "repair", later).unwrap().status,
+            WarrantyStatus::Active
+        );
+        assert_eq!(
+            terms.evaluate(&evidence, "repair", period.end).unwrap().status,
+            WarrantyStatus::Expired
+        );
+        let second = WarrantyInstanceEvidence {
+            installation: Some(WarrantyEvidence {
+                occurred_at: later,
+                recorded_at: later,
+                reference: "installation-2".into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            terms.evaluate(&second, "repair", period.end).unwrap().status,
+            WarrantyStatus::Active
+        );
+        assert_eq!(
+            terms.evaluate(&second, "accidental-damage", later).unwrap().status,
+            WarrantyStatus::Excluded
+        );
+    }
+
+    #[test]
+    fn calendar_day_keeps_local_time_across_spring_dst() {
+        let mut terms = warranty();
+        terms.duration = WarrantyDuration::CalendarDays(1);
+        let start = nanos("2024-03-30T12:00:00Z");
+        assert_eq!(
+            terms.period_from(start).unwrap().end,
+            nanos("2024-03-31T11:00:00Z")
+        );
+        terms.timezone = "Not/AZone".into();
+        assert!(terms.validate().is_err());
     }
 
     #[test]
