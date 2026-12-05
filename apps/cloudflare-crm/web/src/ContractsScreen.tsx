@@ -162,7 +162,7 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
           changed={mutation.changed} onSave={(serviceTerms,effectiveFrom,amendReason)=>void mutation.runIntent(()=>{
             const previous=selected.revisions.at(-1)?.terms;
             if(!previous)throw Error("Редакция договора отсутствует");
-            return prepareMutation(api.contracts.amendContract,{contractId:selected.contractId,terms:{...previous,effectiveFrom:timestamp(effectiveFrom),serviceTerms},reason:amendReason,precondition:pre()},selected.contractId);
+            return prepareMutation(api.contracts.amendContract,{contractId:selected.contractId,terms:{terms:previous.terms,obligations:previous.obligations,renewalReference:previous.renewalReference,expiresAt:previous.expiresAt,effectiveFrom:timestamp(effectiveFrom),serviceTerms},reason:amendReason,precondition:pre()},selected.contractId);
           },()=>refresh(selected.contractId))}/>}
       <Card title="История операций">
         <QueryNotice query={history}/>
