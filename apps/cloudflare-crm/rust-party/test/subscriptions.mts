@@ -281,11 +281,11 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
       // original receipt, not just a fresh browser load.
       const coverageHeading=page.getByRole("heading",{name:"Договоры и права на обслуживание",exact:true});
       await page.goto(f.base+"/#service?caseId="+encodeURIComponent(otherCase)+"&accountId="+encodeURIComponent(otherAccount));
-      await page.getByRole("heading",{name:"Service coverage "+otherCase,exact:true}).waitFor();
+      await page.getByRole("heading",{name:"Service coverage "+otherCase,level:3,exact:true}).waitFor();
       await page.getByText("Подписок нет. Обычная обработка обращения доступна.",{exact:true}).waitFor();
       assert.equal(await coverageHeading.count(),1);
       await page.goto(route);
-      await page.getByRole("heading",{name:"Service coverage "+caseId,exact:true}).waitFor();
+      await page.getByRole("heading",{name:"Service coverage "+caseId,level:3,exact:true}).waitFor();
       await page.getByText(/support: 1 ticket · v10/).waitFor();
       assert.equal(await coverageHeading.count(),1);
       await page.getByRole("button",{name:"Проверить подписку "+subscriptionId,exact:true}).click();
@@ -294,7 +294,7 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
       await page.getByRole("link",{name:"Договор",exact:true}).click();
       await page.getByRole("button",{name:"Открыть подписку "+subscriptionId,exact:true}).click();
       await page.getByRole("link",{name:"Обращение",exact:true}).click();
-      await page.getByRole("heading",{name:"Service coverage "+caseId,exact:true}).waitFor();
+      await page.getByRole("heading",{name:"Service coverage "+caseId,level:3,exact:true}).waitFor();
       await page.getByText(/support: 1 ticket · v10/).waitFor();
       assert.equal(await coverageHeading.count(),1);
     }finally{await context.close();}
