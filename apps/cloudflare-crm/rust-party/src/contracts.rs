@@ -337,6 +337,61 @@ async fn validate_contract_service_terms(ctx: &Context<'_>, value: &Contract) ->
     Ok(())
 }
 
+/// Service reads the original commercial aggregate using a signed tenant
+/// and explicit account/line. Never infer a contract from an Account's first
+/// result or accept client-calculated SLA durations.
+pub(super) async fn resolve_service_scope(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    request: &crm_contracts::service_terms::ServiceScopeRequest,
+    at: i64,
+) -> WriteResult<crm_contracts::service_terms::ResolvedServiceScope> {
+    use crm_contracts::service_terms::ResolvedServiceScope;
+    request.validate().map_err(domain)?;
+    let contract = get(db, tenant, &request.contract_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("CONTRACTS_SERVICE_SCOPE_NOT_FOUND", ErrorCategory::NotFound))?;
+    if contract.source.account_id.as_deref() != Some(account_id) {
+        return Err(rejected(
+            "CONTRACTS_SERVICE_SCOPE_NOT_FOUND",
+            ErrorCategory::NotFound,
+        ));
+    }
+    if contract.version != request.contract_version {
+        return Err(conflict("CONTRACTS_SERVICE_SCOPE_VERSION_CONFLICT"));
+    }
+    let reference = contract
+        .terms_as_of(at)
+        .and_then(|revision| revision.terms.service_terms.as_ref())
+        .and_then(|terms| {
+            terms
+                .lines
+                .iter()
+                .find(|entry| entry.line.line_index == request.line_index)
+        })
+        .and_then(|entry| entry.agreed_plan.as_ref());
+    let plan = match reference {
+        Some(reference) => Some(
+            crate::contract_subscriptions::get_plan(
+                db,
+                tenant,
+                &reference.plan_id,
+                Some(reference.version),
+            )
+            .await
+            .map_err(read_failed)?
+            .ok_or_else(|| {
+                rejected("CONTRACTS_SERVICE_PLAN_NOT_FOUND", ErrorCategory::NotFound)
+            })?,
+        ),
+        None => None,
+    };
+    ResolvedServiceScope::resolve(&contract, account_id, request, plan.as_ref(), at)
+        .map_err(domain)
+}
+
 pub(super) async fn create(
     ctx: &Context<'_>,
     id: &str,

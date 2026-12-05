@@ -284,7 +284,8 @@ pub struct ContractServiceTerms {
     pub lines: Vec<LineServiceTerms>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TermsSource {
     ContractLine,
     ContractDefault,
@@ -378,12 +379,12 @@ impl ContractServiceTerms {
             .lines
             .iter()
             .find(|entry| entry.line.line_index == line.line_index);
-        if let Some(reference) = entry.and_then(|entry| entry.agreed_plan.as_ref()) {
-            if plan.is_none_or(|value| {
-                value.plan_id != reference.plan_id || value.plan_version != reference.version
-            }) {
-                return Err(conflict("CONTRACTS_SERVICE_AGREED_PLAN_MISMATCH"));
-            }
+        match (entry.and_then(|entry| entry.agreed_plan.as_ref()), plan) {
+            (None, None) => {}
+            (Some(reference), Some(value))
+                if value.plan_id == reference.plan_id
+                    && value.plan_version == reference.version => {}
+            _ => return Err(conflict("CONTRACTS_SERVICE_AGREED_PLAN_MISMATCH")),
         }
         let selected = entry.map(|entry| &entry.terms);
         let agreed = plan.map(|value| &value.terms);
@@ -398,6 +399,112 @@ impl ContractServiceTerms {
                 &self.defaults.warranty,
                 agreed.map(|terms| &terms.warranty),
             ),
+        })
+    }
+}
+
+/// A user selects one explicit commercial line. A browser never submits
+/// resolved deadlines, effective contract state or an arbitrary SLA policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceScopeRequest {
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub line_index: u32,
+    pub service_code: String,
+}
+
+impl ServiceScopeRequest {
+    pub fn validate(&self) -> DomainResult<()> {
+        id(&self.contract_id)?;
+        id(&self.service_code)?;
+        if self.contract_version <= 0 {
+            return Err(invalid("CONTRACTS_SERVICE_SCOPE_VERSION_INVALID"));
+        }
+        Ok(())
+    }
+}
+
+/// Frozen commercial provenance. A warranty template is not yet a warranty
+/// decision; individual delivery or acceptance evidence is evaluated separately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedServiceScope {
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub contract_revision: Option<i64>,
+    pub contract_state: super::EffectiveState,
+    pub account_id: String,
+    pub line: ServiceLine,
+    pub service_code: String,
+    pub as_of: i64,
+    pub agreed_plan: Option<AgreedPlanReference>,
+    pub sla_source: TermsSource,
+    pub sla: Option<ContractualSla>,
+    pub warranty_source: TermsSource,
+    pub warranty: Option<WarrantyTerms>,
+}
+
+impl ResolvedServiceScope {
+    /// Resolve a single line of the exact selected agreement. The caller
+    /// provides the immutable plan revision retrieved from the original owner.
+    /// Inactive agreements still identify the requested service but do not
+    /// promise a contractual SLA or grant paid coverage.
+    pub fn resolve(
+        contract: &Contract,
+        account_id: &str,
+        request: &ServiceScopeRequest,
+        plan: Option<&super::subscriptions::SubscriptionPlanRevision>,
+        at: i64,
+    ) -> DomainResult<Self> {
+        request.validate()?;
+        id(account_id)?;
+        if contract.contract_id != request.contract_id
+            || contract.version != request.contract_version
+        {
+            return Err(conflict("CONTRACTS_SERVICE_SCOPE_VERSION_CONFLICT"));
+        }
+        if contract.source.account_id.as_deref() != Some(account_id) {
+            return Err(conflict("CONTRACTS_SERVICE_SCOPE_ACCOUNT_MISMATCH"));
+        }
+        if at <= 0 || at < contract.updated_at {
+            return Err(invalid("CONTRACTS_SERVICE_SCOPE_TIME_INVALID"));
+        }
+        let line = ServiceLine::from_contract(contract, request.line_index)?;
+        let revision = contract.terms_as_of(at);
+        let empty = ContractServiceTerms::default();
+        let terms = revision
+            .and_then(|revision| revision.terms.service_terms.as_ref())
+            .unwrap_or(&empty);
+        let agreed_plan = terms
+            .lines
+            .iter()
+            .find(|entry| entry.line.line_index == request.line_index)
+            .and_then(|entry| entry.agreed_plan.clone());
+        let plan = plan
+            .map(|value| AgreedServiceTerms::from_plan(&line, value))
+            .transpose()?;
+        let resolved = terms.resolve(contract, &line, plan.as_ref())?;
+        let state = contract.state_as_of(at);
+        let sla = if state == super::EffectiveState::Active {
+            resolved.sla.value.cloned()
+        } else {
+            None
+        };
+        Ok(Self {
+            contract_id: contract.contract_id.clone(),
+            contract_version: contract.version,
+            contract_revision: revision.map(|value| value.version),
+            contract_state: state,
+            account_id: account_id.to_owned(),
+            line,
+            service_code: request.service_code.clone(),
+            as_of: at,
+            agreed_plan,
+            sla_source: resolved.sla.source,
+            sla,
+            warranty_source: resolved.warranty.source,
+            warranty: resolved.warranty.value.cloned(),
         })
     }
 }
