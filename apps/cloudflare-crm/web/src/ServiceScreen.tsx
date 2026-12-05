@@ -2,7 +2,7 @@ import {contractStateLabel,caseStatusLabels as statusLabels,casePriorityLabels a
 import {useCallback,useEffect,useState} from "react";
 import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
-import {CasePriority,CaseStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {CasePriority,CaseStatus,MemberRole,WarrantyCoverageStatus} from "@ultimate-crm/client/cloudflare";
 import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
@@ -184,7 +184,12 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           <p>Позиция {(record.commercialScope.line?.lineIndex??0)+1} · {record.commercialScope.line?.catalogItemId} · {record.commercialScope.serviceCode} · {contractStateLabel(record.commercialScope.contractState)}</p>
           <p>{record.commercialScope.sla?"Применяются договорные политики SLA":"Договорной SLA не применяется: обычная политика очереди, если настроена."} · на {dateText(record.commercialScope.asOf)}</p>
           {record.commercialScope.agreedPlan&&<p>Согласованный тариф {record.commercialScope.agreedPlan.planId} · версия {record.commercialScope.agreedPlan.version.toString()}</p>}
-          {record.commercialScope.warranty&&<p>Согласованные гарантийные условия найдены. Наличие покрытия для конкретного экземпляра ещё не подтверждено.</p>}
+          {record.commercialScope.instanceWarranty?<section aria-label="Гарантийное покрытие">
+            <h4>Гарантия на дату обращения</h4>
+            <p>Экземпляр {record.commercialScope.instanceWarranty.instance?.instanceId} · v{record.commercialScope.instanceWarranty.instance?.version.toString()} · серийный номер {record.commercialScope.instanceWarranty.serial??"—"}</p>
+            <p>{warrantyStatusLabel(record.commercialScope.instanceWarranty.status)} · {dateText(record.commercialScope.instanceWarranty.startsAt)} — {dateText(record.commercialScope.instanceWarranty.expiresAt)}</p>
+            <p>Редакция при регистрации: {record.commercialScope.instanceWarranty.contractRevision.toString()} · проверено {dateText(record.commercialScope.instanceWarranty.asOf)}</p>
+          </section>:record.commercialScope.warranty&&<p>Согласованные гарантийные условия найдены. Наличие покрытия для конкретного экземпляра ещё не подтверждено.</p>}
         </section>}
         <CaseCoveragePanel key={"coverage:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale}
           parentLocked={locked||detail.stale}/>
@@ -306,7 +311,11 @@ function readCommercialSelection(data:FormData){
   const serviceCode=optionalField(data,"commercialServiceCode")?.trim();
   if(!version||!/^\d+$/.test(version)||rawLine===undefined||!/^\d+$/.test(rawLine)||!serviceCode)
     throw Error("Выберите актуальную версию договора, позицию и код услуги.");
-  return {contractId,contractVersion:BigInt(version),lineIndex:Number(rawLine),serviceCode};
+  const instanceId=optionalField(data,"commercialInstanceId");
+  const instanceVersion=optionalField(data,"commercialInstanceVersion");
+  if(instanceId&&(!instanceVersion||!/^\d+$/.test(instanceVersion)))throw Error("Выберите актуальную версию экземпляра.");
+  return {contractId,contractVersion:BigInt(version),lineIndex:Number(rawLine),serviceCode,
+    ...(instanceId&&instanceVersion?{instance:{instanceId,version:BigInt(instanceVersion)}}:{})};
 }
 
 function CommercialSelection({accountId,changed}:{accountId:string;changed:()=>void}){
@@ -339,9 +348,44 @@ function CommercialSelection({accountId,changed}:{accountId:string;changed:()=>v
         <option value="">Выберите продукт или услугу</option>
         {ready&&selected.source?.lines.map((line,i)=><option key={i} value={String(i)}>{i+1}. {line.itemName} · {line.catalogItemId}</option>)}
       </SelectField>
+      {ready&&lineIndex!==""&&<InstanceSelection key={contractId+":"+lineIndex} contractId={contractId} accountId={accountId} lineIndex={Number(lineIndex)} changed={changed}/>}
       <TextField name="commercialServiceCode" label="Код запрошенной услуги" required maxLength={200}/>
       <p>Сервер применит согласованные условия выбранной позиции. Договор, не действующий на дату обращения, не даёт договорного SLA.</p>
     </>}
+  </section>;
+}
+
+function warrantyStatusLabel(status:WarrantyCoverageStatus){
+  switch(status){
+    case WarrantyCoverageStatus.AWAITING_EVIDENCE:return "Ожидает подтверждения начала гарантии";
+    case WarrantyCoverageStatus.NOT_STARTED:return "Гарантия ещё не началась";
+    case WarrantyCoverageStatus.ACTIVE:return "Гарантия действует";
+    case WarrantyCoverageStatus.EXPIRED:return "Гарантия истекла";
+    case WarrantyCoverageStatus.EXCLUDED:return "Услуга исключена из гарантии";
+    case WarrantyCoverageStatus.UNCOVERED:return "Услуга не покрывается гарантией";
+    case WarrantyCoverageStatus.AGREEMENT_INACTIVE:return "Договор не действует; гарантия не сохраняется";
+    default:return "Покрытие не определено";
+  }
+}
+function InstanceSelection({contractId,accountId,lineIndex,changed}:{contractId:string;accountId:string;lineIndex:number;changed:()=>void}){
+  const [cursor,setCursor]=useState("");
+  const [id,setId]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.contracts.listServiceInstances({contractId,lineIndex,page:{pageSize:50,pageToken:cursor}},{signal}),[contractId,lineIndex,cursor]));
+  const instances=query.data?.instances.filter(i=>i.contractId===contractId&&i.accountId===accountId&&i.line?.lineIndex===lineIndex)??[];
+  const selected=instances.find(i=>i.instanceId===id);
+  const ready=!!selected&&!query.stale&&!query.busy&&!query.error;
+  const reset=(next:string)=>{setCursor(next);setId("");changed();};
+  return <section aria-label="Выбор экземпляра">
+    <SelectField name="commercialInstanceId" label="Обслуживаемый экземпляр (необязательно)" value={id} onChange={e=>{setId(e.target.value);changed();}}>
+      <option value="">Без конкретного экземпляра</option>
+      {id&&!selected&&<option value={id}>Экземпляр недоступен</option>}
+      {instances.map(i=><option key={i.instanceId} value={i.instanceId}>{i.serial??i.instanceId} · v{i.version.toString()}</option>)}
+    </SelectField>
+    <input type="hidden" name="commercialInstanceVersion" value={ready?selected.version.toString():""}/>
+    <QueryNotice query={query}/>
+    {cursor&&<Button type="button" variant="secondary" disabled={query.busy} onClick={()=>reset("")}>В начало экземпляров</Button>}
+    {query.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={query.busy} onClick={()=>reset(query.data?.pageInfo?.nextPageToken??"")}>Другие экземпляры</Button>}
+    <p>Без выбора экземпляра гарантийное покрытие конкретного устройства не подтверждается.</p>
   </section>;
 }
 

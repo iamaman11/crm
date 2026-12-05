@@ -1,6 +1,7 @@
 import {contractStateLabel,sourceMoney} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {SubscriptionsPanel} from "./SubscriptionsPanel";
+import {ServiceInstancesPanel} from "./ServiceInstancesPanel";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {ContractState,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Contract} from "@ultimate-crm/client/cloudflare";
@@ -160,6 +161,7 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
       </Card>
     </Card>}
     <MutationNotice state={mutation}/>
+    {selected&&!historical&&<ServiceInstancesPanel key={selected.contractId} contract={selected} canWrite={canWrite} parentBusy={busy}/>}
     <SubscriptionsPanel canWrite={canWrite} contract={selected} initialAccountId={initialAccountId}/>
   </>;
 }

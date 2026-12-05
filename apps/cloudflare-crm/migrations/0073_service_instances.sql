@@ -120,3 +120,26 @@ CREATE TRIGGER crm_service_instance_receipt_update BEFORE UPDATE ON crm_service_
 BEGIN SELECT RAISE(ABORT,'CONTRACTS_SERVICE_INSTANCE_IMMUTABLE'); END;
 CREATE TRIGGER crm_service_instance_receipt_delete BEFORE DELETE ON crm_service_instance_receipts
 BEGIN SELECT RAISE(ABORT,'CONTRACTS_SERVICE_INSTANCE_IMMUTABLE'); END;
+
+-- Case intake pins the selected current instance version and its registered
+-- warranty terms. Later evidence never rewrites an existing case snapshot.
+CREATE TRIGGER crm_case_service_instance_scope_guard BEFORE INSERT ON crm_support_cases
+WHEN json_type(NEW.commercial_scope,'$.instance_warranty')='object'
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_service_instances_current i
+   WHERE i.tenant=NEW.tenant
+     AND i.instance_id=json_extract(NEW.commercial_scope,'$.instance_warranty.instance_id')
+     AND i.version=json_extract(NEW.commercial_scope,'$.instance_warranty.version')
+     AND i.account_id=json_extract(NEW.commercial_scope,'$.account_id')
+     AND i.contract_id=json_extract(NEW.commercial_scope,'$.contract_id')
+     AND i.line_index=json_extract(NEW.commercial_scope,'$.line.line_index')
+     AND i.registered_contract_version=json_extract(NEW.commercial_scope,'$.instance_warranty.registered_contract_version')
+     AND i.contract_revision=json_extract(NEW.commercial_scope,'$.instance_warranty.contract_revision')
+     AND i.serial IS json_extract(NEW.commercial_scope,'$.instance_warranty.serial')
+     AND i.occurred_at<=json_extract(NEW.commercial_scope,'$.as_of')
+     AND json_extract(i.snapshot,'$.warranty_source')=json_extract(NEW.commercial_scope,'$.instance_warranty.warranty_source')
+     AND json_extract(i.snapshot,'$.warranty') IS json_extract(NEW.commercial_scope,'$.instance_warranty.terms')
+     AND json_extract(NEW.commercial_scope,'$.instance_warranty.evaluation.as_of')=json_extract(NEW.commercial_scope,'$.as_of')
+ ) THEN RAISE(ABORT,'SUPPORT_CASE_SERVICE_INSTANCE_CONFLICT') END;
+END;
