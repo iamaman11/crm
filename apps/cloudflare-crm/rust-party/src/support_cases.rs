@@ -5,6 +5,7 @@ use super::{
     diagnostics::{MutationFailure, ReceiptUncertainty},
     now_nanos, parties,
 };
+use crm_contracts::service_terms::{ResolvedServiceScope, ServiceScopeRequest};
 use crm_customer_accounts::AccountStatus;
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use crm_support::{CaseStatus, LifecycleCommand, Priority};
@@ -14,7 +15,7 @@ use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
 const UNCONFIRMED: &str = "SUPPORT_COMMIT_UNCONFIRMED";
-const CASE_FIELDS: &str = "id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at";
+const CASE_FIELDS: &str = "id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,commercial_scope";
 const QUEUE_FIELDS: &str = "id,name,active,team_id,version";
 
 pub(super) struct Context<'a> {
@@ -49,6 +50,17 @@ pub(super) struct Case {
     pub version: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default, deserialize_with = "decode_scope")]
+    pub commercial_scope: Option<ResolvedServiceScope>,
+}
+
+// SQLite and historical receipts carry the same exact JSON string.
+fn decode_scope<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<ResolvedServiceScope>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|raw| serde_json::from_str(&raw).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[derive(Deserialize)]
@@ -76,6 +88,8 @@ pub(super) struct CreateInput {
     pub priority: Priority,
     pub queue_id: String,
     pub assignee: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commercial_scope: Option<ServiceScopeRequest>,
 }
 
 #[derive(Serialize)]
@@ -396,7 +410,26 @@ pub(super) async fn create_case(
         Ok(team) => team,
         Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
     };
-    let at = now_nanos() / 1_000_000_000;
+    let captured_at = now_nanos();
+    let commercial_scope = match &input.commercial_scope {
+        None => None,
+        Some(scope) => {
+            let Some(account) = input.account_id.as_deref() else {
+                return Ok(reject_or_replay(
+                    ctx,
+                    &fingerprint,
+                    invalid("SUPPORT_COMMERCIAL_ACCOUNT_REQUIRED"),
+                ).await);
+            };
+            match crate::contracts::resolve_service_scope(
+                ctx.db, ctx.tenant, account, scope, captured_at,
+            ).await {
+                Ok(scope) => Some(scope),
+                Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+            }
+        }
+    };
+    let at = captured_at / 1_000_000_000;
     let planned = Case {
         id: input.id.clone(),
         party_id: input.party_id.clone(),
@@ -411,7 +444,11 @@ pub(super) async fn create_case(
         version: 1,
         created_at: at,
         updated_at: at,
+        commercial_scope,
     };
+    let scope_json = planned.commercial_scope.as_ref()
+        .map(serde_json::to_string).transpose()
+        .map_err(|e| worker::Error::RustError(e.to_string()))?;
     let sla = match super::support_sla::prepare_case_lifecycle(ctx, None, &planned, "create", "")
         .await?
     {
@@ -421,7 +458,7 @@ pub(super) async fn create_case(
     let time = number(at);
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[
             text(ctx.tenant),
             text(&input.id),
@@ -439,6 +476,7 @@ pub(super) async fn create_case(
             text(&fingerprint),
             text(ctx.request_id),
             text(ctx.actor),
+            optional(scope_json.as_deref()),
         ],
     )?;
     let write = write_case(ctx, statement, sla).await;

@@ -33,7 +33,7 @@ fn sla_input(value: &wire::ContractualSlaTerms) -> Checked<ContractualSla> {
     })
 }
 
-fn sla_wire(value: &ContractualSla) -> wire::ContractualSlaTerms {
+pub(super) fn sla_wire(value: &ContractualSla) -> wire::ContractualSlaTerms {
     wire::ContractualSlaTerms {
         low: Some(policy_wire(&value.low)).into(),
         normal: Some(policy_wire(&value.normal)).into(),
@@ -81,7 +81,7 @@ fn warranty_input(value: &wire::ServiceWarrantyTerms) -> Checked<WarrantyTerms> 
     })
 }
 
-fn warranty_wire(value: &WarrantyTerms) -> wire::ServiceWarrantyTerms {
+pub(super) fn warranty_wire(value: &WarrantyTerms) -> wire::ServiceWarrantyTerms {
     use wire::{WarrantyDurationUnit as Unit, WarrantyStartKind as Start};
     let (start_kind, fixed_start) = match value.start {
         WarrantyStart::Delivery => (Start::WARRANTY_START_KIND_DELIVERY, None),

@@ -428,6 +428,33 @@ async fn active_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Opt
     Ok(domain_policy(&policy, calendar).map(Some))
 }
 
+/// Use only the immutable, owner-resolved policy reference for this Case.
+async fn case_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Option<SlaPolicy>>> {
+    let Some(sla) = case.commercial_scope.as_ref().and_then(|scope| scope.sla.as_ref()) else {
+        return active_policy(ctx, case).await;
+    };
+    let reference = match case.priority {
+        Priority::Low => &sla.low,
+        Priority::Normal => &sla.normal,
+        Priority::High => &sla.high,
+        Priority::Urgent => &sla.urgent,
+    };
+    let Some(policy) = get_policy(
+        ctx.db, ctx.tenant, &reference.policy_id, Some(reference.version),
+    ).await? else {
+        return Ok(Err(missing("SUPPORT_CONTRACTUAL_POLICY_NOT_FOUND")));
+    };
+    if !policy.contractual_only || policy.priority != case.priority {
+        return Ok(Err(conflict("SUPPORT_CONTRACTUAL_POLICY_SCOPE_MISMATCH")));
+    }
+    let Some(calendar) = get_calendar(
+        ctx.db, ctx.tenant, &policy.calendar_id, Some(policy.calendar_version),
+    ).await? else {
+        return Ok(Err(missing("SUPPORT_CALENDAR_NOT_FOUND")));
+    };
+    Ok(domain_policy(&policy, calendar).map(Some))
+}
+
 pub(super) async fn get_case_sla(
     db: &D1Database,
     tenant: &str,
@@ -560,12 +587,14 @@ async fn prepare_snapshot(
             return Ok(Err(conflict("SUPPORT_SLA_CALCULATION_OR_TIME_CONFLICT")));
         }
         if previous.is_some_and(|p| p.queue_id != case.queue_id || p.priority != case.priority) {
-            let policy = match active_policy(ctx, case).await? {
+            let policy = match case_policy(ctx, case).await? {
                 Ok(Some(p)) => p,
                 Ok(None) => return Ok(Err(missing("SUPPORT_SLA_POLICY_NOT_FOUND"))),
                 Err(e) => return Ok(Err(e)),
             };
-            if let Err(e) = stored.snapshot.rebase(policy, at) {
+            if policy != stored.snapshot.policy
+                && let Err(e) = stored.snapshot.rebase(policy, at)
+            {
                 return Ok(Err(domain(e)));
             }
         }
@@ -591,7 +620,7 @@ async fn prepare_snapshot(
         {
             return Ok(Ok(None));
         }
-        let policy = match active_policy(ctx, case).await? {
+        let policy = match case_policy(ctx, case).await? {
             Ok(Some(p)) => p,
             Ok(None) => return Ok(Ok(None)),
             Err(e) => return Ok(Err(e)),

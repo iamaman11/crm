@@ -66,6 +66,52 @@ fn time(seconds: i64) -> Timestamp {
     }
 }
 
+fn commercial_scope_wire(
+    value: &crm_contracts::service_terms::ResolvedServiceScope,
+) -> wire::CaseCommercialScope {
+    use crm_contracts::{EffectiveState, service_terms::TermsSource};
+    use proto::crm::contracts::v2 as contract;
+    let state = match value.contract_state {
+        EffectiveState::Draft => contract::ContractState::CONTRACT_STATE_DRAFT,
+        EffectiveState::Scheduled => contract::ContractState::CONTRACT_STATE_SCHEDULED,
+        EffectiveState::Active => contract::ContractState::CONTRACT_STATE_ACTIVE,
+        EffectiveState::Expired => contract::ContractState::CONTRACT_STATE_EXPIRED,
+        EffectiveState::Terminated => contract::ContractState::CONTRACT_STATE_TERMINATED,
+    };
+    let source = |value| match value {
+        TermsSource::ContractLine => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_LINE,
+        TermsSource::ContractDefault => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_DEFAULT,
+        TermsSource::AgreedPlan => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_AGREED_PLAN,
+        TermsSource::Unspecified => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_UNSPECIFIED,
+    };
+    wire::CaseCommercialScope {
+        contract_id: value.contract_id.clone(),
+        contract_version: value.contract_version,
+        contract_revision: value.contract_revision,
+        contract_state: state.into(),
+        account_id: value.account_id.clone(),
+        line: Some(contract::CommercialServiceLine {
+            line_index: value.line.line_index,
+            catalog_item_id: value.line.catalog_item_id.clone(),
+            catalog_item_version_id: value.line.catalog_item_version_id.clone(),
+            price_book_version_id: value.line.price_book_version_id.clone(),
+            ..Default::default()
+        }).into(),
+        service_code: value.service_code.clone(),
+        as_of: Some(ContactPointV2Service::timestamp(value.as_of)).into(),
+        agreed_plan: value.agreed_plan.as_ref().map(|plan| contract::AgreedServicePlanReference {
+            plan_id: plan.plan_id.clone(),
+            version: plan.version,
+            ..Default::default()
+        }).into(),
+        sla_source: source(value.sla_source).into(),
+        sla: value.sla.as_ref().map(super::service_terms_wire::sla_wire).into(),
+        warranty_source: source(value.warranty_source).into(),
+        warranty: value.warranty.as_ref().map(super::service_terms_wire::warranty_wire).into(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn case_wire(c: owner::Case) -> wire::Case {
     let priority = match c.priority {
         Priority::Low => wire::CasePriority::CASE_PRIORITY_LOW,
@@ -87,6 +133,7 @@ pub(super) fn case_wire(c: owner::Case) -> wire::Case {
         version: c.version,
         created_at: time(c.created_at).into(),
         updated_at: time(c.updated_at).into(),
+        commercial_scope: c.commercial_scope.as_ref().map(commercial_scope_wire).into(),
         ..Default::default()
     }
 }
@@ -296,6 +343,14 @@ impl wire::CaseService for SupportV2Service {
             priority: parse_priority(input.priority)?,
             queue_id: input.queue_id,
             assignee: input.assignee_identity,
+            commercial_scope: input.commercial_scope.as_option().map(|scope| {
+                Ok::<_, ConnectError>(crm_contracts::service_terms::ServiceScopeRequest {
+                    contract_id: scope.contract_id.clone(),
+                    contract_version: scope.contract_version,
+                    line_index: scope.line_index.ok_or_else(|| ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED"))?,
+                    service_code: scope.service_code.clone(),
+                })
+            }).transpose()?,
         };
         let (record, receipt) = self.write_result(
             "CreateCase",
