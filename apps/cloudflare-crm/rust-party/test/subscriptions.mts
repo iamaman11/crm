@@ -198,7 +198,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const warranty={startKind:WarrantyStartKind.INSTALLATION,durationUnit:WarrantyDurationUnit.CALENDAR_MONTHS,duration:12,
     timezone:"UTC",coveredServiceCodes:["support"],excludedServiceCodes:["accidental-damage"],survivesContractEnd:true};
   const effectiveAt=Date.now()+1800;
-  const amendment={contractId,terms:{...terms,effectiveFrom:ts(effectiveAt),serviceTerms:{
+  const amendment={contractId,terms:{terms:terms.terms,obligations:terms.obligations,renewalReference:terms.renewalReference,expiresAt:terms.expiresAt,effectiveFrom:ts(effectiveAt),serviceTerms:{
     defaults:{sla:defaults},lines:[{line:{lineIndex:0,catalogItemId:line.catalogItemId,
       catalogItemVersionId:line.catalogItemVersionId,priceBookVersionId:line.priceBookVersionId},terms:{sla:specific,warranty}}]
   }},reason:"Contractual service fixture",precondition:pre(current.version)};
