@@ -244,6 +244,28 @@ pub(super) fn instance_warranty_wire(value:&crm_contracts::service_terms::Instan
         status:status.into(),starts_at:value.evaluation.period.map(|p|ContactPointV2Service::timestamp(p.start)).into(),
         expires_at:value.evaluation.period.map(|p|ContactPointV2Service::timestamp(p.end)).into(),
         as_of:Some(ContactPointV2Service::timestamp(value.evaluation.as_of)).into(),warranty_source:source.into(),
+        extension:value.extension.as_ref().map(extension_wire).into(),
         ..Default::default()
+    }
+}
+
+pub(super) fn extension_wire(value:&crm_contracts::service_terms::WarrantyExtension)->wire::ServiceWarrantyExtension{
+    use crm_contracts::service_terms::TermsSource;
+    let source=match value.warranty_source{
+        TermsSource::ContractLine=>"contract_line",
+        TermsSource::ContractDefault=>"contract_default",
+        TermsSource::AgreedPlan=>"agreed_plan",
+        TermsSource::Unspecified=>"unspecified",
+    };
+    wire::ServiceWarrantyExtension{
+        contract_version:value.contract_version,contract_revision:value.contract_revision,
+        agreed_plan:value.agreed_plan.as_ref().map(|plan|wire::AgreedServicePlanReference{
+            plan_id:plan.plan_id.clone(),version:plan.version,..Default::default()
+        }).into(),
+        warranty_source:source.into(),terms:Some(warranty_wire(&value.terms)).into(),
+        previous_end:Some(ContactPointV2Service::timestamp(value.previous_end)).into(),
+        extended_end:Some(ContactPointV2Service::timestamp(value.extended_end)).into(),
+        recorded_at:Some(ContactPointV2Service::timestamp(value.recorded_at)).into(),
+        reason:value.reason.clone(),..Default::default()
     }
 }

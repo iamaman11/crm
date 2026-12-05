@@ -2307,6 +2307,10 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.contracts.v2.ContractService/ExtendServiceInstanceWarranty",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
         "/crm.contracts.v2.ContractService/RegisterServiceInstance",
         RpcPolicy {
             permission: RpcPermission::Write,

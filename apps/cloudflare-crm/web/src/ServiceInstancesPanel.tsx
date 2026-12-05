@@ -14,6 +14,7 @@ export function ServiceInstancesPanel({contract,canWrite,parentBusy}:{contract:C
   const [kind,setKind]=useState<ServiceEvidenceKind>(ServiceEvidenceKind.DELIVERY);
   const [occurredAt,setOccurredAt]=useState("");
   const [reference,setReference]=useState("");
+  const [extensionReason,setExtensionReason]=useState("");
   const [historyVersion,setHistoryVersion]=useState("");
   const [historical,setHistorical]=useState<RegisteredServiceInstance>();
   const list=useQuery(useCallback((signal:AbortSignal)=>api.contracts.listServiceInstances({contractId:contract.contractId,page:{pageSize:50,pageToken:cursor}},{signal}),[contract.contractId,cursor]));
@@ -40,6 +41,10 @@ export function ServiceInstancesPanel({contract,canWrite,parentBusy}:{contract:C
     instanceId:selected.instanceId,kind,occurredAt:timestamp(occurredAt),reference,
     precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
   },selected.instanceId),async()=>{setOccurredAt("");setReference("");await Promise.all([detail.reload(),list.reload()]);});};
+  const extend=()=>{if(!selected)return;void mutation.runIntent(()=>prepareMutation(api.contracts.extendServiceInstanceWarranty,{
+    instanceId:selected.instanceId,contractVersion:contract.version,reason:extensionReason,
+    precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+  },selected.instanceId),async()=>{setExtensionReason("");await Promise.all([detail.reload(),list.reload()]);});};
   const readHistory=async()=>{
     if(!selected)return;
     try{const response=await api.contracts.getServiceInstance({instanceId:selected.instanceId,version:BigInt(historyVersion)});
@@ -73,6 +78,12 @@ export function ServiceInstancesPanel({contract,canWrite,parentBusy}:{contract:C
       <p>Приёмка: {dateText(current.acceptance?.occurredAt)} · {current.acceptance?.reference??"—"}</p>
       <p>{current.warranty?"Гарантийные условия зафиксированы при регистрации":"Гарантийные условия не определены"}.</p>
       {current.warranty&&<p>Покрытие: {current.warranty.coveredServiceCodes.join(", ")} · исключения: {current.warranty.excludedServiceCodes.join(", ")||"—"} · {current.warranty.survivesContractEnd?"сохраняется после окончания договора":"только при действующем договоре"}</p>}
+      {current.extensions.map(e=><section key={e.contractRevision.toString()}><h4>Продление по редакции {e.contractRevision.toString()}</h4><p>{dateText(e.previousEnd)} → {dateText(e.extendedEnd)} · {e.reason} · зафиксировано {dateText(e.recordedAt)}</p></section>)}
+      {canWrite&&active&&!historical&&selected&&!detail.stale&&!detail.busy&&selected.warranty&&contract.effectiveRevision!==undefined&&contract.effectiveRevision>(selected.extensions.at(-1)?.contractRevision??selected.contractRevision)&&<FormGrid>
+        <p>Применить гарантию из действующей новой редакции договора. Сервер проверит, что покрытие не уменьшается и срок увеличивается.</p>
+        <TextField label="Основание продления гарантии" value={extensionReason} onChange={e=>{setExtensionReason(e.target.value);mutation.changed();}}/>
+        <Button disabled={busy||!extensionReason.trim()} onClick={extend}>Применить продление гарантии</Button>
+      </FormGrid>}
       <TextField label="Историческая версия экземпляра" value={historyVersion} onChange={e=>setHistoryVersion(e.target.value)}/>
       <Button variant="secondary" disabled={busy||!selected||!/^\d+$/.test(historyVersion)||BigInt(historyVersion)<1n} onClick={()=>void readHistory()}>Показать версию экземпляра</Button>
       {historical&&<Button variant="secondary" onClick={()=>setHistorical(undefined)}>Текущая версия экземпляра</Button>}
