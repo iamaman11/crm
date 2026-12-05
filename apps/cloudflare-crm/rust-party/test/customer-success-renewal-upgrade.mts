@@ -129,11 +129,15 @@ export async function verifyCustomerSuccessRenewalUpgrade(cwd:string){
       id,kind="renewal",sourceKind="manual",sourceId="manual-source",sourceVersion=1,
       periodStart=19900,periodEnd=19950,dueDate=20000,decision="open",reason=null,evidence=null,
       supersedes=null,owner=actor,planVersion=2,idemKey="cs-renewal-create",requestId="cs-renewal-create",
+      commercialPeriod,
     }:{
       id:string;kind?:string;sourceKind?:string;sourceId?:string;sourceVersion?:number;
       periodStart?:number;periodEnd?:number;dueDate?:number;decision?:string;
       reason?:string|null;evidence?:string|null;supersedes?:string|null;owner?:string;
       planVersion?:number;idemKey?:string;requestId?:string;
+      commercialPeriod?:{subscription_id:string;subscription_version:number;contract_id:string;
+        contract_version:number;contract_revision:number;line_index:number;
+        start_unix_nanos:bigint;end_unix_nanos:bigint};
     })=>{
       const state={
         record_id:id,plan_id:planId,account_id:accountId,account_version:1,plan_version:planVersion,
@@ -143,6 +147,9 @@ export async function verifyCustomerSuccessRenewalUpgrade(cwd:string){
         linked_deal_snapshot:null,supersedes_record_id:supersedes,version:1,
         created_at_unix_nanos:300,updated_at_unix_nanos:300,
       };
+      const serialized=JSON.stringify(commercialPeriod?{...state,commercial_period:commercialPeriod}:state,
+        (_key,value)=>typeof value==="bigint"?"__nanos__"+value.toString():value)
+        .replace(/"__nanos__(\d+)"/g,"$1");
       await sql(`INSERT INTO crm_customer_success_renewal_records
         (tenant,id,plan_id,account_id,account_version,plan_version,opportunity_kind,source_kind,
          source_id,source_version,period_start_epoch_day,period_end_epoch_day,due_date_epoch_day,
@@ -152,7 +159,7 @@ export async function verifyCustomerSuccessRenewalUpgrade(cwd:string){
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         tenant,id,planId,accountId,1,planVersion,kind,sourceKind,sourceId,sourceVersion,
         periodStart,periodEnd,dueDate,owner,decision,state.next_action,reason,evidence,
-        null,null,null,null,supersedes,1,JSON.stringify(state),300,300,idemKey,
+        null,null,null,null,supersedes,1,serialized,300,300,idemKey,
         "1".repeat(64),requestId,actor);
       return state;
     };
@@ -204,6 +211,52 @@ export async function verifyCustomerSuccessRenewalUpgrade(cwd:string){
     await assert.rejects(()=>sql("DELETE FROM crm_customer_success_renewal_receipts"),/RECEIPT_IMMUTABLE/);
     await assert.rejects(()=>sql("DELETE FROM crm_customer_success_renewal_records"),/IMMUTABLE/);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    // Upgrade the populated 0061 ledger, including a supersession, two versions
+    // and an alias receipt. 0077 is deliberately independent of other owners'
+    // migrations; the full clean D1 runner covers all real migrations.
+    const renewalTables=[
+      "crm_customer_success_renewal_records","crm_customer_success_renewal_versions",
+      "crm_customer_success_renewal_receipts","crm_audit",
+    ];
+    const renewalSnapshot=async()=>Object.fromEntries(await Promise.all(renewalTables.map(async table=>
+      [table,await sql("SELECT * FROM "+table+" ORDER BY rowid")] as const)));
+    const priorRenewals=await renewalSnapshot();
+    const commercialTarget="0077_customer_success_commercial_period.sql";
+    copyFileSync(join(source,commercialTarget),join(migrations,commercialTarget));
+    await worker.applyD1Migrations("DB");
+    assert.deepEqual(await renewalSnapshot(),priorRenewals,
+      "0077 must preserve records, versions, original/alias receipts and audit exactly");
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE name LIKE '%_w63'"),[]);
+
+    const DAY=86400000000000n;
+    const commercialPeriod={
+      subscription_id:"subscription-a",subscription_version:1,contract_id:"contract-a",
+      contract_version:1,contract_revision:1,line_index:0,
+      start_unix_nanos:19900n*DAY+1n,end_unix_nanos:19950n*DAY+1n,
+    };
+    const commercialA="renewal-"+"3".repeat(64),commercialB="renewal-"+"4".repeat(64);
+    await insertRecord({id:commercialA,sourceKind:"health_snapshot",sourceId:snapshotId,
+      commercialPeriod,idemKey:"cs-commercial-a",requestId:"cs-commercial-a"});
+    await insertRecord({id:commercialB,sourceKind:"health_snapshot",sourceId:snapshotId,
+      commercialPeriod:{...commercialPeriod,subscription_id:"subscription-b",line_index:1},
+      idemKey:"cs-commercial-b",requestId:"cs-commercial-b"});
+    const countBeforeDuplicate=await renewalSnapshot();
+    await assert.rejects(()=>insertRecord({id:"renewal-"+"5".repeat(64),sourceId:"different-signal",
+      sourceVersion:7,commercialPeriod:{...commercialPeriod,subscription_version:9},
+      idemKey:"cs-commercial-dup",requestId:"cs-commercial-dup"}),/UNIQUE/);
+    await assert.rejects(()=>insertRecord({id:"renewal-"+"6".repeat(64),
+      commercialPeriod:{...commercialPeriod,end_unix_nanos:commercialPeriod.start_unix_nanos},
+      idemKey:"cs-commercial-bad",requestId:"cs-commercial-bad"}),/COMMERCIAL_PERIOD_INVALID/);
+    await assert.rejects(()=>insertRecord({id:"renewal-"+"7".repeat(64),sourceKind:"health_snapshot",
+      sourceId:snapshotId,sourceVersion:1,idemKey:"cs-manual-dup",requestId:"cs-manual-dup"}),/UNIQUE/);
+    assert.deepEqual(await renewalSnapshot(),countBeforeDuplicate);
+    await assert.rejects(()=>sql(`UPDATE crm_customer_success_renewal_records
+      SET state=json_remove(state,'$.commercial_period') WHERE id=?`,commercialA),/IMMUTABLE|VERSION_CONFLICT/);
+    assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+    console.log(JSON.stringify({event:"crm.customer-success.commercial-period.populated-d1-upgrade",
+      result:"PASS",preserved_tables:renewalTables.length,distinct_subscriptions:2,
+      cross_signal_duplicate_rejected:true,foreign_key_check:true}));
     console.log(JSON.stringify({event:"crm.customer-success.renewal.populated-d1-upgrade",
       result:"PASS",prior_migrations:index,preserved_tables:preservedTables.length,
       existing_health_review_risk_data:true,renewal_versions:2,receipts:3,foreign_key_check:true}));
