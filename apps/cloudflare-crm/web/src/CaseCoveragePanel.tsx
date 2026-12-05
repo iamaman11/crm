@@ -10,6 +10,8 @@ export function CaseCoveragePanel({record,canWrite,parentLocked}:{
   record:Case;canWrite:boolean;parentLocked:boolean;
 }){
   const accountId=record.accountId??"";
+  const scope=record.commercialScope;
+  const matchesScope=useCallback((source:{contractId:string;lineIndex:number}|undefined)=>!scope||!!source&&source.contractId===scope.contractId&&source.lineIndex===scope.line?.lineIndex,[scope]);
   const [contractCursor,setContractCursor]=useState("");
   const [subCursor,setSubCursor]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
@@ -25,22 +27,22 @@ export function CaseCoveragePanel({record,canWrite,parentLocked}:{
   const selected=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!accountId||!subscriptionId)return undefined;
     const value=(await api.subscriptions.getSubscription({subscriptionId},{signal})).subscription;
-    if(!value||value.source?.accountId!==accountId)throw Error("Подписка не принадлежит клиенту обращения");
+    if(!value||value.source?.accountId!==accountId||!matchesScope(value.source))throw Error("Подписка не соответствует клиенту и позиции обращения");
     return value;
-  },[accountId,subscriptionId]));
+  },[accountId,subscriptionId,matchesScope]));
   const coverage=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!accountId||!subscriptionId||!grant)return undefined;
     const decision=await api.subscriptions.checkEntitlement({subscriptionId,grantCode:grant},{signal});
     const source=decision.subscription?.source;
-    if(!source||source.accountId!==accountId)throw Error("Право не принадлежит клиенту обращения");
+    if(!source||source.accountId!==accountId||!matchesScope(source))throw Error("Право не соответствует клиенту и позиции обращения");
     return decision;
-  },[accountId,subscriptionId,grant]));
+  },[accountId,subscriptionId,grant,matchesScope]));
   const history=useQuery(useCallback((signal:AbortSignal)=>accountId?
     api.subscriptions.listSubscriptionHistory({caseId:record.caseId,page:{pageSize:25,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),
   [accountId,record.caseId,historyCursor]));
   const refresh=async(id:string)=>{
     const value=(await api.subscriptions.getSubscription({subscriptionId:id})).subscription;
-    if(!value||value.source?.accountId!==accountId)throw Error("Подписка не принадлежит клиенту обращения");
+    if(!value||value.source?.accountId!==accountId||!matchesScope(value.source))throw Error("Подписка не соответствует клиенту и позиции обращения");
     if(subscriptionId!==id){
       setSubscriptionId(id);setGrant(value.plan?.grants[0]?.code??"");
       await Promise.all([subs.reload(),history.reload()]);
@@ -66,7 +68,7 @@ export function CaseCoveragePanel({record,canWrite,parentLocked}:{
     &&!coverage.stale&&!coverage.busy&&!coverage.error&&!selected.stale&&!selected.busy&&!selected.error
     &&!history.stale&&!history.busy&&!history.error&&!alreadyRecorded;
   return <Card title="Договоры и права на обслуживание">
-    <p>Приём и обработка обращения не требуют платной подписки. SLA определяется очередью, приоритетом и рабочим календарём; право на услугу проверяется отдельно.</p>
+    <p>Приём и обработка обращения не требуют платной подписки. При выбранной договорной позиции применяется её согласованный SLA; иначе используется обычная политика очереди. Право на услугу проверяется отдельно.</p>
     {!accountId?<p>У обращения нет связанного клиента. Договорное право и использование не определены.</p>:<>
       <h4>Договоры клиента</h4>
       <QueryNotice query={contracts}/>
@@ -79,7 +81,7 @@ export function CaseCoveragePanel({record,canWrite,parentLocked}:{
         onFirst={()=>setContractCursor("")} onNext={()=>setContractCursor(contracts.data?.pageInfo?.nextPageToken??"")}/>
       <h4>Подписки клиента</h4>
       <QueryNotice query={subs}/>
-      {subs.data?.subscriptions.map(s=><p key={s.subscriptionId} style={{overflowWrap:"anywhere"}}>
+      {subs.data?.subscriptions.filter(s=>matchesScope(s.source)).map(s=><p key={s.subscriptionId} style={{overflowWrap:"anywhere"}}>
         {s.plan?.label??s.subscriptionId} · {subscriptionStateLabel(s.state)} · v{s.version.toString()} · {dateText(s.period?.start)} — {dateText(s.period?.end)}{" "}
         <Button variant="secondary" disabled={busy||subs.stale} onClick={()=>{
           mutation.changed();setSubscriptionId(s.subscriptionId);setGrant(s.plan?.grants[0]?.code??"");setHistoryCursor("");setAmount("1");

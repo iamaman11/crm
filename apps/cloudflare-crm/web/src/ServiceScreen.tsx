@@ -1,4 +1,4 @@
-import {caseStatusLabels as statusLabels,casePriorityLabels as priorityLabels} from "./businessPresentation";
+import {contractStateLabel,caseStatusLabels as statusLabels,casePriorityLabels as priorityLabels} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
@@ -53,6 +53,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const [teamFilter,setTeamFilter]=useState("");
   const [assigneeFilter,setAssigneeFilter]=useState("");
   const [editor,setEditor]=useState<CaseEditor>();
+  const [createAccount,setCreateAccount]=useState(initialAccountId);
   const [queueEditor,setQueueEditor]=useState<QueueEditor>();
 
   const teams=useQuery(useCallback(allTeams,[]));
@@ -95,7 +96,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const canWrite=query.data?.canWrite===true&&!query.stale;
   const catalog={queues:queues.data??[],teams:teams.data??[],members:members.data??[]};
   const eligibleQueue=catalog.queues.some(q=>q.active&&catalog.teams.some(t=>t.active&&t.teamId===q.teamId));
-  const open=(next:CaseEditor)=>{caseMutation.changed();setEditor(next);};
+  const open=(next:CaseEditor)=>{caseMutation.changed();if(next.kind==="create")setCreateAccount(initialAccountId);setEditor(next);};
   const openQueue=(next:QueueEditor)=>{queueMutation.changed();setQueueEditor(next);};
   const focus=(id:string)=>{setFocused(id);setEventCursor("");};
   const openRecord=(id:string)=>{navigateTo("#service?caseId="+encodeURIComponent(id));};
@@ -177,6 +178,14 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           {record.status===CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"reopen",record})}>Открыть повторно</Button>}{" "}
           <Button disabled={locked} onClick={()=>open({kind:"note",record})}>Добавить внутреннюю заметку</Button>
         </>}
+        {record.commercialScope&&<section aria-label="Договорная позиция обращения" style={{overflowWrap:"anywhere"}}>
+          <h3>Договорная позиция обращения</h3>
+          <p><a href={"#contracts?accountId="+encodeURIComponent(record.commercialScope.accountId)+"&contractId="+encodeURIComponent(record.commercialScope.contractId)}>Договор {record.commercialScope.contractId}</a> · версия {record.commercialScope.contractVersion.toString()} · редакция {record.commercialScope.contractRevision?.toString()??"—"}</p>
+          <p>Позиция {(record.commercialScope.line?.lineIndex??0)+1} · {record.commercialScope.line?.catalogItemId} · {record.commercialScope.serviceCode} · {contractStateLabel(record.commercialScope.contractState)}</p>
+          <p>{record.commercialScope.sla?"Применяются договорные политики SLA":"Договорной SLA не применяется: обычная политика очереди, если настроена."} · на {dateText(record.commercialScope.asOf)}</p>
+          {record.commercialScope.agreedPlan&&<p>Согласованный тариф {record.commercialScope.agreedPlan.planId} · версия {record.commercialScope.agreedPlan.version.toString()}</p>}
+          {record.commercialScope.warranty&&<p>Согласованные гарантийные условия найдены. Наличие покрытия для конкретного экземпляра ещё не подтверждено.</p>}
+        </section>}
         <CaseCoveragePanel key={"coverage:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale}
           parentLocked={locked||detail.stale}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
@@ -208,11 +217,12 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           if(editor.kind==="create"){
             const partyId=optionalField(data,"partyId"),accountId=optionalField(data,"accountId");
             const assigneeIdentity=optionalField(data,"assigneeIdentity");
+            const commercialScope=readCommercialSelection(data);
             return prepareMutation(api.support.createCase,{
               caseId:id,subject:field(data,"subject"),description:field(data,"description"),
               priority:enumValue(field(data,"priority"),priorities,"Приоритет"),
               queueId:field(data,"queueId"),...(partyId?{partyId}:{}),...(accountId?{accountId}:{}),
-              ...(assigneeIdentity?{assigneeIdentity}:{}),precondition:{idempotencyKey},
+              ...(assigneeIdentity?{assigneeIdentity}:{}),...(commercialScope?{commercialScope}:{}),precondition:{idempotencyKey},
             },id);
           }
           const precondition={idempotencyKey,expectedVersion:editor.record.version};
@@ -234,7 +244,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <FormGrid>
           {editor.kind==="create"&&<>
             <PartyPicker initialPartyId={initialPartyId} required={false}/>
-            <AccountPicker initialAccountId={initialAccountId} required={false}/>
+            <AccountPicker value={createAccount} onSelect={id=>{setCreateAccount(id);caseMutation.changed();}} required={false}/>
+            <CommercialSelection key={createAccount} accountId={createAccount} changed={caseMutation.changed}/>
             <p>Выберите участника, клиента или оба связанных объекта.</p>
             <TextField name="subject" label="Тема обращения" required maxLength={240}/>
             <label>Описание<textarea name="description" maxLength={16000}/></label>
@@ -285,6 +296,53 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     </RecordPanel>}
     {!queueEditor&&<MutationNotice state={queueMutation}/>}
   </>;
+}
+
+function readCommercialSelection(data:FormData){
+  const contractId=optionalField(data,"commercialContractId");
+  if(!contractId)return undefined;
+  const version=optionalField(data,"commercialContractVersion");
+  const rawLine=optionalField(data,"commercialLineIndex");
+  const serviceCode=optionalField(data,"commercialServiceCode")?.trim();
+  if(!version||!/^\d+$/.test(version)||rawLine===undefined||!/^\d+$/.test(rawLine)||!serviceCode)
+    throw Error("Выберите актуальную версию договора, позицию и код услуги.");
+  return {contractId,contractVersion:BigInt(version),lineIndex:Number(rawLine),serviceCode};
+}
+
+function CommercialSelection({accountId,changed}:{accountId:string;changed:()=>void}){
+  const [cursor,setCursor]=useState("");
+  const [contractId,setContractId]=useState("");
+  const [lineIndex,setLineIndex]=useState("");
+  const contracts=useQuery(useCallback((signal:AbortSignal)=>accountId?
+    api.contracts.listContracts({accountId,page:{pageSize:50,pageToken:cursor}},{signal}):Promise.resolve(undefined),
+  [accountId,cursor]));
+  const selected=contracts.data?.contracts.find(c=>c.contractId===contractId&&c.source?.accountId===accountId);
+  const ready=!!selected&&!contracts.stale&&!contracts.busy&&!contracts.error;
+  const reset=(next:string)=>{setCursor(next);setContractId("");setLineIndex("");changed();};
+  if(!accountId)return <p>Для договорной позиции сначала выберите клиента. Обращение без договора также доступно.</p>;
+  return <section aria-label="Выбор договорной позиции">
+    <SelectField name="commercialContractId" label="Договор обслуживания (необязательно)" value={contractId}
+      onChange={e=>{setContractId(e.target.value);setLineIndex("");changed();}}>
+      <option value="">Без договорной позиции</option>
+      {contractId&&!selected&&<option value={contractId}>Выбранный договор недоступен</option>}
+      {contracts.data?.contracts.filter(c=>c.source?.accountId===accountId).map(c=><option key={c.contractId} value={c.contractId}>
+        {c.contractId} · {contractStateLabel(c.effectiveState)} · v{c.version.toString()}
+      </option>)}
+    </SelectField>
+    <QueryNotice query={contracts}/>
+    {cursor&&<Button type="button" variant="secondary" disabled={contracts.busy} onClick={()=>reset("")}>В начало договоров</Button>}
+    {contracts.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={contracts.busy} onClick={()=>reset(contracts.data?.pageInfo?.nextPageToken??"")}>Другие договоры</Button>}
+    {contractId&&<>
+      <input type="hidden" name="commercialContractVersion" value={ready?selected.version.toString():""}/>
+      <SelectField name="commercialLineIndex" label="Позиция договора" value={lineIndex} required
+        onChange={e=>{setLineIndex(e.target.value);changed();}}>
+        <option value="">Выберите продукт или услугу</option>
+        {ready&&selected.source?.lines.map((line,i)=><option key={i} value={String(i)}>{i+1}. {line.itemName} · {line.catalogItemId}</option>)}
+      </SelectField>
+      <TextField name="commercialServiceCode" label="Код запрошенной услуги" required maxLength={200}/>
+      <p>Сервер применит согласованные условия выбранной позиции. Договор, не действующий на дату обращения, не даёт договорного SLA.</p>
+    </>}
+  </section>;
 }
 
 function AssignmentFields({queues,teams,members,initialQueue,initialAssignee}:{
