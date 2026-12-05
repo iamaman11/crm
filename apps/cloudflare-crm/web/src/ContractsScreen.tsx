@@ -101,7 +101,7 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         onClick={()=>void mutation.runIntent(()=>prepareMutation(api.contracts.createContract,{
           contractId,orderId,orderVersion:BigInt(orderVersion),accountId,terms:{...inputTerms(),serviceTerms:{defaults:serviceInput(createService)}},
           precondition:{idempotencyKey:mutation.key}
-        },contractId),async()=>{await refresh(contractId);setContractId(newId());})}>Создать договор</Button>
+        },contractId),async()=>{await refresh(contractId);setContractId(newId());setCreateService(serviceDraft());})}>Создать договор</Button>
     </Card>}
     <QueryNotice query={list}/>
     {!list.error&&list.data?.contracts.length===0&&<p>Договоров нет.</p>}

@@ -645,6 +645,42 @@ mod tests {
     }
 
     #[test]
+    fn service_only_plan_requires_an_explicit_commitment() {
+        use super::super::service_terms::{
+            ContractualSla, ServiceTerms, SlaPolicyReference, TermOverride,
+            WarrantyDuration, WarrantyStart, WarrantyTerms,
+        };
+        let mut candidate = plan(10);
+        candidate.grants.clear();
+        assert!(candidate.clone().validate().is_err());
+        candidate.service_terms = Some(ServiceTerms::default());
+        assert!(candidate.clone().validate().is_err());
+        let reference = SlaPolicyReference { policy_id: "premium".into(), version: 1 };
+        candidate.service_terms = Some(ServiceTerms {
+            sla: TermOverride::Defined(ContractualSla {
+                low: reference.clone(),
+                normal: reference.clone(),
+                high: reference.clone(),
+                urgent: reference,
+            }),
+            warranty: TermOverride::Inherit,
+        });
+        assert!(candidate.clone().validate().is_ok());
+        candidate.service_terms = Some(ServiceTerms {
+            sla: TermOverride::None,
+            warranty: TermOverride::Defined(WarrantyTerms {
+                start: WarrantyStart::Delivery,
+                duration: WarrantyDuration::CalendarMonths(12),
+                timezone: "UTC".into(),
+                covered_service_codes: vec!["repair".into()],
+                excluded_service_codes: vec![],
+                survives_contract_end: true,
+            }),
+        });
+        assert!(candidate.validate().is_ok());
+    }
+
+    #[test]
     fn usage_never_exceeds_limit_or_changes_state_on_rejection() {
         let mut sub = subscription();
         assert_eq!(

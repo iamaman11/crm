@@ -7,7 +7,7 @@ import {ServiceTermsEditor,serviceDraft,serviceInput,serviceReady} from "./Servi
 import type {ServiceTermsDraft} from "./ServiceTermsEditor";
 
 type PlanRef={planId:string;version:bigint};
-type LineDraft={terms:ServiceTermsDraft;agreedPlan?:PlanRef};
+type LineDraft={terms:ServiceTermsDraft;agreedPlan:PlanRef|undefined};
 type ServiceInput={defaults:ReturnType<typeof serviceInput>;lines:Array<{
   line:{lineIndex:number;catalogItemId:string;catalogItemVersionId:string;priceBookVersionId:string};
   terms:ReturnType<typeof serviceInput>;agreedPlan?:PlanRef;
@@ -26,7 +26,7 @@ export function ContractLineTermsEditor({contract,disabled,changed,onSave}:{cont
   const query=useQuery(useCallback((signal:AbortSignal)=>line?api.subscriptions.listSubscriptionPlans({page:{pageSize:100,pageToken:cursor}},{signal}):Promise.resolve(undefined),[line,cursor]));
   const plans=query.data?.plans.filter(p=>p.catalogItemId===line?.catalogItemId&&p.catalogItemVersionId===line?.catalogItemVersionId&&p.priceBookVersionId===line?.priceBookVersionId)??[];
   const planKey=(p:PlanRef|undefined)=>p?JSON.stringify([p.planId,p.version.toString()]):"";
-  const update=(patch:Partial<LineDraft>)=>{if(index==="")return;const i=Number(index);setLines(v=>({...v,[i]:{...(v[i]??{terms:serviceDraft()}),...patch}}));changed();};
+  const update=(patch:Partial<LineDraft>)=>{if(index==="")return;const i=Number(index);setLines(v=>({...v,[i]:{...(v[i]??{terms:serviceDraft(),agreedPlan:undefined}),...patch}}));changed();};
   const ready=!!effective&&!!reason.trim()&&serviceReady(defaults)&&Object.entries(lines).every(([i,l])=>!!source[Number(i)]&&serviceReady(l.terms));
   return <Card title="Договорные условия обслуживания по позициям">
     <p>Новая редакция действует с указанной даты. Условия существующих обращений и зарегистрированных экземпляров не переписываются.</p>
@@ -45,7 +45,7 @@ export function ContractLineTermsEditor({contract,disabled,changed,onSave}:{cont
         update({agreedPlan:plan?{planId:plan.planId,version:plan.version}:undefined});
       }}>
         <option value="">Без согласованного тарифа</option>
-        {current?.agreedPlan&&!plans.some(p=>planKey(p)===planKey(current.agreedPlan))&&<option value={planKey(current.agreedPlan)}>{current.agreedPlan.planId} v{current.agreedPlan.version.toString()} (закреплённая версия)</option>}
+        {current?.agreedPlan&&!plans.some(p=>planKey(p)===planKey(current?.agreedPlan))&&<option value={planKey(current.agreedPlan)}>{current.agreedPlan.planId} v{current.agreedPlan.version.toString()} (закреплённая версия)</option>}
         {plans.map(p=><option key={planKey(p)} value={planKey(p)}>{p.label} · v{p.version.toString()}</option>)}
       </SelectField>
       <QueryNotice query={query}/>

@@ -16,7 +16,7 @@ const priorities:ReadonlyArray<{key:Priority;value:CasePriority;label:string}>=[
 type PolicyRef={policyId:string;version:bigint};
 export type ServiceTermsDraft={
   slaMode:Mode;warrantyMode:Mode;policies:Partial<Record<Priority,PolicyRef>>;
-  startKind:WarrantyStartKind;fixedStart:string;durationUnit:WarrantyDurationUnit;
+  startKind:WarrantyStartKind;fixedStart:string;originalFixedStart:{seconds:bigint;nanos:number}|undefined;durationUnit:WarrantyDurationUnit;
   duration:string;timezone:string;covered:string;excluded:string;survives:boolean;
 };
 function localDate(value:{seconds:bigint;nanos:number}|undefined){
@@ -33,7 +33,7 @@ export function serviceDraft(value?:CommercialServiceTerms):ServiceTermsDraft{
       return r?[[key,{policyId:r.policyId,version:r.version}]]:[];
     })),
     startKind:w?.startKind??WarrantyStartKind.DELIVERY,
-    fixedStart:localDate(w?.fixedStart),
+    fixedStart:localDate(w?.fixedStart),originalFixedStart:w?.fixedStart?{seconds:w.fixedStart.seconds,nanos:w.fixedStart.nanos}:undefined,
     durationUnit:w?.durationUnit??WarrantyDurationUnit.CALENDAR_MONTHS,
     duration:w?.duration.toString()??"12",timezone:w?.timezone??"UTC",
     covered:w?.coveredServiceCodes.join("; ")??"",excluded:w?.excludedServiceCodes.join("; ")??"",
@@ -51,12 +51,14 @@ export function serviceReady(value:ServiceTermsDraft){
 export function hasServiceCommitment(value:ServiceTermsDraft){return value.slaMode==="defined"||value.warrantyMode==="defined";}
 export function serviceInput(value:ServiceTermsDraft){
   if(!serviceReady(value))throw Error("Заполните договорные условия обслуживания");
+  const ref=(key:Priority)=>{const p=value.policies[key];if(!p)throw Error("Политика SLA не выбрана");return p;};
+  const fixedStart=()=>{const t=value.originalFixedStart&&localDate(value.originalFixedStart)===value.fixedStart?value.originalFixedStart:timestamp(value.fixedStart);if(!t)throw Error("Дата начала гарантии не задана");return t;};
   return {
     slaDisabled:value.slaMode==="none",warrantyDisabled:value.warrantyMode==="none",
-    ...(value.slaMode==="defined"?{sla:{low:value.policies.low,normal:value.policies.normal,high:value.policies.high,urgent:value.policies.urgent}}:{}),
+    ...(value.slaMode==="defined"?{sla:{low:ref("low"),normal:ref("normal"),high:ref("high"),urgent:ref("urgent")}}:{}),
     ...(value.warrantyMode==="defined"?{warranty:{
       startKind:value.startKind,durationUnit:value.durationUnit,duration:Number(value.duration),
-      ...(value.startKind===WarrantyStartKind.FIXED?{fixedStart:timestamp(value.fixedStart)}:{}),
+      ...(value.startKind===WarrantyStartKind.FIXED?{fixedStart:fixedStart()}:{}),
       timezone:value.timezone.trim(),coveredServiceCodes:codes(value.covered),excludedServiceCodes:codes(value.excluded),
       survivesContractEnd:value.survives,
     }}:{}),
@@ -86,7 +88,7 @@ export function ServiceTermsEditor({value,onChange,disabled=false}:{value:Servic
         const available=policies.data?.policies.filter(p=>p.contractualOnly&&p.active&&p.priority===priority)??[];
         return <SelectField key={key} label={"SLA: "+label} value={policyKey(chosen)} disabled={disabled} onChange={e=>{
           const p=available.find(p=>policyKey(p)===e.target.value);
-          update({policies:{...value.policies,[key]:p?{policyId:p.policyId,version:p.version}:undefined}});
+          const next={...value.policies};if(p)next[key]={policyId:p.policyId,version:p.version};else delete next[key];update({policies:next});
         }}>
           <option value="">Выберите договорную политику</option>
           {chosen&&!available.some(p=>policyKey(p)===policyKey(chosen))&&<option value={policyKey(chosen)}>{chosen.policyId} · v{chosen.version.toString()} (закреплённая версия)</option>}
@@ -116,7 +118,7 @@ export function ServiceTermsEditor({value,onChange,disabled=false}:{value:Servic
     </FormGrid>}
   </section>;
 }
-export function ServiceTermsSummary({value}:{value?:CommercialServiceTerms}){
+export function ServiceTermsSummary({value}:{value:CommercialServiceTerms|undefined}){
   if(!value)return <p>Условия обслуживания наследуются.</p>;
   return <section><p>SLA: {value.sla?priorities.map(({key,label})=>label+": "+(value.sla?.[key]?.policyId??"—")+" v"+(value.sla?.[key]?.version.toString()??"—")).join("; "):value.slaDisabled?"явно не предоставляется":"наследуется"}</p>
     {value.warranty?<p>Гарантия: {value.warranty.duration} {value.warranty.durationUnit===WarrantyDurationUnit.CALENDAR_MONTHS?"мес.":"дн."} · {value.warranty.timezone} · {value.warranty.startKind===WarrantyStartKind.FIXED?dateText(value.warranty.fixedStart):value.warranty.startKind===WarrantyStartKind.DELIVERY?"от поставки":value.warranty.startKind===WarrantyStartKind.INSTALLATION?"от установки":"от приёмки"} · покрытие {value.warranty.coveredServiceCodes.join(", ")} · исключения {value.warranty.excludedServiceCodes.join(", ")||"—"} · {value.warranty.survivesContractEnd?"сохраняется после окончания договора":"только при действующем договоре"}</p>:<p>Гарантия: {value.warrantyDisabled?"явно не предоставляется":"наследуется"}</p>}
