@@ -9,6 +9,9 @@ import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/partie
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import type {CreateCaseResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {SubscriptionService,SubscriptionState,SubscriptionTransition,EntitlementStatus} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
+import type {Subscription} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
+import {CustomerSuccessService,CommercialRenewalStatus,RenewalOpportunityKind,RenewalSourceKind,RenewalDecision,RenewalStage,RenewalRisk,RenewalReadinessStatus,SuccessPlanStatus} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
+import {DealService,DealStatus} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -161,8 +164,136 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_subscription_receipts WHERE tenant=? AND subscription_id=?","tenant-a",subscriptionId),[{n:11}]);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",subscriptionId),[{n:11}]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  assert.ok(activated.body.subscription);
+  assert.ok(renewed.body.subscription);
+  await verifyCommercialRenewal(f,activated.body.subscription,renewed.body.subscription);
   console.log(JSON.stringify({event:"crm.subscriptions.native",result:"PASS",source_sha:f.sourceSha,
     all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true,browser_reload_recovery:true}));
+}
+
+// Reuse the real subscription lifecycle above; no extra clock waits, no
+// synthetic owner events or business SQL writes. The first period was
+// actually renewed; the second has usage, plan change, suspension, resume
+// and termination, but no explicit renewal.
+async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor:Subscription){
+  const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
+  const cs=CustomerSuccessService.method;
+  const successPlanId="cs-commercial-"+randomUUID();
+  const ownerIdentity="native-a@example.test";
+  const planInput={planId:successPlanId,accountId,name:"Commercial renewal evidence",
+    desiredOutcome:"Continue contracted service",ownerIdentity,
+    renewalStage:RenewalStage.REVIEW,renewalRisk:RenewalRisk.NONE,
+    renewalNextAction:"Confirm service continuity",precondition:key()};
+  await fixtureRpc(dispatch,cs.createSuccessPlan,admin,planInput);
+  const activeInput={...planInput,expectedVersion:1n,status:SuccessPlanStatus.ACTIVE,precondition:pre(1n)};
+  assert.equal((await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,activeInput)).body.plan?.version,2n);
+  const bindPeriod=(subscription:Subscription)=>{
+    assert.ok(subscription.source);
+    assert.ok(subscription.period?.start);
+    assert.ok(subscription.period.end);
+    return {subscriptionId:subscription.subscriptionId,subscriptionVersion:subscription.version,
+      contractId:subscription.source.contractId,contractVersion:subscription.source.contractVersion,
+      contractRevision:subscription.source.contractRevision,lineIndex:subscription.source.lineIndex,
+      start:subscription.period.start,end:subscription.period.end};
+  };
+  const oldPeriod=bindPeriod(previous),newPeriod=bindPeriod(successor);
+  const day=(value:{seconds:bigint})=>Number(value.seconds/86400n);
+  const sourceId="commercial-source-"+randomUUID();
+  const request=(commercialPeriod:ReturnType<typeof bindPeriod>)=>({
+    planId:successPlanId,opportunityKind:RenewalOpportunityKind.RENEWAL,
+    sourceKind:RenewalSourceKind.MANUAL,sourceId,sourceVersion:1n,
+    periodStartEpochDay:day(commercialPeriod.start),periodEndEpochDay:day(commercialPeriod.end),
+    dueDateEpochDay:day(commercialPeriod.end),ownerIdentity,decision:RenewalDecision.OPEN,
+    nextAction:"Confirm service continuity",commercialPeriod,precondition:key(),
+  });
+  const first=request(oldPeriod);
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,viewer,first)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,tenantB,first)).status,404);
+  const bad={...first,commercialPeriod:{...oldPeriod,contractId:"wrong-"+randomUUID()},precondition:key()};
+  assert.ok((await fixtureRpcRace(dispatch,cs.createRenewalCoordination,admin,bad)).status>=400);
+  const created=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,first);
+  const record=created.body.item?.coordination;
+  assert.ok(record?.recordId);
+  assert.equal(record.decision,RenewalDecision.OPEN);
+  assert.equal(created.body.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
+  assert.equal(created.body.item?.readiness?.status,RenewalReadinessStatus.RENEWED);
+  assert.equal(created.body.item?.subscriptionRenewal?.previousSubscriptionVersion,3n);
+  assert.equal(created.body.item?.subscriptionRenewal?.renewedPeriod?.subscriptionVersion,4n);
+  assertTimestamp(created.body.item?.subscriptionRenewal?.renewedPeriod?.start,newPeriod.start);
+  assertTimestamp(created.body.item?.subscriptionRenewal?.renewedPeriod?.end,newPeriod.end);
+  const exactProof=(await sql("SELECT request_id FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND action='renew_period'",
+    "tenant-a",previous.subscriptionId))[0]?.request_id;
+  assert.equal(created.body.item?.subscriptionRenewal?.originalRequestId,exactProof);
+  const alias=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
+    ...first,sourceId:sourceId+"-repeat",sourceVersion:2n,precondition:key(),
+  });
+  assert.equal(alias.body.item?.coordination?.recordId,record.recordId);
+  assert.equal(alias.body.receipt?.replayed,true);
+  assert.equal(alias.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  const sameKey=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,first);
+  assert.equal(sameKey.body.receipt?.replayed,true);
+  assert.equal(sameKey.body.item?.coordination?.recordId,record.recordId);
+  const conflict={...first,sourceId:sourceId+"-changed",nextAction:"Different action",precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,conflict)).status,409);
+
+  const dealId="cs-commercial-deal-"+randomUUID();
+  const deal=await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+    dealId,name:"Commercial renewal opportunity",accountId,
+    stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:key(),
+  });
+  assert.equal(deal.body.deal?.version,1n);
+  const second=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
+    ...request(newPeriod),linkedDealId:dealId,expectedDealVersion:1n,
+  });
+  const secondId=second.body.item?.coordination?.recordId;
+  assert.ok(secondId);
+  assert.notEqual(secondId,record.recordId);
+  assert.notEqual(second.body.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
+  await fixtureRpc(dispatch,DealService.method.closeDeal,admin,{
+    dealId,outcome:DealStatus.WON,reasonCode:"CS_COMMERCIAL_RENEWAL_TEST",precondition:pre(1n),
+  });
+  const read=(await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId:secondId})).body;
+  assert.equal(read.currentDeal?.status,DealStatus.WON);
+  assert.equal(read.item?.coordination?.decision,RenewalDecision.OPEN);
+  assert.notEqual(read.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
+  assert.equal(read.item?.subscriptionRenewal?.renewedPeriod,undefined);
+  assert.notEqual(read.item?.readiness?.status,RenewalReadinessStatus.RENEWED);
+  assert.deepEqual((await fixtureRpc(dispatch,cs.getRenewalCoordination,admin,{recordId:secondId})).body,read);
+  assert.equal((await fixtureRpcError(dispatch,cs.getRenewalCoordination,tenantB,{recordId:secondId})).status,404);
+
+  // The actual commercial period is stable across a plan revision.
+  await fixtureRpc(dispatch,cs.updateSuccessPlan,admin,{
+    ...activeInput,expectedVersion:2n,renewalStage:RenewalStage.RENEWED,precondition:pre(2n),
+  });
+  const updated=await fixtureRpc(dispatch,cs.updateRenewalCoordination,admin,{
+    recordId:secondId,expectedVersion:1n,dueDateEpochDay:day(newPeriod.end),ownerIdentity,
+    decision:RenewalDecision.PROCEED,nextAction:"Review current obligation",precondition:pre(1n),
+  });
+  assert.equal(updated.body.item?.coordination?.recordId,secondId);
+  assert.equal(updated.body.item?.coordination?.planVersion,3n);
+  assert.equal(updated.body.item?.coordination?.version,2n);
+  assert.notEqual(updated.body.item?.readiness?.status,RenewalReadinessStatus.RENEWED);
+  assert.notEqual(updated.body.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
+  const history=await fixtureRpc(dispatch,cs.listRenewalCoordinationHistory,viewer,{recordId:secondId});
+  assert.deepEqual(history.body.versions.map(v=>v.coordination?.planVersion),[3n,2n]);
+  const queue=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,{
+      accountId,subscriptionId:previous.subscriptionId,contractId:oldPeriod.contractId,page:{pageSize:1,pageToken},
+    });
+    return {items:body.items,nextPageToken:body.pageInfo?.nextPageToken};
+  },1);
+  assert.deepEqual(queue.map(item=>item.coordination?.recordId).sort(),[record.recordId,secondId].sort());
+  assert.equal((await fixtureRpc(dispatch,cs.listRenewalCoordinations,viewer,{
+    accountId,subscriptionId:"unrelated-"+randomUUID(),page:{pageSize:1},
+  })).body.items.length,0);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_customer_success_renewal_records WHERE tenant=? AND plan_id=?",
+    "tenant-a",successPlanId),[{n:2}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_success.renewal.create'",
+    "tenant-a",record.recordId),[{n:1}]);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.customer-success.commercial-renewal.native",result:"PASS",
+    source_sha:f.sourceSha,explicit_period_evidence:true,won_not_renewed:true,cross_signal_dedup:true,
+    plan_revision_in_place:true,server_paging:true,role_and_tenant:true,receipt:true}));
 }
 
 // Independent contractual SLA fixture after existing usage assertions. The

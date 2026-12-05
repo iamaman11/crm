@@ -10,6 +10,7 @@ import {
   RenewalDecision,
   RenewalQueueSort,
   RenewalLinkFilter,
+  CommercialRenewalStatus,
   SuccessPlanStatus,
   RenewalStage,
   RenewalRisk,
@@ -118,6 +119,8 @@ export async function verifyCustomerSuccessRenewals({
   assert.equal(afterClose.body.item?.coordination?.linkedDealSnapshot?.status,DealStatus.OPEN,
     "the original Sales snapshot must remain immutable");
   assert.equal(afterClose.body.currentDeal?.status,DealStatus.WON);
+  assert.equal(afterClose.body.item?.subscriptionRenewal?.status,CommercialRenewalStatus.UNLINKED,
+    "manual coordination and Sales Won are not commercial proof");
   assert.equal(afterClose.body.currentDeal?.version,2n);
 
   assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
