@@ -686,3 +686,18 @@ pub(crate) async fn check(
     };
     Ok(Some((value, decision, observed_contract_version)))
 }
+
+
+/// Original subscription owner protects committed consumption when Support
+/// changes an existing Case's commercial line. A new line is not a reversal.
+pub(super) async fn case_usage_matches_scope(
+    db: &D1Database, tenant: &str, case_id: &str,
+    scope: Option<&crm_contracts::service_terms::ResolvedServiceScope>,
+) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Count { count: i64 }
+    let (contract,line)=scope.map_or((None,None),|s|(Some(s.contract_id.as_str()),Some(i64::from(s.line.line_index))));
+    let row=bind(db,"SELECT COUNT(*) AS count FROM crm_subscription_events WHERE tenant=? AND usage_case_id=? AND usage_case_id IS NOT NULL AND (? IS NULL OR contract_id IS NOT ? OR line_index IS NOT CAST(? AS INTEGER))",
+        &[text(tenant),text(case_id),optional_text(contract),optional_text(contract),optional_number(line)])?.first::<Count>(None).await?;
+    Ok(row.is_some_and(|row|row.count==0))
+}

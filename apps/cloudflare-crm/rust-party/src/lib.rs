@@ -1173,6 +1173,10 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.support.v2.CaseService/CorrectCaseCommercialScope",
+        RpcPolicy { permission: RpcPermission::Write },
+    ),
+    (
         "/crm.support.v2.CaseService/ChangeCasePriority",
         RpcPolicy {
             permission: RpcPermission::Write,

@@ -574,6 +574,53 @@ pub(super) async fn prepare_case_lifecycle(
     Ok(event_statement(ctx, &record, kind, reason, None)?.map(Some))
 }
 
+/// A correction preserves the existing accrued and completed clock state.
+/// If no SLA previously existed, use the existing prospective attach
+/// semantics instead of claiming historical measurement that never existed.
+pub(super) async fn prepare_scope_correction(
+    ctx:&Context<'_>, case:&Case, reason:&str, fingerprint:&str,
+) -> Result<WriteResult<(Option<D1PreparedStatement>,i64)>> {
+    let current=get_case_sla(ctx.db,ctx.tenant,&case.id).await?;
+    let prior_version=current.as_ref().map_or(0,|s|s.version);
+    let at=case.updated_at;
+    let selected=match case_policy(ctx,case).await? {
+        Ok(policy)=>policy,
+        Err(e)=>return Ok(Err(e)),
+    };
+    let record=match (current,selected) {
+        (None,None)=>return Ok(Ok((None,0))),
+        (Some(_),None)=>return Ok(Err(conflict("SUPPORT_COMMERCIAL_CORRECTION_REPLACEMENT_SLA_REQUIRED"))),
+        (Some(mut record),Some(policy))=>{
+            if record.snapshot.calculation_version!=CALCULATION_VERSION || at<record.evaluated_at {
+                return Ok(Err(conflict("SUPPORT_SLA_CALCULATION_OR_TIME_CONFLICT")));
+            }
+            if policy!=record.snapshot.policy
+                && let Err(e)=record.snapshot.rebase(policy,at) {
+                return Ok(Err(domain(e)));
+            }
+            record.version=match next(record.version) {
+                Ok(version)=>version,
+                Err(e)=>return Ok(Err(e)),
+            };
+            record.case_version=case.version;
+            record.evaluated_at=at;
+            record
+        }
+        (None,Some(policy))=>{
+            let mut snapshot=match SlaSnapshot::start(policy,at) {
+                Ok(snapshot)=>snapshot,
+                Err(e)=>return Ok(Err(domain(e))),
+            };
+            if case.status==CaseStatus::InProgress
+                && let Err(e)=snapshot.respond(at) {
+                return Ok(Err(domain(e)));
+            }
+            StoredSnapshot{case_id:case.id.clone(),version:1,case_version:case.version,evaluated_at:at,snapshot}
+        }
+    };
+    Ok(event_statement(ctx,&record,"attach",reason,Some(fingerprint))?.map(|statement|(Some(statement),prior_version)))
+}
+
 async fn prepare_snapshot(
     ctx: &Context<'_>,
     previous: Option<&Case>,

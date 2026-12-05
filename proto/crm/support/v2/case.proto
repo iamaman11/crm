@@ -162,6 +162,19 @@ message ChangeCasePriorityResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message CorrectCaseCommercialScopeRequest {
+  string case_id = 1;
+  // Exactly one of selection and clear_scope must be supplied.
+  CaseCommercialSelection selection = 2;
+  bool clear_scope = 3;
+  string reason = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message CorrectCaseCommercialScopeResponse {
+  Case case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message StartCaseRequest {
   string case_id = 1;
   crm.core.v2.MutationPrecondition precondition = 2;
@@ -277,6 +290,9 @@ service CaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ChangeCasePriority(ChangeCasePriorityRequest) returns (ChangeCasePriorityResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CorrectCaseCommercialScope(CorrectCaseCommercialScopeRequest) returns (CorrectCaseCommercialScopeResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc StartCase(StartCaseRequest) returns (StartCaseResponse) {

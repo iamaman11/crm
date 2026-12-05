@@ -417,6 +417,35 @@ impl wire::CaseService for SupportV2Service {
     }
 
     #[worker::send]
+    async fn correct_case_commercial_scope(
+        &self,_ctx:RequestContext,
+        req:ServiceRequest<'_,wire::CorrectCaseCommercialScopeRequest>,
+    )->ServiceResult<wire::CorrectCaseCommercialScopeResponse>{
+        let input=req.to_owned_message();
+        checked_id(&input.case_id)?;
+        if input.clear_scope==input.selection.as_option().is_some() {
+            return Err(ConnectError::invalid_argument("SUPPORT_COMMERCIAL_CORRECTION_SELECTION_REQUIRED"));
+        }
+        let selection=input.selection.as_option().map(|scope|{
+            Ok::<_,ConnectError>(crm_contracts::service_terms::ServiceScopeRequest {
+                contract_id:scope.contract_id.clone(),contract_version:scope.contract_version,
+                line_index:scope.line_index.ok_or_else(||ConnectError::invalid_argument("SUPPORT_COMMERCIAL_LINE_REQUIRED"))?,
+                service_code:scope.service_code.clone(),
+                instance:scope.instance.as_option().map(|value|crm_contracts::service_terms::ServiceInstanceReference{
+                    instance_id:value.instance_id.clone(),version:value.version}),
+            })
+        }).transpose()?;
+        let (key,version)=wire_precondition(input.precondition.as_option(),false)?;
+        let db=self.0.d1()?;
+        let (record,receipt)=self.write_result("CorrectCaseCommercialScope",
+            owner::correct_commercial_scope(&self.context(&db,&key),&input.case_id,version.unwrap_or_default(),selection,&input.reason).await,
+            |record|record.version)?;
+        RpcResponse::ok(wire::CorrectCaseCommercialScopeResponse {
+            case:case_wire(record).into(),receipt:receipt.into(),..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn start_case(
         &self,
         _ctx: RequestContext,
