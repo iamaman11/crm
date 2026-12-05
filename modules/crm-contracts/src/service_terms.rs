@@ -862,7 +862,7 @@ mod tests {
             }
         );
         assert_eq!(
-            select::<i32>(None, &inherit, None),
+            select::<i32>(None, &inherit, None, None),
             SelectedTerm {
                 source: TermsSource::Unspecified,
                 value: None,
