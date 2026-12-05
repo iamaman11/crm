@@ -5,7 +5,6 @@ use crm_customer_360_query_adapter::account_overview::COLLECTION_LIMIT;
 
 mod business;
 
-
 pub(super) struct Customer360V2Service {
     pub(super) env: Arc<Env>,
     pub(super) actor: access::Actor,

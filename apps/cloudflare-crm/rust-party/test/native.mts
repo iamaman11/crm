@@ -33,7 +33,7 @@ import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyCustomerDataOperationsJobs} from "./customer-data-operations-jobs.mts";
 import {verifyIdentityResolution} from "./identity-resolution.mts";
-import {verifyAccountOverview} from "./account-overview.mts";
+import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
 import {verifyContracts} from "./contracts.mts";
@@ -337,6 +337,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const documentParty=(await sql("SELECT * FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",documentAccount.primary_party))[0];
  assert.ok(documentParty);
  await verifySubscriptionsUpgrade(cwd,orderSeed,contractEvents,{events:documentEvents,templates:documentTemplates,orderEvents:documentOrderEvents,account:documentAccount,party:documentParty});
+
+ await verifyAccountBusinessOverview({dispatch:rpcFetch,sql,admin,viewer,tenantB,base,
+   commercialAccountId:quoteAccountId,successAccountId:accountId,
+   documentAccountId:issuedDocument.account_id,emptyAccountId:accountNextId});
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.

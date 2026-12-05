@@ -1,4 +1,13 @@
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {OrderService} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
+import {SubscriptionService} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
+import {DocumentService} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import {CasePriority,CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {CustomerSuccessService} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
+import type {AccountBusinessOverview} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
 import { Customer360Service } from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -166,4 +175,139 @@ export async function verifyOverviewReadParity(
   assert.deepEqual(fromViewer.overview, fromAdmin.overview, "All Customer360 business fields are visible to viewer");
   await sendFixtureRpc(dispatch, method, tenantB, {accountId}, 404);
   return fromViewer.overview;
+}
+
+type BusinessFixture=Pick<OverviewFixture,"dispatch"|"sql"|"admin"|"viewer"|"tenantB"> & {
+  commercialAccountId:string;successAccountId:string;documentAccountId:string;emptyAccountId:string;base:string;
+};
+
+// A contract's effective-state projection has an explicit per-read as_of.
+// Compare all other fields exactly, not two wall-clock timestamps.
+function comparableBusiness(business:AccountBusinessOverview){
+  return {...business,contracts:business.contracts.map(value=>({...value,asOf:undefined}))};
+}
+export async function verifyAccountBusinessOverview(f:BusinessFixture){
+  const {dispatch,sql,admin,viewer,tenantB,commercialAccountId,successAccountId,documentAccountId,emptyAccountId,base}=f;
+  const [account]=await sql("SELECT primary_party FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",commercialAccountId);
+  const [queue]=await sql("SELECT id FROM crm_support_queues WHERE tenant=? AND active=1 ORDER BY id LIMIT 1","tenant-a");
+  const partyId=string(account?.primary_party),queueId=string(queue?.id);
+  // Add real owner-created cases to force an account-scoped first-page boundary.
+  // Existing commercial fixtures are retained and other owners are not copied.
+  for(let i=0;i<11;i++){
+    const caseId="overview-business-"+randomUUID();
+    await fixtureRpc(dispatch,CaseService.method.createCase,admin,{
+      caseId,partyId,accountId:commercialAccountId,queueId,
+      subject:"Customer360 boundary "+i,description:"Isolated native fixture",
+      priority:CasePriority.NORMAL,precondition:{idempotencyKey:"overview-"+caseId},
+    });
+  }
+  const auditCount=async()=>stringCount((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
+  const auditBefore=await auditCount();
+  const method=Customer360Service.method.getAccountOverview;
+  const seen=new Set<string>();
+  for(const accountId of new Set([commercialAccountId,successAccountId,documentAccountId,emptyAccountId])){
+    const input={accountId,includeBusiness:true};
+    const {body:{overview}}=await fixtureRpc(dispatch,method,viewer,input);
+    const {body:{overview:adminOverview}}=await fixtureRpc(dispatch,method,admin,input);
+    assert.ok(overview?.business?.truncated&&adminOverview?.business);
+    const b=overview.business;
+    assert.equal(b.perCollectionLimit,10);
+    assert.deepEqual(comparableBusiness(b),comparableBusiness(adminOverview.business),"Viewer and Admin business facts must agree");
+    assert.equal((await fixtureRpc(dispatch,method,viewer,{accountId})).body.overview?.business,undefined);
+    const scope={accountId,page:{pageSize:10,pageToken:""}};
+    const {body:orders}=await fixtureRpc(dispatch,OrderService.method.listOrders,viewer,scope);
+    const {body:contracts}=await fixtureRpc(dispatch,ContractService.method.listContracts,viewer,scope);
+    const {body:subscriptions}=await fixtureRpc(dispatch,SubscriptionService.method.listSubscriptions,viewer,scope);
+    const {body:documents}=await fixtureRpc(dispatch,DocumentService.method.listDocuments,viewer,scope);
+    const {body:cases}=await fixtureRpc(dispatch,CaseService.method.listCases,viewer,scope);
+    const {body:plans}=await fixtureRpc(dispatch,CustomerSuccessService.method.listSuccessPlans,viewer,scope);
+    assert.deepEqual(b.orders,orders.orders);
+    assert.deepEqual(b.contracts.map(v=>({...v,asOf:undefined})),contracts.contracts.map(v=>({...v,asOf:undefined})));
+    assert.deepEqual(b.subscriptions,subscriptions.subscriptions);
+    assert.deepEqual(b.documents,documents.documents);
+    assert.deepEqual(b.cases,cases.cases);
+    assert.deepEqual(b.successPlans,plans.plans);
+    assert.deepEqual(
+      [b.truncated?.orders,b.truncated?.contracts,b.truncated?.subscriptions,b.truncated?.documents,b.truncated?.cases,b.truncated?.successPlans],
+      [orders,contracts,subscriptions,documents,cases,plans].map(v=>!!v.pageInfo?.nextPageToken),
+    );
+    for(const [name,rows] of Object.entries({
+      orders:b.orders,contracts:b.contracts,subscriptions:b.subscriptions,documents:b.documents,cases:b.cases,successPlans:b.successPlans,
+    }))if(rows.length)seen.add(name);
+    assert.ok(b.orders.every(v=>v.accountId===accountId));
+    assert.ok(b.contracts.every(v=>v.source?.accountId===accountId));
+    assert.ok(b.subscriptions.every(v=>v.source?.accountId===accountId));
+    assert.ok(b.documents.every(v=>v.source?.accountId===accountId));
+    assert.ok(b.cases.every(v=>v.accountId===accountId));
+    assert.ok(b.successPlans.every(v=>v.accountId===accountId));
+    if(accountId===commercialAccountId){
+      assert.equal(b.cases.length,10);
+      assert.equal(b.truncated?.cases,true);
+    }
+    await sendFixtureRpc(dispatch,method,tenantB,input,404);
+  }
+  assert.equal(seen.size,6,"Every commercial/service owner must contribute a populated fixture");
+  for(const accountId of new Set([commercialAccountId,successAccountId,emptyAccountId])){
+    const orders=await collectFixturePages(async pageToken=>{
+      const {body}=await fixtureRpc(dispatch,OrderService.method.listOrders,viewer,{accountId,page:{pageSize:1,pageToken}});
+      return {items:body.orders,nextPageToken:body.pageInfo?.nextPageToken};
+    });
+    const contracts=await collectFixturePages(async pageToken=>{
+      const {body}=await fixtureRpc(dispatch,ContractService.method.listContracts,viewer,{accountId,page:{pageSize:1,pageToken}});
+      return {items:body.contracts,nextPageToken:body.pageInfo?.nextPageToken};
+    });
+    assert.deepEqual(orders.map(v=>v.orderId),(await sql("SELECT order_id FROM crm_order_records WHERE tenant=? AND account_id=? ORDER BY order_id","tenant-a",accountId)).map(v=>v.order_id));
+    assert.deepEqual(contracts.map(v=>v.contractId),(await sql("SELECT DISTINCT contract_id FROM crm_contract_events WHERE tenant=? AND account_id=? ORDER BY contract_id","tenant-a",accountId)).map(v=>v.contract_id));
+  }
+  assert.deepEqual((await fixtureRpc(dispatch,OrderService.method.listOrders,tenantB,{accountId:commercialAccountId})).body.orders,[]);
+  assert.deepEqual((await fixtureRpc(dispatch,ContractService.method.listContracts,tenantB,{accountId:commercialAccountId})).body.contracts,[]);
+  await sendFixtureRpc(dispatch,OrderService.method.listOrders,viewer,{accountId:"bad/id"},400);
+  await sendFixtureRpc(dispatch,ContractService.method.listContracts,viewer,{accountId:"bad/id"},400);
+
+  // Populated real browser route, direct record, reload, Back, and owner-scope.
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
+    try{
+      const page=await context.newPage();
+      const accountHash="#accounts/"+encodeURIComponent(commercialAccountId);
+      await page.goto(base+"/"+accountHash);
+      const orders=page.getByRole("region",{name:"Заказы клиента",exact:true});
+      const contracts=page.getByRole("region",{name:"Договоры клиента",exact:true});
+      await orders.getByRole("link",{name:"Все заказы клиента",exact:true}).waitFor();
+      await contracts.getByRole("link",{name:"Все договоры клиента",exact:true}).waitFor();
+      await page.getByRole("region",{name:"Обслуживание клиента",exact:true}).getByText("Показаны первые 10 записей.",{exact:true}).waitFor();
+      const orderLink=orders.locator("li a").first();
+      const orderUrl=await orderLink.getAttribute("href");
+      assert.ok(orderUrl);
+      const orderId=new URLSearchParams(orderUrl.split("?")[1]).get("orderId");
+      assert.ok(orderId);
+      await orderLink.click();
+      await page.getByRole("heading",{name:"Заказ "+orderId,exact:true}).waitFor();
+      await page.reload();
+      await page.getByRole("heading",{name:"Заказ "+orderId,exact:true}).waitFor();
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("accountId"),commercialAccountId);
+      await page.goBack();
+      await contracts.getByRole("link",{name:"Все договоры клиента",exact:true}).waitFor();
+      const contractLink=contracts.locator("li a").first();
+      const contractUrl=await contractLink.getAttribute("href");
+      assert.ok(contractUrl);
+      const contractId=new URLSearchParams(contractUrl.split("?")[1]).get("contractId");
+      assert.ok(contractId);
+      await contractLink.click();
+      await page.getByRole("heading",{name:"Договор "+contractId,exact:true}).waitFor();
+      await page.reload();
+      await page.getByRole("heading",{name:"Договор "+contractId,exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Создать договор",exact:true}).count(),0);
+      await page.goBack();
+      await page.getByRole("region",{name:"Подписки и права на услуги",exact:true}).waitFor();
+    }finally{await context.close();}
+  }finally{await browser.close();}
+  assert.equal(await auditCount(),auditBefore);
+  console.log(JSON.stringify({event:"crm.native-account-business-overview",result:"PASS",owner_sections:seen.size,
+    account_scope:true,tenant_isolation:true,viewer_parity:true,limit:10,case_truncation:true,
+    order_contract_keyset:true,mobile_browser_drilldown_reload_back:true,read_only:true}));
+}
+function stringCount(value:unknown):number{
+  assert.equal(typeof value,"number");return value as number;
 }
