@@ -208,6 +208,12 @@ pub struct SlaPolicy {
     pub first_response_seconds: i64,
     pub resolution_seconds: i64,
     pub calendar: BusinessCalendar,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub contractual_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl SlaPolicy {
@@ -518,6 +524,7 @@ mod tests {
             first_response_seconds: 3600,
             resolution_seconds: 7200,
             calendar: calendar(),
+            contractual_only: false,
         };
         let start = ts("2026-04-07T07:00:00Z");
         let mut snapshot = SlaSnapshot::start(policy.clone(), start).unwrap();
@@ -568,6 +575,7 @@ mod tests {
             first_response_seconds: 3600,
             resolution_seconds: 7200,
             calendar: calendar(),
+            contractual_only: false,
         };
         let at = ts("2026-04-07T07:00:00Z");
         let mut snapshot = SlaSnapshot::start(policy.clone(), at).unwrap();

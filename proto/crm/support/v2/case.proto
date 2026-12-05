@@ -307,6 +307,8 @@ message SlaPolicy {
   int64 calendar_version = 7;
   int64 first_response_seconds = 8;
   int64 resolution_seconds = 9;
+  // Contractual templates never participate in operational queue matching.
+  bool contractual_only = 10;
 }
 
 message SlaClock {
@@ -387,6 +389,7 @@ message SaveSlaPolicyRequest {
   int64 first_response_seconds = 7;
   int64 resolution_seconds = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  bool contractual_only = 10;
 }
 
 message SaveSlaPolicyResponse {

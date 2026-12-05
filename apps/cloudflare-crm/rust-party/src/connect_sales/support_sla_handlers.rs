@@ -141,6 +141,7 @@ fn policy_wire(p: owner::PolicyRevision) -> wire::SlaPolicy {
         calendar_version: p.calendar_version,
         first_response_seconds: p.first_response_seconds,
         resolution_seconds: p.resolution_seconds,
+        contractual_only: p.contractual_only,
         ..Default::default()
     }
 }
@@ -180,6 +181,7 @@ fn snapshot_wire(record: owner::StoredSnapshot, at: i64) -> Checked<wire::CaseSl
         calendar_version: s.policy.calendar.version,
         first_response_seconds: s.policy.first_response_seconds,
         resolution_seconds: s.policy.resolution_seconds,
+        contractual_only: s.policy.contractual_only,
     });
     let calendar = calendar_wire(owner::CalendarRevision {
         calendar: s.policy.calendar,
@@ -441,6 +443,7 @@ impl wire::SlaService for SupportSlaV2Service {
             calendar_version: input.calendar_version,
             first_response_seconds: input.first_response_seconds,
             resolution_seconds: input.resolution_seconds,
+            contractual_only: input.contractual_only,
         };
         let db = self.0.d1()?;
         let operation = "SaveSlaPolicy";

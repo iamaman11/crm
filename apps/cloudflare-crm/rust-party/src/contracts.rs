@@ -290,6 +290,9 @@ pub(super) async fn validate_service_terms(
             if policy.priority != priority {
                 return Err(invalid("CONTRACTS_SERVICE_POLICY_PRIORITY_MISMATCH"));
             }
+            if !policy.contractual_only {
+                return Err(invalid("CONTRACTS_SERVICE_POLICY_SCOPE_MISMATCH"));
+            }
             let calendar = crate::support_sla::get_calendar(
                 ctx.db,
                 &ctx.actor.tenant,

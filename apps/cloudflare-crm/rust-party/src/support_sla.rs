@@ -18,7 +18,7 @@ use worker::{D1Database, D1Result, Result, d1::D1PreparedStatement};
 
 const UNCONFIRMED: &str = "SUPPORT_SLA_COMMIT_UNCONFIRMED";
 const CALENDAR_JSON: &str = "json_object('id',id,'version',version,'active',json(CASE WHEN active=1 THEN 'true' ELSE 'false' END),'timezone',timezone,'calculation_version',calculation_version,'weekly',json(weekly),'exceptions',json(exceptions))";
-const POLICY_JSON: &str = "json_object('id',id,'version',version,'active',json(CASE WHEN active=1 THEN 'true' ELSE 'false' END),'queue_id',queue_id,'priority',priority,'calendar_id',calendar_id,'calendar_version',calendar_version,'first_response_seconds',first_response_seconds,'resolution_seconds',resolution_seconds)";
+const POLICY_JSON: &str = "json_patch(json_object('id',id,'version',version,'active',json(CASE WHEN active=1 THEN 'true' ELSE 'false' END),'queue_id',queue_id,'priority',priority,'calendar_id',calendar_id,'calendar_version',calendar_version,'first_response_seconds',first_response_seconds,'resolution_seconds',resolution_seconds),CASE WHEN contractual_only=1 THEN '{\"contractual_only\":true}' ELSE '{}' END)";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct CalendarRevision {
@@ -38,6 +38,12 @@ pub(super) struct PolicyRevision {
     pub calendar_version: i64,
     pub first_response_seconds: i64,
     pub resolution_seconds: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub contractual_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -326,6 +332,7 @@ pub(super) fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevisio
         calendar: calendar.calendar,
         first_response_seconds: revision.first_response_seconds,
         resolution_seconds: revision.resolution_seconds,
+        contractual_only: revision.contractual_only,
     };
     policy.validate().map_err(domain)?;
     Ok(policy)
@@ -357,7 +364,11 @@ pub(super) async fn save_policy(
     }
     if current
         .as_ref()
-        .is_some_and(|p| p.queue_id != revision.queue_id || p.priority != revision.priority)
+        .is_some_and(|p| {
+            p.queue_id != revision.queue_id
+                || p.priority != revision.priority
+                || p.contractual_only != revision.contractual_only
+        })
     {
         return Ok(Err(invalid("SUPPORT_SLA_POLICY_SCOPE_IMMUTABLE")));
     }
@@ -389,19 +400,21 @@ pub(super) async fn save_policy(
             return Ok(Err(e));
         }
     }
-    let scope: Option<JsonRow> = bind(ctx.db, "SELECT id AS state FROM crm_support_sla_policies_current WHERE tenant=? AND queue_id=? AND priority=? AND id<>? LIMIT 1",
-        &[text(ctx.tenant), text(&revision.queue_id), text(support_cases::priority(revision.priority)), text(&revision.id)])?.first(None).await?;
-    if scope.is_some() {
-        return Ok(Err(conflict("SUPPORT_SLA_POLICY_SCOPE_EXISTS")));
+    if !revision.contractual_only {
+        let scope: Option<JsonRow> = bind(ctx.db, "SELECT id AS state FROM crm_support_sla_policies_current WHERE tenant=? AND queue_id=? AND priority=? AND id<>? AND contractual_only=0 LIMIT 1",
+            &[text(ctx.tenant), text(&revision.queue_id), text(support_cases::priority(revision.priority)), text(&revision.id)])?.first(None).await?;
+        if scope.is_some() {
+            return Ok(Err(conflict("SUPPORT_SLA_POLICY_SCOPE_EXISTS")));
+        }
     }
     let write = bind(ctx.db,
-        "INSERT INTO crm_support_sla_policy_versions(tenant,id,version,active,queue_id,priority,calendar_id,calendar_version,first_response_seconds,resolution_seconds,actor,occurred_at,idem_key,idem_digest,request_id) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15 WHERE COALESCE((SELECT MAX(version) FROM crm_support_sla_policy_versions WHERE tenant=?1 AND id=?2),0)=CAST(?16 AS INTEGER)",
-        &[text(ctx.tenant), text(&revision.id), number(revision.version), number(i64::from(revision.active)), text(&revision.queue_id), text(support_cases::priority(revision.priority)), text(&revision.calendar_id), number(revision.calendar_version), number(revision.first_response_seconds), number(revision.resolution_seconds), text(ctx.actor), number(now()), text(ctx.key), text(&fingerprint), text(ctx.request_id), number(expected)])?.run().await;
+        "INSERT INTO crm_support_sla_policy_versions(tenant,id,version,active,queue_id,priority,calendar_id,calendar_version,first_response_seconds,resolution_seconds,actor,occurred_at,idem_key,idem_digest,request_id,contractual_only) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16 WHERE COALESCE((SELECT MAX(version) FROM crm_support_sla_policy_versions WHERE tenant=?1 AND id=?2),0)=CAST(?17 AS INTEGER)",
+        &[text(ctx.tenant), text(&revision.id), number(revision.version), number(i64::from(revision.active)), text(&revision.queue_id), text(support_cases::priority(revision.priority)), text(&revision.calendar_id), number(revision.calendar_version), number(revision.first_response_seconds), number(revision.resolution_seconds), text(ctx.actor), number(now()), text(ctx.key), text(&fingerprint), text(ctx.request_id), number(i64::from(revision.contractual_only)), number(expected)])?.run().await;
     Ok(finish(ctx, &fingerprint, write).await)
 }
 
 async fn active_policy(ctx: &Context<'_>, case: &Case) -> Result<WriteResult<Option<SlaPolicy>>> {
-    let policy: Option<PolicyRevision> = one(ctx.db, &format!("SELECT {POLICY_JSON} AS state FROM crm_support_sla_policies_current WHERE tenant=? AND queue_id=? AND priority=? AND active=1"),
+    let policy: Option<PolicyRevision> = one(ctx.db, &format!("SELECT {POLICY_JSON} AS state FROM crm_support_sla_policies_current WHERE tenant=? AND queue_id=? AND priority=? AND active=1 AND contractual_only=0"),
         &[text(ctx.tenant), text(&case.queue_id), text(support_cases::priority(case.priority))]).await?;
     let Some(policy) = policy else {
         return Ok(Ok(None));
