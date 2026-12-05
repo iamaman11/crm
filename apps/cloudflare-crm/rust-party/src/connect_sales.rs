@@ -65,6 +65,7 @@ mod catalog_handlers;
 mod consent_handlers;
 mod contact_handlers;
 mod contract_handlers;
+mod service_terms_wire;
 mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;

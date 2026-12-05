@@ -217,6 +217,26 @@ pub struct AgreedServiceTerms {
 }
 
 impl AgreedServiceTerms {
+    pub fn from_plan(
+        line: &ServiceLine,
+        plan: &super::subscriptions::SubscriptionPlanRevision,
+    ) -> DomainResult<Self> {
+        if plan.catalog_item_id != line.catalog_item_id
+            || plan.catalog_item_version_id != line.catalog_item_version_id
+            || plan.price_book_version_id != line.price_book_version_id
+        {
+            return Err(conflict("CONTRACTS_SERVICE_PLAN_LINE_MISMATCH"));
+        }
+        let agreed = Self {
+            plan_id: plan.plan_id.clone(),
+            plan_version: plan.version,
+            line: line.clone(),
+            terms: plan.service_terms.clone().unwrap_or_default(),
+        };
+        agreed.validate()?;
+        Ok(agreed)
+    }
+
     fn validate(&self) -> DomainResult<()> {
         id(&self.plan_id)?;
         if self.plan_version <= 0 {
@@ -231,6 +251,27 @@ impl AgreedServiceTerms {
 pub struct LineServiceTerms {
     pub line: ServiceLine,
     pub terms: ServiceTerms,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed_plan: Option<AgreedPlanReference>,
+}
+
+/// The referenced plan is resolved by the original owner, never supplied as
+/// a second copy of its terms by the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgreedPlanReference {
+    pub plan_id: String,
+    pub version: i64,
+}
+
+impl AgreedPlanReference {
+    fn validate(&self) -> DomainResult<()> {
+        id(&self.plan_id)?;
+        if self.version <= 0 {
+            return Err(invalid("CONTRACTS_SERVICE_PLAN_VERSION_INVALID"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -303,6 +344,9 @@ impl ContractServiceTerms {
         for entry in &self.lines {
             entry.line.validate_against(contract)?;
             entry.terms.validate()?;
+            if let Some(plan) = &entry.agreed_plan {
+                plan.validate()?;
+            }
             if !lines.insert(entry.line.line_index) {
                 return Err(invalid("CONTRACTS_SERVICE_LINE_DUPLICATE"));
             }
@@ -327,11 +371,18 @@ impl ContractServiceTerms {
                 return Err(conflict("CONTRACTS_SERVICE_PLAN_LINE_MISMATCH"));
             }
         }
-        let selected = self
+        let entry = self
             .lines
             .iter()
-            .find(|entry| entry.line.line_index == line.line_index)
-            .map(|entry| &entry.terms);
+            .find(|entry| entry.line.line_index == line.line_index);
+        if let Some(reference) = entry.and_then(|entry| entry.agreed_plan.as_ref()) {
+            if plan.is_none_or(|value| {
+                value.plan_id != reference.plan_id || value.plan_version != reference.version
+            }) {
+                return Err(conflict("CONTRACTS_SERVICE_AGREED_PLAN_MISMATCH"));
+            }
+        }
+        let selected = entry.map(|entry| &entry.terms);
         let agreed = plan.map(|value| &value.terms);
         Ok(SelectedServiceTerms {
             sla: select(

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package crm.contracts.v2;
 
+import "crm/contracts/v2/contract.proto";
 import "crm/core/v2/operation.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -50,6 +51,7 @@ message SubscriptionPlanRevision {
   string catalog_item_version_id = 5;
   string price_book_version_id = 6;
   repeated EntitlementRule grants = 7;
+  CommercialServiceTerms service_terms = 8;
 }
 
 message SubscriptionSource {

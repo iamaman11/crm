@@ -49,6 +49,8 @@ pub struct SubscriptionPlanRevision {
     pub catalog_item_version_id: String,
     pub price_book_version_id: String,
     pub grants: Vec<EntitlementRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_terms: Option<super::service_terms::ServiceTerms>,
 }
 
 impl SubscriptionPlanRevision {
@@ -68,6 +70,9 @@ impl SubscriptionPlanRevision {
             if grant.limit <= 0 || !codes.insert(grant.code.clone()) {
                 return Err(invalid("SUBSCRIPTION_GRANT_INVALID"));
             }
+        }
+        if let Some(terms) = &self.service_terms {
+            terms.validate()?;
         }
         self.grants.sort_by(|a, b| a.code.cmp(&b.code));
         Ok(self)
@@ -570,6 +575,7 @@ mod tests {
                 unit: "ticket".into(),
                 limit,
             }],
+            service_terms: None,
         }
     }
 

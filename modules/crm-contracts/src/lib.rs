@@ -55,6 +55,8 @@ pub struct Terms {
     pub terms: String,
     pub obligations: Vec<String>,
     pub renewal_reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_terms: Option<service_terms::ContractServiceTerms>,
 }
 
 impl Terms {
@@ -176,7 +178,7 @@ impl Contract {
             return Err(invalid("CONTRACTS_TIME_INVALID"));
         }
         let terms = terms.validate()?;
-        Ok(Self {
+        let value = Self {
             contract_id,
             source,
             version: 1,
@@ -189,7 +191,9 @@ impl Contract {
             termination: None,
             created_at: now,
             updated_at: now,
-        })
+        };
+        value.validate_service_terms(value.latest_terms()?)?;
+        Ok(value)
     }
 
     fn next(&self, expected: i64, now: i64) -> Result<i64, SdkError> {
@@ -229,6 +233,13 @@ impl Contract {
         Ok(())
     }
 
+    fn validate_service_terms(&self, terms: &Terms) -> Result<(), SdkError> {
+        if let Some(service_terms) = &terms.service_terms {
+            service_terms.validate_against(self)?;
+        }
+        Ok(())
+    }
+
     pub fn latest_terms(&self) -> Result<&Terms, SdkError> {
         self.revisions
             .last()
@@ -245,6 +256,7 @@ impl Contract {
     ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
         let terms = terms.validate()?;
+        self.validate_service_terms(&terms)?;
         let previous = self.latest_terms()?;
         if self.execution.is_none()
             || self.termination.is_some()
@@ -338,6 +350,7 @@ mod tests {
                 terms: "original".into(),
                 obligations: vec!["delivery".into()],
                 renewal_reference: None,
+                service_terms: None,
             },
             reason: "initial".into(),
         };
@@ -349,6 +362,7 @@ mod tests {
                 terms: "amended".into(),
                 obligations: vec!["renewal".into()],
                 renewal_reference: Some("manual-reference".into()),
+                service_terms: None,
             },
             reason: "amend".into(),
         };
@@ -369,6 +383,7 @@ mod tests {
             terms: " terms ".into(),
             obligations: vec!["delivery".into()],
             renewal_reference: None,
+            service_terms: None,
         };
         assert_eq!(terms.clone().validate().unwrap().terms, "terms");
         assert!(

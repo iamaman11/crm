@@ -54,6 +54,11 @@ fn terms_input(value: Option<&wire::ContractTerms>) -> std::result::Result<Terms
         terms: value.terms.clone(),
         obligations: value.obligations.clone(),
         renewal_reference: value.renewal_reference.clone(),
+        service_terms: value
+            .service_terms
+            .as_option()
+            .map(super::service_terms_wire::contract_input)
+            .transpose()?,
     })
 }
 fn terms_wire(v: &Terms) -> wire::ContractTerms {
@@ -63,6 +68,11 @@ fn terms_wire(v: &Terms) -> wire::ContractTerms {
         terms: v.terms.clone(),
         obligations: v.obligations.clone(),
         renewal_reference: v.renewal_reference.clone(),
+        service_terms: v
+            .service_terms
+            .as_ref()
+            .map(super::service_terms_wire::contract_wire)
+            .into(),
         ..Default::default()
     }
 }

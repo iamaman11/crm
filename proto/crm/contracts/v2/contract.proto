@@ -12,12 +12,82 @@ enum ContractState {
   CONTRACT_STATE_EXPIRED = 4;
   CONTRACT_STATE_TERMINATED = 5;
 }
+// Exact references to the original Support SLA policy and calendar revisions.
+message ServiceSlaPolicyReference {
+  string policy_id = 1;
+  int64 version = 2;
+}
+
+message ContractualSlaTerms {
+  ServiceSlaPolicyReference low = 1;
+  ServiceSlaPolicyReference normal = 2;
+  ServiceSlaPolicyReference high = 3;
+  ServiceSlaPolicyReference urgent = 4;
+}
+
+enum WarrantyStartKind {
+  WARRANTY_START_KIND_UNSPECIFIED = 0;
+  WARRANTY_START_KIND_DELIVERY = 1;
+  WARRANTY_START_KIND_INSTALLATION = 2;
+  WARRANTY_START_KIND_ACCEPTANCE = 3;
+  WARRANTY_START_KIND_FIXED = 4;
+}
+
+enum WarrantyDurationUnit {
+  WARRANTY_DURATION_UNIT_UNSPECIFIED = 0;
+  WARRANTY_DURATION_UNIT_CALENDAR_DAYS = 1;
+  WARRANTY_DURATION_UNIT_CALENDAR_MONTHS = 2;
+}
+
+message ServiceWarrantyTerms {
+  WarrantyStartKind start_kind = 1;
+  google.protobuf.Timestamp fixed_start = 2;
+  WarrantyDurationUnit duration_unit = 3;
+  uint32 duration = 4;
+  string timezone = 5;
+  repeated string covered_service_codes = 6;
+  repeated string excluded_service_codes = 7;
+}
+
+// Absent payload and false disabled means inherit; true disabled explicitly
+// declines the corresponding contractual commitment.
+message CommercialServiceTerms {
+  ContractualSlaTerms sla = 1;
+  bool sla_disabled = 2;
+  ServiceWarrantyTerms warranty = 3;
+  bool warranty_disabled = 4;
+}
+
+message CommercialServiceLine {
+  uint32 line_index = 1;
+  string catalog_item_id = 2;
+  string catalog_item_version_id = 3;
+  string price_book_version_id = 4;
+}
+
+message AgreedServicePlanReference {
+  string plan_id = 1;
+  int64 version = 2;
+}
+
+message ContractLineServiceTerms {
+  CommercialServiceLine line = 1;
+  CommercialServiceTerms terms = 2;
+  AgreedServicePlanReference agreed_plan = 3;
+}
+
+message ContractServiceTerms {
+  CommercialServiceTerms defaults = 1;
+  repeated ContractLineServiceTerms lines = 2;
+}
+
 message ContractTerms {
   google.protobuf.Timestamp effective_from = 1;
   google.protobuf.Timestamp expires_at = 2;
   string terms = 3;
   repeated string obligations = 4;
   optional string renewal_reference = 5;
+  ContractServiceTerms service_terms = 6;
 }
 message ContractRevision {
   int64 version = 1;

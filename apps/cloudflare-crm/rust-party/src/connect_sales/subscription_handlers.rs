@@ -75,8 +75,8 @@ fn period_wire(value: SubscriptionPeriod) -> wire::SubscriptionPeriod {
     }
 }
 
-fn plan_input(value: &wire::SubscriptionPlanRevision) -> SubscriptionPlanRevision {
-    SubscriptionPlanRevision {
+fn plan_input(value: &wire::SubscriptionPlanRevision) -> RpcResult<SubscriptionPlanRevision> {
+    Ok(SubscriptionPlanRevision {
         plan_id: value.plan_id.clone(),
         version: value.version,
         label: value.label.clone(),
@@ -92,7 +92,12 @@ fn plan_input(value: &wire::SubscriptionPlanRevision) -> SubscriptionPlanRevisio
                 limit: g.limit,
             })
             .collect(),
-    }
+        service_terms: value
+            .service_terms
+            .as_option()
+            .map(super::service_terms_wire::terms_input)
+            .transpose()?,
+    })
 }
 
 fn plan_wire(value: &SubscriptionPlanRevision) -> wire::SubscriptionPlanRevision {
@@ -113,6 +118,11 @@ fn plan_wire(value: &SubscriptionPlanRevision) -> wire::SubscriptionPlanRevision
                 ..Default::default()
             })
             .collect(),
+        service_terms: value
+            .service_terms
+            .as_ref()
+            .map(super::service_terms_wire::terms_wire)
+            .into(),
         ..Default::default()
     }
 }
@@ -268,7 +278,7 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
                 .plan
                 .as_option()
                 .ok_or_else(|| ConnectError::invalid_argument("SUBSCRIPTION_PLAN_REQUIRED"))?,
-        );
+        )?;
         id(&plan.plan_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), plan.version == 1)?;
         let db = self.db()?;
