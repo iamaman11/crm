@@ -163,3 +163,37 @@ test("0070 preserves populated F1 history and protects explicit Case usage",()=>
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
   }finally{db.close();}
 });
+
+test("0074 preserves populated plan and usage history and permits genuine service-only plans",()=>{
+  const {db}=setup();
+  try{
+    active(db);
+    append(db,3,"record_usage","active",balance(2),{usage:{amount:2,ref:"existing-service"}});
+    const tables=["crm_subscription_plan_revisions","crm_subscription_plan_receipts","crm_subscription_events","crm_subscription_receipts","crm_audit","crm_contract_events"];
+    const read=()=>Object.fromEntries(tables.map(table=>[table,db.prepare("SELECT * FROM "+table+" ORDER BY rowid").all()]));
+    const before=read();
+    db.exec(migration("0074_service_only_plans.sql"));
+    assert.deepEqual(read(),before);
+    const insert=db.prepare("INSERT INTO crm_subscription_plan_revisions (tenant,plan_id,version,catalog_item_id,catalog_item_version_id,price_book_version_id,snapshot,actor,request_id,occurred_at,idempotency_key,idempotency_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    const save=(id,grants,serviceTerms,version=1)=>{
+      const value={...plan,plan_id:id,version,grants,...(serviceTerms?{service_terms:serviceTerms}:{})};
+      insert.run("a",id,version,value.catalog_item_id,value.catalog_item_version_id,value.price_book_version_id,JSON.stringify(value),"admin","plan-"+id+"-"+version,30,"plan-key-"+id+"-"+version,digest);
+    };
+    const reference={policy_id:"premium",version:1};
+    save("service-sla",[],{sla:{defined:{low:reference,normal:reference,high:reference,urgent:reference}},warranty:"inherit"});
+    save("warranty",[],{sla:"inherit",warranty:{defined:{start:"delivery",duration:{calendar_months:12},timezone:"UTC",covered_service_codes:["repair"],excluded_service_codes:[],survives_contract_end:true}}});
+    save("plan",plan.grants,undefined,2);
+    const committed=read();
+    assert.throws(()=>save("empty",[],undefined),/SNAPSHOT_INVALID/);
+    assert.throws(()=>save("declined",[],{sla:"none",warranty:"inherit"}),/SNAPSHOT_INVALID/);
+    assert.throws(()=>save("duplicate",plan.grants.concat(plan.grants),undefined),/SNAPSHOT_INVALID/);
+    assert.throws(()=>save("zero",[{code:"support",unit:"ticket",limit:0}],undefined),/SNAPSHOT_INVALID/);
+    assert.throws(()=>save("oversize",Array.from({length:101},(_,i)=>({code:"x"+i,unit:"ticket",limit:1})),undefined),/SNAPSHOT_INVALID/);
+    assert.deepEqual(read(),committed);
+    assert.equal(count(db,"crm_subscription_plan_revisions"),4);
+    assert.equal(count(db,"crm_subscription_plan_receipts"),4);
+    assert.deepEqual(db.prepare("SELECT * FROM crm_subscription_events ORDER BY rowid").all(),before.crm_subscription_events);
+    assert.deepEqual(db.prepare("SELECT * FROM crm_subscription_receipts ORDER BY rowid").all(),before.crm_subscription_receipts);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+  }finally{db.close();}
+});
