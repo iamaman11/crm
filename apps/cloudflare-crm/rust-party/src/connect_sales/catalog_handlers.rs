@@ -57,6 +57,7 @@ fn item_wire(value: &CatalogItemVersion) -> catalog_wire::CatalogItem {
         family: value.family.clone(),
         unit: value.unit.clone(),
         lifecycle: lifecycle.into(),
+        service_terms: value.service_terms.as_ref().map(super::service_terms_wire::terms_wire).into(),
         created_at: Some(ContactPointV2Service::timestamp(
             value.created_at_unix_nanos,
         ))
@@ -334,7 +335,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
     ) -> ServiceResult<catalog_wire::CreateCatalogItemResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let item = CatalogItemVersion::new(
+        let mut item = CatalogItemVersion::new(
             CatalogV2Service::valid_id(&input.item_id)?,
             CatalogV2Service::valid_id(&input.version_id)?,
             1,
@@ -349,6 +350,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             now_nanos(),
         )
         .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        item.service_terms = input.service_terms.as_option().map(super::service_terms_wire::terms_input).transpose()?;
         let saved = catalog::create_item(&self.d1()?, &self.actor, item, &key, &self.request_id)
             .await
             .map_err(|failure| {
@@ -385,6 +387,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             family: input.family,
             unit: input.unit,
             lifecycle: lifecycle(input.lifecycle)?,
+            service_terms: input.service_terms.as_option().map(super::service_terms_wire::terms_input).transpose()?,
         };
         let saved = catalog::update_item(
             &self.d1()?,

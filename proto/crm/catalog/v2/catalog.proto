@@ -1,6 +1,7 @@
 syntax = "proto3";
 package crm.catalog.v2;
 
+import "crm/contracts/v2/contract.proto";
 import "crm/core/v2/operation.proto";
 import "google/protobuf/timestamp.proto";
 enum CatalogItemKind {
@@ -28,6 +29,7 @@ message CatalogItem {
   CatalogLifecycle lifecycle = 11;
   google.protobuf.Timestamp created_at = 12;
   google.protobuf.Timestamp published_at = 13;
+  crm.contracts.v2.CommercialServiceTerms service_terms = 14;
 }
 message CreateCatalogItemRequest {
   string item_id = 1;
@@ -41,6 +43,7 @@ message CreateCatalogItemRequest {
   string unit = 9;
   CatalogLifecycle lifecycle = 10;
   crm.core.v2.MutationPrecondition precondition = 11;
+  crm.contracts.v2.CommercialServiceTerms service_terms = 12;
 }
 message CreateCatalogItemResponse {
   CatalogItem item = 1;
@@ -58,6 +61,7 @@ message UpdateCatalogItemRequest {
   string unit = 9;
   CatalogLifecycle lifecycle = 10;
   crm.core.v2.MutationPrecondition precondition = 11;
+  crm.contracts.v2.CommercialServiceTerms service_terms = 12;
 }
 message UpdateCatalogItemResponse {
   CatalogItem item = 1;

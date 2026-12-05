@@ -59,6 +59,8 @@ pub(crate) struct ItemDraft {
     pub(crate) family: String,
     pub(crate) unit: String,
     pub(crate) lifecycle: CatalogLifecycle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) service_terms: Option<crm_catalog::service_terms::ServiceTerms>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +93,7 @@ struct ItemVersionRow {
     lifecycle: String,
     created_at_unix_nanos: String,
     published_at_unix_nanos: Option<String>,
+    service_terms: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -354,6 +357,8 @@ fn item_from_row(row: ItemVersionRow) -> worker::Result<CatalogItemVersion> {
         lifecycle,
         created_at_unix_nanos: created,
         published_at_unix_nanos: published,
+        service_terms: row.service_terms.map(|raw| serde_json::from_str(&raw)
+            .map_err(|error| worker::Error::RustError(error.to_string()))).transpose()?,
     };
     item.validate_persisted()
         .map_err(|error| worker::Error::RustError(error.code))?;
@@ -812,7 +817,7 @@ pub(crate) async fn get_item_version(
 ) -> worker::Result<Option<CatalogItemVersion>> {
     bind(
         db,
-        "SELECT item_id,version_id,version_number,kind,sku,name,description,category,family,unit,lifecycle,CAST(created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN published_at_unix_nanos IS NULL THEN NULL ELSE CAST(published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_item_versions WHERE tenant=? AND item_id=? AND version_id=?",
+        "SELECT item_id,version_id,version_number,kind,sku,name,description,category,family,unit,lifecycle,CAST(created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN published_at_unix_nanos IS NULL THEN NULL ELSE CAST(published_at_unix_nanos AS TEXT) END published_at_unix_nanos,service_terms FROM crm_catalog_item_versions WHERE tenant=? AND item_id=? AND version_id=?",
         &[JsValue::from_str(tenant),JsValue::from_str(item_id),JsValue::from_str(version_id)],
     )?
     .first::<ItemVersionRow>(None)
@@ -861,7 +866,7 @@ pub(crate) async fn list_items(
     search: &str,
 ) -> worker::Result<(Vec<CatalogItemVersion>, Option<String>)> {
     let mut query = String::from(
-        "SELECT v.item_id,v.version_id,v.version_number,v.kind,v.sku,v.name,v.description,v.category,v.family,v.unit,v.lifecycle,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_item_records r JOIN crm_catalog_item_versions v ON v.tenant=r.tenant AND v.item_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?",
+        "SELECT v.item_id,v.version_id,v.version_number,v.kind,v.sku,v.name,v.description,v.category,v.family,v.unit,v.lifecycle,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos,v.service_terms FROM crm_catalog_item_records r JOIN crm_catalog_item_versions v ON v.tenant=r.tenant AND v.item_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?",
     );
     let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if let Some(value) = kind {
@@ -921,12 +926,18 @@ pub(crate) async fn create_item(
         &item.unit,
         item.lifecycle,
     );
-    let digest = hash_input("create_item", &item.item_id, &intent).map_err(storage_failure)?;
+    let digest = match &item.service_terms {
+        None => hash_input("create_item", &item.item_id, &intent),
+        Some(terms) => hash_input("create_item", &item.item_id, &(intent,terms)),
+    }.map_err(storage_failure)?;
     if let Some(receipt) = prior(db, &actor.tenant, key)
         .await
         .map_err(storage_failure)?
     {
         return replay(receipt, &digest, &item.item_id);
+    }
+    if let Some(terms) = &item.service_terms {
+        crate::contracts::validate_service_terms(&crate::contracts::Context{db,actor,key,request_id},terms).await?;
     }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
@@ -1002,7 +1013,7 @@ pub(crate) async fn update_item(
         .current_version_number
         .checked_add(1)
         .ok_or_else(|| invalid("CATALOG_ITEM_VERSION_OVERFLOW"))?;
-    let item = CatalogItemVersion::new(
+    let mut item = CatalogItemVersion::new(
         item_id.to_owned(),
         draft.version_id,
         version_number,
@@ -1017,6 +1028,17 @@ pub(crate) async fn update_item(
         now_nanos(),
     )
     .map_err(|error| rejected(error.code, error.category))?;
+    // Omission by older clients preserves the previous version's defaults.
+    // Explicit all-inherit terms remove the previous standard commitments.
+    item.service_terms = match draft.service_terms {
+        Some(terms) => Some(terms),
+        None => get_item_version(db,&actor.tenant,item_id,&identity.current_version_id)
+            .await.map_err(storage_failure)?
+            .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?.service_terms,
+    };
+    if let Some(terms) = &item.service_terms {
+        crate::contracts::validate_service_terms(&crate::contracts::Context{db,actor,key,request_id},terms).await?;
+    }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
         db,
