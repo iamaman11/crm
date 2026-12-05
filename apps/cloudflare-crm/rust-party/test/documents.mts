@@ -434,8 +434,14 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       const expectedText=await printable.locator("body > h1, body > h2, body > p, table th, table td").allTextContents();
       await printable.close();
       await assertDirectPdf(page,expectedText);
+      const act=(await fixtureRpc(f.dispatch,rpc.getDocument,f.viewer,{documentId:actId})).body.document;
+      assert.ok(act?.number);
+      const actOriginal=(await fixtureRpc(f.dispatch,rpc.downloadDocument,f.viewer,{documentId:actId,version:act.version})).body;
       await page.getByRole("button",{name:"Открыть документ "+actId,exact:true}).click();
+      // Opening a different document is asynchronous. Do not prepare the previously selected invoice.
+      await page.getByRole("heading",{name:"Карточка документа "+act.number,exact:true}).waitFor();
       await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).click();
+      await page.getByText("SHA-256: "+actOriginal.sha256,{exact:true}).waitFor();
       await page.getByRole("button",{name:"Скачать PDF",exact:true}).waitFor();
       await assertDirectPdf(page,["Акт исполнения заказа","Строка для проверки печати 1","Строка для проверки печати 85","Итого:"],true);
     }finally{await context.close();}
