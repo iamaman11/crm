@@ -242,6 +242,18 @@ message InstanceWarrantyBinding {
   google.protobuf.Timestamp expires_at = 8;
   google.protobuf.Timestamp as_of = 9;
   string warranty_source = 10;
+  ServiceWarrantyExtension extension = 11;
+}
+message ServiceWarrantyExtension {
+  int64 contract_version = 1;
+  int64 contract_revision = 2;
+  AgreedServicePlanReference agreed_plan = 3;
+  string warranty_source = 4;
+  ServiceWarrantyTerms terms = 5;
+  google.protobuf.Timestamp previous_end = 6;
+  google.protobuf.Timestamp extended_end = 7;
+  google.protobuf.Timestamp recorded_at = 8;
+  string reason = 9;
 }
 enum ServiceEvidenceKind {
   SERVICE_EVIDENCE_KIND_UNSPECIFIED = 0;
@@ -270,6 +282,7 @@ message RegisteredServiceInstance {
   google.protobuf.Timestamp created_at = 13;
   google.protobuf.Timestamp updated_at = 14;
   AgreedServicePlanReference agreed_plan = 15;
+  repeated ServiceWarrantyExtension extensions = 16;
 }
 message RegisterServiceInstanceRequest {
   string instance_id = 1;
@@ -285,6 +298,12 @@ message RecordServiceInstanceEvidenceRequest {
   google.protobuf.Timestamp occurred_at = 3;
   string reference = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ExtendServiceInstanceWarrantyRequest {
+  string instance_id = 1;
+  int64 contract_version = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
 }
 message ServiceInstanceMutationResponse {
   RegisteredServiceInstance instance = 1;
@@ -309,6 +328,9 @@ message ListServiceInstancesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 service ContractService {
+  rpc ExtendServiceInstanceWarranty(ExtendServiceInstanceWarrantyRequest) returns (ServiceInstanceMutationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc RegisterServiceInstance(RegisterServiceInstanceRequest) returns (ServiceInstanceMutationResponse) {
     option idempotency_level = IDEMPOTENT;
   }

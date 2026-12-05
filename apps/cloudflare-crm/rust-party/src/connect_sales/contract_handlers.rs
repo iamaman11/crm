@@ -260,6 +260,7 @@ fn instance_wire(value: &crm_contracts::service_terms::RegisteredServiceInstance
             ..Default::default()
         }).into(),
         serial:i.serial.clone(),
+        extensions:value.extensions.iter().map(super::service_terms_wire::extension_wire).collect(),
         delivery:i.evidence.delivery.as_ref().map(evidence).into(),
         installation:i.evidence.installation.as_ref().map(evidence).into(),
         acceptance:i.evidence.acceptance.as_ref().map(evidence).into(),
@@ -283,6 +284,19 @@ fn saved_instance(value:owner::SavedInstance,request_id:&str)->wire::ServiceInst
     }
 }
 impl wire::ContractService for ContractsV2Service {
+    #[worker::send]
+    async fn extend_service_instance_warranty(
+        &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ExtendServiceInstanceWarrantyRequest>,
+    )->ServiceResult<wire::ServiceInstanceMutationResponse>{
+        let input=req.to_owned_message();
+        id(&input.instance_id)?;
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let expected=expected.ok_or_else(||ConnectError::invalid_argument("CONTRACTS_VERSION_REQUIRED"))?;
+        let db=self.db()?;
+        let value=owner::extend_instance_warranty(&self.context(&db,&key),&input.instance_id,expected,input.contract_version,&input.reason,now_nanos())
+            .await.map_err(|e|self.write_error("ExtendServiceInstanceWarranty",e))?;
+        RpcResponse::ok(saved_instance(value,&self.request_id))
+    }
     #[worker::send]
     async fn register_service_instance(
         &self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RegisterServiceInstanceRequest>,

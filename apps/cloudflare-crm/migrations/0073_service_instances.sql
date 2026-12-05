@@ -11,7 +11,7 @@ CREATE TABLE crm_service_instance_events (
  account_id TEXT NOT NULL,
  line_index INTEGER NOT NULL CHECK(line_index>=0),
  serial TEXT CHECK(serial IS NULL OR length(trim(serial)) BETWEEN 1 AND 254),
- action TEXT NOT NULL CHECK(action IN ('register','delivery','installation','acceptance')),
+ action TEXT NOT NULL CHECK(action IN ('register','delivery','installation','acceptance','extend')),
  actor TEXT NOT NULL,
  request_id TEXT NOT NULL,
  occurred_at INTEGER NOT NULL CHECK(occurred_at>0),
@@ -58,6 +58,7 @@ CREATE TRIGGER crm_service_instance_guard BEFORE INSERT ON crm_service_instance_
  SELECT CASE WHEN NEW.version=1 AND (
     NEW.action<>'register'
     OR json_extract(NEW.snapshot,'$.created_at') IS NOT NEW.occurred_at
+    OR COALESCE(json_array_length(NEW.snapshot,'$.extensions'),0)<>0
     OR json_type(NEW.snapshot,'$.instance.evidence') IS NOT 'object'
     OR EXISTS(SELECT 1 FROM json_each(NEW.snapshot,'$.instance.evidence') WHERE type<>'null')
     OR NOT EXISTS(SELECT 1 FROM crm_contract_events c
@@ -80,7 +81,7 @@ CREATE TRIGGER crm_service_instance_guard BEFORE INSERT ON crm_service_instance_
             WHERE p.tenant=NEW.tenant AND p.contract_id=NEW.contract_id AND p.line_index=NEW.line_index AND p.version=1)
            < CAST(json_extract(item.value,'$.price.quantity_micros') AS INTEGER)/1000000
     )) THEN RAISE(ABORT,'CONTRACTS_SERVICE_INSTANCE_REGISTER_INVALID') END;
- SELECT CASE WHEN NEW.version>1 AND (
+ SELECT CASE WHEN NEW.version>1 AND NEW.action<>'extend' AND (
     NEW.action='register'
     OR NOT EXISTS(SELECT 1 FROM crm_service_instance_events p
       WHERE p.tenant=NEW.tenant AND p.instance_id=NEW.instance_id AND p.version=NEW.version-1
@@ -99,6 +100,39 @@ CREATE TRIGGER crm_service_instance_guard BEFORE INSERT ON crm_service_instance_
     OR json_extract(NEW.snapshot,'$.instance.evidence.delivery.occurred_at')>json_extract(NEW.snapshot,'$.instance.evidence.acceptance.occurred_at')
     OR json_extract(NEW.snapshot,'$.instance.evidence.installation.occurred_at')>json_extract(NEW.snapshot,'$.instance.evidence.acceptance.occurred_at')
  ) THEN RAISE(ABORT,'CONTRACTS_SERVICE_INSTANCE_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN NEW.action='extend' AND (
+   NEW.version<=1
+   OR json_type(NEW.snapshot,'$.extensions') IS NOT 'array'
+   OR json_array_length(NEW.snapshot,'$.extensions')<1
+   OR json_type(NEW.snapshot,'$.extensions[#-1].terms') IS NOT 'object'
+   OR json_type(NEW.snapshot,'$.extensions[#-1].previous_end') IS NOT 'integer'
+   OR json_type(NEW.snapshot,'$.extensions[#-1].extended_end') IS NOT 'integer'
+   OR json_extract(NEW.snapshot,'$.extensions[#-1].extended_end')<=json_extract(NEW.snapshot,'$.extensions[#-1].previous_end')
+   OR json_extract(NEW.snapshot,'$.extensions[#-1].extended_end')<=NEW.occurred_at
+   OR json_extract(NEW.snapshot,'$.extensions[#-1].recorded_at') IS NOT NEW.occurred_at
+   OR json_type(NEW.snapshot,'$.extensions[#-1].reason') IS NOT 'text'
+   OR length(trim(json_extract(NEW.snapshot,'$.extensions[#-1].reason'))) NOT BETWEEN 1 AND 1000
+   OR NOT EXISTS(SELECT 1 FROM crm_service_instance_events p
+      WHERE p.tenant=NEW.tenant AND p.instance_id=NEW.instance_id AND p.version=NEW.version-1
+      AND NEW.occurred_at>=p.occurred_at
+      AND json_extract(p.snapshot,'$.warranty') IS NOT NULL
+      AND json_remove(p.snapshot,'$.version','$.updated_at','$.extensions')=json_remove(NEW.snapshot,'$.version','$.updated_at','$.extensions')
+      AND json_array_length(NEW.snapshot,'$.extensions')=COALESCE(json_array_length(p.snapshot,'$.extensions'),0)+1
+      AND json_remove(json_extract(NEW.snapshot,'$.extensions'),'$[#-1]')=COALESCE(json_extract(p.snapshot,'$.extensions'),'[]')
+      AND json_extract(NEW.snapshot,'$.extensions[#-1].contract_revision')>COALESCE(json_extract(p.snapshot,'$.extensions[#-1].contract_revision'),p.contract_revision)
+      AND (json_extract(p.snapshot,'$.extensions[#-1].extended_end') IS NULL OR json_extract(p.snapshot,'$.extensions[#-1].extended_end')=json_extract(NEW.snapshot,'$.extensions[#-1].previous_end')))
+   OR NOT EXISTS(SELECT 1 FROM crm_contract_events c
+      WHERE c.tenant=NEW.tenant AND c.contract_id=NEW.contract_id AND c.account_id=NEW.account_id
+      AND c.version=json_extract(NEW.snapshot,'$.extensions[#-1].contract_version')
+      AND c.version=(SELECT MAX(h.version) FROM crm_contract_events h WHERE h.tenant=c.tenant AND h.contract_id=c.contract_id)
+      AND c.occurred_at<=NEW.occurred_at
+      AND json_extract(c.snapshot,'$.execution.recorded_at')<=NEW.occurred_at
+      AND (json_extract(c.snapshot,'$.termination.effective_at') IS NULL OR json_extract(c.snapshot,'$.termination.effective_at')>NEW.occurred_at)
+      AND json_extract(NEW.snapshot,'$.extensions[#-1].contract_revision')=(SELECT json_extract(r.value,'$.version') FROM json_each(c.snapshot,'$.revisions') r
+          WHERE json_extract(r.value,'$.terms.effective_from')<=NEW.occurred_at ORDER BY r.key DESC LIMIT 1)
+      AND NEW.occurred_at<(SELECT json_extract(r.value,'$.terms.expires_at') FROM json_each(c.snapshot,'$.revisions') r
+          WHERE json_extract(r.value,'$.version')=json_extract(NEW.snapshot,'$.extensions[#-1].contract_revision')))
+ ) THEN RAISE(ABORT,'CONTRACTS_WARRANTY_EXTENSION_INVALID') END;
 END;
 CREATE TRIGGER crm_service_instance_receipt_guard BEFORE INSERT ON crm_service_instance_receipts
 WHEN NOT EXISTS(SELECT 1 FROM crm_service_instance_events e
@@ -138,8 +172,9 @@ BEGIN
      AND i.contract_revision=json_extract(NEW.commercial_scope,'$.instance_warranty.contract_revision')
      AND i.serial IS json_extract(NEW.commercial_scope,'$.instance_warranty.serial')
      AND i.occurred_at<=json_extract(NEW.commercial_scope,'$.as_of')
-     AND json_extract(i.snapshot,'$.warranty_source')=json_extract(NEW.commercial_scope,'$.instance_warranty.warranty_source')
-     AND json_extract(i.snapshot,'$.warranty') IS json_extract(NEW.commercial_scope,'$.instance_warranty.terms')
+     AND COALESCE(json_extract(i.snapshot,'$.extensions[#-1].warranty_source'),json_extract(i.snapshot,'$.warranty_source'))=json_extract(NEW.commercial_scope,'$.instance_warranty.warranty_source')
+     AND COALESCE(json_extract(i.snapshot,'$.extensions[#-1].terms'),json_extract(i.snapshot,'$.warranty')) IS json_extract(NEW.commercial_scope,'$.instance_warranty.terms')
+     AND json_extract(i.snapshot,'$.extensions[#-1]') IS json_extract(NEW.commercial_scope,'$.instance_warranty.extension')
      AND json_extract(NEW.commercial_scope,'$.instance_warranty.evaluation.as_of')=json_extract(NEW.commercial_scope,'$.as_of')
  ) THEN RAISE(ABORT,'SUPPORT_CASE_SERVICE_INSTANCE_CONFLICT') END;
 END;
