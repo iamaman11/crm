@@ -338,6 +338,57 @@ pub(super) fn domain_policy(revision: &PolicyRevision, calendar: CalendarRevisio
     Ok(policy)
 }
 
+/// Validate exact immutable policy and calendar revisions by their original
+/// Support owner. Do not query another owner's table directly or rebind latest.
+pub(super) async fn validate_service_terms(
+    db: &D1Database,
+    tenant: &str,
+    terms: &crm_catalog::service_terms::ServiceTerms,
+) -> WriteResult<()> {
+    use crm_catalog::service_terms::TermOverride;
+    
+    terms.validate().map_err(|error|MutationFailure::Rejected(Box::new(error)))?;
+    if let TermOverride::Defined(sla) = &terms.sla {
+        for (reference, priority) in [
+            (&sla.low, Priority::Low),
+            (&sla.normal, Priority::Normal),
+            (&sla.high, Priority::High),
+            (&sla.urgent, Priority::Urgent),
+        ] {
+            let policy = get_policy(
+                db,
+                tenant,
+                &reference.policy_id,
+                Some(reference.version),
+            )
+            .await
+            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::Unavailable})?
+            .ok_or_else(|| {
+                missing("CONTRACTS_SERVICE_POLICY_NOT_FOUND")
+            })?;
+            if policy.priority != priority {
+                return Err(invalid("CONTRACTS_SERVICE_POLICY_PRIORITY_MISMATCH"));
+            }
+            if !policy.contractual_only {
+                return Err(invalid("CONTRACTS_SERVICE_POLICY_SCOPE_MISMATCH"));
+            }
+            let calendar = get_calendar(
+                db,
+                tenant,
+                &policy.calendar_id,
+                Some(policy.calendar_version),
+            )
+            .await
+            .map_err(|_|MutationFailure::CommitUnconfirmed{code:"SUPPORT_SLA_REFERENCE_READ_FAILED",reason:ReceiptUncertainty::Unavailable})?
+            .ok_or_else(|| {
+                missing("CONTRACTS_SERVICE_CALENDAR_NOT_FOUND")
+            })?;
+            domain_policy(&policy, calendar)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn save_policy(
     ctx: &Context<'_>,
     mut revision: PolicyRevision,

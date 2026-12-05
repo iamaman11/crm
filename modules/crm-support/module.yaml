@@ -49,6 +49,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.AssignCase
+    - id: support.correct.case.commercial_scope
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.CorrectCaseCommercialScope
     - id: support.change.case.priority
       version: 2.0.0
       binding:

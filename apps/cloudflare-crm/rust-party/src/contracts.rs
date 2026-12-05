@@ -263,54 +263,11 @@ async fn append(
     }
 }
 
-/// Validate exact immutable policy and calendar revisions by their original
-/// Support owner. Do not query another owner's table directly or rebind latest.
 pub(super) async fn validate_service_terms(
     ctx: &Context<'_>,
     terms: &crm_contracts::service_terms::ServiceTerms,
 ) -> WriteResult<()> {
-    use crm_contracts::service_terms::TermOverride;
-    use crm_support::Priority;
-    terms.validate().map_err(domain)?;
-    if let TermOverride::Defined(sla) = &terms.sla {
-        for (reference, priority) in [
-            (&sla.low, Priority::Low),
-            (&sla.normal, Priority::Normal),
-            (&sla.high, Priority::High),
-            (&sla.urgent, Priority::Urgent),
-        ] {
-            let policy = crate::support_sla::get_policy(
-                ctx.db,
-                &ctx.actor.tenant,
-                &reference.policy_id,
-                Some(reference.version),
-            )
-            .await
-            .map_err(read_failed)?
-            .ok_or_else(|| {
-                rejected("CONTRACTS_SERVICE_POLICY_NOT_FOUND", ErrorCategory::NotFound)
-            })?;
-            if policy.priority != priority {
-                return Err(invalid("CONTRACTS_SERVICE_POLICY_PRIORITY_MISMATCH"));
-            }
-            if !policy.contractual_only {
-                return Err(invalid("CONTRACTS_SERVICE_POLICY_SCOPE_MISMATCH"));
-            }
-            let calendar = crate::support_sla::get_calendar(
-                ctx.db,
-                &ctx.actor.tenant,
-                &policy.calendar_id,
-                Some(policy.calendar_version),
-            )
-            .await
-            .map_err(read_failed)?
-            .ok_or_else(|| {
-                rejected("CONTRACTS_SERVICE_CALENDAR_NOT_FOUND", ErrorCategory::NotFound)
-            })?;
-            crate::support_sla::domain_policy(&policy, calendar)?;
-        }
-    }
-    Ok(())
+    crate::support_sla::validate_service_terms(ctx.db,&ctx.actor.tenant,terms).await
 }
 
 async fn validate_contract_service_terms(ctx: &Context<'_>, value: &Contract) -> WriteResult<()> {

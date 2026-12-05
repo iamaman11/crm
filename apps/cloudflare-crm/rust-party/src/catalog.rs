@@ -937,7 +937,7 @@ pub(crate) async fn create_item(
         return replay(receipt, &digest, &item.item_id);
     }
     if let Some(terms) = &item.service_terms {
-        crate::contracts::validate_service_terms(&crate::contracts::Context{db,actor,key,request_id},terms).await?;
+        crate::support_sla::validate_service_terms(db,&actor.tenant,terms).await?;
     }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(
@@ -1037,7 +1037,7 @@ pub(crate) async fn update_item(
             .ok_or_else(||rejected("CATALOG_ITEM_VERSION_NOT_FOUND",ErrorCategory::NotFound))?.service_terms,
     };
     if let Some(terms) = &item.service_terms {
-        crate::contracts::validate_service_terms(&crate::contracts::Context{db,actor,key,request_id},terms).await?;
+        crate::support_sla::validate_service_terms(db,&actor.tenant,terms).await?;
     }
     let state = encode(&item).map_err(storage_failure)?;
     let write = bind(

@@ -15,6 +15,8 @@ platform:
   minimum_version: 0.1.0
 dependencies:
   required:
+    - module_id: crm.catalog
+      version_range: '>=0.1.0, <1.0.0'
     - module_id: crm.orders
       version_range: '>=0.1.0, <1.0.0'
     - module_id: crm.customer-accounts
@@ -23,6 +25,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: contracts.service_instance.register
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.RegisterServiceInstance }
+    - id: contracts.service_instance.record_evidence
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.RecordServiceInstanceEvidence }
+    - id: contracts.service_instance.extend_warranty
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.ExtendServiceInstanceWarranty }
+    - id: contracts.service_instance.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.GetServiceInstance }
+    - id: contracts.service_instance.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.ListServiceInstances }
     - id: contracts.contract.create
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.ContractService.CreateContract }
@@ -81,7 +98,7 @@ provides:
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.contracts.v2.SubscriptionService.CheckEntitlement }
   events: []
-  objects: [contracts.contract, contracts.subscription, contracts.subscription_plan]
+  objects: [contracts.contract, contracts.subscription, contracts.subscription_plan, contracts.service_instance]
   ui_extensions:
     - id: contracts.navigation
       type: navigation.item
@@ -90,13 +107,15 @@ provides:
       fallback: hide
 consumes:
   capabilities:
+    - id: catalog.item.get
+      version: 2.0.0
     - id: orders.order.get
       version: 1.0.0
     - id: accounts.account.get
       version: 2.0.0
   events: []
 storage:
-  record_types: [contracts.contract, contracts.subscription, contracts.subscription_plan]
+  record_types: [contracts.contract, contracts.subscription, contracts.subscription_plan, contracts.service_instance]
   private_state_namespaces: [crm.contracts]
 security:
   data_classes: [internal, confidential, financial]
@@ -110,4 +129,4 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   migrations_path: apps/cloudflare-crm/migrations
-  retained_record_types: [contracts.contract, contracts.subscription, contracts.subscription_plan]
+  retained_record_types: [contracts.contract, contracts.subscription, contracts.subscription_plan, contracts.service_instance]
