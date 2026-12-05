@@ -7,6 +7,7 @@ use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use crm_orders::{Order, OrderStatus};
 use serde::{Deserialize, Serialize};
 
+pub mod service_terms;
 pub mod subscriptions;
 
 pub const MODULE_ID: &str = "crm.contracts";
