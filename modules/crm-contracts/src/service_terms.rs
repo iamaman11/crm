@@ -12,8 +12,8 @@ type DomainResult<T> = Result<T, SdkError>;
 // value types with Catalog; there is no second SLA or warranty engine.
 pub use crm_catalog::service_terms::{
     ContractualSla, ServiceTerms, SlaPolicyReference, TermOverride, WarrantyDuration,
-    WarrantyStart, WarrantyTerms, WarrantyServiceScope, WarrantyEvidence,
-    WarrantyInstanceEvidence, WarrantyStatus, WarrantyPeriod, WarrantyEvaluation,
+    WarrantyEvaluation, WarrantyEvidence, WarrantyInstanceEvidence, WarrantyPeriod,
+    WarrantyServiceScope, WarrantyStart, WarrantyStatus, WarrantyTerms,
 };
 
 /// Exact zero-based position of the original accepted commercial calculation.
@@ -238,7 +238,9 @@ impl ContractServiceTerms {
         }
         let selected = entry.map(|entry| &entry.terms);
         let agreed = plan.map(|value| &value.terms);
-        if let Some(terms) = catalog { terms.validate()?; }
+        if let Some(terms) = catalog {
+            terms.validate()?;
+        }
         Ok(SelectedServiceTerms {
             sla: select(
                 selected.map(|terms| &terms.sla),
@@ -285,7 +287,9 @@ impl ServiceScopeRequest {
         }
         if let Some(instance) = &self.instance {
             id(&instance.instance_id)?;
-            if instance.version <= 0 { return Err(invalid("CONTRACTS_SERVICE_INSTANCE_VERSION_INVALID")); }
+            if instance.version <= 0 {
+                return Err(invalid("CONTRACTS_SERVICE_INSTANCE_VERSION_INVALID"));
+            }
         }
         Ok(())
     }
@@ -369,12 +373,21 @@ impl ResolvedServiceScope {
             .map(|value| AgreedServiceTerms::from_plan(&line, value))
             .transpose()?;
         if let Some(item) = catalog {
-            if item.item_id != line.catalog_item_id || item.version_id != line.catalog_item_version_id
-                || item.published_at_unix_nanos.is_none_or(|published| published > at) {
+            if item.item_id != line.catalog_item_id
+                || item.version_id != line.catalog_item_version_id
+                || item
+                    .published_at_unix_nanos
+                    .is_none_or(|published| published > at)
+            {
                 return Err(conflict("CONTRACTS_SERVICE_CATALOG_SOURCE_MISMATCH"));
             }
         }
-        let resolved = terms.resolve(contract, &line, plan.as_ref(), catalog.and_then(|item|item.service_terms.as_ref()))?;
+        let resolved = terms.resolve(
+            contract,
+            &line,
+            plan.as_ref(),
+            catalog.and_then(|item| item.service_terms.as_ref()),
+        )?;
         let state = contract.state_as_of(at);
         let sla = if state == super::EffectiveState::Active {
             resolved.sla.value.cloned()
@@ -606,7 +619,9 @@ impl RegisteredServiceInstance {
                 return Err(invalid("CONTRACTS_WARRANTY_EVIDENCE_ORDER_INVALID"));
             }
         }
-        self.version = self.version.checked_add(1)
+        self.version = self
+            .version
+            .checked_add(1)
             .ok_or_else(|| conflict("CONTRACTS_SERVICE_INSTANCE_VERSION_CONFLICT"))?;
         self.instance.evidence = next;
         self.updated_at = at;
@@ -618,7 +633,9 @@ impl RegisteredServiceInstance {
     }
 
     fn warranty_as_of(&self, at: i64) -> Option<&WarrantyTerms> {
-        self.extension_as_of(at).map(|e| &e.terms).or(self.warranty.as_ref())
+        self.extension_as_of(at)
+            .map(|e| &e.terms)
+            .or(self.warranty.as_ref())
     }
 
     /// Apply a real later effective commercial amendment to this one unit.
@@ -632,30 +649,51 @@ impl RegisteredServiceInstance {
         reason: &str,
         at: i64,
     ) -> DomainResult<()> {
-        if expected != self.version || at < self.updated_at
-            || scope.as_of != at || scope.contract_state != super::EffectiveState::Active
+        if expected != self.version
+            || at < self.updated_at
+            || scope.as_of != at
+            || scope.contract_state != super::EffectiveState::Active
             || scope.contract_id != self.instance.contract_id
-            || scope.account_id != self.account_id || scope.line != self.instance.line
+            || scope.account_id != self.account_id
+            || scope.line != self.instance.line
         {
             return Err(conflict("CONTRACTS_WARRANTY_EXTENSION_SCOPE_CONFLICT"));
         }
-        let prior_revision = self.extensions.last()
+        let prior_revision = self
+            .extensions
+            .last()
             .map_or(self.instance.contract_revision, |e| e.contract_revision);
-        let revision = scope.contract_revision
+        let revision = scope
+            .contract_revision
             .filter(|revision| *revision > prior_revision)
             .ok_or_else(|| conflict("CONTRACTS_WARRANTY_EXTENSION_REQUIRES_AMENDMENT"))?;
-        let old = self.warranty_as_of(at)
+        let old = self
+            .warranty_as_of(at)
             .ok_or_else(|| conflict("CONTRACTS_WARRANTY_EXTENSION_NO_ORIGINAL"))?;
-        let new = scope.warranty.as_ref()
+        let new = scope
+            .warranty
+            .as_ref()
             .ok_or_else(|| conflict("CONTRACTS_WARRANTY_EXTENSION_NO_TERMS"))?;
-        if old.start != new.start || old.timezone != new.timezone
+        if old.start != new.start
+            || old.timezone != new.timezone
             || (old.survives_contract_end && !new.survives_contract_end)
-            || old.covered_service_codes.iter().any(|code| !new.covered_service_codes.contains(code))
-            || new.excluded_service_codes.iter().any(|code| !old.excluded_service_codes.contains(code))
+            || old
+                .covered_service_codes
+                .iter()
+                .any(|code| !new.covered_service_codes.contains(code))
+            || new
+                .excluded_service_codes
+                .iter()
+                .any(|code| !old.excluded_service_codes.contains(code))
         {
-            return Err(conflict("CONTRACTS_WARRANTY_EXTENSION_CANNOT_REDUCE_COVERAGE"));
+            return Err(conflict(
+                "CONTRACTS_WARRANTY_EXTENSION_CANNOT_REDUCE_COVERAGE",
+            ));
         }
-        let start = self.instance.evidence.start_as_of(old.start, at)
+        let start = self
+            .instance
+            .evidence
+            .start_as_of(old.start, at)
             .ok_or_else(|| conflict("CONTRACTS_WARRANTY_EXTENSION_EVIDENCE_REQUIRED"))?;
         let previous = old.period_from(start)?;
         let extended = new.period_from(start)?;
@@ -663,23 +701,38 @@ impl RegisteredServiceInstance {
             return Err(conflict("CONTRACTS_WARRANTY_EXTENSION_NOT_LONGER"));
         }
         let reason = super::required(reason, 1000)?;
-        let version = self.version.checked_add(1)
+        let version = self
+            .version
+            .checked_add(1)
             .ok_or_else(|| conflict("CONTRACTS_SERVICE_INSTANCE_VERSION_CONFLICT"))?;
         self.extensions.push(WarrantyExtension {
-            contract_version: scope.contract_version, contract_revision: revision,
-            agreed_plan: scope.agreed_plan.clone(), warranty_source: scope.warranty_source,
-            terms: new.clone(), previous_end: previous.end, extended_end: extended.end,
-            recorded_at: at, reason,
+            contract_version: scope.contract_version,
+            contract_revision: revision,
+            agreed_plan: scope.agreed_plan.clone(),
+            warranty_source: scope.warranty_source,
+            terms: new.clone(),
+            previous_end: previous.end,
+            extended_end: extended.end,
+            recorded_at: at,
+            reason,
         });
         self.version = version;
         self.updated_at = at;
         Ok(())
     }
 
-    pub fn bind_warranty(&self, scope: &ResolvedServiceScope, reference: &ServiceInstanceReference) -> DomainResult<InstanceWarrantyBinding> {
-        if self.instance.instance_id != reference.instance_id || self.version != reference.version
-            || self.instance.contract_id != scope.contract_id || self.account_id != scope.account_id
-            || self.instance.line != scope.line || self.updated_at > scope.as_of {
+    pub fn bind_warranty(
+        &self,
+        scope: &ResolvedServiceScope,
+        reference: &ServiceInstanceReference,
+    ) -> DomainResult<InstanceWarrantyBinding> {
+        if self.instance.instance_id != reference.instance_id
+            || self.version != reference.version
+            || self.instance.contract_id != scope.contract_id
+            || self.account_id != scope.account_id
+            || self.instance.line != scope.line
+            || self.updated_at > scope.as_of
+        {
             return Err(conflict("CONTRACTS_SERVICE_INSTANCE_SCOPE_MISMATCH"));
         }
         let mut evaluation = self.evaluate(&scope.service_code, scope.as_of)?;
@@ -687,26 +740,30 @@ impl RegisteredServiceInstance {
         let terms = self.warranty_as_of(scope.as_of);
         if terms.is_some_and(|terms| !terms.survives_contract_end)
             && scope.contract_state != super::EffectiveState::Active
-            && !matches!(evaluation.status, WarrantyStatus::Excluded | WarrantyStatus::Uncovered | WarrantyStatus::Expired) {
+            && !matches!(
+                evaluation.status,
+                WarrantyStatus::Excluded | WarrantyStatus::Uncovered | WarrantyStatus::Expired
+            )
+        {
             evaluation.status = WarrantyStatus::AgreementInactive;
         }
         Ok(InstanceWarrantyBinding {
-            instance_id: self.instance.instance_id.clone(), version: self.version,
+            instance_id: self.instance.instance_id.clone(),
+            version: self.version,
             registered_contract_version: self.registered_contract_version,
-            contract_revision: self.instance.contract_revision, serial: self.instance.serial.clone(),
+            contract_revision: self.instance.contract_revision,
+            serial: self.instance.serial.clone(),
             warranty_source: extension.map_or(self.warranty_source, |e| e.warranty_source),
-            terms: terms.cloned(), evaluation, extension: extension.cloned(),
+            terms: terms.cloned(),
+            evaluation,
+            extension: extension.cloned(),
         })
     }
 
     /// The original registered warranty template stays pinned even when the
     /// current commercial terms are amended. Coverage depends on individual
     /// evidence, not on the subscription balance.
-    pub fn evaluate(
-        &self,
-        service_code: &str,
-        at: i64,
-    ) -> DomainResult<WarrantyEvaluation> {
+    pub fn evaluate(&self, service_code: &str, at: i64) -> DomainResult<WarrantyEvaluation> {
         id(service_code)?;
         if at < self.created_at {
             return Err(invalid("CONTRACTS_WARRANTY_AS_OF_INVALID"));
@@ -732,14 +789,34 @@ mod tests {
         let plan = TermOverride::Defined(2);
         let inherit = TermOverride::Inherit;
         let none = TermOverride::None;
-        assert_eq!(select(None, &inherit, None, Some(&catalog)),
-            SelectedTerm { source: TermsSource::CatalogDefault, value: Some(&1) });
-        assert_eq!(select(None, &inherit, Some(&plan), Some(&catalog)),
-            SelectedTerm { source: TermsSource::AgreedPlan, value: Some(&2) });
-        assert_eq!(select(None, &inherit, Some(&none), Some(&catalog)),
-            SelectedTerm { source: TermsSource::AgreedPlan, value: None });
-        assert_eq!(select(Some(&none), &inherit, Some(&plan), Some(&catalog)),
-            SelectedTerm { source: TermsSource::ContractLine, value: None });
+        assert_eq!(
+            select(None, &inherit, None, Some(&catalog)),
+            SelectedTerm {
+                source: TermsSource::CatalogDefault,
+                value: Some(&1)
+            }
+        );
+        assert_eq!(
+            select(None, &inherit, Some(&plan), Some(&catalog)),
+            SelectedTerm {
+                source: TermsSource::AgreedPlan,
+                value: Some(&2)
+            }
+        );
+        assert_eq!(
+            select(None, &inherit, Some(&none), Some(&catalog)),
+            SelectedTerm {
+                source: TermsSource::AgreedPlan,
+                value: None
+            }
+        );
+        assert_eq!(
+            select(Some(&none), &inherit, Some(&plan), Some(&catalog)),
+            SelectedTerm {
+                source: TermsSource::ContractLine,
+                value: None
+            }
+        );
     }
 
     #[test]
@@ -808,10 +885,7 @@ mod tests {
     fn warranty_scope_is_explicit_and_never_derived_from_text() {
         let value = warranty();
         assert!(value.validate().is_ok());
-        assert_eq!(
-            value.service_scope("parts"),
-            WarrantyServiceScope::Covered
-        );
+        assert_eq!(value.service_scope("parts"), WarrantyServiceScope::Covered);
         assert_eq!(
             value.service_scope("accidental-damage"),
             WarrantyServiceScope::Excluded
@@ -834,7 +908,6 @@ mod tests {
         value.start = WarrantyStart::Fixed { at: 0 };
         assert!(value.validate().is_err());
     }
-
 
     fn nanos(value: &str) -> i64 {
         let timestamp: jiff::Timestamp = value.parse().unwrap();
@@ -866,7 +939,10 @@ mod tests {
             WarrantyStatus::Active
         );
         assert_eq!(
-            terms.evaluate(&evidence, "repair", period.end).unwrap().status,
+            terms
+                .evaluate(&evidence, "repair", period.end)
+                .unwrap()
+                .status,
             WarrantyStatus::Expired
         );
         let second = WarrantyInstanceEvidence {
@@ -878,11 +954,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            terms.evaluate(&second, "repair", period.end).unwrap().status,
+            terms
+                .evaluate(&second, "repair", period.end)
+                .unwrap()
+                .status,
             WarrantyStatus::Active
         );
         assert_eq!(
-            terms.evaluate(&second, "accidental-damage", later).unwrap().status,
+            terms
+                .evaluate(&second, "accidental-damage", later)
+                .unwrap()
+                .status,
             WarrantyStatus::Excluded
         );
     }
@@ -933,51 +1015,111 @@ mod tests {
             occurred_at: start,
             reference: "installed-1".into(),
         };
-        assert_eq!(value.evaluate("repair", start).unwrap().status, WarrantyStatus::AwaitingEvidence);
+        assert_eq!(
+            value.evaluate("repair", start).unwrap().status,
+            WarrantyStatus::AwaitingEvidence
+        );
         value.record(1, &installation, later).unwrap();
         assert_eq!(value.version, 2);
-        assert_eq!(value.evaluate("repair", start).unwrap().status, WarrantyStatus::AwaitingEvidence);
-        assert_eq!(value.evaluate("repair", later).unwrap().status, WarrantyStatus::Active);
+        assert_eq!(
+            value.evaluate("repair", start).unwrap().status,
+            WarrantyStatus::AwaitingEvidence
+        );
+        assert_eq!(
+            value.evaluate("repair", later).unwrap().status,
+            WarrantyStatus::Active
+        );
         let before = value.clone();
         assert!(value.record(2, &installation, later).is_err());
-        assert!(value.record(1, &RecordWarrantyEvidence {
-            kind: WarrantyEvidenceKind::Delivery,
-            occurred_at: start,
-            reference: "delivery".into(),
-        }, later).is_err());
-        assert!(value.record(2, &RecordWarrantyEvidence {
-            kind: WarrantyEvidenceKind::Delivery,
-            occurred_at: later,
-            reference: "bad-order".into(),
-        }, later).is_err());
+        assert!(
+            value
+                .record(
+                    1,
+                    &RecordWarrantyEvidence {
+                        kind: WarrantyEvidenceKind::Delivery,
+                        occurred_at: start,
+                        reference: "delivery".into(),
+                    },
+                    later
+                )
+                .is_err()
+        );
+        assert!(
+            value
+                .record(
+                    2,
+                    &RecordWarrantyEvidence {
+                        kind: WarrantyEvidenceKind::Delivery,
+                        occurred_at: later,
+                        reference: "bad-order".into(),
+                    },
+                    later
+                )
+                .is_err()
+        );
         assert_eq!(value, before);
-        value.record(2, &RecordWarrantyEvidence {
-            kind: WarrantyEvidenceKind::Delivery,
-            occurred_at: start,
-            reference: "delivered-1".into(),
-        }, later).unwrap();
+        value
+            .record(
+                2,
+                &RecordWarrantyEvidence {
+                    kind: WarrantyEvidenceKind::Delivery,
+                    occurred_at: start,
+                    reference: "delivered-1".into(),
+                },
+                later,
+            )
+            .unwrap();
         assert_eq!(value.version, 3);
         let old_end = value.evaluate("repair", later).unwrap().period.unwrap().end;
         let mut longer = warranty();
         longer.duration = WarrantyDuration::CalendarMonths(36);
         let scope = ResolvedServiceScope {
-            contract_id: value.instance.contract_id.clone(), contract_version: 3,
-            contract_revision: Some(2), contract_state: super::super::EffectiveState::Active,
-            account_id: value.account_id.clone(), line: value.instance.line.clone(),
-            service_code: "repair".into(), as_of: later+1, agreed_plan: None,
-            sla_source: TermsSource::Unspecified, sla: None,
-            warranty_source: TermsSource::ContractLine, warranty: Some(longer), instance_warranty: None,
+            contract_id: value.instance.contract_id.clone(),
+            contract_version: 3,
+            contract_revision: Some(2),
+            contract_state: super::super::EffectiveState::Active,
+            account_id: value.account_id.clone(),
+            line: value.instance.line.clone(),
+            service_code: "repair".into(),
+            as_of: later + 1,
+            agreed_plan: None,
+            sla_source: TermsSource::Unspecified,
+            sla: None,
+            warranty_source: TermsSource::ContractLine,
+            warranty: Some(longer),
+            instance_warranty: None,
         };
         let mut reduced = scope.clone();
         reduced.warranty.as_mut().unwrap().duration = WarrantyDuration::CalendarMonths(1);
         let original = value.clone();
-        assert!(value.extend_warranty(3, &reduced, "shortening", later+1).is_err());
+        assert!(
+            value
+                .extend_warranty(3, &reduced, "shortening", later + 1)
+                .is_err()
+        );
         assert_eq!(value, original);
-        value.extend_warranty(3, &scope, "amendment", later+1).unwrap();
+        value
+            .extend_warranty(3, &scope, "amendment", later + 1)
+            .unwrap();
         assert_eq!(value.version, 4);
-        assert_eq!(value.evaluate("repair", later).unwrap().period.unwrap().end, old_end);
-        assert!(value.evaluate("repair", later+1).unwrap().period.unwrap().end > old_end);
-        assert!(value.extend_warranty(4, &scope, "repeat", later+1).is_err());
+        assert_eq!(
+            value.evaluate("repair", later).unwrap().period.unwrap().end,
+            old_end
+        );
+        assert!(
+            value
+                .evaluate("repair", later + 1)
+                .unwrap()
+                .period
+                .unwrap()
+                .end
+                > old_end
+        );
+        assert!(
+            value
+                .extend_warranty(4, &scope, "repeat", later + 1)
+                .is_err()
+        );
     }
 
     #[test]

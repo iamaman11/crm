@@ -1,23 +1,29 @@
 //! Shared typed service commitments and calendar warranty calculations.
 //! Catalog owns reusable defaults, Contracts owns agreements and evidence;
 //! Support owns the referenced SLA policies and the operational clocks.
-use crm_module_sdk::{ErrorCategory,RecordId,SdkError};
-use serde::{Deserialize,Serialize};
+use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-type DomainResult<T> = Result<T,SdkError>;
-fn invalid(code:&'static str)->SdkError {
-    SdkError::new(code,ErrorCategory::InvalidArgument,false,"Invalid commercial service commitment.")
+type DomainResult<T> = Result<T, SdkError>;
+fn invalid(code: &'static str) -> SdkError {
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid commercial service commitment.",
+    )
 }
-fn id(value:&str)->DomainResult<()> {
-    if value.trim()!=value || value.contains('/') || RecordId::try_new(value.to_owned()).is_err() {
+fn id(value: &str) -> DomainResult<()> {
+    if value.trim() != value || value.contains('/') || RecordId::try_new(value.to_owned()).is_err()
+    {
         return Err(invalid("CONTRACTS_ID_INVALID"));
     }
     Ok(())
 }
-fn required(value:&str,max:usize)->DomainResult<()> {
-    let value=value.trim();
-    if value.is_empty() || value.len()>max || value.chars().any(|c|c.is_control()&&c!='\n') {
+fn required(value: &str, max: usize) -> DomainResult<()> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > max || value.chars().any(|c| c.is_control() && c != '\n') {
         return Err(invalid("CONTRACTS_TEXT_INVALID"));
     }
     Ok(())
@@ -104,7 +110,9 @@ pub struct WarrantyTerms {
     pub survives_contract_end: bool,
 }
 
-fn is_false(value: &bool) -> bool { !*value }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 impl WarrantyTerms {
     pub fn validate(&self) -> DomainResult<()> {
@@ -340,4 +348,3 @@ impl WarrantyTerms {
         })
     }
 }
-

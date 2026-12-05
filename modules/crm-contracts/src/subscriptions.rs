@@ -64,7 +64,10 @@ impl SubscriptionPlanRevision {
         // usage grant. An empty plan with no actual commitment stays invalid.
         let commitment = self.service_terms.as_ref().is_some_and(|terms| {
             matches!(&terms.sla, super::service_terms::TermOverride::Defined(_))
-                || matches!(&terms.warranty, super::service_terms::TermOverride::Defined(_))
+                || matches!(
+                    &terms.warranty,
+                    super::service_terms::TermOverride::Defined(_)
+                )
         });
         if self.version <= 0 || self.grants.len() > 100 || (self.grants.is_empty() && !commitment) {
             return Err(invalid("SUBSCRIPTION_PLAN_INVALID"));
@@ -647,15 +650,18 @@ mod tests {
     #[test]
     fn service_only_plan_requires_an_explicit_commitment() {
         use super::super::service_terms::{
-            ContractualSla, ServiceTerms, SlaPolicyReference, TermOverride,
-            WarrantyDuration, WarrantyStart, WarrantyTerms,
+            ContractualSla, ServiceTerms, SlaPolicyReference, TermOverride, WarrantyDuration,
+            WarrantyStart, WarrantyTerms,
         };
         let mut candidate = plan(10);
         candidate.grants.clear();
         assert!(candidate.clone().validate().is_err());
         candidate.service_terms = Some(ServiceTerms::default());
         assert!(candidate.clone().validate().is_err());
-        let reference = SlaPolicyReference { policy_id: "premium".into(), version: 1 };
+        let reference = SlaPolicyReference {
+            policy_id: "premium".into(),
+            version: 1,
+        };
         candidate.service_terms = Some(ServiceTerms {
             sla: TermOverride::Defined(ContractualSla {
                 low: reference.clone(),

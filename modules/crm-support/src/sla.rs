@@ -305,7 +305,11 @@ impl SlaClock {
             return Err(SlaError::InvalidTransition);
         }
         let remaining = self.target_seconds - self.consumed_seconds;
-        let deadline = if remaining > 0 { calendar.deadline(at, remaining)? } else { self.deadline };
+        let deadline = if remaining > 0 {
+            calendar.deadline(at, remaining)?
+        } else {
+            self.deadline
+        };
         self.first_breached_deadline = self.breached_deadline(remaining);
         self.deadline = deadline;
         self.paused_at = None;
@@ -431,7 +435,8 @@ impl SlaSnapshot {
     /// queue move or a correction that otherwise leaves the clocks unchanged.
     pub fn capture_breaches(&mut self, at: i64) -> Result<(), SlaError> {
         let mut next = self.clone();
-        next.first_response.capture_breach(&next.policy.calendar, at)?;
+        next.first_response
+            .capture_breach(&next.policy.calendar, at)?;
         next.resolution.capture_breach(&next.policy.calendar, at)?;
         *self = next;
         Ok(())
@@ -643,20 +648,29 @@ mod tests {
         let at = ts("2026-04-07T07:00:00Z");
         let mut snapshot = SlaSnapshot::start(policy.clone(), at).unwrap();
         snapshot.respond(at + 901).unwrap();
-        assert_eq!(snapshot.first_response.first_breached_deadline, Some(at + 900));
+        assert_eq!(
+            snapshot.first_response.first_breached_deadline,
+            Some(at + 900)
+        );
         let mut longer = policy.clone();
         longer.version = 2;
         longer.resolution_seconds = 7200;
         snapshot.rebase(longer.clone(), at + 1801).unwrap();
         assert_eq!(snapshot.resolution.first_breached_deadline, Some(at + 1800));
-        assert_eq!(snapshot.resolution.remaining(&longer.calendar, at + 1801), Ok(5399));
+        assert_eq!(
+            snapshot.resolution.remaining(&longer.calendar, at + 1801),
+            Ok(5399)
+        );
         assert_eq!(snapshot.first_response.completed_at, Some(at + 901));
         snapshot.pause(at + 1900).unwrap();
         snapshot.resume(at + 2000).unwrap();
         snapshot.resolve(at + 2100).unwrap();
         snapshot.reopen(at + 2200).unwrap();
         assert_eq!(snapshot.resolution.first_breached_deadline, Some(at + 1800));
-        assert_eq!(snapshot.first_response.first_breached_deadline, Some(at + 900));
+        assert_eq!(
+            snapshot.first_response.first_breached_deadline,
+            Some(at + 900)
+        );
         let mut boundary = SlaSnapshot::start(policy, at).unwrap();
         boundary.rebase(longer, at + 1800).unwrap();
         assert_eq!(boundary.resolution.first_breached_deadline, None);
