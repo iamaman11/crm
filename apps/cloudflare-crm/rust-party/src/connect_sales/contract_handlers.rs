@@ -293,19 +293,17 @@ fn instance_wire(
 fn saved_instance(
     value: owner::SavedInstance,
     request_id: &str,
-) -> wire::ServiceInstanceMutationResponse {
-    wire::ServiceInstanceMutationResponse {
-        instance: Some(instance_wire(&value.instance)).into(),
-        receipt: Some(core_v2::MutationReceipt {
+) -> (wire::RegisteredServiceInstance, core_v2::MutationReceipt) {
+    (
+        instance_wire(&value.instance),
+        core_v2::MutationReceipt {
             request_id: request_id.into(),
             resource_version: value.instance.version,
             replayed: value.replayed,
             original_request_id: value.original_request_id,
             ..Default::default()
-        })
-        .into(),
-        ..Default::default()
-    }
+        },
+    )
 }
 impl wire::ContractService for ContractsV2Service {
     #[worker::send]
@@ -313,7 +311,7 @@ impl wire::ContractService for ContractsV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::ExtendServiceInstanceWarrantyRequest>,
-    ) -> ServiceResult<wire::ServiceInstanceMutationResponse> {
+    ) -> ServiceResult<wire::ExtendServiceInstanceWarrantyResponse> {
         let input = req.to_owned_message();
         id(&input.instance_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
@@ -330,14 +328,19 @@ impl wire::ContractService for ContractsV2Service {
         )
         .await
         .map_err(|e| self.write_error("ExtendServiceInstanceWarranty", e))?;
-        RpcResponse::ok(saved_instance(value, &self.request_id))
+        let (instance, receipt) = saved_instance(value, &self.request_id);
+        RpcResponse::ok(wire::ExtendServiceInstanceWarrantyResponse {
+            instance: Some(instance).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
     async fn register_service_instance(
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::RegisterServiceInstanceRequest>,
-    ) -> ServiceResult<wire::ServiceInstanceMutationResponse> {
+    ) -> ServiceResult<wire::RegisterServiceInstanceResponse> {
         let input = req.to_owned_message();
         id(&input.instance_id)?;
         id(&input.contract_id)?;
@@ -355,14 +358,19 @@ impl wire::ContractService for ContractsV2Service {
         let value = owner::register_instance(&self.context(&db, &key), &command, now_nanos())
             .await
             .map_err(|e| self.write_error("RegisterServiceInstance", e))?;
-        RpcResponse::ok(saved_instance(value, &self.request_id))
+        let (instance, receipt) = saved_instance(value, &self.request_id);
+        RpcResponse::ok(wire::RegisterServiceInstanceResponse {
+            instance: Some(instance).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
     async fn record_service_instance_evidence(
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::RecordServiceInstanceEvidenceRequest>,
-    ) -> ServiceResult<wire::ServiceInstanceMutationResponse> {
+    ) -> ServiceResult<wire::RecordServiceInstanceEvidenceResponse> {
         use crm_contracts::service_terms::{RecordWarrantyEvidence, WarrantyEvidenceKind};
         use wire::ServiceEvidenceKind as Kind;
         let input = req.to_owned_message();
@@ -397,7 +405,12 @@ impl wire::ContractService for ContractsV2Service {
         )
         .await
         .map_err(|e| self.write_error("RecordServiceInstanceEvidence", e))?;
-        RpcResponse::ok(saved_instance(value, &self.request_id))
+        let (instance, receipt) = saved_instance(value, &self.request_id);
+        RpcResponse::ok(wire::RecordServiceInstanceEvidenceResponse {
+            instance: Some(instance).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
     async fn get_service_instance(

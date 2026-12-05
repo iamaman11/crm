@@ -305,7 +305,15 @@ message ExtendServiceInstanceWarrantyRequest {
   string reason = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
 }
-message ServiceInstanceMutationResponse {
+message ExtendServiceInstanceWarrantyResponse {
+  RegisteredServiceInstance instance = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RegisterServiceInstanceResponse {
+  RegisteredServiceInstance instance = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RecordServiceInstanceEvidenceResponse {
   RegisteredServiceInstance instance = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
@@ -328,13 +336,13 @@ message ListServiceInstancesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 service ContractService {
-  rpc ExtendServiceInstanceWarranty(ExtendServiceInstanceWarrantyRequest) returns (ServiceInstanceMutationResponse) {
+  rpc ExtendServiceInstanceWarranty(ExtendServiceInstanceWarrantyRequest) returns (ExtendServiceInstanceWarrantyResponse) {
     option idempotency_level = IDEMPOTENT;
   }
-  rpc RegisterServiceInstance(RegisterServiceInstanceRequest) returns (ServiceInstanceMutationResponse) {
+  rpc RegisterServiceInstance(RegisterServiceInstanceRequest) returns (RegisterServiceInstanceResponse) {
     option idempotency_level = IDEMPOTENT;
   }
-  rpc RecordServiceInstanceEvidence(RecordServiceInstanceEvidenceRequest) returns (ServiceInstanceMutationResponse) {
+  rpc RecordServiceInstanceEvidence(RecordServiceInstanceEvidenceRequest) returns (RecordServiceInstanceEvidenceResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetServiceInstance(GetServiceInstanceRequest) returns (GetServiceInstanceResponse) {

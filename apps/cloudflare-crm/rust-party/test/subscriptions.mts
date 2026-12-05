@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {setTimeout as delay} from "node:timers/promises";
-import {ContractService,ContractState} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
+import {ContractService,ContractState,ServiceEvidenceKind,WarrantyCoverageStatus,WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -180,7 +180,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const base={active:true,queueId,calendarId,calendarVersion:1n};
   const normalDefault=randomUUID();
   await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{...base,policyId:normalDefault,priority:CasePriority.NORMAL,
-    firstResponseSeconds:3600n,resolutionSeconds:14400n,precondition:key()});
+    firstResponseSeconds:1n,resolutionSeconds:2n,precondition:key()});
   const savePolicies=async(seconds:bigint)=>{
     const result=[];
     for(const priority of [CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT]){
@@ -195,18 +195,55 @@ async function verifyContractualCase(f:Fixture,contractId:string){
     return {low,normal,high,urgent};
   };
   const defaults=await savePolicies(1800n),specific=await savePolicies(900n);
+  const warranty={startKind:WarrantyStartKind.INSTALLATION,durationUnit:WarrantyDurationUnit.CALENDAR_MONTHS,duration:12,
+    timezone:"UTC",coveredServiceCodes:["support"],excludedServiceCodes:["accidental-damage"],survivesContractEnd:true};
   const effectiveAt=Date.now()+1800;
   const amendment={contractId,terms:{...terms,effectiveFrom:ts(effectiveAt),serviceTerms:{
     defaults:{sla:defaults},lines:[{line:{lineIndex:0,catalogItemId:line.catalogItemId,
-      catalogItemVersionId:line.catalogItemVersionId,priceBookVersionId:line.priceBookVersionId},terms:{sla:specific}}]
+      catalogItemVersionId:line.catalogItemVersionId,priceBookVersionId:line.priceBookVersionId},terms:{sla:specific,warranty}}]
   }},reason:"Contractual service fixture",precondition:pre(current.version)};
   const amended=(await fixtureRpc(dispatch,k.amendContract,admin,amendment)).body.contract;
   assert.ok(amended);
   assert.equal(amended.revisions.at(-1)?.terms?.serviceTerms?.lines[0]?.terms?.sla?.normal?.policyId,specific.normal.policyId);
   assert.equal((await fixtureRpc(dispatch,k.amendContract,admin,amendment)).body.receipt?.replayed,true);
   await delay(Math.max(0,effectiveAt-Date.now()+30));
+  const instanceId=randomUUID(),serial="fixture-"+randomUUID();
+  const register={instanceId,contractId,contractVersion:amended.version,lineIndex:0,serial,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,k.registerServiceInstance,viewer,register)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,k.registerServiceInstance,tenantB,register)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,k.registerServiceInstance,admin,{...register,contractVersion:current.version})).status,409);
+  const registered=(await fixtureRpc(dispatch,k.registerServiceInstance,admin,register)).body;
+  assert.equal(registered.instance?.version,1n);
+  assert.equal(registered.instance?.warranty?.duration,12);
+  assert.equal((await fixtureRpc(dispatch,k.registerServiceInstance,admin,register)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,k.registerServiceInstance,admin,{...register,instanceId:randomUUID(),precondition:key()})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,k.getServiceInstance,tenantB,{instanceId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,k.listServiceInstances,tenantB,{contractId})).status,404);
+  assert.equal((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId,receiptIdempotencyKey:register.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+  assert.ok((await fixtureRpc(dispatch,k.listServiceInstances,viewer,{contractId,lineIndex:0,page:{pageSize:25}})).body.instances.some(i=>i.instanceId===instanceId));
+  const pendingId=randomUUID();
+  const baseScope={contractId,contractVersion:amended.version,lineIndex:0,serviceCode:"support"};
+  const pendingScope={...baseScope,instance:{instanceId,version:1n}};
+  const pending=(await fixtureRpc(dispatch,c.createCase,admin,{caseId:pendingId,accountId,subject:"Pending warranty "+pendingId,
+    description:"No installation evidence",priority:CasePriority.NORMAL,queueId,commercialScope:pendingScope,precondition:key()})).body.case;
+  assert.equal(pending?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.AWAITING_EVIDENCE);
+  const at=Date.now()-60_000;
+  const delivery={instanceId,kind:ServiceEvidenceKind.DELIVERY,occurredAt:ts(at),reference:"delivery-"+randomUUID(),precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,k.recordServiceInstanceEvidence,viewer,delivery)).status,403);
+  assert.equal((await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,delivery)).body.instance?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,delivery)).body.receipt?.replayed,true);
+  const installation={instanceId,kind:ServiceEvidenceKind.INSTALLATION,occurredAt:ts(at+1000),reference:"installation-"+randomUUID(),precondition:pre(2n)};
+  assert.equal((await fixtureRpcError(dispatch,k.recordServiceInstanceEvidence,admin,{...installation,occurredAt:ts(at-1000)})).status,400);
+  const installed=(await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,installation)).body;
+  assert.equal(installed.instance?.version,3n);
+  assert.equal((await fixtureRpcError(dispatch,k.recordServiceInstanceEvidence,admin,{...installation,precondition:pre(3n)})).status,409);
+  const acceptance={instanceId,kind:ServiceEvidenceKind.ACCEPTANCE,occurredAt:ts(at+2000),reference:"acceptance-"+randomUUID(),precondition:pre(3n)};
+  const accepted=(await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,acceptance)).body;
+  assert.equal(accepted.instance?.version,4n);
+  assert.equal((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId,version:1n})).body.instance?.installation,undefined);
+  assert.deepEqual((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId})).body.instance?.installation?.occurredAt,installation.occurredAt);
   const caseId=randomUUID();
-  const scope={contractId,contractVersion:amended.version,lineIndex:0,serviceCode:"support"};
+  const scope={...baseScope,instance:{instanceId,version:4n}};
   const request={caseId,accountId,subject:"Contract SLA "+caseId,description:"Synthetic contractual service",priority:CasePriority.NORMAL,queueId,commercialScope:scope,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,c.createCase,viewer,request)).status,403);
   assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,commercialScope:{...scope,contractVersion:current.version}})).status,409);
@@ -216,6 +253,9 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal(created.case?.commercialScope?.contractRevision,amended.revisions.at(-1)?.version);
   assert.equal(created.case?.commercialScope?.sla?.normal?.policyId,specific.normal.policyId);
   assert.equal(created.case?.commercialScope?.contractState,ContractState.ACTIVE);
+  assert.equal(created.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
+  assert.deepEqual(created.case?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
+  assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,caseId:randomUUID(),commercialScope:pendingScope,precondition:key()})).status,409);
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,request)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
   assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
@@ -233,7 +273,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal((await fixtureRpcError(dispatch,c.correctCaseCommercialScope,viewer,correction)).status,403);
   assert.equal((await fixtureRpcError(dispatch,c.correctCaseCommercialScope,admin,{...correction,clearScope:true})).status,400);
   assert.equal((await fixtureRpcError(dispatch,c.correctCaseCommercialScope,admin,{...correction,precondition:pre(999n)})).status,409);
-  await delay(1100);
+  await delay(3200);
   const corrected=(await fixtureRpc(dispatch,c.correctCaseCommercialScope,admin,correction)).body;
   assert.equal(corrected.case?.version,2n);
   assert.equal(corrected.case?.commercialScope?.contractId,contractId);
@@ -241,6 +281,9 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const correctionSla=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:unscopedId})).body.snapshot;
   assert.equal(correctionSla?.policy?.policyId,specific.normal.policyId);
   assert.ok(correctionSla?.resolution&&correctionSla.resolution.consumedSeconds>0n);
+  assert.equal(correctionSla.resolution.breached,true);
+  assert.ok(correctionSla.resolution.remainingSeconds>0n);
+  assert.deepEqual(correctionSla.resolution.firstBreachedDeadline,beforeCorrection?.resolution?.dueAt);
   const correctionHistory=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId:unscopedId,page:{pageSize:25}})).body.events;
   assert.equal(correctionHistory.length,2);
   assert.equal(correctionHistory[0]?.snapshot?.commercialScope,undefined);
@@ -276,9 +319,39 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal(stored.line.line_index,0);
   assert.equal(stored.sla.normal.policy_id,specific.normal.policyId);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // A later effective amendment can extend one registered instance, but
+  // cannot rewrite its original warranty or any existing Case decision.
+  const extensionAt=Date.now()+1800;
+  const extensionAmendment={...amendment,terms:{...amendment.terms,effectiveFrom:ts(extensionAt),serviceTerms:{
+    ...amendment.terms.serviceTerms,lines:[{...amendment.terms.serviceTerms.lines[0]!,terms:{sla:specific,warranty:{...warranty,duration:24}}}]
+  }},reason:"Extend individual warranty",precondition:pre(amended.version)};
+  const extendedContract=(await fixtureRpc(dispatch,k.amendContract,admin,extensionAmendment)).body.contract;
+  assert.ok(extendedContract);
+  await delay(Math.max(0,extensionAt-Date.now()+30));
+  const extension={instanceId,contractVersion:extendedContract.version,reason:"Recorded additional agreement",precondition:pre(4n)};
+  assert.equal((await fixtureRpcError(dispatch,k.extendServiceInstanceWarranty,viewer,extension)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,k.extendServiceInstanceWarranty,admin,{...extension,contractVersion:amended.version})).status,409);
+  const extended=(await fixtureRpc(dispatch,k.extendServiceInstanceWarranty,admin,extension)).body;
+  assert.equal(extended.instance?.version,5n);
+  assert.equal(extended.instance?.warranty?.duration,12);
+  assert.equal(extended.instance?.extensions[0]?.terms?.duration,24);
+  assert.equal((await fixtureRpc(dispatch,k.extendServiceInstanceWarranty,admin,extension)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,k.extendServiceInstanceWarranty,admin,{...extension,precondition:pre(5n)})).status,409);
+  assert.equal((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId,version:4n})).body.instance?.extensions.length,0);
+  const extendedCaseId=randomUUID();
+  const extendedCase=(await fixtureRpc(dispatch,c.createCase,admin,{...request,caseId:extendedCaseId,subject:"Extended warranty "+extendedCaseId,
+    commercialScope:{...scope,contractVersion:extendedContract.version,instance:{instanceId,version:5n}},precondition:key()})).body.case;
+  assert.equal(extendedCase?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
+  assert.equal(extendedCase?.commercialScope?.instanceWarranty?.extension?.terms?.duration,24);
+  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope?.instanceWarranty,created.case?.commercialScope?.instanceWarranty);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:pendingId})).body.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.AWAITING_EVIDENCE);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_events WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_receipts WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service.contractual-sla",result:"PASS",source_sha:f.sourceSha,
-    owner_line_precedence:true,immutable_case_scope:true,queue_move:true,priority_change:true,ordinary_fallback:true}));
-  return amended.version;
+    owner_line_precedence:true,immutable_case_scope:true,queue_move:true,priority_change:true,ordinary_fallback:true,
+    historical_breach:true,instance_evidence:true,warranty_extension:true}));
+  return extendedContract.version;
 }
 
 async function verifySubscriptionBrowser(f:Fixture,subscriptionId:string){
