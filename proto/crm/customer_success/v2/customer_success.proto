@@ -3,6 +3,7 @@ syntax = "proto3";
 package crm.customer_success.v2;
 
 import "crm/activities/v2/task.proto";
+import "crm/contracts/v2/subscription.proto";
 import "crm/core/v2/operation.proto";
 import "crm/sales/v2/deal.proto";
 import "google/protobuf/timestamp.proto";
@@ -757,6 +758,9 @@ message GetRenewalCoordinationResponse {
   RenewalQueueItem item = 1;
   // Live typed Sales read; never substituted for the immutable link snapshot.
   crm.sales.v2.Deal current_deal = 2;
+  // Original owner snapshots, never a second entitlement calculation.
+  crm.contracts.v2.Subscription linked_subscription = 3;
+  crm.contracts.v2.Subscription current_subscription = 4;
 }
 
 message ListRenewalCoordinationsRequest {

@@ -461,40 +461,40 @@ impl CustomerSuccessV2Service {
         Ok(())
     }
 
-    async fn validate_commercial_period(
+    async fn read_commercial_period(
         &self,
         db: &D1Database,
         account_id: &str,
         period: &RenewalCommercialPeriod,
-    ) -> std::result::Result<(), ConnectError> {
-            let subscription = crate::contract_subscriptions::get_version(
-                db,
-                &self.actor.tenant,
-                &period.subscription_id,
-                period.subscription_version,
-            )
-            .await
-            .map_err(|_| {
-                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_READ_FAILED")
-            })?
-            .ok_or_else(|| {
-                ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_NOT_FOUND")
-            })?;
-            if subscription.source.account_id != account_id
-                || subscription.subscription_id != period.subscription_id
-                || subscription.source.contract_id != period.contract_id
-                || subscription.source.contract_version != period.contract_version
-                || subscription.source.contract_revision != period.contract_revision
-                || subscription.source.line_index != period.line_index
-                || subscription.period.start != period.start_unix_nanos
-                || subscription.period.end != period.end_unix_nanos
-            {
-                return Err(ConnectError::new(
-                    connectrpc::error::ErrorCode::FailedPrecondition,
-                    "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_SCOPE_MISMATCH",
-                ));
-            }
-        Ok(())
+    ) -> std::result::Result<crm_contracts::subscriptions::Subscription, ConnectError> {
+        let subscription = crate::contract_subscriptions::get_version(
+            db,
+            &self.actor.tenant,
+            &period.subscription_id,
+            period.subscription_version,
+        )
+        .await
+        .map_err(|_| {
+            ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_READ_FAILED")
+        })?
+        .ok_or_else(|| {
+            ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_NOT_FOUND")
+        })?;
+        if subscription.source.account_id != account_id
+            || subscription.subscription_id != period.subscription_id
+            || subscription.source.contract_id != period.contract_id
+            || subscription.source.contract_version != period.contract_version
+            || subscription.source.contract_revision != period.contract_revision
+            || subscription.source.line_index != period.line_index
+            || subscription.period.start != period.start_unix_nanos
+            || subscription.period.end != period.end_unix_nanos
+        {
+            return Err(ConnectError::new(
+                connectrpc::error::ErrorCode::FailedPrecondition,
+                "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_SCOPE_MISMATCH",
+            ));
+        }
+        Ok(subscription)
     }
 
     async fn commercial_renewal_outcome(
@@ -530,29 +530,42 @@ impl CustomerSuccessV2Service {
                 "CUSTOMER_SUCCESS_RENEWAL_EVIDENCE_SCOPE_INVALID",
             ));
         }
-        let status = commercial_renewal_status(record.commercial_period.as_ref(), now, proof.is_some());
+        let status =
+            commercial_renewal_status(record.commercial_period.as_ref(), now, proof.is_some());
         let mut outcome = wire::CommercialRenewalOutcome {
             status: match status {
-                CommercialRenewalStatus::Unlinked => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_UNLINKED,
-                CommercialRenewalStatus::Awaiting => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_AWAITING,
-                CommercialRenewalStatus::PeriodEnded => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_PERIOD_ENDED,
-                CommercialRenewalStatus::Confirmed => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_CONFIRMED,
-            }.into(),
+                CommercialRenewalStatus::Unlinked => {
+                    wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_UNLINKED
+                }
+                CommercialRenewalStatus::Awaiting => {
+                    wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_AWAITING
+                }
+                CommercialRenewalStatus::PeriodEnded => {
+                    wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_PERIOD_ENDED
+                }
+                CommercialRenewalStatus::Confirmed => {
+                    wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_CONFIRMED
+                }
+            }
+            .into(),
             ..Default::default()
         };
         if let Some(proof) = proof {
             let renewed = &proof.renewed;
             outcome.previous_subscription_version = Some(proof.previous.version);
-            outcome.renewed_period = Some(Self::commercial_period_to_wire(&RenewalCommercialPeriod {
-                subscription_id: renewed.subscription_id.clone(),
-                subscription_version: renewed.version,
-                contract_id: renewed.source.contract_id.clone(),
-                contract_version: renewed.source.contract_version,
-                contract_revision: renewed.source.contract_revision,
-                line_index: renewed.source.line_index,
-                start_unix_nanos: renewed.period.start,
-                end_unix_nanos: renewed.period.end,
-            })).into();
+            outcome.renewed_period = Some(Self::commercial_period_to_wire(
+                &RenewalCommercialPeriod {
+                    subscription_id: renewed.subscription_id.clone(),
+                    subscription_version: renewed.version,
+                    contract_id: renewed.source.contract_id.clone(),
+                    contract_version: renewed.source.contract_version,
+                    contract_revision: renewed.source.contract_revision,
+                    line_index: renewed.source.line_index,
+                    start_unix_nanos: renewed.period.start,
+                    end_unix_nanos: renewed.period.end,
+                },
+            ))
+            .into();
             outcome.recorded_at = Some(Self::timestamp(renewed.updated_at)).into();
             outcome.original_request_id = Some(proof.request_id);
         }
@@ -585,8 +598,13 @@ impl CustomerSuccessV2Service {
             && record.commercial_period.is_some();
         let mut readiness = match &record.commercial_period {
             Some(period) if is_commercial_renewal => evaluate_commercial_renewal_readiness(
-                &plan, health.as_ref(), period, now, commercial_status,
-            ).map_err(Self::sdk_error)?,
+                &plan,
+                health.as_ref(),
+                period,
+                now,
+                commercial_status,
+            )
+            .map_err(Self::sdk_error)?,
             _ => evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day),
         };
         let plan_version_stale = plan.version != record.plan_version
@@ -747,7 +765,7 @@ impl CustomerSuccessV2Service {
                 source_version: input.source_version,
                 period_start_epoch_day: input.period_start_epoch_day,
                 period_end_epoch_day: input.period_end_epoch_day,
-            commercial_period: commercial_period.clone(),
+                commercial_period: commercial_period.clone(),
                 due_date_epoch_day: input.due_date_epoch_day,
                 owner_identity: input.owner_identity.clone(),
                 decision,
@@ -782,7 +800,7 @@ impl CustomerSuccessV2Service {
                 self.validate_source(&db, &requested_plan, source_kind, &source_id, input.source_version)
                     .await?;
                 if let Some(period) = &commercial_period {
-                    self.validate_commercial_period(&db, &requested_plan.account_id, period).await?;
+                    self.read_commercial_period(&db, &requested_plan.account_id, period).await?;
                 }
             }
             let saved = owner::save_renewal(&context, &duplicate, true, &fingerprint)
@@ -813,7 +831,7 @@ impl CustomerSuccessV2Service {
         self.validate_source(&db, &plan, source_kind, &source_id, input.source_version)
             .await?;
         if let Some(period) = &commercial_period {
-            self.validate_commercial_period(&db, &plan.account_id, period).await?;
+            self.read_commercial_period(&db, &plan.account_id, period).await?;
         }
         if !owner::is_active_identity(&db, &self.actor.tenant, &input.owner_identity)
             .await
@@ -1098,9 +1116,42 @@ impl CustomerSuccessV2Service {
         } else {
             None
         };
+        let (linked_subscription, current_subscription) =
+            if let Some(period) = &record.commercial_period {
+                let linked = self
+                    .read_commercial_period(&db, &record.account_id, period)
+                    .await?;
+                let current = crate::contract_subscriptions::get(
+                    &db,
+                    &self.actor.tenant,
+                    &period.subscription_id,
+                    None,
+                )
+                .await
+                .map_err(|_| {
+                    ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_READ_FAILED")
+                })?
+                .ok_or_else(|| {
+                    ConnectError::not_found("CUSTOMER_SUCCESS_RENEWAL_SUBSCRIPTION_NOT_FOUND")
+                })?;
+                if current.source.account_id != record.account_id
+                    || current.source.contract_id != period.contract_id
+                    || current.source.line_index != period.line_index
+                {
+                    return Err(ConnectError::internal(
+                        "CUSTOMER_SUCCESS_RENEWAL_COMMERCIAL_SCOPE_MISMATCH",
+                    ));
+                }
+                let wire = super::super::subscription_handlers::subscription_wire;
+                (Some(wire(&linked)?), Some(wire(&current)?))
+            } else {
+                (None, None)
+            };
         RpcResponse::ok(wire::GetRenewalCoordinationResponse {
             item: Some(item).into(),
             current_deal: current_deal.into(),
+            linked_subscription: linked_subscription.into(),
+            current_subscription: current_subscription.into(),
             ..Default::default()
         })
     }
@@ -1158,14 +1209,26 @@ impl CustomerSuccessV2Service {
         }
         let sort = Self::parse_sort(input.sort)?;
         let link_filter = Self::parse_link_filter(input.link_filter)?;
-        let subscription_id = input.subscription_id.as_deref()
-            .map(AccountV2Service::valid_id).transpose()?;
-        let contract_id = input.contract_id.as_deref()
-            .map(AccountV2Service::valid_id).transpose()?;
-        let commercial_period_start = input.commercial_period_start.as_option()
-            .map(Self::nanos).transpose()?;
-        let commercial_period_end = input.commercial_period_end.as_option()
-            .map(Self::nanos).transpose()?;
+        let subscription_id = input
+            .subscription_id
+            .as_deref()
+            .map(AccountV2Service::valid_id)
+            .transpose()?;
+        let contract_id = input
+            .contract_id
+            .as_deref()
+            .map(AccountV2Service::valid_id)
+            .transpose()?;
+        let commercial_period_start = input
+            .commercial_period_start
+            .as_option()
+            .map(Self::nanos)
+            .transpose()?;
+        let commercial_period_end = input
+            .commercial_period_end
+            .as_option()
+            .map(Self::nanos)
+            .transpose()?;
         if match (commercial_period_start, commercial_period_end) {
             (None, None) => false,
             (Some(start), Some(end)) => subscription_id.is_none() || start <= 0 || end <= start,

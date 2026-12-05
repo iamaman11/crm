@@ -272,14 +272,14 @@ impl RenewalCoordination {
             ))
         } else {
             serde_json::to_vec(&(
-            tenant,
-            plan,
-            command.opportunity_kind,
-            command.source_kind,
-            source,
-            command.source_version,
-            command.period_start_epoch_day,
-            command.period_end_epoch_day,
+                tenant,
+                plan,
+                command.opportunity_kind,
+                command.source_kind,
+                source,
+                command.source_version,
+                command.period_start_epoch_day,
+                command.period_end_epoch_day,
             ))
         }
         .map_err(|_| renewal_invalid("CUSTOMER_SUCCESS_RENEWAL_IDENTITY_INVALID"))?;
@@ -641,13 +641,21 @@ pub fn evaluate_commercial_renewal_readiness(
         now >= period.end_unix_nanos,
     );
     result.stage = plan.renewal_stage;
-    result.reason_codes.push("RENEWAL_DUE_FROM_SUBSCRIPTION_PERIOD".to_owned());
+    result
+        .reason_codes
+        .push("RENEWAL_DUE_FROM_SUBSCRIPTION_PERIOD".to_owned());
     if status == CommercialRenewalStatus::Confirmed {
         result.status = RenewalReadinessStatus::Renewed;
-        result.reason_codes.retain(|reason| reason == "RENEWAL_DUE_FROM_SUBSCRIPTION_PERIOD");
-        result.reason_codes.push("RENEWAL_CONTRACTS_PERIOD_CONFIRMED".to_owned());
+        result
+            .reason_codes
+            .retain(|reason| reason == "RENEWAL_DUE_FROM_SUBSCRIPTION_PERIOD");
+        result
+            .reason_codes
+            .push("RENEWAL_CONTRACTS_PERIOD_CONFIRMED".to_owned());
     } else if plan.renewal_stage == RenewalStage::Renewed {
-        result.reason_codes.push("RENEWAL_RECORDED_STAGE_NOT_COMMERCIAL_PROOF".to_owned());
+        result
+            .reason_codes
+            .push("RENEWAL_RECORDED_STAGE_NOT_COMMERCIAL_PROOF".to_owned());
     }
     result.reason_codes.sort();
     result.reason_codes.dedup();

@@ -133,7 +133,7 @@ fn integer(value: &str) -> RpcResult<i64> {
         .map_err(|_| ConnectError::internal("SUBSCRIPTION_SNAPSHOT_CORRUPT"))
 }
 
-fn subscription_wire(value: &Subscription) -> RpcResult<wire::Subscription> {
+pub(super) fn subscription_wire(value: &Subscription) -> RpcResult<wire::Subscription> {
     let s = &value.source;
     let source = wire::SubscriptionSource {
         contract_id: s.contract_id.clone(),

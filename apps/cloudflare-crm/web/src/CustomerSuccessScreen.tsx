@@ -1,4 +1,4 @@
-import {epochDayText,planStatusLabel,renewalStageLabel,renewalRiskLabel} from "./businessPresentation";
+import {epochDayText,planStatusLabel,renewalStageLabel,renewalRiskLabel,subscriptionStateLabel} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {
   HealthBand,HealthSnapshotStatus,OnboardingMilestoneCommand,OnboardingMilestoneStatus,
@@ -377,13 +377,22 @@ function commercialPeriodInput(subscription:Subscription|undefined){
     contractRevision:source.contractRevision,lineIndex:source.lineIndex,
     start:subscription.period.start,end:subscription.period.end};
 }
-function CommercialPeriodDetails({period,accountId,outcome}:{
+function CommercialPeriodDetails({period,accountId,outcome,linked,current}:{
   period:RenewalCommercialPeriod;accountId:string;outcome:CommercialRenewalOutcome|undefined;
+  linked:Subscription|undefined;current:Subscription|undefined;
 }){
   return <section>
     <p><a href={contractsHref(accountId,period.contractId)}>Открыть исходный договор и подписки</a></p>
     <p>Период подписки: {exactUtc(period.start)} — {exactUtc(period.end)} (окончание не включается).</p>
     <p>Фактическое состояние: {commercialRenewalLabel(outcome)}</p>
+    {current?<p>Текущее состояние подписки: {subscriptionStateLabel(current.state)} · {current.plan?.label} · до {exactUtc(current.period?.end)}</p>:null}
+    {linked?.plan?<details><summary>Обслуживание по связанной версии</summary>
+      <p>{linked.plan.label} · версия тарифа {linked.plan.version.toString()}</p>
+      <ul>{linked.plan.grants.map(grant=><li key={grant.code}>{grant.code}: лимит {grant.limit.toString()} {grant.unit}
+        {linked.balances.find(balance=>balance.grantCode===grant.code)? " · зафиксировано использование "+linked.balances.find(balance=>balance.grantCode===grant.code)?.used.toString():""}
+      </li>)}</ul>
+      <p>Показаны данные исходной версии. Текущие права и остатки проверяются в договоре.</p>
+    </details>:null}
     {outcome?.renewedPeriod?<p>Новый период: {exactUtc(outcome.renewedPeriod.start)} — {exactUtc(outcome.renewedPeriod.end)}</p>:null}
     <details><summary>Источники и версии</summary>
       <p>Подписка {period.subscriptionId} · v{period.subscriptionVersion.toString()}</p>
@@ -689,7 +698,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       <p>План {coordination.planId} · Account {coordination.accountId} · источник {renewalSourceLabel(coordination.sourceKind)} / {coordination.sourceId} v{coordination.sourceVersion.toString()}</p>
       <p>Период {epochDayText(coordination.periodStartEpochDay)} — {epochDayText(coordination.periodEndEpochDay)} · срок {epochDayText(coordination.dueDateEpochDay)}</p>
       <p>Решение сотрудника: {renewalDecisionLabel(coordination.decision)}. Следующее действие: {coordination.nextAction}</p>
-      {coordination.commercialPeriod?<><CommercialPeriodDetails period={coordination.commercialPeriod} accountId={coordination.accountId} outcome={detailQuery.data?.item?.subscriptionRenewal}/>
+      {coordination.commercialPeriod?<><CommercialPeriodDetails period={coordination.commercialPeriod} accountId={coordination.accountId} outcome={detailQuery.data?.item?.subscriptionRenewal} linked={detailQuery.data?.linkedSubscription} current={detailQuery.data?.currentSubscription}/>
         <Button variant="secondary" onClick={()=>{setSubscriptionFilter(coordination.commercialPeriod?.subscriptionId??"");setContractFilter("");setExactFilter(undefined);}}>Продления этой подписки</Button>
         <Button variant="secondary" onClick={()=>{setContractFilter(coordination.commercialPeriod?.contractId??"");setSubscriptionFilter("");setExactFilter(undefined);}}>Продления по договору</Button></>:null}
       {coordination.reason?<p>Причина: {coordination.reason}</p>:null}

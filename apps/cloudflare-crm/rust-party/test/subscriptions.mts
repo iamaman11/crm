@@ -258,6 +258,10 @@ async function verifyCommercialRenewal(f:Fixture,previous:Subscription,successor
   assert.equal(read.item?.coordination?.decision,RenewalDecision.OPEN);
   assert.notEqual(read.item?.subscriptionRenewal?.status,CommercialRenewalStatus.CONFIRMED);
   assert.equal(read.item?.subscriptionRenewal?.renewedPeriod,undefined);
+  assert.equal(read.linkedSubscription?.version,4n);
+  assert.equal(read.linkedSubscription?.plan?.version,1n);
+  assert.equal(read.currentSubscription?.version,11n);
+  assert.equal(read.currentSubscription?.state,SubscriptionState.TERMINATED);
   assert.notEqual(read.item?.readiness?.status,RenewalReadinessStatus.RENEWED);
   assert.deepEqual((await fixtureRpc(dispatch,cs.getRenewalCoordination,admin,{recordId:secondId})).body,read);
   assert.equal((await fixtureRpcError(dispatch,cs.getRenewalCoordination,tenantB,{recordId:secondId})).status,404);
