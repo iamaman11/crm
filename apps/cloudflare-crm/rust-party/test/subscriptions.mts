@@ -7,6 +7,7 @@ import {MemberService} from "../../../../packages/client/gen/crm/access/v2/membe
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import type {CreateCaseResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {SubscriptionService,SubscriptionState,SubscriptionTransition,EntitlementStatus} from "../../../../packages/client/gen/crm/contracts/v2/subscription_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -229,7 +230,7 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
   });
   const caseId=randomUUID(),otherCase=randomUUID(),partyOnly=randomUUID();
   for(const [id,account] of [[caseId,accountId],[otherCase,otherAccount],[partyOnly,undefined]] as const){
-    const made=await fixtureRpc(dispatch,c.createCase,admin,{
+    const made: {body:CreateCaseResponse}=await fixtureRpc(dispatch,c.createCase,admin,{
       caseId:id,partyId:id===otherCase?otherParty:partyId,...(account?{accountId:account}:{}),queueId,priority:CasePriority.NORMAL,
       subject:"Service coverage "+id,description:"Synthetic usage fixture",precondition:key(),
     });
