@@ -1237,6 +1237,27 @@ mod tests {
             reference: "delivered-1".into(),
         }, later).unwrap();
         assert_eq!(value.version, 3);
+        let old_end = value.evaluate("repair", later).unwrap().period.unwrap().end;
+        let mut longer = warranty();
+        longer.duration = WarrantyDuration::CalendarMonths(36);
+        let scope = ResolvedServiceScope {
+            contract_id: value.instance.contract_id.clone(), contract_version: 3,
+            contract_revision: Some(2), contract_state: super::super::EffectiveState::Active,
+            account_id: value.account_id.clone(), line: value.instance.line.clone(),
+            service_code: "repair".into(), as_of: later+1, agreed_plan: None,
+            sla_source: TermsSource::Unspecified, sla: None,
+            warranty_source: TermsSource::ContractLine, warranty: Some(longer), instance_warranty: None,
+        };
+        let mut reduced = scope.clone();
+        reduced.warranty.as_mut().unwrap().duration = WarrantyDuration::CalendarMonths(1);
+        let original = value.clone();
+        assert!(value.extend_warranty(3, &reduced, "shortening", later+1).is_err());
+        assert_eq!(value, original);
+        value.extend_warranty(3, &scope, "amendment", later+1).unwrap();
+        assert_eq!(value.version, 4);
+        assert_eq!(value.evaluate("repair", later).unwrap().period.unwrap().end, old_end);
+        assert!(value.evaluate("repair", later+1).unwrap().period.unwrap().end > old_end);
+        assert!(value.extend_warranty(4, &scope, "repeat", later+1).is_err());
     }
 
     #[test]
