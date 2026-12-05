@@ -80,6 +80,75 @@ class SlaMigrationTest(unittest.TestCase):
         self.assertEqual(before, old_rows(db))
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_contractual_scope_preserves_populated_sla_history(self):
+        db = setup(True)
+        migrate(db)
+        calendar(db)
+        policy(db)
+        event(db)
+        db.commit()
+        tracked = ("crm_support_calendar_versions", "crm_support_sla_policy_versions",
+                   "crm_support_case_sla_events", "crm_support_sla_receipts", "crm_audit")
+        before = {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                  for table in tracked}
+        db.executescript((MIGRATIONS / "0071_contractual_sla_policy_scope.sql").read_text())
+        for table in tracked:
+            after = db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            if table == "crm_support_sla_policy_versions":
+                self.assertEqual(after, [row + (0,) for row in before[table]])
+            else:
+                self.assertEqual(after, before[table])
+
+        def add_policy(identifier, version=1, contractual=1, actor="admin@example.test"):
+            key = f"{identifier}-{version}"
+            db.execute("""INSERT INTO crm_support_sla_policy_versions
+                (tenant,id,version,active,queue_id,priority,calendar_id,calendar_version,
+                 first_response_seconds,resolution_seconds,actor,occurred_at,idem_key,
+                 idem_digest,request_id,contractual_only) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       ('t', identifier, version, 1, 'queue', 'normal', 'cal', 1,
+                        900, 3600, actor, 101+version, key, 'digest-'+key,
+                        'request-'+key, contractual))
+
+        add_policy("premium")
+        add_policy("standard-service")
+        with self.assertRaises(sqlite3.IntegrityError):
+            add_policy("duplicate-default", contractual=0)
+        with self.assertRaises(sqlite3.IntegrityError):
+            add_policy("premium", version=2, contractual=0)
+        with self.assertRaises(sqlite3.IntegrityError):
+            add_policy("viewer-policy", actor="viewer@example.test")
+        add_policy("premium", version=2)
+        add_policy("policy", version=2, contractual=0)
+        self.assertEqual(db.execute("""SELECT id FROM crm_support_sla_policies_current
+            WHERE tenant='t' AND queue_id='queue' AND priority='normal'
+              AND active=1 AND contractual_only=0""").fetchall(), [('policy',)])
+        self.assertEqual(db.execute("""SELECT id,version FROM crm_support_sla_policies_current
+            WHERE contractual_only=1 ORDER BY id""").fetchall(),
+                         [('premium', 2), ('standard-service', 1)])
+        old_receipt = db.execute("""SELECT state FROM crm_support_sla_receipts
+            WHERE key='policy-1'""").fetchone()[0]
+        self.assertNotIn("contractual_only", json.loads(old_receipt))
+        self.assertNotIn("contractual_only", json.loads(db.execute(
+            "SELECT state FROM crm_support_sla_receipts WHERE key='policy-2'").fetchone()[0]))
+        self.assertIs(json.loads(db.execute(
+            "SELECT state FROM crm_support_sla_receipts WHERE key='premium-1'").fetchone()[0]
+        )["contractual_only"], True)
+        # Until a validated commercial binding exists, direct attachment of a
+        # contractual template to the ordinary Case path is forbidden.
+        before_events = db.execute("SELECT COUNT(*) FROM crm_support_case_sla_events").fetchone()
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("""INSERT INTO crm_support_case_sla_events
+                SELECT tenant,case_id,2,case_version,'premium',2,calendar_id,
+                    calendar_version,calculation_version,'attach','invalid direct attach',
+                    actor,occurred_at+1,snapshot,first_response_due,resolution_due,
+                    first_response_remaining,resolution_remaining,first_response_state,
+                    resolution_state,'illegal-attach','digest-illegal','request-illegal'
+                FROM crm_support_case_sla_current WHERE tenant='t' AND case_id='case'""")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM crm_support_case_sla_events").fetchone(),
+                         before_events)
+        event(db, version=2, kind='pause', key='pause-after-upgrade')
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_versions_viewer_receipts_and_immutability(self):
         db = setup(True)
         migrate(db)

@@ -53,6 +53,20 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   for(const policy of [normal,urgent,destination]){
     assert.equal((await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy)).body.policy?.version,1n);
   }
+  const contractBasic={...normal,policyId:randomUUID(),contractualOnly:true,firstResponseSeconds:1800n,resolutionSeconds:5400n,precondition:pre()};
+  const contractPremium={...contractBasic,policyId:randomUUID(),firstResponseSeconds:900n,resolutionSeconds:3600n,precondition:pre()};
+  for(const policy of [contractBasic,contractPremium]){
+    assert.equal((await fixtureRpcError(dispatch,s.saveSlaPolicy,viewer,policy)).status,403);
+    const saved=(await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy)).body;
+    assert.equal(saved.policy?.contractualOnly,true);
+    assert.equal((await fixtureRpc(dispatch,s.saveSlaPolicy,admin,policy)).body.receipt?.replayed,true);
+    const read=(await fixtureRpc(dispatch,s.getSlaPolicy,viewer,{policyId:policy.policyId})).body.policy;
+    assert.equal(read?.firstResponseSeconds,policy.firstResponseSeconds);
+    assert.equal(read?.contractualOnly,true);
+    assert.equal((await fixtureRpcError(dispatch,s.getSlaPolicy,tenantB,{policyId:policy.policyId})).status,404);
+  }
+  assert.equal((await fixtureRpcError(dispatch,s.saveSlaPolicy,admin,{...contractBasic,contractualOnly:false,precondition:pre(1n)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,s.saveSlaPolicy,admin,{...normal,policyId:randomUUID(),precondition:pre()})).status,409);
   assert.equal((await fixtureRpc(dispatch,s.getSlaPolicy,viewer,{policyId:normal.policyId})).body.policy?.version,1n);
   assert.ok((await fixtureRpc(dispatch,s.listSlaPolicies,viewer,{page:{pageSize:100}})).body.policies.some(p=>p.policyId===normal.policyId));
   const attach={caseId:legacyCaseId,expectedCaseVersion:1n,reason:"Apply current policy to legacy case",precondition:pre()};
@@ -70,6 +84,8 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(initial.canWrite,false);
   assert.equal(initial.snapshot?.version,1n);
   assert.equal(initial.snapshot?.policy?.version,1n);
+  assert.equal(initial.snapshot?.policy?.policyId,normal.policyId);
+  assert.equal(initial.snapshot?.policy?.contractualOnly,false);
   assert.equal(initial.snapshot?.calendar?.version,1n);
   assert.ok(initial.snapshot?.firstResponse?.dueAt&&initial.snapshot?.resolution?.dueAt);
   const physicalInitial=(await sql("SELECT policy_version,calendar_version,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state FROM crm_support_case_sla_current WHERE tenant=? AND case_id=?",tenant,caseId))[0];

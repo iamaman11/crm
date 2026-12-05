@@ -392,7 +392,7 @@ function SlaConfiguration({queues,parentLocked}:{queues:SupportQueue[];parentLoc
     <h3>SLA Policies</h3>
     {canPolicy&&<Button disabled={locked} onClick={()=>openPolicy()}>Новая политика SLA</Button>}
     {policies.data?.policies.map(p=><div key={p.policyId}>
-      <strong>{p.policyId}</strong> · версия {p.version.toString()} · {p.active?"Активна":"Неактивна"}
+      <strong>{p.policyId}</strong> · версия {p.version.toString()} · {p.active?"Активна":"Неактивна"} · {p.contractualOnly?"Договорная":"По умолчанию для очереди"}
       <p>{queues.find(q=>q.queueId===p.queueId)?.name??p.queueId} · {priorityLabels[p.priority]}</p>
       <p>Календарь {p.calendarId}, версия {p.calendarVersion.toString()} · первый ответ {p.firstResponseSeconds.toString()} с · решение {p.resolutionSeconds.toString()} с</p>
       {canPolicy&&<Button variant="secondary" disabled={locked} onClick={()=>openPolicy(p)}>Новая версия политики</Button>}
@@ -440,6 +440,7 @@ function SlaConfiguration({queues,parentLocked}:{queues:SupportQueue[];parentLoc
           const [calendarId,calendarVersion]=JSON.parse(field(data,"calendar")) as [string,string];
           return prepareMutation(api.supportSla.saveSlaPolicy,{
             policyId,active:field(data,"active")==="true",
+            contractualOnly:record?.contractualOnly??(field(data,"contractualOnly")==="true"),
             queueId:record?.queueId??field(data,"queueId"),
             priority:record?.priority??enumValue(field(data,"priority"),priorities,"Приоритет"),
             calendarId,calendarVersion:BigInt(calendarVersion),
@@ -451,13 +452,16 @@ function SlaConfiguration({queues,parentLocked}:{queues:SupportQueue[];parentLoc
       }}>
         <FormGrid>
           {!policyEditor.record?<><TextField name="policyId" label="ID политики" required defaultValue={policyEditor.id} maxLength={200}/>
+            <SelectField name="contractualOnly" label="Область SLA" defaultValue="false">
+              <option value="false">По умолчанию для очереди</option><option value="true">Договорная политика</option>
+            </SelectField>
             <SelectField name="queueId" label="Очередь" required>
               <option value="">Выберите очередь</option>
               {queues.map(q=><option value={q.queueId} key={q.queueId}>{q.name}</option>)}
             </SelectField>
             <SelectField name="priority" label="Приоритет" defaultValue={CasePriority.NORMAL}>
               {priorities.map(p=><option key={p} value={p}>{priorityLabels[p]}</option>)}
-            </SelectField></>:<p>Область: {policyEditor.record.queueId} · {priorityLabels[policyEditor.record.priority]}</p>}
+            </SelectField></>:<p>Область: {policyEditor.record.contractualOnly?"Договорная":"По умолчанию для очереди"} · {policyEditor.record.queueId} · {priorityLabels[policyEditor.record.priority]}</p>}
           <SelectField name="calendar" label="Календарь и версия" required defaultValue={policyEditor.record?calendarChoice(policyEditor.record.calendarId,policyEditor.record.calendarVersion):""}>
             <option value="">Выберите календарь</option>
             {policyEditor.record&&!calendars.data?.calendars.some(c=>c.calendarId===policyEditor.record?.calendarId&&c.version===policyEditor.record?.calendarVersion)&&
