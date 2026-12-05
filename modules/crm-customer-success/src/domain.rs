@@ -1158,6 +1158,21 @@ pub fn evaluate_renewal_readiness(
     health: Option<&HealthSnapshot>,
     as_of_epoch_day: i32,
 ) -> RenewalReadiness {
+    evaluate_renewal_readiness_with_due(
+        plan,
+        health,
+        as_of_epoch_day,
+        plan.renewal_date_epoch_days
+            .is_some_and(|day| day <= as_of_epoch_day),
+    )
+}
+
+pub(crate) fn evaluate_renewal_readiness_with_due(
+    plan: &SuccessPlan,
+    health: Option<&HealthSnapshot>,
+    as_of_epoch_day: i32,
+    due_reached: bool,
+) -> RenewalReadiness {
     let mut reasons = BTreeSet::new();
     let health_account_version = health
         .and_then(|snapshot| snapshot.inputs.account.as_ref())
@@ -1178,10 +1193,7 @@ pub fn evaluate_renewal_readiness(
     {
         reasons.insert("RENEWAL_INPUTS_INCOMPLETE".to_owned());
         RenewalReadinessStatus::NotReady
-    } else if plan
-        .renewal_date_epoch_days
-        .is_some_and(|day| day <= as_of_epoch_day)
-    {
+    } else if due_reached {
         reasons.insert("RENEWAL_DATE_REACHED".to_owned());
         RenewalReadinessStatus::Overdue
     } else if plan.renewal_risk == RenewalRisk::High

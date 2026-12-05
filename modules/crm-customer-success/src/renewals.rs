@@ -2,7 +2,10 @@
 //!
 //! The aggregate belongs to Customer Success. Sales Deals are referenced by an
 //! immutable, typed snapshot; their current status is read independently.
-use crate::domain::{HealthSnapshot, RenewalReadiness, SalesDealStatus, SuccessPlan};
+use crate::domain::{
+    HealthSnapshot, RenewalReadiness, RenewalReadinessStatus, RenewalStage, SalesDealStatus,
+    SuccessPlan,
+};
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -557,6 +560,66 @@ pub fn evaluate_renewal_coordination_readiness(
     crate::domain::evaluate_renewal_readiness(plan, health, as_of_epoch_day)
 }
 
+/// Actual subscription renewal is independent of the recorded human decision
+/// and the Sales Deal state. Only the original Contracts event can prove it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommercialRenewalStatus {
+    Unlinked,
+    Awaiting,
+    PeriodEnded,
+    Confirmed,
+}
+
+pub fn commercial_renewal_status(
+    period: Option<&RenewalCommercialPeriod>,
+    now: i64,
+    owner_confirmed: bool,
+) -> CommercialRenewalStatus {
+    match period {
+        None => CommercialRenewalStatus::Unlinked,
+        Some(_) if owner_confirmed => CommercialRenewalStatus::Confirmed,
+        Some(period) if now >= period.end_unix_nanos => CommercialRenewalStatus::PeriodEnded,
+        Some(_) => CommercialRenewalStatus::Awaiting,
+    }
+}
+
+/// Reuse the existing health/risk rubric with an authoritative due instant.
+/// The recorded stage remains visible, but cannot certify commercial renewal.
+pub fn evaluate_commercial_renewal_readiness(
+    plan: &SuccessPlan,
+    health: Option<&HealthSnapshot>,
+    period: &RenewalCommercialPeriod,
+    now: i64,
+    status: CommercialRenewalStatus,
+) -> Result<RenewalReadiness, SdkError> {
+    let (_, end_day) = period.epoch_days()?;
+    let as_of_day = i32::try_from(now.div_euclid(86_400_000_000_000))
+        .map_err(|_| renewal_invalid("CUSTOMER_SUCCESS_CLOCK_OUT_OF_RANGE"))?;
+    let mut effective_plan = plan.clone();
+    effective_plan.renewal_date_epoch_days = Some(end_day);
+    if effective_plan.renewal_stage == RenewalStage::Renewed {
+        effective_plan.renewal_stage = RenewalStage::Review;
+    }
+    let mut result = crate::domain::evaluate_renewal_readiness_with_due(
+        &effective_plan,
+        health,
+        as_of_day,
+        now >= period.end_unix_nanos,
+    );
+    result.stage = plan.renewal_stage;
+    result.reason_codes.push("RENEWAL_DUE_FROM_SUBSCRIPTION_PERIOD".to_owned());
+    if status == CommercialRenewalStatus::Confirmed {
+        result.status = RenewalReadinessStatus::Renewed;
+        result.reason_codes.retain(|reason| reason == "RENEWAL_DUE_FROM_SUBSCRIPTION_PERIOD");
+        result.reason_codes.push("RENEWAL_CONTRACTS_PERIOD_CONFIRMED".to_owned());
+    } else if plan.renewal_stage == RenewalStage::Renewed {
+        result.reason_codes.push("RENEWAL_RECORDED_STAGE_NOT_COMMERCIAL_PROOF".to_owned());
+    }
+    result.reason_codes.sort();
+    result.reason_codes.dedup();
+    Ok(result)
+}
+
 fn decision_allowed(kind: RenewalOpportunityKind, decision: RenewalDecision) -> bool {
     match kind {
         RenewalOpportunityKind::Renewal => matches!(
@@ -738,6 +801,36 @@ mod tests {
         assert_ne!(id, RenewalCoordination::deterministic_id(&input).unwrap());
         input.period_end_epoch_day += 1;
         assert!(RenewalCoordination::deterministic_id(&input).is_err());
+    }
+
+    #[test]
+    fn commercial_status_is_exact_and_independent_of_manual_decision() {
+        let period = RenewalCommercialPeriod {
+            subscription_id: "subscription-a".into(),
+            subscription_version: 1,
+            contract_id: "contract-a".into(),
+            contract_version: 1,
+            contract_revision: 1,
+            line_index: 0,
+            start_unix_nanos: 100,
+            end_unix_nanos: 200,
+        };
+        assert_eq!(
+            commercial_renewal_status(None, 200, false),
+            CommercialRenewalStatus::Unlinked
+        );
+        assert_eq!(
+            commercial_renewal_status(Some(&period), 199, false),
+            CommercialRenewalStatus::Awaiting
+        );
+        assert_eq!(
+            commercial_renewal_status(Some(&period), 200, false),
+            CommercialRenewalStatus::PeriodEnded
+        );
+        assert_eq!(
+            commercial_renewal_status(Some(&period), 200, true),
+            CommercialRenewalStatus::Confirmed
+        );
     }
 
     #[test]

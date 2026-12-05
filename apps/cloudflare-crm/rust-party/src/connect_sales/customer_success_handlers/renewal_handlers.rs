@@ -6,10 +6,10 @@ use super::*;
 use crate::customer_success as owner;
 use crm_customer_success as review_domain;
 use crm_customer_success::{
-    CreateRenewalCoordination, PlanStatus, RenewalCommercialPeriod, RenewalCoordination,
-    RenewalDealSnapshot,
-    RenewalDecision, RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind,
-    SalesDealStatus, UpdateRenewalCoordination, evaluate_renewal_readiness,
+    CommercialRenewalStatus, CreateRenewalCoordination, PlanStatus, RenewalCommercialPeriod,
+    RenewalCoordination, RenewalDealSnapshot, RenewalDecision, RenewalOpportunityKind,
+    RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus, UpdateRenewalCoordination,
+    commercial_renewal_status, evaluate_commercial_renewal_readiness, evaluate_renewal_readiness,
 };
 
 impl CustomerSuccessV2Service {
@@ -460,6 +460,68 @@ impl CustomerSuccessV2Service {
         Ok(())
     }
 
+    async fn commercial_renewal_outcome(
+        &self,
+        db: &D1Database,
+        record: &RenewalCoordination,
+        now: i64,
+    ) -> std::result::Result<(CommercialRenewalStatus, wire::CommercialRenewalOutcome), ConnectError> {
+        let proof = if let Some(period) = &record.commercial_period {
+            crate::contract_subscriptions::renewal_evidence(
+                db,
+                &self.actor.tenant,
+                &record.account_id,
+                &period.subscription_id,
+                crm_contracts::subscriptions::SubscriptionPeriod {
+                    start: period.start_unix_nanos,
+                    end: period.end_unix_nanos,
+                },
+            )
+            .await
+            .map_err(|_| {
+                ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_EVIDENCE_READ_FAILED")
+            })?
+        } else {
+            None
+        };
+        if let (Some(period), Some(proof)) = (&record.commercial_period, &proof)
+            && (proof.previous.source.contract_id != period.contract_id
+                || proof.previous.source.line_index != period.line_index
+                || proof.previous.version < period.subscription_version)
+        {
+            return Err(ConnectError::internal(
+                "CUSTOMER_SUCCESS_RENEWAL_EVIDENCE_SCOPE_INVALID",
+            ));
+        }
+        let status = commercial_renewal_status(record.commercial_period.as_ref(), now, proof.is_some());
+        let mut outcome = wire::CommercialRenewalOutcome {
+            status: match status {
+                CommercialRenewalStatus::Unlinked => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_UNLINKED,
+                CommercialRenewalStatus::Awaiting => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_AWAITING,
+                CommercialRenewalStatus::PeriodEnded => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_PERIOD_ENDED,
+                CommercialRenewalStatus::Confirmed => wire::CommercialRenewalStatus::COMMERCIAL_RENEWAL_STATUS_CONFIRMED,
+            }.into(),
+            ..Default::default()
+        };
+        if let Some(proof) = proof {
+            let renewed = &proof.renewed;
+            outcome.previous_subscription_version = Some(proof.previous.version);
+            outcome.renewed_period = Some(Self::commercial_period_to_wire(&RenewalCommercialPeriod {
+                subscription_id: renewed.subscription_id.clone(),
+                subscription_version: renewed.version,
+                contract_id: renewed.source.contract_id.clone(),
+                contract_version: renewed.source.contract_version,
+                contract_revision: renewed.source.contract_revision,
+                line_index: renewed.source.line_index,
+                start_unix_nanos: renewed.period.start,
+                end_unix_nanos: renewed.period.end,
+            })).into();
+            outcome.recorded_at = Some(Self::timestamp(renewed.updated_at)).into();
+            outcome.original_request_id = Some(proof.request_id);
+        }
+        Ok((status, outcome))
+    }
+
     async fn queue_item(
         &self,
         db: &D1Database,
@@ -478,14 +540,25 @@ impl CustomerSuccessV2Service {
         )
         .await
         .map_err(|_| ConnectError::unavailable("CUSTOMER_SUCCESS_RENEWAL_HEALTH_READ_FAILED"))?;
-        let as_of_day = i32::try_from(crate::now_nanos().div_euclid(86_400_000_000_000))
+        let now = crate::now_nanos();
+        let as_of_day = i32::try_from(now.div_euclid(86_400_000_000_000))
             .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_CLOCK_OUT_OF_RANGE"))?;
-        let mut readiness = evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day);
+        let (commercial_status, outcome) = self.commercial_renewal_outcome(db, record, now).await?;
+        let is_commercial_renewal = record.opportunity_kind == RenewalOpportunityKind::Renewal
+            && record.commercial_period.is_some();
+        let mut readiness = match &record.commercial_period {
+            Some(period) if is_commercial_renewal => evaluate_commercial_renewal_readiness(
+                &plan, health.as_ref(), period, now, commercial_status,
+            ).map_err(Self::sdk_error)?,
+            _ => evaluate_renewal_readiness(&plan, health.as_ref(), as_of_day),
+        };
         let plan_version_stale = plan.version != record.plan_version
             || plan.account_version != record.account_version
             || account.version != record.account_version;
         if plan_version_stale {
-            readiness.status = RenewalReadinessStatus::NotReady;
+            if !is_commercial_renewal || commercial_status != CommercialRenewalStatus::Confirmed {
+                readiness.status = RenewalReadinessStatus::NotReady;
+            }
             readiness
                 .reason_codes
                 .push("RENEWAL_COORDINATION_PLAN_VERSION_STALE".to_owned());
@@ -503,6 +576,7 @@ impl CustomerSuccessV2Service {
             latest_health_snapshot_id: health.map(|value| value.snapshot_id),
             plan_version_stale,
             superseded_by_record_id: superseded_by,
+            subscription_renewal: Some(outcome).into(),
             ..Default::default()
         })
     }

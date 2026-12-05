@@ -680,12 +680,31 @@ message RenewalCoordination {
   RenewalCommercialPeriod commercial_period = 23;
 }
 
+enum CommercialRenewalStatus {
+  COMMERCIAL_RENEWAL_STATUS_UNSPECIFIED = 0;
+  COMMERCIAL_RENEWAL_STATUS_UNLINKED = 1;
+  COMMERCIAL_RENEWAL_STATUS_AWAITING = 2;
+  COMMERCIAL_RENEWAL_STATUS_PERIOD_ENDED = 3;
+  COMMERCIAL_RENEWAL_STATUS_CONFIRMED = 4;
+}
+
+// Live read projection from the original Contracts ledger, not part of the
+// immutable coordination mutation snapshot and not proof of payment.
+message CommercialRenewalOutcome {
+  CommercialRenewalStatus status = 1;
+  optional int64 previous_subscription_version = 2;
+  RenewalCommercialPeriod renewed_period = 3;
+  google.protobuf.Timestamp recorded_at = 4;
+  optional string original_request_id = 5;
+}
+
 message RenewalQueueItem {
   RenewalCoordination coordination = 1;
   RenewalReadiness readiness = 2;
   optional string latest_health_snapshot_id = 3;
   bool plan_version_stale = 4;
   optional string superseded_by_record_id = 5;
+  CommercialRenewalOutcome subscription_renewal = 6;
 }
 
 message CreateRenewalCoordinationRequest {
