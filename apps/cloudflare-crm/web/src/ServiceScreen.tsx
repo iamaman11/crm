@@ -17,7 +17,7 @@ const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as c
 const priorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
 const eventLabels:Readonly<Record<string,string>>={
   create:"Создание",assign:"Назначение",priority:"Приоритет",start:"В работу",
-  resolve:"Решение",reopen:"Повторное открытие",note:"Внутренняя заметка",
+  resolve:"Решение",reopen:"Повторное открытие",note:"Внутренняя заметка",commercial_correction:"Коррекция договорной привязки",
 };
 const optionalField=(data:FormData,name:string)=>{
   const value=data.get(name);return typeof value==="string"&&value?value:undefined;
@@ -37,7 +37,7 @@ async function allQueues(signal:AbortSignal) {
   return queues;
 }
 
-type CaseEditor={kind:"create";id:string}|{kind:"assign"|"priority"|"start"|"resolve"|"reopen"|"note";record:Case};
+type CaseEditor={kind:"create";id:string}|{kind:"assign"|"priority"|"start"|"resolve"|"reopen"|"note"|"commercial_correction";record:Case};
 type QueueEditor={kind:"create";id:string}|{kind:"update";queue:SupportQueue};
 
 export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId=""}:{
@@ -176,7 +176,8 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           {record.status===CaseStatus.OPEN&&<Button disabled={locked} onClick={()=>open({kind:"start",record})}>В работу</Button>}{" "}
           {record.status!==CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"resolve",record})}>Решить</Button>}{" "}
           {record.status===CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"reopen",record})}>Открыть повторно</Button>}{" "}
-          <Button disabled={locked} onClick={()=>open({kind:"note",record})}>Добавить внутреннюю заметку</Button>
+          <Button disabled={locked} onClick={()=>open({kind:"note",record})}>Добавить внутреннюю заметку</Button>{" "}
+          {record.accountId&&record.status!==CaseStatus.RESOLVED&&<Button disabled={locked} onClick={()=>open({kind:"commercial_correction",record})}>Уточнить договорную привязку</Button>}
         </>}
         {record.commercialScope&&<section aria-label="Договорная позиция обращения" style={{overflowWrap:"anywhere"}}>
           <h3>Договорная позиция обращения</h3>
@@ -185,7 +186,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           <p>{record.commercialScope.sla?"Применяются договорные политики SLA":"Договорной SLA не применяется: обычная политика очереди, если настроена."} · на {dateText(record.commercialScope.asOf)}</p>
           {record.commercialScope.agreedPlan&&<p>Согласованный тариф {record.commercialScope.agreedPlan.planId} · версия {record.commercialScope.agreedPlan.version.toString()}</p>}
           {record.commercialScope.instanceWarranty?<section aria-label="Гарантийное покрытие">
-            <h4>Гарантия на дату обращения</h4>
+            <h4>Гарантия на дату проверки привязки</h4>
             <p>Экземпляр {record.commercialScope.instanceWarranty.instance?.instanceId} · v{record.commercialScope.instanceWarranty.instance?.version.toString()} · серийный номер {record.commercialScope.instanceWarranty.serial??"—"}</p>
             <p>{warrantyStatusLabel(record.commercialScope.instanceWarranty.status)} · {dateText(record.commercialScope.instanceWarranty.startsAt)} — {dateText(record.commercialScope.instanceWarranty.expiresAt)}</p>
             <p>Редакция при регистрации: {record.commercialScope.instanceWarranty.contractRevision.toString()} · проверено {dateText(record.commercialScope.instanceWarranty.asOf)}</p>
@@ -204,6 +205,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           {e.reason&&<p>{e.reason}</p>}
           {e.kind==="assign"&&e.snapshot&&<p>Очередь: {queueName(e.snapshot.queueId)} · Команда: {teamName(e.snapshot.teamId)} · {e.snapshot.assigneeIdentity??"Назначено команде"}</p>}
           {e.kind==="priority"&&e.snapshot&&<p>Приоритет: {priorityLabels[e.snapshot.priority]}</p>}
+          {e.kind==="commercial_correction"&&<p>{e.snapshot?.commercialScope?"Договор "+e.snapshot.commercialScope.contractId+" · позиция "+((e.snapshot.commercialScope.line?.lineIndex??0)+1)+" · "+e.snapshot.commercialScope.serviceCode:"Привязка снята"}</p>}
           {e.visibility==="internal"&&<p>Внутренняя заметка: {e.internalNote}</p>}
           <p>Версия {e.version.toString()} · Запрос {e.requestId}</p>
         </li>)}</ol>
@@ -243,6 +245,12 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
             case "start":return prepareMutation(api.support.startCase,{caseId:id,precondition},id);
             case "resolve":return prepareMutation(api.support.resolveCase,{caseId:id,resolutionReason:field(data,"reason"),precondition},id);
             case "reopen":return prepareMutation(api.support.reopenCase,{caseId:id,reopenReason:field(data,"reason"),precondition},id);
+            case "commercial_correction":{
+              const selection=readCommercialSelection(data);
+              if(!selection&&field(data,"clearScope")!=="true")throw Error("Выберите новую договорную позицию или подтвердите снятие привязки");
+              if(selection&&field(data,"clearScope")==="true")throw Error("Нельзя одновременно выбрать и снять привязку");
+              return prepareMutation(api.support.correctCaseCommercialScope,{caseId:id,...(selection?{selection}:{clearScope:true}),reason:field(data,"reason"),precondition},id);
+            }
             case "note":return prepareMutation(api.support.addInternalNote,{caseId:id,text:field(data,"note"),precondition},id);
           }
         },async()=>{focus(id);await refresh();});
@@ -264,6 +272,12 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
             {...catalog} initialQueue={editor.kind==="assign"?editor.record.queueId:""}
             initialAssignee={editor.kind==="assign"?editor.record.assigneeIdentity??"":""}/>}
           {(editor.kind==="resolve"||editor.kind==="reopen")&&<TextField name="reason" label="Причина" required maxLength={4000}/>}
+          {editor.kind==="commercial_correction"&&<>
+            <p>Выберите актуальную договорную позицию и экземпляр. Исходная привязка и предыдущие решения сохраняются в истории. Уже учтённое время SLA не сбрасывается; если SLA не существовал, он назначается с момента уточнения.</p>
+            <CommercialSelection key={editor.record.caseId+":"+editor.record.version.toString()} accountId={editor.record.accountId??""} changed={caseMutation.changed}/>
+            <SelectField name="clearScope" label="Снять договорную привязку" defaultValue="false"><option value="false">Нет</option><option value="true">Да, снять</option></SelectField>
+            <TextField name="reason" label="Основание коррекции" required maxLength={4000}/>
+          </>}
           {editor.kind==="start"&&<p>Перевести обращение в работу.</p>}
           {editor.kind==="note"&&<label>Текст внутренней заметки<textarea name="note" required maxLength={16000}/></label>}
         </FormGrid>
