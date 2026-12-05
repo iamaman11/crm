@@ -268,6 +268,51 @@ pub struct SubscriptionUsage {
     pub recorded_at: i64,
 }
 
+/// Immutable proof of an explicit renewal of a particular previous period.
+/// The persistence owner must supply the two adjacent committed events,
+/// with the second event recorded as `renew_period`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubscriptionRenewalEvidence {
+    pub previous: Subscription,
+    pub renewed: Subscription,
+    pub request_id: String,
+}
+
+impl SubscriptionRenewalEvidence {
+    pub fn from_renew_period(
+        previous: Subscription,
+        renewed: Subscription,
+        request_id: String,
+    ) -> DomainResult<Self> {
+        previous.period.validate()?;
+        renewed.period.validate()?;
+        if previous.version <= 0
+            || previous.version.checked_add(1) != Some(renewed.version)
+            || previous.subscription_id != renewed.subscription_id
+            || !previous.source.same_lineage(&renewed.source)
+            || previous.created_at != renewed.created_at
+            || !matches!(
+                previous.state,
+                SubscriptionState::Active | SubscriptionState::Suspended
+            )
+            || previous.state != renewed.state
+            || renewed.updated_at < previous.updated_at
+            || renewed.updated_at < previous.period.end
+            || renewed.period.start < previous.period.end
+            || !renewed.period.contains(renewed.updated_at)
+            || !renewed.balances.is_empty()
+            || request_id.trim().is_empty()
+        {
+            return Err(conflict("SUBSCRIPTION_RENEWAL_EVIDENCE_INVALID"));
+        }
+        Ok(Self {
+            previous,
+            renewed,
+            request_id,
+        })
+    }
+}
+
 impl Subscription {
     pub fn create(
         subscription_id: &str,
@@ -619,6 +664,65 @@ mod tests {
             created_at: 10,
             updated_at: 10,
         }
+    }
+
+    #[test]
+    fn renewal_evidence_requires_adjacent_period_transition_and_same_lineage() {
+        let previous = subscription();
+        let mut renewed = previous.clone();
+        renewed.version = 2;
+        renewed.period = SubscriptionPeriod { start: 20, end: 30 };
+        renewed.updated_at = 20;
+        renewed.source.contract_version = 3;
+        let evidence = SubscriptionRenewalEvidence::from_renew_period(
+            previous.clone(),
+            renewed.clone(),
+            "request-1".into(),
+        )
+        .unwrap();
+        assert_eq!(evidence.previous.period, previous.period);
+        assert_eq!(evidence.renewed.period, renewed.period);
+        assert_eq!(evidence.request_id, "request-1");
+
+        let rejects = |candidate: Subscription| {
+            assert!(
+                SubscriptionRenewalEvidence::from_renew_period(
+                    previous.clone(),
+                    candidate,
+                    "request-1".into(),
+                )
+                .is_err()
+            );
+        };
+        let mut candidate = renewed.clone();
+        candidate.period = previous.period;
+        rejects(candidate);
+        let mut candidate = renewed.clone();
+        candidate.version = 3;
+        rejects(candidate);
+        let mut candidate = renewed.clone();
+        candidate.source.account_id = "other-account".into();
+        rejects(candidate);
+        let mut candidate = renewed.clone();
+        candidate.subscription_id = "other-subscription".into();
+        rejects(candidate);
+        let mut candidate = renewed.clone();
+        candidate.updated_at = 19;
+        rejects(candidate);
+        let mut candidate = renewed.clone();
+        candidate.state = SubscriptionState::Terminated;
+        rejects(candidate);
+        let mut candidate = renewed.clone();
+        candidate.add_usage("support", 1).unwrap();
+        rejects(candidate);
+        assert!(
+            SubscriptionRenewalEvidence::from_renew_period(
+                previous,
+                renewed,
+                String::new(),
+            )
+            .is_err()
+        );
     }
 
     #[test]

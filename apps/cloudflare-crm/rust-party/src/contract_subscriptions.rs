@@ -8,7 +8,7 @@ use crate::{
 };
 use crm_contracts::subscriptions::{
     EntitlementDecision, Subscription, SubscriptionPeriod, SubscriptionPlanRevision,
-    SubscriptionState, SubscriptionUsage,
+    SubscriptionRenewalEvidence, SubscriptionState, SubscriptionUsage,
 };
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -311,6 +311,79 @@ pub(crate) async fn get(
         &[text(tenant),text(id),optional_number(as_of),optional_number(as_of)])?
         .first::<SnapshotRow>(None).await?;
     row.map(|r| decode(&r.snapshot)).transpose()
+}
+
+/// Read an immutable subscription version, not the current head.
+pub(crate) async fn get_version(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: i64,
+) -> Result<Option<Subscription>> {
+    let row = bind(
+        db,
+        "SELECT snapshot FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND version=CAST(? AS INTEGER)",
+        &[text(tenant), text(id), number(version)],
+    )?
+    .first::<SnapshotRow>(None)
+    .await?;
+    row.map(|r| decode(&r.snapshot)).transpose()
+}
+
+#[derive(Deserialize)]
+struct RenewalEvidenceRow {
+    previous_snapshot: String,
+    renewed_snapshot: String,
+    request_id: String,
+    receipt_request_id: Option<String>,
+}
+
+/// Resolve the exact outgoing period against the original immutable ledger.
+/// A later usage event or a subsequent renewal cannot overwrite this proof.
+/// All joins remain inside the Contracts subscription owner.
+pub(crate) async fn renewal_evidence(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+    subscription_id: &str,
+    period: SubscriptionPeriod,
+) -> Result<Option<SubscriptionRenewalEvidence>> {
+    let row = bind(
+        db,
+        "SELECT p.snapshot previous_snapshot,e.snapshot renewed_snapshot,e.request_id,r.original_request_id receipt_request_id FROM crm_subscription_events p JOIN crm_subscription_events e ON e.tenant=p.tenant AND e.subscription_id=p.subscription_id AND e.version=p.version+1 LEFT JOIN crm_subscription_receipts r ON r.tenant=e.tenant AND r.subscription_id=e.subscription_id AND r.version=e.version AND r.key=e.idempotency_key AND r.digest=e.idempotency_digest AND r.state=e.snapshot WHERE p.tenant=? AND p.account_id=? AND p.subscription_id=? AND p.period_start=CAST(? AS INTEGER) AND p.period_end=CAST(? AS INTEGER) AND e.action='renew_period' ORDER BY e.version LIMIT 1",
+        &[
+            text(tenant),
+            text(account_id),
+            text(subscription_id),
+            number(period.start),
+            number(period.end),
+        ],
+    )?
+    .first::<RenewalEvidenceRow>(None)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if row.receipt_request_id.as_deref() != Some(row.request_id.as_str()) {
+        return Err(worker::Error::RustError(
+            "SUBSCRIPTION_RENEWAL_RECEIPT_INVALID".to_owned(),
+        ));
+    }
+    let previous: Subscription = decode(&row.previous_snapshot)?;
+    let renewed: Subscription = decode(&row.renewed_snapshot)?;
+    if previous.source.account_id != account_id
+        || previous.subscription_id != subscription_id
+        || previous.period != period
+    {
+        return Err(worker::Error::RustError(
+            "SUBSCRIPTION_RENEWAL_SCOPE_INVALID".to_owned(),
+        ));
+    }
+    SubscriptionRenewalEvidence::from_renew_period(previous, renewed, row.request_id)
+        .map(Some)
+        .map_err(|_| {
+            worker::Error::RustError("SUBSCRIPTION_RENEWAL_EVIDENCE_INVALID".to_owned())
+        })
 }
 
 pub(crate) async fn list(
