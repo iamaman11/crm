@@ -49,7 +49,7 @@ export function AccountDetails({accountId}:{accountId:string}) {
   const card:AccountOverview|undefined=query.error?undefined:query.data?.overview;
   const owners=useQuery(useCallback(allOwners,[]));
   const choices=owners.data?.choices??[];
-  return <div><QueryNotice query={query}/>{!query.error&&card&&<>
+  return <div style={{overflowWrap:"anywhere"}}><QueryNotice query={query}/>{!query.error&&card&&<>
     <h3>{card.account?.name}</h3>
     <p>Статус: {card.account?accountStatusLabel(card.account.status):"Неизвестно"}</p>
     <p>ID: {accountId} · версия {card.account?.version.toString()??"—"}</p>

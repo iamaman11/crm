@@ -277,6 +277,19 @@ export async function verifyAccountBusinessOverview(f:BusinessFixture){
       await orders.getByRole("link",{name:"Все заказы клиента",exact:true}).waitFor();
       await contracts.getByRole("link",{name:"Все договоры клиента",exact:true}).waitFor();
       await page.getByRole("region",{name:"Обслуживание клиента",exact:true}).getByText("Показаны первые 10 записей.",{exact:true}).waitFor();
+      // A long service principal on an existing Deal/Task must not widen the
+      // Account page. Use a DOM-only layout fixture; do not mutate owner data.
+      const owner=page.locator("main li span").filter({hasText:"Ответственный:"}).first();
+      await owner.waitFor();
+      const layout=await owner.evaluate(element=>{
+        const original=element.textContent;
+        try{
+          element.textContent=" · Ответственный: service:"+"a".repeat(80)+".access";
+          return {width:document.documentElement.scrollWidth,viewport:window.innerWidth};
+        }finally{element.textContent=original;}
+      });
+      assert.equal(layout.viewport,390);
+      assert.ok(layout.width<=layout.viewport,"Long owner identity must wrap inside Customer360: "+JSON.stringify(layout));
       const orderLink=orders.locator("li a").first();
       const orderUrl=await orderLink.getAttribute("href");
       assert.ok(orderUrl);
@@ -306,7 +319,7 @@ export async function verifyAccountBusinessOverview(f:BusinessFixture){
   assert.equal(await auditCount(),auditBefore);
   console.log(JSON.stringify({event:"crm.native-account-business-overview",result:"PASS",owner_sections:seen.size,
     account_scope:true,tenant_isolation:true,viewer_parity:true,limit:10,case_truncation:true,
-    order_contract_keyset:true,mobile_browser_drilldown_reload_back:true,read_only:true}));
+    order_contract_keyset:true,mobile_browser_drilldown_reload_back:true,mobile_long_owner_wrap:true,read_only:true}));
 }
 function stringCount(value:unknown):number{
   assert.equal(typeof value,"number");return value as number;
