@@ -637,3 +637,21 @@ pub(super) async fn record_instance_evidence(
     };
     append_instance(ctx,value,expected,action,&fingerprint).await
 }
+
+pub(super) async fn extend_instance_warranty(
+    ctx: &Context<'_>, id: &str, expected: i64, contract_version: i64, reason: &str, at: i64,
+) -> WriteResult<SavedInstance> {
+    validate(ctx,id)?;
+    let fingerprint=digest(ctx,id,expected,"extend_instance_warranty",&(contract_version,reason))?;
+    if let Some(receipt)=instance_prior(ctx).await.map_err(read_failed)? {
+        return replay_instance(receipt,&fingerprint);
+    }
+    let tenant=&ctx.actor.tenant;
+    let mut value=get_instance(ctx.db,tenant,id,None).await.map_err(read_failed)?
+        .ok_or_else(||rejected("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",ErrorCategory::NotFound))?;
+    let request=ServiceScopeRequest{contract_id:value.instance.contract_id.clone(),
+        contract_version,line_index:value.instance.line.line_index,service_code:"warranty-extension".into(),instance:None};
+    let scope=resolve_service_scope(ctx.db,tenant,&value.account_id,&request,at).await?;
+    value.extend_warranty(expected,&scope,reason,at).map_err(domain)?;
+    append_instance(ctx,value,expected,"extend",&fingerprint).await
+}
