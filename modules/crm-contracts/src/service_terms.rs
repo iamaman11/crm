@@ -693,6 +693,192 @@ impl WarrantyTerms {
     }
 }
 
+/// A persistent serviced unit belongs to one exact commercial line, even
+/// when two units share a product and agreed warranty template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredServiceInstance {
+    pub instance: ServiceInstance,
+    pub version: i64,
+    pub account_id: String,
+    pub registered_contract_version: i64,
+    pub warranty_source: TermsSource,
+    pub agreed_plan: Option<AgreedPlanReference>,
+    pub warranty: Option<WarrantyTerms>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterServiceInstance {
+    pub instance_id: String,
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub line_index: u32,
+    pub serial: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarrantyEvidenceKind {
+    Delivery,
+    Installation,
+    Acceptance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordWarrantyEvidence {
+    pub kind: WarrantyEvidenceKind,
+    pub occurred_at: i64,
+    pub reference: String,
+}
+
+/// One registered instance consumes exactly one whole unit of the accepted
+/// line quantity. Fractional commercial quantities are never rounded up.
+pub fn instance_capacity(contract: &Contract, line_index: u32) -> DomainResult<i64> {
+    let line = contract
+        .source
+        .quote
+        .quote
+        .calculation
+        .lines
+        .get(line_index as usize)
+        .ok_or_else(|| invalid("CONTRACTS_SERVICE_LINE_INVALID"))?;
+    let quantity = i64::try_from(line.price.quantity_micros)
+        .map_err(|_| invalid("CONTRACTS_SERVICE_QUANTITY_INVALID"))?;
+    let units = quantity / 1_000_000;
+    if units <= 0 {
+        return Err(invalid("CONTRACTS_SERVICE_INSTANCE_QUANTITY_INVALID"));
+    }
+    Ok(units)
+}
+
+impl RegisteredServiceInstance {
+    pub fn register(
+        contract: &Contract,
+        scope: &ResolvedServiceScope,
+        input: &RegisterServiceInstance,
+        at: i64,
+    ) -> DomainResult<Self> {
+        id(&input.instance_id)?;
+        if scope.contract_id != input.contract_id
+            || scope.contract_version != input.contract_version
+            || scope.line.line_index != input.line_index
+            || scope.as_of != at
+            || scope.contract_state != super::EffectiveState::Active
+            || contract.version != input.contract_version
+            || contract.state_as_of(at) != super::EffectiveState::Active
+            || contract.source.account_id.as_deref() != Some(scope.account_id.as_str())
+        {
+            return Err(conflict("CONTRACTS_SERVICE_INSTANCE_CONTRACT_INELIGIBLE"));
+        }
+        let revision = scope
+            .contract_revision
+            .ok_or_else(|| conflict("CONTRACTS_SERVICE_INSTANCE_REVISION_REQUIRED"))?;
+        if contract.terms_as_of(at).map(|value| value.version) != Some(revision) {
+            return Err(conflict("CONTRACTS_SERVICE_INSTANCE_REVISION_MISMATCH"));
+        }
+        instance_capacity(contract, input.line_index)?;
+        let serial = input
+            .serial
+            .as_ref()
+            .map(|value| super::required(value, 254))
+            .transpose()?;
+        let instance = ServiceInstance {
+            instance_id: input.instance_id.clone(),
+            contract_id: input.contract_id.clone(),
+            contract_revision: revision,
+            line: scope.line.clone(),
+            serial,
+            evidence: WarrantyInstanceEvidence::default(),
+        };
+        instance.validate_against(contract)?;
+        Ok(Self {
+            instance,
+            version: 1,
+            account_id: scope.account_id.clone(),
+            registered_contract_version: input.contract_version,
+            warranty_source: scope.warranty_source,
+            agreed_plan: scope.agreed_plan.clone(),
+            warranty: scope.warranty.clone(),
+            created_at: at,
+            updated_at: at,
+        })
+    }
+
+    /// The signed server supplies recorded_at. Corrections cannot silently
+    /// overwrite a delivery/installation/acceptance fact. A retry is handled
+    /// by the owner receipt before applying this transition.
+    pub fn record(
+        &mut self,
+        expected: i64,
+        input: &RecordWarrantyEvidence,
+        at: i64,
+    ) -> DomainResult<()> {
+        if expected != self.version || at < self.updated_at {
+            return Err(conflict("CONTRACTS_SERVICE_INSTANCE_VERSION_CONFLICT"));
+        }
+        let evidence = WarrantyEvidence {
+            occurred_at: input.occurred_at,
+            recorded_at: at,
+            reference: super::required(&input.reference, 254)?,
+        };
+        evidence.validate()?;
+        let mut next = self.instance.evidence.clone();
+        let slot = match input.kind {
+            WarrantyEvidenceKind::Delivery => &mut next.delivery,
+            WarrantyEvidenceKind::Installation => &mut next.installation,
+            WarrantyEvidenceKind::Acceptance => &mut next.acceptance,
+        };
+        if slot.is_some() {
+            return Err(conflict("CONTRACTS_WARRANTY_EVIDENCE_ALREADY_RECORDED"));
+        }
+        *slot = Some(evidence);
+        // Delivery, installation and acceptance can be recorded in any
+        // order but their actual dates must agree when both facts exist.
+        for (before, after) in [
+            (&next.delivery, &next.installation),
+            (&next.delivery, &next.acceptance),
+            (&next.installation, &next.acceptance),
+        ] {
+            if let (Some(before), Some(after)) = (before, after)
+                && before.occurred_at > after.occurred_at
+            {
+                return Err(invalid("CONTRACTS_WARRANTY_EVIDENCE_ORDER_INVALID"));
+            }
+        }
+        self.version = self.version.checked_add(1)
+            .ok_or_else(|| conflict("CONTRACTS_SERVICE_INSTANCE_VERSION_CONFLICT"))?;
+        self.instance.evidence = next;
+        self.updated_at = at;
+        Ok(())
+    }
+
+    /// The original registered warranty template stays pinned even when the
+    /// current commercial terms are amended. Coverage depends on individual
+    /// evidence, not on the subscription balance.
+    pub fn evaluate(
+        &self,
+        service_code: &str,
+        at: i64,
+    ) -> DomainResult<WarrantyEvaluation> {
+        id(service_code)?;
+        if at < self.created_at {
+            return Err(invalid("CONTRACTS_WARRANTY_AS_OF_INVALID"));
+        }
+        match &self.warranty {
+            Some(warranty) => warranty.evaluate(&self.instance.evidence, service_code, at),
+            None => Ok(WarrantyEvaluation {
+                status: WarrantyStatus::Uncovered,
+                period: None,
+                as_of: at,
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -852,6 +1038,64 @@ mod tests {
         );
         terms.timezone = "Not/AZone".into();
         assert!(terms.validate().is_err());
+    }
+
+    #[test]
+    fn individual_evidence_is_append_only_and_order_checked() {
+        let start = nanos("2024-01-31T12:00:00Z");
+        let later = nanos("2024-02-01T12:00:00Z");
+        let mut value = RegisteredServiceInstance {
+            instance: ServiceInstance {
+                instance_id: "unit-1".into(),
+                contract_id: "contract-1".into(),
+                contract_revision: 1,
+                line: ServiceLine {
+                    line_index: 0,
+                    catalog_item_id: "product".into(),
+                    catalog_item_version_id: "product-v1".into(),
+                    price_book_version_id: "book-v1".into(),
+                },
+                serial: Some("serial-1".into()),
+                evidence: WarrantyInstanceEvidence::default(),
+            },
+            version: 1,
+            account_id: "account-1".into(),
+            registered_contract_version: 2,
+            warranty_source: TermsSource::ContractLine,
+            agreed_plan: None,
+            warranty: Some(warranty()),
+            created_at: start,
+            updated_at: start,
+        };
+        let installation = RecordWarrantyEvidence {
+            kind: WarrantyEvidenceKind::Installation,
+            occurred_at: start,
+            reference: "installed-1".into(),
+        };
+        assert_eq!(value.evaluate("repair", start).unwrap().status, WarrantyStatus::AwaitingEvidence);
+        value.record(1, &installation, later).unwrap();
+        assert_eq!(value.version, 2);
+        assert_eq!(value.evaluate("repair", start).unwrap().status, WarrantyStatus::AwaitingEvidence);
+        assert_eq!(value.evaluate("repair", later).unwrap().status, WarrantyStatus::Active);
+        let before = value.clone();
+        assert!(value.record(2, &installation, later).is_err());
+        assert!(value.record(1, &RecordWarrantyEvidence {
+            kind: WarrantyEvidenceKind::Delivery,
+            occurred_at: start,
+            reference: "delivery".into(),
+        }, later).is_err());
+        assert!(value.record(2, &RecordWarrantyEvidence {
+            kind: WarrantyEvidenceKind::Delivery,
+            occurred_at: later,
+            reference: "bad-order".into(),
+        }, later).is_err());
+        assert_eq!(value, before);
+        value.record(2, &RecordWarrantyEvidence {
+            kind: WarrantyEvidenceKind::Delivery,
+            occurred_at: start,
+            reference: "delivered-1".into(),
+        }, later).unwrap();
+        assert_eq!(value.version, 3);
     }
 
     #[test]
