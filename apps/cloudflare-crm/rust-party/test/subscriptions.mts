@@ -20,6 +20,13 @@ type Fixture={
 const key=()=>({idempotencyKey:"subscriptions-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
 const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
+// Connect returns a generated Timestamp message; the fixture input is a message initializer.
+function assertTimestamp(actual:ReturnType<typeof ts>|undefined,expected:ReturnType<typeof ts>|undefined){
+  assert.ok(actual,"Missing returned timestamp");
+  assert.ok(expected,"Missing expected timestamp");
+  assert.equal(actual.seconds,expected.seconds);
+  assert.equal(actual.nanos,expected.nanos);
+}
 
 export async function verifySubscriptions(f:Fixture,contractId:string){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
@@ -241,7 +248,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const accepted=(await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,acceptance)).body;
   assert.equal(accepted.instance?.version,4n);
   assert.equal((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId,version:1n})).body.instance?.installation,undefined);
-  assert.deepEqual((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId})).body.instance?.installation?.occurredAt,installation.occurredAt);
+  assertTimestamp((await fixtureRpc(dispatch,k.getServiceInstance,viewer,{instanceId})).body.instance?.installation?.occurredAt,installation.occurredAt);
   const caseId=randomUUID();
   const scope={...baseScope,instance:{instanceId,version:4n}};
   const request={caseId,accountId,subject:"Contract SLA "+caseId,description:"Synthetic contractual service",priority:CasePriority.NORMAL,queueId,commercialScope:scope,precondition:key()};
@@ -254,7 +261,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal(created.case?.commercialScope?.sla?.normal?.policyId,specific.normal.policyId);
   assert.equal(created.case?.commercialScope?.contractState,ContractState.ACTIVE);
   assert.equal(created.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
-  assert.deepEqual(created.case?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
+  assertTimestamp(created.case?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
   assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,caseId:randomUUID(),commercialScope:pendingScope,precondition:key()})).status,409);
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,request)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
@@ -283,7 +290,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.ok(correctionSla?.resolution&&correctionSla.resolution.consumedSeconds>0n);
   assert.equal(correctionSla.resolution.breached,true);
   assert.ok(correctionSla.resolution.remainingSeconds>0n);
-  assert.deepEqual(correctionSla.resolution.firstBreachedDeadline,beforeCorrection?.resolution?.dueAt);
+  assertTimestamp(correctionSla.resolution.firstBreachedDeadline,beforeCorrection?.resolution?.dueAt);
   const correctionHistory=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId:unscopedId,page:{pageSize:25}})).body.events;
   assert.equal(correctionHistory.length,2);
   assert.equal(correctionHistory[0]?.snapshot?.commercialScope,undefined);
@@ -303,7 +310,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const moved=await read();
   assert.equal(moved?.policy?.version,1n);
   assert.equal(moved?.policy?.policyId,specific.normal.policyId);
-  assert.deepEqual(moved?.resolution?.dueAt,initial.resolution?.dueAt);
+  assertTimestamp(moved?.resolution?.dueAt,initial.resolution?.dueAt);
   await fixtureRpc(dispatch,c.changeCasePriority,admin,{caseId,priority:CasePriority.URGENT,precondition:pre(2n)});
   assert.equal((await read())?.policy?.policyId,specific.urgent.policyId);
   await fixtureRpc(dispatch,c.startCase,admin,{caseId,precondition:pre(3n)});
