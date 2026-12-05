@@ -136,6 +136,7 @@ pub enum TermsSource {
     ContractLine,
     ContractDefault,
     AgreedPlan,
+    CatalogDefault,
     Unspecified,
 }
 
@@ -156,11 +157,13 @@ fn select<'a, T>(
     line: Option<&'a TermOverride<T>>,
     defaults: &'a TermOverride<T>,
     plan: Option<&'a TermOverride<T>>,
+    catalog: Option<&'a TermOverride<T>>,
 ) -> SelectedTerm<'a, T> {
     for (source, candidate) in [
         (TermsSource::ContractLine, line),
         (TermsSource::ContractDefault, Some(defaults)),
         (TermsSource::AgreedPlan, plan),
+        (TermsSource::CatalogDefault, catalog),
     ] {
         match candidate {
             Some(TermOverride::Defined(value)) => {
@@ -212,6 +215,7 @@ impl ContractServiceTerms {
         contract: &Contract,
         line: &ServiceLine,
         plan: Option<&'a AgreedServiceTerms>,
+        catalog: Option<&'a ServiceTerms>,
     ) -> DomainResult<SelectedServiceTerms<'a>> {
         self.validate_against(contract)?;
         line.validate_against(contract)?;
@@ -234,16 +238,19 @@ impl ContractServiceTerms {
         }
         let selected = entry.map(|entry| &entry.terms);
         let agreed = plan.map(|value| &value.terms);
+        if let Some(terms) = catalog { terms.validate()?; }
         Ok(SelectedServiceTerms {
             sla: select(
                 selected.map(|terms| &terms.sla),
                 &self.defaults.sla,
                 agreed.map(|terms| &terms.sla),
+                catalog.map(|terms| &terms.sla),
             ),
             warranty: select(
                 selected.map(|terms| &terms.warranty),
                 &self.defaults.warranty,
                 agreed.map(|terms| &terms.warranty),
+                catalog.map(|terms| &terms.warranty),
             ),
         })
     }
@@ -331,6 +338,7 @@ impl ResolvedServiceScope {
         account_id: &str,
         request: &ServiceScopeRequest,
         plan: Option<&super::subscriptions::SubscriptionPlanRevision>,
+        catalog: Option<&crm_catalog::CatalogItemVersion>,
         at: i64,
     ) -> DomainResult<Self> {
         request.validate()?;
@@ -360,7 +368,13 @@ impl ResolvedServiceScope {
         let plan = plan
             .map(|value| AgreedServiceTerms::from_plan(&line, value))
             .transpose()?;
-        let resolved = terms.resolve(contract, &line, plan.as_ref())?;
+        if let Some(item) = catalog {
+            if item.item_id != line.catalog_item_id || item.version_id != line.catalog_item_version_id
+                || item.published_at_unix_nanos.is_none_or(|published| published > at) {
+                return Err(conflict("CONTRACTS_SERVICE_CATALOG_SOURCE_MISMATCH"));
+            }
+        }
+        let resolved = terms.resolve(contract, &line, plan.as_ref(), catalog.and_then(|item|item.service_terms.as_ref()))?;
         let state = contract.state_as_of(at);
         let sla = if state == super::EffectiveState::Active {
             resolved.sla.value.cloned()
@@ -713,6 +727,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_defaults_are_last_and_explicit_decline_stops_inheritance() {
+        let catalog = TermOverride::Defined(1);
+        let plan = TermOverride::Defined(2);
+        let inherit = TermOverride::Inherit;
+        let none = TermOverride::None;
+        assert_eq!(select(None, &inherit, None, Some(&catalog)),
+            SelectedTerm { source: TermsSource::CatalogDefault, value: Some(&1) });
+        assert_eq!(select(None, &inherit, Some(&plan), Some(&catalog)),
+            SelectedTerm { source: TermsSource::AgreedPlan, value: Some(&2) });
+        assert_eq!(select(None, &inherit, Some(&none), Some(&catalog)),
+            SelectedTerm { source: TermsSource::AgreedPlan, value: None });
+        assert_eq!(select(Some(&none), &inherit, Some(&plan), Some(&catalog)),
+            SelectedTerm { source: TermsSource::ContractLine, value: None });
+    }
+
+    #[test]
     fn precedence_stops_on_explicit_decline_and_preserves_source() {
         let plan = TermOverride::Defined(1);
         let defaults = TermOverride::Defined(2);
@@ -720,35 +750,35 @@ mod tests {
         let inherit = TermOverride::Inherit;
         let none = TermOverride::None;
         assert_eq!(
-            select(Some(&line), &defaults, Some(&plan)),
+            select(Some(&line), &defaults, Some(&plan), None),
             SelectedTerm {
                 source: TermsSource::ContractLine,
                 value: Some(&3),
             }
         );
         assert_eq!(
-            select(Some(&inherit), &defaults, Some(&plan)),
+            select(Some(&inherit), &defaults, Some(&plan), None),
             SelectedTerm {
                 source: TermsSource::ContractDefault,
                 value: Some(&2),
             }
         );
         assert_eq!(
-            select(None, &inherit, Some(&plan)),
+            select(None, &inherit, Some(&plan), None),
             SelectedTerm {
                 source: TermsSource::AgreedPlan,
                 value: Some(&1),
             }
         );
         assert_eq!(
-            select(Some(&none), &defaults, Some(&plan)),
+            select(Some(&none), &defaults, Some(&plan), None),
             SelectedTerm {
                 source: TermsSource::ContractLine,
                 value: None,
             }
         );
         assert_eq!(
-            select(None, &none, Some(&plan)),
+            select(None, &none, Some(&plan), None),
             SelectedTerm {
                 source: TermsSource::ContractDefault,
                 value: None,

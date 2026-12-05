@@ -82,6 +82,7 @@ fn commercial_scope_wire(
         TermsSource::ContractLine => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_LINE,
         TermsSource::ContractDefault => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CONTRACT_DEFAULT,
         TermsSource::AgreedPlan => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_AGREED_PLAN,
+        TermsSource::CatalogDefault => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_CATALOG_DEFAULT,
         TermsSource::Unspecified => wire::CommercialTermsSource::COMMERCIAL_TERMS_SOURCE_UNSPECIFIED,
     };
     wire::CaseCommercialScope {

@@ -8,6 +8,7 @@ import type {
 import {Button,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {api,newId,timestamp,dateText} from "./api";
 import styles from "./CatalogScreen.module.css";
+import {ServiceTermsEditor,ServiceTermsSummary,serviceDraft,serviceInput,serviceReady} from "./ServiceTermsEditor";
 
 function localDateTime() {
   const value=new Date();
@@ -51,6 +52,8 @@ export function CatalogScreen() {
   const [bookSearch,setBookSearch]=useState("");
 
   const [kind,setKind]=useState(CatalogItemKind.PRODUCT);
+  const [createService,setCreateService]=useState(()=>serviceDraft());
+  const [editService,setEditService]=useState(()=>serviceDraft());
   const [sku,setSku]=useState("");
   const [name,setName]=useState("");
   const [description,setDescription]=useState("");
@@ -190,7 +193,7 @@ export function CatalogScreen() {
     setEditCategory(selectedItem.category);
     setEditFamily(selectedItem.family);
     setEditUnit(selectedItem.unit);
-    setEditLifecycle(selectedItem.lifecycle);
+    setEditLifecycle(selectedItem.lifecycle);setEditService(serviceDraft(selectedItem.serviceTerms));
   },[selectedItem?.versionId]);
 
   function selectItem(item:CatalogItem) {
@@ -201,7 +204,7 @@ export function CatalogScreen() {
     setEditCategory(item.category);
     setEditFamily(item.family);
     setEditUnit(item.unit);
-    setEditLifecycle(item.lifecycle);
+    setEditLifecycle(item.lifecycle);setEditService(serviceDraft(item.serviceTerms));
     setResolved(null);
   }
 
@@ -211,7 +214,7 @@ export function CatalogScreen() {
       const created=await api.catalog.createCatalogItem({
         itemId:newId(),versionId:newId(),kind,sku:sku.trim(),name:name.trim(),
         description:description.trim(),category:category.trim(),family:family.trim(),
-        unit:unit.trim(),lifecycle,
+        unit:unit.trim(),lifecycle,serviceTerms:serviceInput(createService),
         precondition:{idempotencyKey:newId()}
       });
       const item=created.item;
@@ -221,7 +224,7 @@ export function CatalogScreen() {
         precondition:{idempotencyKey:newId(),expectedVersion:item.versionNumber}
       });
       setSku("");setName("");setDescription("");setCategory("");setFamily("");
-      setUnit("each");setKind(CatalogItemKind.PRODUCT);setLifecycle(CatalogLifecycle.ACTIVE);
+      setUnit("each");setCreateService(serviceDraft());setKind(CatalogItemKind.PRODUCT);setLifecycle(CatalogLifecycle.ACTIVE);
       setNotice("Каталожная позиция создана и опубликована.");
       await refresh();
       selectItem(item);
@@ -237,7 +240,7 @@ export function CatalogScreen() {
         itemId:selectedItem.itemId,versionId:newId(),kind:selectedItem.kind,
         sku:editSku.trim(),name:editName.trim(),description:editDescription.trim(),
         category:editCategory.trim(),family:editFamily.trim(),unit:editUnit.trim(),
-        lifecycle:editLifecycle,
+        lifecycle:editLifecycle,serviceTerms:serviceInput(editService),
         precondition:{idempotencyKey:newId(),expectedVersion:selectedItem.versionNumber}
       });
       const item=updated.item;
@@ -492,7 +495,9 @@ export function CatalogScreen() {
             <option value={CatalogLifecycle.RETIRED}>Снят с выбора</option>
           </select>
         </label>
-        <Button type="submit" disabled={busy||!sku.trim()||!name.trim()||!unit.trim()}>Создать и опубликовать</Button>
+        <h4>Стандартные условия обслуживания</h4>
+        <ServiceTermsEditor value={createService} onChange={setCreateService} disabled={busy}/>
+        <Button type="submit" disabled={busy||!serviceReady(createService)||!sku.trim()||!name.trim()||!unit.trim()}>Создать и опубликовать</Button>
       </form>}
       <div className={styles.list}>
         {items.map(item=><button type="button" key={item.itemId}
@@ -504,6 +509,7 @@ export function CatalogScreen() {
         </button>)}
         {!items.length?<p className={styles.muted}>Каталог пока пуст.</p>:null}
       </div>
+      {selectedItem&&<section><h3>Условия обслуживания версии {selectedItem.versionId}</h3><ServiceTermsSummary value={selectedItem.serviceTerms}/></section>}
       {canWrite&&selectedItem?<form className={styles.form} onSubmit={createItemVersion}>
         <h3>Новая версия: {selectedItem.sku} · v{selectedItem.versionNumber}</h3>
         <label>Артикул / код<input required value={editSku} onChange={event=>setEditSku(event.target.value)}/></label>
@@ -519,7 +525,9 @@ export function CatalogScreen() {
             <option value={CatalogLifecycle.RETIRED}>Снят с выбора</option>
           </select>
         </label>
-        <Button type="submit" disabled={busy||!selectedItem.publishedAt||!editSku.trim()||!editName.trim()||!editUnit.trim()}>Создать и опубликовать версию</Button>
+        <h4>Стандартные условия новой версии</h4>
+        <ServiceTermsEditor value={editService} onChange={setEditService} disabled={busy||!selectedItem.publishedAt}/>
+        <Button type="submit" disabled={busy||!serviceReady(editService)||!selectedItem.publishedAt||!editSku.trim()||!editName.trim()||!editUnit.trim()}>Создать и опубликовать версию</Button>
         {!selectedItem.publishedAt?<Button type="button" onClick={()=>void publishItem()} disabled={busy}>Опубликовать черновую версию</Button>:null}
       </form>:null}
     </section>

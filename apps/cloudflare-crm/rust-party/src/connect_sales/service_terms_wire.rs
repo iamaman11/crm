@@ -235,6 +235,7 @@ pub(super) fn instance_warranty_wire(value:&crm_contracts::service_terms::Instan
         TermsSource::ContractLine=>"contract_line",
         TermsSource::ContractDefault=>"contract_default",
         TermsSource::AgreedPlan=>"agreed_plan",
+        TermsSource::CatalogDefault=>"catalog_default",
         TermsSource::Unspecified=>"unspecified",
     };
     wire::InstanceWarrantyBinding{
@@ -255,6 +256,7 @@ pub(super) fn extension_wire(value:&crm_contracts::service_terms::WarrantyExtens
         TermsSource::ContractLine=>"contract_line",
         TermsSource::ContractDefault=>"contract_default",
         TermsSource::AgreedPlan=>"agreed_plan",
+        TermsSource::CatalogDefault=>"catalog_default",
         TermsSource::Unspecified=>"unspecified",
     };
     wire::ServiceWarrantyExtension{

@@ -391,7 +391,11 @@ pub(super) async fn resolve_service_scope(
         ),
         None => None,
     };
-    let mut scope = ResolvedServiceScope::resolve(&contract, account_id, request, plan.as_ref(), at).map_err(domain)?;
+    let line = crm_contracts::service_terms::ServiceLine::from_contract(&contract, request.line_index).map_err(domain)?;
+    let catalog = crate::catalog::get_item_version(db,tenant,&line.catalog_item_id,&line.catalog_item_version_id)
+        .await.map_err(read_failed)?
+        .ok_or_else(||rejected("CONTRACTS_SERVICE_CATALOG_VERSION_NOT_FOUND",ErrorCategory::NotFound))?;
+    let mut scope = ResolvedServiceScope::resolve(&contract, account_id, request, plan.as_ref(), Some(&catalog), at).map_err(domain)?;
     if let Some(reference) = &request.instance {
         let instance = get_instance(db, tenant, &reference.instance_id, None).await.map_err(read_failed)?
             .ok_or_else(||rejected("CONTRACTS_SERVICE_INSTANCE_NOT_FOUND",ErrorCategory::NotFound))?;
