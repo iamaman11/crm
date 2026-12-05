@@ -356,12 +356,21 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
   assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",rollbackId))[0]?.n??0),0);
  } finally { await sql("DROP TRIGGER fixture_fail_catalog_audit"); }
  const counts=await sql("SELECT (SELECT COUNT(*) FROM crm_catalog_item_versions WHERE tenant=?) AS iv,(SELECT COUNT(*) FROM crm_catalog_price_book_versions WHERE tenant=?) AS bv,(SELECT COUNT(*) FROM crm_catalog_price_entries WHERE tenant=?) AS pe,(SELECT COUNT(*) FROM crm_catalog_receipts WHERE tenant=?) AS rc","tenant-a","tenant-a","tenant-a","tenant-a");
- assert.equal(Number(counts[0]?.iv),5);assert.equal(Number(counts[0]?.bv),4);assert.equal(Number(counts[0]?.pe),9);assert.equal(Number(counts[0]?.rc),26);
+ // Three standard-terms versions and five committed mutations were added
+ // above. Replays, rejected requests and the rollback probe must add none.
+ const standardVersions=await sql("SELECT version_id,version_number,service_terms FROM crm_catalog_item_versions WHERE tenant=? AND item_id=? ORDER BY version_number","tenant-a",standardInput.itemId);
+ assert.deepEqual(standardVersions.map(v=>v.version_id),[standardInput.versionId,standardV2,standardV3]);
+ assert.deepEqual(standardVersions.map(v=>Number(v.version_number)),[1,2,3]);
+ assert.deepEqual(standardVersions.map(v=>JSON.parse(String(v.service_terms)).warranty.defined.duration.calendar_months),[12,24,24]);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_receipts WHERE tenant=? AND resource_id=?","tenant-a",standardInput.itemId))[0]?.n),5);
+ const standardAudit=await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",standardInput.itemId);
+ assert.deepEqual(standardAudit.map(r=>String(r.action)).sort(),["catalog.item.create","catalog.item.publish","catalog.item.publish","catalog.item.update","catalog.item.update"].sort());
+ assert.equal(Number(counts[0]?.iv),5+3);assert.equal(Number(counts[0]?.bv),4);assert.equal(Number(counts[0]?.pe),9);assert.equal(Number(counts[0]?.rc),26+5);
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=?","tenant-a"))[0]?.n??0),accountCount);
  assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE type='table' AND name='crm_catalog_account_records'"),[]);
  const audit=await sql("SELECT action,actor FROM crm_audit WHERE tenant_id=? AND subject_id IN (?,?,?)","tenant-a",itemId,bookId,String(low.body.priceEntry?.priceEntryId??""));
  assert.ok(audit.some(r=>r.action==="catalog.item.create"&&r.actor==="native-a@example.test"));
  assert.ok(audit.some(r=>r.action==="catalog.price_book.create"&&r.actor==="native-a@example.test"));
  assert.ok(audit.some(r=>r.action==="catalog.price_entry.create"&&r.actor==="native-a@example.test"));
- assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action LIKE 'catalog.%'","tenant-a"))[0]?.n??0),26);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action LIKE 'catalog.%'","tenant-a"))[0]?.n??0),26+5);
 }
