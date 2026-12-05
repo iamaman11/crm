@@ -595,16 +595,11 @@ impl wire::SubscriptionService for SubscriptionsV2Service {
                 id(cursor)?;
             }
             match case.account_id.as_deref() {
-                Some(account_id) => owner::case_history(
-                    &db,
-                    &self.actor.tenant,
-                    account_id,
-                    &case.id,
-                    cursor,
-                    size,
-                )
-                .await
-                .map_err(|e| self.read_error(e))?,
+                Some(account_id) => {
+                    owner::case_history(&db, &self.actor.tenant, account_id, &case.id, cursor, size)
+                        .await
+                        .map_err(|e| self.read_error(e))?
+                }
                 None => (Vec::new(), None),
             }
         } else {
