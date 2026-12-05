@@ -1,3 +1,4 @@
+import {documentStatusLabels as statusNames} from "./businessPresentation";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {DocumentKind as Kind,DocumentSourceKind as SourceKind,DocumentStatus as Status,MemberRole,OrderStatus,QuoteStatus,ContractState} from "@ultimate-crm/client/cloudflare";
@@ -19,9 +20,6 @@ const names:Partial<Record<Kind,string>>={
   [Kind.PROPOSAL]:"Коммерческое предложение",[Kind.ORDER]:"Заказ",
   [Kind.CONTRACT]:"Договор",[Kind.PAYMENT_REQUEST]:"Счёт на оплату",
   [Kind.FULFILLMENT_ACT]:"Акт исполнения заказа",[Kind.CONTRACT_ADDENDUM]:"Дополнительное соглашение"
-};
-export const statusNames:Partial<Record<Status,string>>={
-  [Status.DRAFT]:"Черновик",[Status.ISSUED]:"Выпущен",[Status.VOID]:"Аннулирован",[Status.CANCELLED]:"Отменён"
 };
 const sourceLabel=(kind:CommercialSourceKind)=>kind==="quote"?"Коммерческое предложение":kind==="order"?"Заказ":"Договор";
 const sourceFor=(kind:Kind):CommercialSourceKind=>kind===Kind.PROPOSAL?"quote":(kind===Kind.CONTRACT||kind===Kind.CONTRACT_ADDENDUM)?"contract":"order";

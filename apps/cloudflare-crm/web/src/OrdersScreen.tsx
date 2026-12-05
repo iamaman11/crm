@@ -1,3 +1,4 @@
+import {orderStatusLabel,orderMoney} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {
@@ -5,20 +6,9 @@ import {
 } from "@ultimate-crm/client/cloudflare";
 import type {Order} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
-import {moneyText} from "./money";
 import {accountHref,documentsHref,ordersHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-export function orderStatusLabel(status:OrderStatus):string {
-  switch(status){
-    case OrderStatus.CONFIRMED:return "Подтверждён";
-    case OrderStatus.FULFILLMENT_PENDING:return "Ожидает подтверждения исполнения";
-    case OrderStatus.FULFILLED:return "Исполнен";
-    case OrderStatus.CANCELLATION_PENDING:return "Ожидает подтверждения отмены";
-    case OrderStatus.CANCELLED:return "Отменён";
-    default:return "Неизвестный статус";
-  }
-}
 function operationLabel(kind:OrderOperationKind):string {
   return kind===OrderOperationKind.FULFILLMENT?"Исполнение":"Отмена";
 }
@@ -31,9 +21,6 @@ function operationStatusLabel(status:OrderOperationStatus):string {
   }
 }
 // Display the immutable Quote snapshot using its own authoritative currency precision.
-export function orderMoney(calculation:Order["quoteCalculation"],amount:NonNullable<Order["quoteCalculation"]>["netAmount"]):string {
-  return calculation?moneyText(amount,new Map([[calculation.currencyCode,calculation.currencyPrecision]])):"—";
-}
 export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAccountId?:string;initialOrderId?:string}={}) {
   const [cursor,setCursor]=useState("");
   const list=useQuery(useCallback((signal:AbortSignal)=>

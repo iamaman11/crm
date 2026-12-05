@@ -1,3 +1,4 @@
+import {epochDayText,planStatusLabel,renewalStageLabel,renewalRiskLabel} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {
   HealthBand,HealthSnapshotStatus,OnboardingMilestoneCommand,OnboardingMilestoneStatus,
@@ -20,9 +21,6 @@ function epochDay(value:string):number|undefined {
   if(!Number.isFinite(time))throw Error("Некорректная дата продления.");
   return Math.floor(time/86_400_000);
 }
-export function epochDayText(value:number|undefined):string {
-  return value===undefined?"":new Date(value*86_400_000).toISOString().slice(0,10);
-}
 function timestampInput(value?:{seconds:bigint|number,nanos:number}):string {
   if(!value)return "";
   const date=new Date(Number(value.seconds)*1000+value.nanos/1_000_000);
@@ -30,15 +28,6 @@ function timestampInput(value?:{seconds:bigint|number,nanos:number}):string {
   const pad=(part:number)=>String(part).padStart(2,"0");
   return date.getFullYear()+"-"+pad(date.getMonth()+1)+"-"+pad(date.getDate())+
     "T"+pad(date.getHours())+":"+pad(date.getMinutes());
-}
-export function planStatusLabel(value:SuccessPlanStatus):string {
-  switch(value){
-    case SuccessPlanStatus.DRAFT:return "Черновик";
-    case SuccessPlanStatus.ACTIVE:return "Активен";
-    case SuccessPlanStatus.COMPLETED:return "Завершён";
-    case SuccessPlanStatus.CANCELLED:return "Отменён";
-    default:return "Не задан";
-  }
 }
 function milestoneStatusLabel(value:OnboardingMilestoneStatus):string {
   switch(value){
@@ -80,26 +69,6 @@ function renewalLabel(value:RenewalReadinessStatus|undefined):string {
     case RenewalReadinessStatus.NOT_RENEWING:return "Не продлевается";
     case RenewalReadinessStatus.OVERDUE:return "Срок продления наступил";
     default:return "Не рассчитано";
-  }
-}
-export function renewalStageLabel(value:RenewalStage):string {
-  switch(value){
-    case RenewalStage.PLANNING:return "Планирование";
-    case RenewalStage.REVIEW:return "Проверка";
-    case RenewalStage.DECISION:return "Решение";
-    case RenewalStage.RENEWED:return "Продлено";
-    case RenewalStage.NOT_RENEWING:return "Не продлевается";
-    default:return "Не задано";
-  }
-}
-export function renewalRiskLabel(value:RenewalRisk):string {
-  switch(value){
-    case RenewalRisk.NONE:return "Нет известного риска";
-    case RenewalRisk.LOW:return "Низкий";
-    case RenewalRisk.MEDIUM:return "Средний";
-    case RenewalRisk.HIGH:return "Высокий";
-    case RenewalRisk.CRITICAL:return "Критический";
-    default:return "Не оценён";
   }
 }
 function taskStatusLabel(value:TaskStatus):string {

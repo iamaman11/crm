@@ -1,3 +1,4 @@
+import {subscriptionStateLabel} from "./businessPresentation";
 import {useCallback,useState} from "react";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
 import {EntitlementStatus,SubscriptionState,SubscriptionTransition} from "@ultimate-crm/client/cloudflare";
@@ -6,11 +7,6 @@ import {api,dateText,newId,timestamp} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 const positive=(v:string)=>/^\d+$/.test(v)&&BigInt(v)>0n;
-export const subscriptionStateLabel=(v:SubscriptionState)=>({
-  [SubscriptionState.DRAFT]:"Черновик",[SubscriptionState.ACTIVE]:"Активна",
-  [SubscriptionState.SUSPENDED]:"Приостановлена",[SubscriptionState.TERMINATED]:"Прекращена",
-  [SubscriptionState.UNSPECIFIED]:"Не определено"
-}[v]??"Неизвестно");
 const decisionLabel=(v:EntitlementStatus)=>({
   [EntitlementStatus.AVAILABLE]:"Доступно",[EntitlementStatus.SUBSCRIPTION_INACTIVE]:"Подписка не активна",
   [EntitlementStatus.OUTSIDE_PERIOD]:"Вне периода",[EntitlementStatus.CONTRACT_INELIGIBLE]:"Договор не даёт права",

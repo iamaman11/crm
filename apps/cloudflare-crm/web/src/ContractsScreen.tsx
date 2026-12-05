@@ -1,27 +1,13 @@
+import {contractStateLabel,sourceMoney} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {SubscriptionsPanel} from "./SubscriptionsPanel";
 import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
 import {ContractState,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Contract} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
-import {moneyText} from "./money";
 import {accountHref,contractsHref,dealHref,documentsHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-export function contractStateLabel(state:ContractState):string{
-  switch(state){
-    case ContractState.DRAFT:return "Черновик";
-    case ContractState.SCHEDULED:return "Ожидает вступления в силу";
-    case ContractState.ACTIVE:return "Действует";
-    case ContractState.EXPIRED:return "Истёк";
-    case ContractState.TERMINATED:return "Расторгнут";
-    default:return "Неизвестный статус";
-  }
-}
-export function sourceMoney(source:Contract["source"],minor:bigint):string{
-  return source?moneyText({minorUnits:minor,currencyCode:source.currencyCode},
-    new Map([[source.currencyCode,source.currencyPrecision]])):"—";
-}
 export function ContractsScreen({initialAccountId="",initialContractId=""}:{initialAccountId?:string;initialContractId?:string}={}){
   const [cursor,setCursor]=useState("");
   const list=useQuery(useCallback((signal:AbortSignal)=>

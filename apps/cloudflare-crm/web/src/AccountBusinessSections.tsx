@@ -4,12 +4,9 @@ import {DocumentSourceKind} from "@ultimate-crm/client/cloudflare";
 import {dateText} from "./api";
 import {moneyText} from "./money";
 import {ordersHref,contractsHref,documentsHref,serviceHref,customerSuccessHref} from "./routes";
-import {orderStatusLabel,orderMoney} from "./OrdersScreen";
-import {contractStateLabel,sourceMoney} from "./ContractsScreen";
-import {subscriptionStateLabel} from "./SubscriptionsPanel";
-import {statusNames as documentStatusLabels} from "./DocumentsScreen";
-import {statusLabels as caseStatusLabels,priorityLabels as casePriorityLabels} from "./ServiceScreen";
-import {epochDayText,planStatusLabel,renewalRiskLabel,renewalStageLabel} from "./CustomerSuccessScreen";
+import {orderStatusLabel,orderMoney,contractStateLabel,sourceMoney,subscriptionStateLabel,
+  documentStatusLabels,caseStatusLabels,casePriorityLabels,epochDayText,planStatusLabel,
+  renewalRiskLabel,renewalStageLabel} from "./businessPresentation";
 
 type Business=NonNullable<AccountOverview["business"]>;
 

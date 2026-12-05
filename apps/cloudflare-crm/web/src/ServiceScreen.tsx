@@ -1,3 +1,4 @@
+import {caseStatusLabels as statusLabels,casePriorityLabels as priorityLabels} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
@@ -13,14 +14,6 @@ import {allTeams} from "./teamCatalog";
 
 const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
 const priorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
-export const statusLabels:Record<CaseStatus,string>={
-  [CaseStatus.UNSPECIFIED]:"—",[CaseStatus.OPEN]:"Открыто",
-  [CaseStatus.IN_PROGRESS]:"В работе",[CaseStatus.RESOLVED]:"Решено",
-};
-export const priorityLabels:Record<CasePriority,string>={
-  [CasePriority.UNSPECIFIED]:"—",[CasePriority.LOW]:"Низкий",[CasePriority.NORMAL]:"Обычный",
-  [CasePriority.HIGH]:"Высокий",[CasePriority.URGENT]:"Срочный",
-};
 const eventLabels:Readonly<Record<string,string>>={
   create:"Создание",assign:"Назначение",priority:"Приоритет",start:"В работу",
   resolve:"Решение",reopen:"Повторное открытие",note:"Внутренняя заметка",
