@@ -192,7 +192,7 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
     else grouped.set(key,{latest:item,count:1,resolved});
   }
   const threadLabel=(state:EmailThreadState,resolved:boolean,count:number)=>{
-    if(resolved)return "Цепочка · "+count+" писем на странице";
+    if(resolved)return "Цепочка · "+count+" письма на странице";
     if(state===EmailThreadState.PENDING_REFERENCE)return "Ожидает исходное письмо";
     if(state===EmailThreadState.AMBIGUOUS)return "Неоднозначная связь · отдельно";
     return "Отдельное письмо";
