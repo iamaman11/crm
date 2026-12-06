@@ -80,8 +80,8 @@ async fn resource_rows(
     sql: &str,
     values: &[JsValue],
 ) -> Result<Vec<ResourceRow>> {
-    let statement = bind(db, sql, values)
-        .map_err(|error| inventory_failure("bind", Some(&error)))?;
+    let statement =
+        bind(db, sql, values).map_err(|error| inventory_failure("bind", Some(&error)))?;
     let response = statement
         .all()
         .await
@@ -136,12 +136,7 @@ pub(super) async fn inventory(
                         "AND (?3 IS NULL OR c.conversation_id>?3) ",
                         "ORDER BY c.conversation_id LIMIT ?4"
                     ),
-                    &[
-                        j(tenant),
-                        j(party),
-                        cursor,
-                        JsValue::from_f64(limit),
-                    ],
+                    &[j(tenant), j(party), cursor, JsValue::from_f64(limit)],
                 )
                 .await?,
             );
@@ -300,9 +295,7 @@ pub(super) async fn inventory(
             rows.truncate(PAGE_SIZE as usize);
         }
         for row in rows {
-            if (row.kind.as_str(), row.id.as_str())
-                <= (after_kind.as_str(), after_id.as_str())
-            {
+            if (row.kind.as_str(), row.id.as_str()) <= (after_kind.as_str(), after_id.as_str()) {
                 return Err(invalid());
             }
             let (record_type, data_class, evidence) = match row.kind.as_str() {
@@ -373,9 +366,8 @@ pub(super) async fn inventory(
         .map_err(|_| invalid())?,
     )
     .into();
-    let proof =
-        ContributionCompletenessProof::new(true, pages, scanned, emitted, digest)
-            .map_err(|_| invalid())?;
+    let proof = ContributionCompletenessProof::new(true, pages, scanned, emitted, digest)
+        .map_err(|_| invalid())?;
     worker::console_log!("COMMUNICATIONS_PRIVACY_INVENTORY_COMPLETE");
     Ok(ScopeInventory { resources, proof })
 }
