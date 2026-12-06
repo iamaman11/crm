@@ -1086,7 +1086,9 @@ pub(super) struct CandidateReviewCommit {
     pub(super) original_request_id: String,
 }
 fn candidate_fault(error: crm_module_sdk::SdkError) -> MergeFault {
-    MergeFault::Write(super::diagnostics::MutationFailure::Rejected(Box::new(error)))
+    MergeFault::Write(super::diagnostics::MutationFailure::Rejected(Box::new(
+        error,
+    )))
 }
 fn candidate_conflict(code: &str) -> MergeFault {
     MergeFault::Write(super::d1_write::rejected(
@@ -1106,7 +1108,9 @@ fn candidate_committed(
     let case = candidate_domain::decode_duplicate_candidate_case_state(receipt.state.as_bytes())
         .map_err(|e| worker::Error::RustError(e.code))?;
     if case.case_id().as_str() != id {
-        return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_RECEIPT_MISMATCH")));
+        return Ok(Err(candidate_conflict(
+            "IDENTITY_CANDIDATE_RECEIPT_MISMATCH",
+        )));
     }
     Ok(Ok(CandidateReviewCommit {
         case,
@@ -1137,7 +1141,10 @@ pub(super) async fn review_candidate(
     } = input;
     if left_party >= right_party
         || !(8..=120).contains(&key.len())
-        || !matches!(action.as_str(), "register" | "refresh" | "confirm" | "dismiss")
+        || !matches!(
+            action.as_str(),
+            "register" | "refresh" | "confirm" | "dismiss"
+        )
         || (action == "register") != expected_version.is_none()
     {
         return Ok(Err(MergeFault::domain(
@@ -1160,21 +1167,33 @@ pub(super) async fn review_candidate(
         Err(error) => return Ok(Err(candidate_fault(error))),
     };
     let digest = merge_digest(&json!([
-        "candidate-review-v1", left_party, right_party, left_party_version,
-        right_party_version, left_contact, right_contact, left_contact_version,
-        right_contact_version, action, expected_version
+        "candidate-review-v1",
+        left_party,
+        right_party,
+        left_party_version,
+        right_party_version,
+        left_contact,
+        right_contact,
+        left_contact_version,
+        right_contact_version,
+        action,
+        expected_version
     ]));
     if let Some(receipt) = candidate_receipt(db, tenant, &key).await? {
         return candidate_committed(receipt, &digest, id.as_str(), request_id);
     }
     let row = candidate_case_row(db, tenant, id.as_str()).await?;
     if (action == "register") != row.is_none() {
-        return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_CASE_STATE_CONFLICT")));
+        return Ok(Err(candidate_conflict(
+            "IDENTITY_CANDIDATE_CASE_STATE_CONFLICT",
+        )));
     }
     let old = row.as_ref().map(CandidateCaseRow::case).transpose()?;
     if let Some(case) = &old {
         if expected_version != Some(case.version()) || candidate_status(case) != "open" {
-            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_VERSION_OR_STATUS_CONFLICT")));
+            return Ok(Err(candidate_conflict(
+                "IDENTITY_CANDIDATE_VERSION_OR_STATUS_CONFLICT",
+            )));
         }
     }
     let now = now_nanos();
@@ -1192,7 +1211,9 @@ pub(super) async fn review_candidate(
                 || left_contact_version != row.left_contact_version
                 || right_contact_version != row.right_contact_version)
         {
-            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_REFRESH_REQUIRED")));
+            return Ok(Err(candidate_conflict(
+                "IDENTITY_CANDIDATE_REFRESH_REQUIRED",
+            )));
         }
         left_contact = row.left_contact.clone();
         right_contact = row.right_contact.clone();
@@ -1203,16 +1224,28 @@ pub(super) async fn review_candidate(
         None
     } else {
         let Some(left) = parties::stored(db, tenant, &left_party).await? else {
-            return Ok(Err(MergeFault::domain("IDENTITY_PARTY_NOT_FOUND", ErrorCode::NotFound)));
+            return Ok(Err(MergeFault::domain(
+                "IDENTITY_PARTY_NOT_FOUND",
+                ErrorCode::NotFound,
+            )));
         };
         let Some(right) = parties::stored(db, tenant, &right_party).await? else {
-            return Ok(Err(MergeFault::domain("IDENTITY_PARTY_NOT_FOUND", ErrorCode::NotFound)));
+            return Ok(Err(MergeFault::domain(
+                "IDENTITY_PARTY_NOT_FOUND",
+                ErrorCode::NotFound,
+            )));
         };
         let Some(a) = contact_points::load(db, tenant, &left_contact).await? else {
-            return Ok(Err(MergeFault::domain("IDENTITY_WITNESS_NOT_FOUND", ErrorCode::NotFound)));
+            return Ok(Err(MergeFault::domain(
+                "IDENTITY_WITNESS_NOT_FOUND",
+                ErrorCode::NotFound,
+            )));
         };
         let Some(b) = contact_points::load(db, tenant, &right_contact).await? else {
-            return Ok(Err(MergeFault::domain("IDENTITY_WITNESS_NOT_FOUND", ErrorCode::NotFound)));
+            return Ok(Err(MergeFault::domain(
+                "IDENTITY_WITNESS_NOT_FOUND",
+                ErrorCode::NotFound,
+            )));
         };
         if left.version() != left_party_version
             || right.version() != right_party_version
@@ -1232,11 +1265,16 @@ pub(super) async fn review_candidate(
         }
         let verified = a.verification().is_verified() && b.verification().is_verified();
         if action == "confirm" && (!verified || left.kind() != right.kind()) {
-            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_VERIFIED_WITNESS_REQUIRED")));
+            return Ok(Err(candidate_conflict(
+                "IDENTITY_CANDIDATE_VERIFIED_WITNESS_REQUIRED",
+            )));
         }
         let evidence_ref = merge_digest(&json!([
-            "contact-observation-v1", left_contact, left_contact_version,
-            right_contact, right_contact_version
+            "contact-observation-v1",
+            left_contact,
+            left_contact_version,
+            right_contact,
+            right_contact_version
         ]));
         let built = (|| {
             let signal = d::MatchSignal::try_new(
@@ -1270,7 +1308,9 @@ pub(super) async fn review_candidate(
                 || previous.right_party_version() != snapshot.right_party_version()
                 || previous.signals() != snapshot.signals()
             {
-                return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_REFRESH_REQUIRED")));
+                return Ok(Err(candidate_conflict(
+                    "IDENTITY_CANDIDATE_REFRESH_REQUIRED",
+                )));
             }
         }
         Some(snapshot)

@@ -60,19 +60,25 @@ impl IdentityV2Service {
             right_party_id: case.pair().right().as_str().to_owned(),
             status: identity_resolution::candidate_status(case).to_owned(),
             version: case.version(),
-            evidence_history: case.evidence_history().iter().map(|evidence| {
-                identity_wire::CandidateEvidenceVersion {
+            evidence_history: case
+                .evidence_history()
+                .iter()
+                .map(|evidence| identity_wire::CandidateEvidenceVersion {
                     left_party_version: evidence.left_party_version(),
                     right_party_version: evidence.right_party_version(),
                     matcher_profile: evidence.matcher_profile().as_str().to_owned(),
-                    signal_kinds: evidence.signals().iter().map(|signal| {
-                        signal.kind().as_str().to_owned()
-                    }).collect(),
+                    signal_kinds: evidence
+                        .signals()
+                        .iter()
+                        .map(|signal| signal.kind().as_str().to_owned())
+                        .collect(),
                     generated_at_unix_nanos: evidence.generated_at_unix_nanos(),
                     ..Default::default()
-                }
-            }).collect(),
-            decision_reason: case.decision_reason().map(|reason| reason.as_str().to_owned()),
+                })
+                .collect(),
+            decision_reason: case
+                .decision_reason()
+                .map(|reason| reason.as_str().to_owned()),
             ..Default::default()
         }
     }
@@ -131,7 +137,8 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 replayed: committed.replayed,
                 original_request_id: Some(committed.original_request_id),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }
@@ -152,9 +159,11 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                     PartyReference::try_new(first.as_str())?,
                     PartyReference::try_new(second.as_str())?,
                 )
-            })().map_err(|_| ConnectError::invalid_argument("invalid candidate pair"))?;
+            })()
+            .map_err(|_| ConnectError::invalid_argument("invalid candidate pair"))?;
             for party in [pair.left(), pair.right()] {
-                if parties::stored(&db, tenant, party.as_str()).await
+                if parties::stored(&db, tenant, party.as_str())
+                    .await
                     .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
                     .is_none()
                 {
@@ -163,29 +172,40 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             }
             crm_identity_resolution::DuplicateCandidateCaseId::for_pair(&pair)
                 .map_err(|_| ConnectError::invalid_argument("invalid candidate pair"))?
-                .as_str().to_owned()
+                .as_str()
+                .to_owned()
         } else {
             if !req.first_party_id.is_empty() || !req.second_party_id.is_empty() {
-                return Err(ConnectError::invalid_argument("choose candidate ID or pair"));
+                return Err(ConnectError::invalid_argument(
+                    "choose candidate ID or pair",
+                ));
             }
             PartyV3Service::valid_id(req.case_id)?.as_str().to_owned()
         };
-        let row = identity_resolution::candidate_case_row(&db, tenant, &id).await
+        let row = identity_resolution::candidate_case_row(&db, tenant, &id)
+            .await
             .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
-        let case = row.as_ref().map(|row| row.case()).transpose()
+        let case = row
+            .as_ref()
+            .map(|row| row.case())
+            .transpose()
             .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
         if case.is_none() && !req.case_id.is_empty() {
             return Err(ConnectError::not_found("IDENTITY_CANDIDATE_NOT_FOUND"));
         }
         let confirmed_mutation = if let Some(key) = receipt_key(req.receipt_idempotency_key)? {
-            let receipt = identity_resolution::candidate_receipt(&db, tenant, key).await
+            let receipt = identity_resolution::candidate_receipt(&db, tenant, key)
+                .await
                 .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
             if let Some(receipt) = receipt {
                 let saved = crm_identity_resolution::decode_duplicate_candidate_case_state(
-                    receipt.state.as_bytes()
-                ).map_err(|_| ConnectError::unavailable("IDENTITY_CANDIDATE_RECEIPT_INVALID"))?;
+                    receipt.state.as_bytes(),
+                )
+                .map_err(|_| ConnectError::unavailable("IDENTITY_CANDIDATE_RECEIPT_INVALID"))?;
                 if saved.case_id().as_str() != id {
-                    return Err(ConnectError::aborted("IDENTITY_CANDIDATE_RECEIPT_NOT_MATCHED"));
+                    return Err(ConnectError::aborted(
+                        "IDENTITY_CANDIDATE_RECEIPT_NOT_MATCHED",
+                    ));
                 }
                 Some(core_v2::MutationCommitEvidence {
                     request_id: self.request_id.clone(),
