@@ -15,6 +15,7 @@ pub enum AutomationTrigger {
     DealCreated,
     DealChanged,
     CaseAssignmentChanged,
+    HealthThresholdCrossed,
 }
 
 impl AutomationTrigger {
@@ -25,6 +26,7 @@ impl AutomationTrigger {
             Self::DealCreated => "deal_created",
             Self::DealChanged => "deal_changed",
             Self::CaseAssignmentChanged => "case_assignment_changed",
+            Self::HealthThresholdCrossed => "health_threshold_crossed",
         }
     }
 }
@@ -42,6 +44,10 @@ pub enum ConditionField {
     CurrentStageId,
     PreviousStatus,
     CurrentStatus,
+    PreviousHealthBand,
+    CurrentHealthBand,
+    PreviousHealthScore,
+    CurrentHealthScore,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -113,6 +119,20 @@ pub struct DealChangeFacts<'a> {
     pub status: &'a str,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct HealthChangeFacts<'a> {
+    pub previous_band: &'a str,
+    pub current_band: &'a str,
+    pub previous_score: i64,
+    pub current_score: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SourceChangeFacts<'a> {
+    Deal(DealChangeFacts<'a>),
+    Health(HealthChangeFacts<'a>),
+}
+
 impl ConditionPredicate {
     fn validate(&self) -> Result<(), SdkError> {
         use ConditionField as Field;
@@ -138,6 +158,20 @@ impl ConditionPredicate {
                 self.integer_operand.is_none()
                     && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
             }
+            (Field::PreviousHealthBand | Field::CurrentHealthBand, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("healthy" | "watch" | "at_risk")
+                    )
+            }
+            (
+                Field::PreviousHealthScore | Field::CurrentHealthScore,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self.integer_operand.is_some_and(|value| (0..=100).contains(&value))
+            }
             (Field::DealId, Op::IsMissing | Op::IsPresent) => {
                 self.text_operand.is_none() && self.integer_operand.is_none()
             }
@@ -158,23 +192,48 @@ impl ConditionPredicate {
         account_id: &str,
         deal_id: Option<&str>,
         version: i64,
-        change: Option<DealChangeFacts<'_>>,
+        change: Option<SourceChangeFacts<'_>>,
     ) -> ConditionOutcome {
         use ConditionField as Field;
         use ConditionOperator as Op;
+        let deal_change = match change {
+            Some(SourceChangeFacts::Deal(facts)) => Some(facts),
+            _ => None,
+        };
+        let health_change = match change {
+            Some(SourceChangeFacts::Health(facts)) => Some(facts),
+            _ => None,
+        };
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
-            (field, operator) if field != Field::SourceVersion => {
+            (field @ (Field::SourceVersion | Field::PreviousHealthScore | Field::CurrentHealthScore), operator) => {
+                let fact = match field {
+                    Field::SourceVersion => Some(version),
+                    Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
+                    Field::CurrentHealthScore => health_change.map(|f| f.current_score),
+                    _ => None,
+                };
+                fact.zip(self.integer_operand).and_then(|(actual, expected)| match operator {
+                    Op::Equal => Some(actual == expected),
+                    Op::NotEqual => Some(actual != expected),
+                    Op::AtLeast => Some(actual >= expected),
+                    Op::AtMost => Some(actual <= expected),
+                    _ => None,
+                })
+            }
+            (field, operator) => {
                 let fact = match field {
                     Field::AccountId => Some(account_id),
                     Field::DealId => deal_id,
-                    Field::DealEventAction => change.map(|f| f.action),
-                    Field::PreviousStageId => change.and_then(|f| f.previous_stage_id),
-                    Field::CurrentStageId => change.map(|f| f.stage_id),
-                    Field::PreviousStatus => change.and_then(|f| f.previous_status),
-                    Field::CurrentStatus => change.map(|f| f.status),
-                    Field::SourceVersion => None,
+                    Field::DealEventAction => deal_change.map(|f| f.action),
+                    Field::PreviousStageId => deal_change.and_then(|f| f.previous_stage_id),
+                    Field::CurrentStageId => deal_change.map(|f| f.stage_id),
+                    Field::PreviousStatus => deal_change.and_then(|f| f.previous_status),
+                    Field::CurrentStatus => deal_change.map(|f| f.status),
+                    Field::PreviousHealthBand => health_change.map(|f| f.previous_band),
+                    Field::CurrentHealthBand => health_change.map(|f| f.current_band),
+                    Field::SourceVersion | Field::PreviousHealthScore | Field::CurrentHealthScore => None,
                 };
                 fact.zip(self.text_operand.as_deref())
                     .and_then(|(actual, expected)| match operator {
@@ -183,16 +242,6 @@ impl ConditionPredicate {
                         _ => None,
                     })
             }
-            (Field::SourceVersion, operator) => {
-                self.integer_operand.and_then(|expected| match operator {
-                    Op::Equal => Some(version == expected),
-                    Op::NotEqual => Some(version != expected),
-                    Op::AtLeast => Some(version >= expected),
-                    Op::AtMost => Some(version <= expected),
-                    _ => None,
-                })
-            }
-            _ => None,
         };
         let outcome = match result {
             Some(true) => ConditionOutcome::Matched,
@@ -235,7 +284,7 @@ impl RuleConditions {
         account: &str,
         deal: Option<&str>,
         version: i64,
-        change: Option<DealChangeFacts<'_>>,
+        change: Option<SourceChangeFacts<'_>>,
     ) -> ConditionOutcome {
         let mut unknown = false;
         for group in &self.any_of {
@@ -303,6 +352,12 @@ pub enum AutomationSource<'a> {
         account_id: &'a str,
         source_version: i64,
     },
+    HealthThresholdCrossed {
+        snapshot_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: HealthChangeFacts<'a>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -342,19 +397,24 @@ impl AutomationRule {
         }
         if let Some(conditions) = &self.conditions {
             conditions.validate()?;
-            if self.trigger != AutomationTrigger::DealChanged
-                && conditions
-                    .any_of
-                    .iter()
-                    .flat_map(|group| &group.all_of)
-                    .any(|p| {
-                        !matches!(
-                            p.field,
-                            ConditionField::AccountId
-                                | ConditionField::DealId
-                                | ConditionField::SourceVersion
-                        )
-                    })
+            if conditions
+                .any_of
+                .iter()
+                .flat_map(|group| &group.all_of)
+                .any(|p| {
+                    use ConditionField as Field;
+                    match p.field {
+                        Field::AccountId | Field::DealId | Field::SourceVersion => false,
+                        Field::DealEventAction | Field::PreviousStageId | Field::CurrentStageId
+                        | Field::PreviousStatus | Field::CurrentStatus => {
+                            self.trigger != AutomationTrigger::DealChanged
+                        }
+                        Field::PreviousHealthBand | Field::CurrentHealthBand
+                        | Field::PreviousHealthScore | Field::CurrentHealthScore => {
+                            self.trigger != AutomationTrigger::HealthThresholdCrossed
+                        }
+                    }
+                })
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_CONDITION_SOURCE_INVALID"));
             }
@@ -435,7 +495,7 @@ impl AutomationRule {
                     source_version,
                     account_id.to_owned(),
                     Some(deal_id.to_owned()),
-                    Some(facts),
+                    Some(SourceChangeFacts::Deal(facts)),
                 )
             }
             AutomationSource::CaseAssignmentChanged {
@@ -457,6 +517,37 @@ impl AutomationRule {
                     account_id.to_owned(),
                     None,
                     None,
+                )
+            }
+            AutomationSource::HealthThresholdCrossed {
+                snapshot_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::HealthThresholdCrossed || source_version != 1 {
+                    return Ok(None);
+                }
+                if !matches!(facts.previous_band, "healthy" | "watch" | "at_risk")
+                    || !matches!(facts.current_band, "healthy" | "watch" | "at_risk")
+                    || facts.previous_band == facts.current_band
+                    || facts.previous_score == facts.current_score
+                    || !(0..=100).contains(&facts.previous_score)
+                    || !(0..=100).contains(&facts.current_score)
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"));
+                }
+                RecordId::try_new(snapshot_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::HealthThresholdCrossed,
+                    snapshot_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    Some(SourceChangeFacts::Health(facts)),
                 )
             }
             AutomationSource::TaskOverdue {
@@ -836,6 +927,48 @@ mod tests {
             ..missing_deal
         };
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn health_threshold_uses_typed_before_and_after_facts() {
+        let mut rule = rule(AutomationTrigger::HealthThresholdCrossed);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![
+                    ConditionPredicate {
+                        field: ConditionField::PreviousHealthScore,
+                        operator: ConditionOperator::AtLeast,
+                        integer_operand: Some(60),
+                        text_operand: None,
+                        negate: false,
+                    },
+                    ConditionPredicate {
+                        field: ConditionField::CurrentHealthBand,
+                        operator: ConditionOperator::Equal,
+                        integer_operand: None,
+                        text_operand: Some("at_risk".into()),
+                        negate: false,
+                    },
+                ],
+            }],
+        });
+        let source = AutomationSource::HealthThresholdCrossed {
+            snapshot_id: "snapshot-2",
+            account_id: "account-1",
+            source_version: 1,
+            facts: HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "at_risk",
+                previous_score: 67,
+                current_score: 55,
+            },
+        };
+        let planned = rule.plan(source, 100).unwrap().unwrap();
+        assert_eq!(planned.condition_outcome, ConditionOutcome::Matched);
+        assert_eq!(planned.source_id, "snapshot-2");
+        assert_eq!(planned.deal_id, None);
+        rule.trigger = AutomationTrigger::DealCreated;
+        assert!(rule.validate().is_err());
     }
 
     #[test]

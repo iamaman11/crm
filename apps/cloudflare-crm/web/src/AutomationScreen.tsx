@@ -85,6 +85,7 @@ function triggerLabel(trigger:AutomationTrigger) {
     case AutomationTrigger.DEAL_CREATED: return "Сделка создана";
     case AutomationTrigger.DEAL_CHANGED: return "Сделка изменена";
     case AutomationTrigger.CASE_ASSIGNMENT_CHANGED: return "Назначение обращения изменено";
+    case AutomationTrigger.HEALTH_THRESHOLD_CROSSED: return "Пересечён порог здоровья клиента";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
     default: return "Неизвестный источник";
   }
@@ -95,6 +96,8 @@ function automationErrorLabel(code:string) {
     case "AUTOMATION_WAIT_CALENDAR_INVALID":
     case "AUTOMATION_WAIT_CALENDAR_DEADLINE_INVALID":
       return "Закреплённый рабочий календарь недоступен или срок вне его расчётного горизонта. Проверьте версию календаря; этот запуск не будет выполнен.";
+    case "AUTOMATION_HEALTH_SOURCE_MISSING":
+      return "Исходные снимки здоровья клиента не подтверждены. Проверьте историю Customer Success.";
     case "AUTOMATION_CASE_SOURCE_MISSING":
       return "Исходное событие назначения обращения не подтверждено. Проверьте историю обращения.";
     case "AUTOMATION_TASK_SOURCE_STALE":
@@ -124,7 +127,7 @@ function parseRunResource(resourceId:string) {
   let expectedRuleVersion:bigint;
   try { expectedRuleVersion=BigInt(version); } catch { throw Error("Некорректная версия запуска"); }
   const supportedTypes:number[]=[AutomationTrigger.INTERACTION_CREATED,
-    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.TASK_OVERDUE];
+    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.HEALTH_THRESHOLD_CROSSED,AutomationTrigger.TASK_OVERDUE];
   if(!ruleId||!sourceId||expectedRuleVersion<1n||!supportedTypes.includes(parsedType))
     throw Error("Некорректный исходный запуск");
   return {ruleId,sourceType:parsedType as AutomationTrigger,sourceId,expectedRuleVersion};
@@ -133,11 +136,13 @@ function parseRunResource(resourceId:string) {
 type ConditionDraft={field:Field;operator:Op;value:string;negate:boolean};
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
+const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE;
+const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field);
 function conditionOperators(field:Field) {
   return [
     {value:Op.EQUAL,label:"Равно"},
     {value:Op.NOT_EQUAL,label:"Не равно"},
-    ...(field===Field.SOURCE_VERSION?[{value:Op.AT_LEAST,label:"Не меньше"},{value:Op.AT_MOST,label:"Не больше"}]:[]),
+    ...(integerField(field)?[{value:Op.AT_LEAST,label:"Не меньше"},{value:Op.AT_MOST,label:"Не больше"}]:[]),
     ...(field===Field.DEAL_ID?[{value:Op.IS_MISSING,label:"Отсутствует"},{value:Op.IS_PRESENT,label:"Присутствует"}]:[])
   ];
 }
@@ -332,7 +337,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию"));
             return;
           }
-          const gated=(trigger===AutomationTrigger.DEAL_CREATED||trigger===AutomationTrigger.DEAL_CHANGED||trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED)&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
+          const gated=(trigger===AutomationTrigger.DEAL_CREATED||trigger===AutomationTrigger.DEAL_CHANGED||trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED||trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED)&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
             expiry<=wait||expiry>2_592_000||!firstApprover||
@@ -356,7 +361,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
-              ...(presence(predicate.operator)?{}:predicate.field===Field.SOURCE_VERSION?
+              ...(presence(predicate.operator)?{}:integerField(predicate.field)?
                 {integerOperand:BigInt(predicate.value)}:{textOperand:predicate.value.trim()})
             }))}))}}:{}),
             ...(gated?{approvalPolicy:{mode:approvalMode,firstApprover,
@@ -375,13 +380,14 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             Деактивация правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
-              if(next!==AutomationTrigger.DEAL_CREATED&&next!==AutomationTrigger.DEAL_CHANGED&&next!==AutomationTrigger.CASE_ASSIGNMENT_CHANGED)resetApproval();
+              if(next!==AutomationTrigger.DEAL_CREATED&&next!==AutomationTrigger.DEAL_CHANGED&&next!==AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&next!==AutomationTrigger.HEALTH_THRESHOLD_CROSSED)resetApproval();
               if(next===AutomationTrigger.INTERACTION_CREATED)setWaitCalendar(undefined);
               ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
             <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
+            <option value={AutomationTrigger.HEALTH_THRESHOLD_CROSSED}>Пересечён порог здоровья клиента (сопоставимые снимки Customer Success)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
           </SelectField>
           <TextField label="Название новой задачи" value={subject} required
@@ -443,6 +449,12 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                       <option value={Field.PREVIOUS_STATUS}>Предыдущий статус (open / won / lost)</option>
                       <option value={Field.CURRENT_STATUS}>Новый статус (open / won / lost)</option>
                     </>}
+                    {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<>
+                      <option value={Field.PREVIOUS_HEALTH_BAND}>Предыдущая категория (healthy / watch / at_risk)</option>
+                      <option value={Field.CURRENT_HEALTH_BAND}>Новая категория (healthy / watch / at_risk)</option>
+                      <option value={Field.PREVIOUS_HEALTH_SCORE}>Предыдущий балл (0–100)</option>
+                      <option value={Field.CURRENT_HEALTH_SCORE}>Новый балл (0–100)</option>
+                    </>}
                   </SelectField>
                   <SelectField label="Сравнение" value={String(predicate.operator)} onChange={event=>
                     update({operator:Number(event.target.value) as Op,value:""})}>
@@ -465,7 +477,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               setConditions(old=>[...old,[newPredicate()]]);ruleMutation.changed();
             }}>Добавить группу ИЛИ</Button>
           </fieldset>
-          {(trigger===AutomationTrigger.DEAL_CREATED||trigger===AutomationTrigger.DEAL_CHANGED||trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED)&&<fieldset>
+          {(trigger===AutomationTrigger.DEAL_CREATED||trigger===AutomationTrigger.DEAL_CHANGED||trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED||trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED)&&<fieldset>
             <legend>Согласование события сделки</legend>
             <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
@@ -537,6 +549,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
         {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
+        {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>

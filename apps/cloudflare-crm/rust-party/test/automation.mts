@@ -7,6 +7,7 @@ import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_p
 import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { CustomerSuccessService, HealthSnapshotStatus } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -104,6 +105,73 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",
      original_support_receipts:true,publication_fence:true,assignee_change:true,queue_change:true,
      unrelated_note_ignored:true,replay_once:true,tenant_isolation:true}));
+
+   // P186: owner-scored comparable bands, not an Automation-side rubric.
+   // The dedicated active Account has no contacts or Sales deals. Its normal
+   // Case gives 63 points (watch), an urgent open Case lowers it to at_risk.
+   const cs=CustomerSuccessService.method,healthRule="w8-health-rule-"+suffix;
+   const refresh=async(label:string)=>{
+     const snapshotId="w8-health-"+label+"-"+suffix;
+     const input={snapshotId,accountId:caseAccountId,rubricVersion:"cs-health-v1",precondition:key("health-"+label)};
+     const result=await fixtureRpc(dispatch,cs.refreshHealth,admin,input);
+     assert.equal(result.status,200,formatRpcFailure(result));
+     assert.equal(result.body.snapshot?.status,HealthSnapshotStatus.COMPLETE);
+     assert.ok(result.body.snapshot?.score!==undefined);
+     return {input,snapshot:result.body.snapshot};
+   };
+   const first=await refresh("baseline");
+   assert.equal(first.snapshot.score,63);
+   const healthPut={ruleId:healthRule,trigger:6,enabled:true,
+     taskSubject:"Health risk crossing "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:11,operator:3,integerOperand:60n},{field:10,operator:1,textOperand:"at_risk"}]}]},
+     precondition:key("health-rule")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...healthPut,trigger:3,precondition:key("health-wrong-source")
+   })).status,400);
+   const publishedHealth=await fixtureRpc(dispatch,automation.putAutomationRule,admin,healthPut);
+   assert.equal(publishedHealth.status,200,formatRpcFailure(publishedHealth));
+   const healthRows=()=>sql("SELECT source_health_id,source_health_previous_id,task_id,condition_outcome,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY seq","tenant-a",healthRule);
+   await tick();assert.equal((await healthRows()).length,0);
+   const same=await refresh("same");
+   assert.equal(same.snapshot.score,first.snapshot.score);
+   await tick();assert.equal((await healthRows()).length,0);
+   const urgentCase="w8-health-case-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
+     caseId:urgentCase,accountId:caseAccountId,subject:"Health crossing fixture",description:"",
+     priority:CasePriority.URGENT,queueId:q1,assigneeIdentity:"native-a@example.test",
+     precondition:key("health-case")
+   })).status,200);
+   const down=await refresh("down");
+   assert.equal(down.snapshot.score,51);
+   assert.equal((await fixtureRpc(dispatch,cs.refreshHealth,admin,down.input)).body.receipt?.replayed,true);
+   const still=await refresh("still");
+   assert.equal(still.snapshot.score,down.snapshot.score);
+   assert.equal((await fixtureRpc(dispatch,c.resolveCase,admin,{
+     caseId:urgentCase,resolutionReason:"Resolved fixture",precondition:key("health-resolve",1n)
+   })).status,200);
+   const up=await refresh("up");
+   assert.equal(up.snapshot.score,63);
+   await tick();await tick();
+   const healthPersisted=await healthRows();
+   assert.deepEqual(healthPersisted.map(r=>[r.source_health_id,r.source_health_previous_id,r.condition_outcome]),[
+     [down.input.snapshotId,same.input.snapshotId,"matched"],
+     [up.input.snapshotId,still.input.snapshotId,"false"]
+   ]);
+   for(const row of healthPersisted){
+     const read={ruleId:healthRule,sourceType:6,sourceId:String(row.source_health_id),expectedRuleVersion:1n};
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+     assert.equal(result.status,200);
+     assert.equal(result.body.run?.sourceRecordId,row.source_health_id);
+     assert.equal(result.body.run?.sourcePreviousRecordId,row.source_health_previous_id);
+     assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...healthPut,enabled:false,precondition:key("health-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-health-threshold",result:"PASS",
+     original_customer_success_snapshots:true,baseline_no_backfill:true,unchanged_no_event:true,
+     downward_crossing_once:true,upward_condition_false:true,exact_predecessor:true,tenant_isolation:true}));
  }
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.

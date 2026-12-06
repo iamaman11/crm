@@ -38,6 +38,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
             ) => "case_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
+            ) => "health_threshold_crossed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -136,6 +139,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_DEAL_CHANGED) => "deal_changed",
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED) => {
                 "case_assignment_changed"
+            }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED) => {
+                "health_threshold_crossed"
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -457,6 +463,18 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS) => {
                         ConditionField::CurrentStatus
                     }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND) => {
+                        ConditionField::PreviousHealthBand
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND) => {
+                        ConditionField::CurrentHealthBand
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE) => {
+                        ConditionField::PreviousHealthScore
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE) => {
+                        ConditionField::CurrentHealthScore
+                    }
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -538,6 +556,18 @@ impl AutomationV2Service {
                                     ConditionField::CurrentStatus => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS
                                     }
+                                    ConditionField::PreviousHealthBand => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND
+                                    }
+                                    ConditionField::CurrentHealthBand => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND
+                                    }
+                                    ConditionField::PreviousHealthScore => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE
+                                    }
+                                    ConditionField::CurrentHealthScore => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE
+                                    }
                                 }
                                 .into(),
                                 operator: match predicate.operator {
@@ -606,6 +636,9 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
             ) => "case_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
+            ) => "health_threshold_crossed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -710,6 +743,9 @@ impl AutomationV2Service {
             "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
             "case_assignment_changed" => {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED
+            }
+            "health_threshold_crossed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED
             }
             _ => {
                 return Err(ConnectError::internal(
@@ -845,6 +881,9 @@ impl AutomationV2Service {
             "case_assignment_changed" => {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED
             }
+            "health_threshold_crossed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED
+            }
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -858,7 +897,9 @@ impl AutomationV2Service {
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
-            source_record_id: if !row.source_case_id.is_empty() {
+            source_record_id: if !row.source_health_id.is_empty() {
+                row.source_health_id.clone()
+            } else if !row.source_case_id.is_empty() {
                 row.source_case_id.clone()
             } else if row.source_deal_id.is_empty() {
                 row.source_id.clone()
@@ -866,6 +907,7 @@ impl AutomationV2Service {
                 row.source_deal_id.clone()
             },
             source_deal_action: row.source_deal_action.clone(),
+            source_previous_record_id: row.source_health_previous_id.clone(),
             source_version: row.source_version,
             last_error_code: row.last_error_code.clone().unwrap_or_default(),
             task_id: row.task_id.clone(),
