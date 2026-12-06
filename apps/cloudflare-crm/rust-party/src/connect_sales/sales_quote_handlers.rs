@@ -221,7 +221,10 @@ fn line_revision_changes(
         let old_charges = old.map(|line| line.charges.as_slice()).unwrap_or_default();
         let new_charges = new.map(|line| line.charges.as_slice()).unwrap_or_default();
         let configuration_changed = old_configuration != new_configuration;
-        if !configuration_changed && old_charges == new_charges {
+        let old_economics = before.economics.as_ref().and_then(|value| value.lines.get(index));
+        let new_economics = after.economics.as_ref().and_then(|value| value.lines.get(index));
+        let economics_changed = old_economics != new_economics;
+        if !configuration_changed && old_charges == new_charges && !economics_changed {
             continue;
         }
         let old_total = charge_total(old_charges)?;
@@ -245,6 +248,7 @@ fn line_revision_changes(
                 .unwrap_or_default(),
             line_index: index as u32,
             configuration_changed,
+            economics_changed,
             before_configuration: old_configuration.map(configuration_wire).into(),
             after_configuration: new_configuration.map(configuration_wire).into(),
             before_charges: old_charges
@@ -328,6 +332,10 @@ fn calculation(
     value: QuoteCalculation,
 ) -> std::result::Result<wire::QuoteCalculation, ConnectError> {
     let currency = &value.currency_code;
+    let discount_review_required = value
+        .lines
+        .iter()
+        .any(|line| line.discount_bps > value.policy.review_above_bps);
     let lines = value
         .lines
         .into_iter()
@@ -387,6 +395,7 @@ fn calculation(
         review_above_bps: value.policy.review_above_bps,
         maximum_discount_bps: value.policy.maximum_discount_bps,
         review_required: value.review_required,
+        discount_review_required,
         gross_amount: Some(money(&value.gross_minor, currency)?).into(),
         discount_amount: Some(money(&value.discount_minor, currency)?).into(),
         net_amount: Some(money(&value.net_minor, currency)?).into(),
@@ -881,6 +890,29 @@ impl wire::QuoteService for SalesQuoteV2Service {
             .calculation;
         let line_changes = line_revision_changes(&left, &right)?;
         let currency_changed = left.currency_code != right.currency_code;
+        let economics_changed = left.economics != right.economics;
+        let economics_delta = |field: fn(&crm_sales::quotes::QuoteEconomics) -> &Option<String>|
+         -> std::result::Result<Option<core_v2::ExactMoney>, ConnectError> {
+            if currency_changed {
+                return Ok(None);
+            }
+            let old = left.economics.as_ref().and_then(|value| field(value).as_ref());
+            let new = right.economics.as_ref().and_then(|value| field(value).as_ref());
+            match (old, new) {
+                (Some(old), Some(new)) => {
+                    let old = money(old, &left.currency_code)?.minor_units;
+                    let new = money(new, &right.currency_code)?.minor_units;
+                    Ok(new.checked_sub(old).map(|minor_units| core_v2::ExactMoney {
+                        minor_units,
+                        currency_code: right.currency_code.clone(),
+                        ..Default::default()
+                    }))
+                }
+                _ => Ok(None),
+            }
+        };
+        let cost_delta = economics_delta(|value| &value.cost_minor)?;
+        let gross_margin_delta = economics_delta(|value| &value.gross_margin_minor)?;
         let net_delta = if currency_changed {
             None
         } else {
@@ -898,6 +930,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
             currency_changed,
             net_delta: net_delta.into(),
             line_changes,
+            economics_changed,
+            cost_delta: cost_delta.into(),
+            gross_margin_delta: gross_margin_delta.into(),
             ..Default::default()
         })
     }

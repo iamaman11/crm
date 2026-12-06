@@ -1091,7 +1091,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
     <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
     <p>Налог: {moneyText(c.taxAmount,currencies)} · Сборы: {moneyText(c.feeAmount,currencies)}</p>
     <p>Точность: {c.currencyPrecision}. Округление: {c.rounding}. Политика {c.approvalPolicyVersion.toString()}; порог {c.reviewAboveBps} bps, предел {c.maximumDiscountBps} bps.</p>
-    <p>{c.reviewRequired?"Требуется согласование исключения.":"Нет исключений по проверенным порогам."} {c.taxesIncluded?"Налоги включены в итог как явные суммы.":"Налоговые начисления не заданы."} Независимое внутреннее согласование обязательно.</p>
+    <p>{c.reviewRequired?"Требуется согласование исключения.":"Нет исключений по проверенным порогам."} {c.discountReviewRequired?"Скидка превышает допустимый порог без исключения.":""} {c.taxesIncluded?"Налоги включены в итог как явные суммы.":"Налоговые начисления не заданы."} Независимое внутреннее согласование обязательно.</p>
     <section aria-label="Экономика предложения">
       <h4>Экономика предложения</h4>
       {c.economics?<>

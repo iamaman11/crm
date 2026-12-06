@@ -894,7 +894,7 @@ pub(super) async fn mutate(
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?)",
+        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?) AND (? NOT IN ('submit','approve','accept') OR NOT EXISTS (SELECT 1 FROM json_each(?, '$.calculation.lines') l WHERE NOT EXISTS (SELECT 1 FROM crm_catalog_item_records i WHERE i.tenant=? AND i.id=json_extract(l.value,'$.price.catalog_item_id') AND i.current_version_id=json_extract(l.value,'$.price.catalog_item_version_id') AND i.published_version_id=i.current_version_id) OR NOT EXISTS (SELECT 1 FROM crm_catalog_price_book_records b WHERE b.tenant=? AND b.id=json_extract(l.value,'$.price.price_book_id') AND b.current_version_id=json_extract(l.value,'$.price.price_book_version_id') AND b.published_version_id=b.current_version_id)))",
         &[
             text(&ctx.actor.tenant),
             text(quote_id),
@@ -920,6 +920,10 @@ pub(super) async fn mutate(
             number(expected.unwrap_or(0)),
             text(&ctx.actor.tenant),
             text(ctx.key),
+            text(next.action),
+            text(&next.snapshot),
+            text(&ctx.actor.tenant),
+            text(&ctx.actor.tenant),
         ],
     )
     .map_err(read_failed)?;

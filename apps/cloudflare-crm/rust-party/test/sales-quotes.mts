@@ -339,6 +339,10 @@ export async function verifySalesQuotes(f:Fixture) {
   const costComparison=await fixtureRpc(dispatch,rpc.compareQuoteRevisions,viewer,{quoteId:staleAcceptanceId,beforeRevision:1n,afterRevision:2n});
   assert.equal(costComparison.body.before?.calculation?.economics?.costAmount?.minorUnits,3n);
   assert.equal(costComparison.body.after?.calculation?.economics?.costAmount?.minorUnits,6n);
+  assert.equal(costComparison.body.economicsChanged,true);
+  assert.equal(costComparison.body.costDelta?.minorUnits,3n);
+  assert.equal(costComparison.body.grossMarginDelta?.minorUnits,-2n);
+  assert.equal(costComparison.body.lineChanges[0]?.economicsChanged,true);
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(4n)});
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId:staleAcceptanceId,precondition:pre(5n)})).status,403);
   const denied=await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:staleAcceptanceId,reason:"Margin below approved threshold",precondition:pre(5n)});

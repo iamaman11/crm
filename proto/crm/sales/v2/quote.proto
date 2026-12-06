@@ -171,6 +171,7 @@ message QuoteCalculation {
   crm.core.v2.ExactMoney fee_amount = 15;
   // Absent for historical revisions created before economics was recorded.
   QuoteEconomics economics = 16;
+  bool discount_review_required = 17;
 }
 
 message QuoteAcceptanceEvidence {
@@ -288,6 +289,7 @@ message QuoteLineRevisionChange {
   // Absent when the line currencies differ or the delta exceeds int64.
   crm.core.v2.ExactMoney charge_delta = 7;
   uint32 line_index = 8;
+  bool economics_changed = 9;
 }
 message CompareQuoteRevisionsResponse {
   Quote before = 1;
@@ -296,6 +298,10 @@ message CompareQuoteRevisionsResponse {
   // Absent for differing currencies or a delta outside int64.
   crm.core.v2.ExactMoney net_delta = 4;
   repeated QuoteLineRevisionChange line_changes = 5;
+  bool economics_changed = 6;
+  // Absent if either snapshot has unknown economics, currencies differ or overflow occurs.
+  crm.core.v2.ExactMoney cost_delta = 7;
+  crm.core.v2.ExactMoney gross_margin_delta = 8;
 }
 message SubmitQuoteRequest {
   string quote_id = 1;
