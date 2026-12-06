@@ -34,6 +34,67 @@ function exactMoney(value:bigint|undefined,currency:string|undefined) {
   return value===undefined?"—":value.toString()+" "+(currency??"")+" minor units";
 }
 
+type CostTimestamp={seconds:bigint;nanos:number};
+type CostRow={id:string;currency:string;amount:string;source:string;from:string;to:string;
+  originalFrom?:CostTimestamp;originalTo?:CostTimestamp};
+type CostSchedule=CatalogItem["costSchedule"];
+function costDate(value:CostTimestamp|undefined){
+  if(!value)return "";
+  const d=new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000));
+  return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,23);
+}
+function costRows(value:CostSchedule):CostRow[]{
+  return (value?.costs??[]).map(cost=>({
+    id:newId(),currency:cost.unitAmount?.currencyCode??"",amount:cost.unitAmount?.minorUnits.toString()??"",
+    source:cost.sourceReference,from:costDate(cost.effectiveFrom),to:costDate(cost.effectiveTo),
+    ...(cost.effectiveFrom?{originalFrom:cost.effectiveFrom}:{}),
+    ...(cost.effectiveTo?{originalTo:cost.effectiveTo}:{})
+  }));
+}
+function costInput(rows:CostRow[]){
+  const preserve=(value:string,original:CostTimestamp|undefined)=>
+    original&&costDate(original)===value?original:timestamp(value);
+  return {costs:rows.map(row=>{
+    if(!/^(0|[1-9][0-9]*)$/.test(row.amount)||BigInt(row.amount)>9223372036854775807n)
+      throw Error("Себестоимость должна быть неотрицательным целым числом minor units.");
+    const from=preserve(row.from,row.originalFrom),to=preserve(row.to,row.originalTo);
+    if(!from||!row.source.trim())throw Error("Укажите источник и начало действия себестоимости.");
+    return {unitAmount:{minorUnits:BigInt(row.amount),currencyCode:row.currency.trim().toUpperCase()},
+      sourceReference:row.source.trim(),effectiveFrom:from,...(to?{effectiveTo:to}:{})};
+  })};
+}
+function CostEditor({rows,onChange,disabled}:{rows:CostRow[];onChange:(rows:CostRow[])=>void;disabled:boolean}){
+  const patch=(id:string,value:Partial<CostRow>)=>onChange(rows.map(row=>row.id===id?{...row,...value}:row));
+  return <section aria-label="Себестоимость версии">
+    <h4>Себестоимость версии</h4>
+    <p>В той же единице, что и позиция каталога. Пустой список — стоимость неизвестна; ноль вводится явно. Валюты не конвертируются.</p>
+    {rows.map((row,index)=><fieldset key={row.id} disabled={disabled}>
+      <legend>Интервал себестоимости {index+1}</legend>
+      <label>Валюта себестоимости {index+1}<input required maxLength={3} value={row.currency} onChange={e=>patch(row.id,{currency:e.target.value})}/></label>
+      <label>Себестоимость, minor units {index+1}<input required inputMode="numeric" value={row.amount} onChange={e=>patch(row.id,{amount:e.target.value})}/></label>
+      <label>Источник себестоимости {index+1}<input required maxLength={240} value={row.source} onChange={e=>patch(row.id,{source:e.target.value})}/></label>
+      <label>Себестоимость действует с {index+1}<input required type="datetime-local" step="0.001" value={row.from} onChange={e=>patch(row.id,{from:e.target.value})}/></label>
+      <label>Себестоимость действует до {index+1}<input type="datetime-local" step="0.001" value={row.to} onChange={e=>patch(row.id,{to:e.target.value})}/></label>
+      <Button type="button" variant="secondary" onClick={()=>onChange(rows.filter(value=>value.id!==row.id))}>Удалить интервал себестоимости {index+1}</Button>
+    </fieldset>)}
+    <Button type="button" variant="secondary" disabled={disabled||rows.length>=100}
+      onClick={()=>onChange([...rows,{id:newId(),currency:"USD",amount:"",source:"",from:localDateTime(),to:""}])}>Добавить интервал себестоимости</Button>
+  </section>;
+}
+function CostSummary({value,unit}:{value:CostSchedule;unit:string}){
+  return <section aria-label="Сохранённая себестоимость">
+    <h4>Сохранённая себестоимость</h4>
+    {value?.costs.length?value.costs.map((cost,index)=><p key={index}>
+      {exactMoney(cost.unitAmount?.minorUnits,cost.unitAmount?.currencyCode)} / {unit} · источник: {cost.sourceReference} · {dateText(cost.effectiveFrom)} — {cost.effectiveTo?dateText(cost.effectiveTo):"без окончания"}
+    </p>):<p>Себестоимость неизвестна.</p>}
+  </section>;
+}
+function marginRuleInput(value:string){
+  if(!value.trim())return {};
+  if(!/^(0|[1-9][0-9]*)$/.test(value)||Number(value)>10000)throw Error("Минимальная маржа должна быть от 0 до 10000 bps.");
+  return {minimumMarginBps:Number(value)};
+}
+
 function sortConfigurationVersions(values:CatalogConfiguration[]) {
   return [...values].sort((a,b)=>a.configurationId.localeCompare(b.configurationId)
     ||(a.versionNumber===b.versionNumber?0:a.versionNumber>b.versionNumber?-1:1));
@@ -54,6 +115,8 @@ export function CatalogScreen() {
   const [kind,setKind]=useState(CatalogItemKind.PRODUCT);
   const [createService,setCreateService]=useState(()=>serviceDraft());
   const [editService,setEditService]=useState(()=>serviceDraft());
+  const [createCosts,setCreateCosts]=useState<CostRow[]>([]);
+  const [editCosts,setEditCosts]=useState<CostRow[]>([]);
   const [sku,setSku]=useState("");
   const [name,setName]=useState("");
   const [description,setDescription]=useState("");
@@ -73,6 +136,8 @@ export function CatalogScreen() {
 
   const [bookName,setBookName]=useState("Основной прайс");
   const [nextBookName,setNextBookName]=useState("");
+  const [bookMargin,setBookMargin]=useState("");
+  const [nextBookMargin,setNextBookMargin]=useState("");
   const [selectedBookVersionId,setSelectedBookVersionId]=useState("");
 
   const [amount,setAmount]=useState("1250");
@@ -178,6 +243,7 @@ export function CatalogScreen() {
     setConfigurationValidation(null);
   },[selectedConfiguration,selectedItemId]);
   const selectedBook=useMemo(()=>books.find(book=>book.versionId===selectedBookVersionId),[books,selectedBookVersionId]);
+  useEffect(()=>setNextBookMargin(selectedBook?.minimumMarginBps?.toString()??""),[selectedBook?.versionId,selectedBook?.minimumMarginBps]);
   const selectedBookIsCurrent=useMemo(()=>selectedBook!==undefined&&books
     .filter(book=>book.priceBookId===selectedBook.priceBookId)
     .every(book=>book.versionNumber<=selectedBook.versionNumber),[books,selectedBook]);
@@ -194,6 +260,7 @@ export function CatalogScreen() {
     setEditFamily(selectedItem.family);
     setEditUnit(selectedItem.unit);
     setEditLifecycle(selectedItem.lifecycle);setEditService(serviceDraft(selectedItem.serviceTerms));
+    setEditCosts(costRows(selectedItem.costSchedule));
   },[selectedItem?.versionId]);
 
   function selectItem(item:CatalogItem) {
@@ -205,6 +272,7 @@ export function CatalogScreen() {
     setEditFamily(item.family);
     setEditUnit(item.unit);
     setEditLifecycle(item.lifecycle);setEditService(serviceDraft(item.serviceTerms));
+    setEditCosts(costRows(item.costSchedule));
     setResolved(null);
   }
 
@@ -214,7 +282,7 @@ export function CatalogScreen() {
       const created=await api.catalog.createCatalogItem({
         itemId:newId(),versionId:newId(),kind,sku:sku.trim(),name:name.trim(),
         description:description.trim(),category:category.trim(),family:family.trim(),
-        unit:unit.trim(),lifecycle,serviceTerms:serviceInput(createService),
+        unit:unit.trim(),lifecycle,serviceTerms:serviceInput(createService),costSchedule:costInput(createCosts),
         precondition:{idempotencyKey:newId()}
       });
       const item=created.item;
@@ -224,7 +292,7 @@ export function CatalogScreen() {
         precondition:{idempotencyKey:newId(),expectedVersion:item.versionNumber}
       });
       setSku("");setName("");setDescription("");setCategory("");setFamily("");
-      setUnit("each");setCreateService(serviceDraft());setKind(CatalogItemKind.PRODUCT);setLifecycle(CatalogLifecycle.ACTIVE);
+      setUnit("each");setCreateService(serviceDraft());setCreateCosts([]);setKind(CatalogItemKind.PRODUCT);setLifecycle(CatalogLifecycle.ACTIVE);
       setNotice("Каталожная позиция создана и опубликована.");
       await refresh();
       selectItem(item);
@@ -240,7 +308,7 @@ export function CatalogScreen() {
         itemId:selectedItem.itemId,versionId:newId(),kind:selectedItem.kind,
         sku:editSku.trim(),name:editName.trim(),description:editDescription.trim(),
         category:editCategory.trim(),family:editFamily.trim(),unit:editUnit.trim(),
-        lifecycle:editLifecycle,serviceTerms:serviceInput(editService),
+        lifecycle:editLifecycle,serviceTerms:serviceInput(editService),costSchedule:costInput(editCosts),
         precondition:{idempotencyKey:newId(),expectedVersion:selectedItem.versionNumber}
       });
       const item=updated.item;
@@ -360,7 +428,7 @@ export function CatalogScreen() {
     event.preventDefault();if(!canWrite)return;setError("");setNotice("");
     try {
       const created=await api.catalog.createPriceBook({
-        priceBookId:newId(),versionId:newId(),name:bookName.trim(),
+        priceBookId:newId(),versionId:newId(),name:bookName.trim(),...marginRuleInput(bookMargin),
         precondition:{idempotencyKey:newId()}
       });
       const book=created.priceBook;
@@ -378,7 +446,7 @@ export function CatalogScreen() {
     try {
       const created=await api.catalog.createPriceBookVersion({
         priceBookId:selectedBook.priceBookId,versionId:newId(),
-        name:nextBookName.trim()||selectedBook.name+" — новая версия",
+        name:nextBookName.trim()||selectedBook.name+" — новая версия",...marginRuleInput(nextBookMargin),
         precondition:{idempotencyKey:newId(),expectedVersion:selectedBook.versionNumber}
       });
       const book=created.priceBook;
@@ -497,6 +565,7 @@ export function CatalogScreen() {
         </label>
         <h4>Стандартные условия обслуживания</h4>
         <ServiceTermsEditor value={createService} onChange={setCreateService} disabled={busy}/>
+        <CostEditor rows={createCosts} onChange={setCreateCosts} disabled={busy}/>
         <Button type="submit" disabled={busy||!serviceReady(createService)||!sku.trim()||!name.trim()||!unit.trim()}>Создать и опубликовать</Button>
       </form>}
       <div className={styles.list}>
@@ -509,7 +578,7 @@ export function CatalogScreen() {
         </button>)}
         {!items.length?<p className={styles.muted}>Каталог пока пуст.</p>:null}
       </div>
-      {selectedItem&&<section><h3>Условия обслуживания версии {selectedItem.versionId}</h3><ServiceTermsSummary value={selectedItem.serviceTerms}/></section>}
+      {selectedItem&&<section><h3>Условия обслуживания версии {selectedItem.versionId}</h3><ServiceTermsSummary value={selectedItem.serviceTerms}/><CostSummary value={selectedItem.costSchedule} unit={selectedItem.unit}/></section>}
       {canWrite&&selectedItem?<form className={styles.form} onSubmit={createItemVersion}>
         <h3>Новая версия: {selectedItem.sku} · v{selectedItem.versionNumber}</h3>
         <label>Артикул / код<input required value={editSku} onChange={event=>setEditSku(event.target.value)}/></label>
@@ -517,7 +586,7 @@ export function CatalogScreen() {
         <label>Описание<input value={editDescription} onChange={event=>setEditDescription(event.target.value)}/></label>
         <label>Категория<input value={editCategory} onChange={event=>setEditCategory(event.target.value)}/></label>
         <label>Семейство<input value={editFamily} onChange={event=>setEditFamily(event.target.value)}/></label>
-        <label>Единица измерения<input required value={editUnit} onChange={event=>setEditUnit(event.target.value)}/></label>
+        <label>Единица измерения<input required value={editUnit} onChange={event=>{setEditUnit(event.target.value);setEditCosts([]);}}/></label>
         <label>Состояние
           <select value={editLifecycle} onChange={event=>setEditLifecycle(Number(event.target.value) as CatalogLifecycle)}>
             <option value={CatalogLifecycle.ACTIVE}>Активен</option>
@@ -527,6 +596,8 @@ export function CatalogScreen() {
         </label>
         <h4>Стандартные условия новой версии</h4>
         <ServiceTermsEditor value={editService} onChange={setEditService} disabled={busy||!selectedItem.publishedAt}/>
+        <p>Смена единицы измерения очищает список прежних стоимостей; введите стоимость новой единицы.</p>
+        <CostEditor rows={editCosts} onChange={setEditCosts} disabled={busy||!selectedItem.publishedAt}/>
         <Button type="submit" disabled={busy||!serviceReady(editService)||!selectedItem.publishedAt||!editSku.trim()||!editName.trim()||!editUnit.trim()}>Создать и опубликовать версию</Button>
         {!selectedItem.publishedAt?<Button type="button" onClick={()=>void publishItem()} disabled={busy}>Опубликовать черновую версию</Button>:null}
       </form>:null}
@@ -596,6 +667,8 @@ export function CatalogScreen() {
       <h2>Price Books</h2>
       {canWrite&&<form className={styles.form} onSubmit={createBook}>
         <label>Название прайс-листа<input required value={bookName} onChange={event=>setBookName(event.target.value)}/></label>
+        <label>Минимальная маржа (bps)<input inputMode="numeric" value={bookMargin} onChange={e=>setBookMargin(e.target.value)}/></label>
+        <p>0 — нулевой порог; пусто — правило не задано, требуется исключительное согласование.</p>
         <Button type="submit" disabled={busy||!bookName.trim()}>Создать прайс-лист</Button>
       </form>}
       <div className={styles.filters}>
@@ -608,12 +681,15 @@ export function CatalogScreen() {
           <strong>{book.name}</strong>
           <span>v{book.versionNumber} · {book.versionId}</span>
           <small>{book.publishedAt?dateText(book.publishedAt):"Черновик"} · {book.priceBookId}</small>
+          <span>Минимальная маржа: {book.minimumMarginBps===undefined?"не задана":book.minimumMarginBps+" bps"}</span>
         </button>)}
         {!books.length?<p className={styles.muted}>Прайс-листов пока нет.</p>:null}
       </div>
       {canWrite&&selectedBook?<form className={styles.form} onSubmit={createBookVersion}>
         <h3>Новая версия: {selectedBook.name} · v{selectedBook.versionNumber}</h3>
         <label>Название новой версии<input value={nextBookName} onChange={event=>setNextBookName(event.target.value)} placeholder={selectedBook.name+" — новая версия"}/></label>
+        <label>Минимальная маржа новой версии (bps)<input inputMode="numeric" value={nextBookMargin} onChange={e=>setNextBookMargin(e.target.value)}/></label>
+        <p>Пустое поле сохраняет прежний порог.</p>
         <Button type="submit" variant="secondary" disabled={busy||!selectedBook.publishedAt||!selectedBookIsCurrent}>Создать новую версию</Button>
         <Button type="button" onClick={()=>void publishBook()} disabled={busy||Boolean(selectedBook.publishedAt)}>Опубликовать выбранную версию</Button>
       </form>:null}
