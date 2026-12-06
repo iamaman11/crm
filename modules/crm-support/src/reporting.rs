@@ -159,6 +159,15 @@ fn add_total(total: &mut i64, value: i64) -> Result<(), SdkError> {
     Ok(())
 }
 
+// Fixed-point mean for the integer-only CRM wire contract. Intermediate
+// multiplication uses i128 so the recorded total cannot overflow it.
+fn mean_millis(total_seconds: i64, samples: u32) -> Option<i64> {
+    if samples == 0 {
+        return None;
+    }
+    i64::try_from(i128::from(total_seconds) * 1000 / i128::from(samples)).ok()
+}
+
 impl MilestoneSummary {
     fn record(&mut self, value: Observation) -> Result<(), SdkError> {
         match value {
@@ -182,13 +191,12 @@ impl MilestoneSummary {
         Ok(())
     }
 
-    pub fn wall_mean_seconds(&self) -> Option<f64> {
-        (self.samples > 0).then(|| self.wall_total_seconds as f64 / f64::from(self.samples))
+    pub fn wall_mean_millis(&self) -> Option<i64> {
+        mean_millis(self.wall_total_seconds, self.samples)
     }
 
-    pub fn business_mean_seconds(&self) -> Option<f64> {
-        (self.sla_samples > 0)
-            .then(|| self.sla_business_total_seconds as f64 / f64::from(self.sla_samples))
+    pub fn business_mean_millis(&self) -> Option<i64> {
+        mean_millis(self.sla_business_total_seconds, self.sla_samples)
     }
 }
 
@@ -297,8 +305,8 @@ impl Summary {
         Ok(())
     }
 
-    pub fn age_mean_seconds(&self) -> Option<f64> {
-        (self.age_samples > 0).then(|| self.age_total_seconds as f64 / f64::from(self.age_samples))
+    pub fn age_mean_millis(&self) -> Option<i64> {
+        mean_millis(self.age_total_seconds, self.age_samples)
     }
 }
 
@@ -420,16 +428,16 @@ mod tests {
         assert_eq!(report.groups.iter().map(|g| g.count).sum::<u32>(), 4);
         assert_eq!(report.reopened_cases, 1);
         assert_eq!(report.first_response.samples, 2);
-        assert_eq!(report.first_response.wall_mean_seconds(), Some(30.0));
+        assert_eq!(report.first_response.wall_mean_millis(), Some(30_000));
         assert_eq!(report.first_response.unknown, 1);
         assert_eq!(report.first_response.outside_interval, 1);
         assert_eq!(report.first_response.not_applicable, 1);
         assert_eq!(report.first_resolution.samples, 2);
-        assert_eq!(report.first_resolution.wall_mean_seconds(), Some(65.0));
+        assert_eq!(report.first_resolution.wall_mean_millis(), Some(65_000));
         assert_eq!(report.first_resolution.sla_samples, 1);
         assert_eq!(report.first_resolution.sla_breached, 1);
         assert_eq!(report.first_resolution.sla_unknown, 1);
-        assert_eq!(report.first_resolution.business_mean_seconds(), Some(10.0));
+        assert_eq!(report.first_resolution.business_mean_millis(), Some(10_000));
         assert_eq!(report.response_clock.breached, 1);
         assert_eq!(report.response_clock.not_breached, 2);
         assert_eq!(report.response_clock.paused, 1);
@@ -500,8 +508,8 @@ mod tests {
     #[test]
     fn empty_means_unknown_not_zero() {
         let report = Summary::default();
-        assert_eq!(report.age_mean_seconds(), None);
-        assert_eq!(report.first_response.wall_mean_seconds(), None);
-        assert_eq!(report.first_resolution.business_mean_seconds(), None);
+        assert_eq!(report.age_mean_millis(), None);
+        assert_eq!(report.first_response.wall_mean_millis(), None);
+        assert_eq!(report.first_resolution.business_mean_millis(), None);
     }
 }

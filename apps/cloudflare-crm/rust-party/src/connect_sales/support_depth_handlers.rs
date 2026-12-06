@@ -469,7 +469,7 @@ fn feedback_summary(
         attempts: sample.attempts(),
         responses: sample.responses,
         no_response: sample.no_response,
-        metric: sample.metric(kind),
+        metric_milli: sample.metric_milli(kind),
         ..Default::default()
     })
     .collect()

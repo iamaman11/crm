@@ -48,7 +48,7 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   assert.equal(report.summary?.firstResponse?.slaBreached,0);
   assert.equal(report.summary?.ageSamples,3);
   const ages=physical.filter(r=>r.status!=="resolved").map(r=>Number(report.capturedAtUnixSeconds)-Number(r.created_at));
-  assert.equal(report.summary?.ageMeanSeconds,ages.reduce((a,b)=>a+b,0)/ages.length);
+  assert.equal(report.summary?.ageMeanMillis,BigInt(ages.reduce((a,b)=>a+b,0))*1000n/BigInt(ages.length));
   for(const id of [closed,reopened]){
     const row=report.cases.find(r=>r.caseId===id);assert.ok(row);
     const events=await sql("SELECT kind,version,occurred_at FROM crm_support_case_events WHERE tenant=? AND case_id=? ORDER BY version",tenant,id);
@@ -119,7 +119,7 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   assert.equal(result.canWrite,false);assert.equal(result.records.length,2);
   assert.deepEqual(result.records.map(r=>[r.reference,r.version,r.score]),[["note-1",2n,2],["note-2",1n,undefined]]);
   const csat=result.summary.find(r=>r.measurement===FeedbackMeasurement.CSAT);
-  assert.equal(csat?.metric,0);assert.equal(csat?.attempts,2);assert.equal(csat?.responses,1);assert.equal(csat?.noResponse,1);
+  assert.equal(csat?.metricMilli,0n);assert.equal(csat?.attempts,2);assert.equal(csat?.responses,1);assert.equal(csat?.noResponse,1);
   assert.equal((await fixtureRpc(dispatch,d.listCaseFeedbackEvidence,viewer,{caseId:closed,includeHistory:true})).body.records.length,3);
   assert.equal((await fixtureRpcError(dispatch,d.listCaseFeedbackEvidence,tenantB,{caseId:closed})).status,404);
   const receipt=(await fixtureRpc(dispatch,d.getCaseDepthReceipt,viewer,{resourceId:closed,receiptIdempotencyKey:input.precondition.idempotencyKey})).body;

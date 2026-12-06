@@ -366,9 +366,9 @@ fn report_milestone_summary(
 ) -> wire::ReportMilestoneSummary {
     wire::ReportMilestoneSummary {
         samples: value.samples,
-        wall_mean_seconds: value.wall_mean_seconds(),
+        wall_mean_millis: value.wall_mean_millis(),
         sla_samples: value.sla_samples,
-        business_mean_seconds: value.business_mean_seconds(),
+        business_mean_millis: value.business_mean_millis(),
         sla_breached: value.sla_breached,
         sla_unknown: value.sla_unknown,
         unknown: value.unknown,
@@ -396,7 +396,7 @@ fn report_summary(value: crm_support::reporting::Summary) -> wire::ServiceReport
         backlog: value.backlog,
         resolved: value.resolved,
         age_samples: value.age_samples,
-        age_mean_seconds: value.age_mean_seconds(),
+        age_mean_millis: value.age_mean_millis(),
         age_unknown: value.age_unknown,
         reopened_cases: value.reopened_cases,
         groups: value

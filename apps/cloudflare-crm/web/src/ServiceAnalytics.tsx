@@ -30,6 +30,7 @@ const observationLabel:Readonly<Record<number,string>>={
   [ReportObservationState.NOT_APPLICABLE]:"Неприменимо",
 };
 const seconds=(value:bigint|number|undefined)=>value===undefined?"—":Number(value).toFixed(0)+" с";
+const meanSeconds=(value:bigint|undefined)=>value===undefined?"—":(Number(value)/1000).toFixed(3)+" с";
 const utc=(value:bigint)=>new Date(Number(value)*1000).toISOString();
 const inputDate=(value:number)=>new Date(value).toISOString().slice(0,16);
 function parseUtc(value:string):bigint {
@@ -54,7 +55,7 @@ function clockText(value:ReportClock|undefined){
 }
 function MilestoneSummary({title,value}:{title:string;value:ReportMilestoneSummary|undefined}){
   if(!value)return null;
-  return <p>{title}: {value.samples} наблюдений, среднее календарное {seconds(value.wallMeanSeconds)}, рабочее {seconds(value.businessMeanSeconds)} ({value.slaSamples} наблюдений SLA, {value.slaBreached} нарушений, {value.slaUnknown} неизвестно); вне периода {value.outsideInterval}, неизвестно {value.unknown}, неприменимо {value.notApplicable}.</p>;
+  return <p>{title}: {value.samples} наблюдений, среднее календарное {meanSeconds(value.wallMeanMillis)}, рабочее {meanSeconds(value.businessMeanMillis)} ({value.slaSamples} наблюдений SLA, {value.slaBreached} нарушений, {value.slaUnknown} неизвестно); вне периода {value.outsideInterval}, неизвестно {value.unknown}, неприменимо {value.notApplicable}.</p>;
 }
 function ClockSummary({title,value}:{title:string;value:ReportClockSummary|undefined}){
   if(!value)return null;
@@ -99,7 +100,7 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
       <p>Снимок: {utc(report.capturedAtUnixSeconds)}. Период: {utc(report.fromUnixSeconds)} — {utc(report.toUnixSeconds)}.</p>
       <p>{report.completeScope?"Полный результат выбранной области":"Частичный результат: показатели только для текущей страницы, не итог всей области"}.</p>
       <p>Обращений: {summary.cases} · Backlog: {summary.backlog} · Решено: {summary.resolved} · Повторно открыто за период: {summary.reopenedCases}.</p>
-      <p>Средний возраст backlog: {seconds(summary.ageMeanSeconds)} ({summary.ageSamples} наблюдений, {summary.ageUnknown} неизвестно).</p>
+      <p>Средний возраст backlog: {meanSeconds(summary.ageMeanMillis)} ({summary.ageSamples} наблюдений, {summary.ageUnknown} неизвестно).</p>
       <MilestoneSummary title="Первый ответ" value={summary.firstResponse}/><MilestoneSummary title="Первое решение" value={summary.firstResolution}/>
       <ClockSummary title="Текущий SLA ответа" value={summary.responseClock}/><ClockSummary title="Текущий SLA решения" value={summary.resolutionClock}/>
       <h3>Backlog по текущему назначению</h3>
@@ -116,7 +117,7 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
   </Card></section>;
 }
 function FeedbackMetric({value}:{value:FeedbackMeasurementSummary}){
-  return <p>{measurementLabel[value.measurement]??"Неизвестная метрика"}: {value.metric?.toFixed(1)??"—"} · ответов {value.responses} из {value.attempts} документированных попыток; без ответа {value.noResponse}.</p>;
+  return <p>{measurementLabel[value.measurement]??"Неизвестная метрика"}: {value.metricMilli===undefined?"—":(Number(value.metricMilli)/1000).toFixed(1)} · ответов {value.responses} из {value.attempts} документированных попыток; без ответа {value.noResponse}.</p>;
 }
 function FeedbackRecord({value}:{value:CaseFeedbackEvidence}){
   return <div><p>{value.reference} · {value.surveyId} v{value.surveyVersion.toString()} · запись v{value.version.toString()} · обращение v{value.caseVersion.toString()} · {measurementLabel[value.measurement]} · {sourceLabel[value.source]} · {value.outcome===FeedbackEvidenceOutcome.NO_RESPONSE?"Без ответа":"Оценка "+String(value.score)}</p>

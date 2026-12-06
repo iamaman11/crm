@@ -335,9 +335,10 @@ message ServiceReportBacklogGroup {
 
 message ReportMilestoneSummary {
   uint32 samples = 1;
-  optional double wall_mean_seconds = 2;
+  // Mean in milliseconds, truncated toward zero; absent for no observations.
+  optional int64 wall_mean_millis = 2;
   uint32 sla_samples = 3;
-  optional double business_mean_seconds = 4;
+  optional int64 business_mean_millis = 4;
   uint32 sla_breached = 5;
   uint32 sla_unknown = 6;
   uint32 unknown = 7;
@@ -359,7 +360,8 @@ message ServiceReportSummary {
   uint32 backlog = 2;
   uint32 resolved = 3;
   uint32 age_samples = 4;
-  optional double age_mean_seconds = 5;
+  // Mean backlog age in milliseconds; absent for no samples.
+  optional int64 age_mean_millis = 5;
   uint32 age_unknown = 6;
   uint32 reopened_cases = 7;
   repeated ServiceReportBacklogGroup groups = 8;
@@ -1026,7 +1028,8 @@ message FeedbackMeasurementSummary {
   uint32 no_response = 4;
   // CSAT positive percentage (4/5); NPS promoters minus detractors
   // percentage points; CES arithmetic mean. Denominator is responses.
-  optional double metric = 5;
+  // Thousandths of the stated unit, truncated toward zero; absent without responses.
+  optional int64 metric_milli = 5;
 }
 
 message ListCaseFeedbackEvidenceRequest {

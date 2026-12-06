@@ -77,17 +77,19 @@ impl Sample {
         self.responses + self.no_response
     }
 
-    pub fn metric(self, kind: SurveyKind) -> Option<f64> {
+    /// Thousandths of percent (CSAT), percentage points (NPS), or score (CES).
+    /// The signed integer quotient truncates toward zero.
+    pub fn metric_milli(self, kind: SurveyKind) -> Option<i64> {
         if self.responses == 0 {
             return None;
         }
-        let denominator = f64::from(self.responses);
+        let denominator = i64::from(self.responses);
         Some(match kind {
-            SurveyKind::Csat => 100.0 * f64::from(self.positive) / denominator,
+            SurveyKind::Csat => 100_000 * i64::from(self.positive) / denominator,
             SurveyKind::Nps => {
-                100.0 * (f64::from(self.promoters) - f64::from(self.detractors)) / denominator
+                100_000 * (i64::from(self.promoters) - i64::from(self.detractors)) / denominator
             }
-            SurveyKind::Ces => self.total_score as f64 / denominator,
+            SurveyKind::Ces => 1000 * self.total_score / denominator,
         })
     }
 }
@@ -127,10 +129,10 @@ mod tests {
         }
         assert_eq!(summary.csat.responses, 2);
         assert_eq!(summary.csat.attempts(), 3);
-        assert_eq!(summary.csat.metric(SurveyKind::Csat), Some(50.0));
-        assert_eq!(summary.nps.metric(SurveyKind::Nps), Some(100.0 / 3.0));
-        assert_eq!(summary.ces.metric(SurveyKind::Ces), Some(4.0));
-        assert_eq!(Sample::default().metric(SurveyKind::Ces), None);
+        assert_eq!(summary.csat.metric_milli(SurveyKind::Csat), Some(50_000));
+        assert_eq!(summary.nps.metric_milli(SurveyKind::Nps), Some(33_333));
+        assert_eq!(summary.ces.metric_milli(SurveyKind::Ces), Some(4_000));
+        assert_eq!(Sample::default().metric_milli(SurveyKind::Ces), None);
     }
 
     #[test]
