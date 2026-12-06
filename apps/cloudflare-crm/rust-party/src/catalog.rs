@@ -1056,10 +1056,13 @@ pub(crate) async fn update_item(
     item.cost_schedule = match draft.cost_schedule {
         Some(schedule) => Some(schedule),
         None => {
-            let previous = get_item_version(db, &actor.tenant, item_id, &identity.current_version_id)
-                .await
-                .map_err(storage_failure)?
-                .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?;
+            let previous =
+                get_item_version(db, &actor.tenant, item_id, &identity.current_version_id)
+                    .await
+                    .map_err(storage_failure)?
+                    .ok_or_else(|| {
+                        rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound)
+                    })?;
             if previous.unit == item.unit {
                 previous.cost_schedule
             } else {
@@ -1292,7 +1295,11 @@ pub(crate) async fn create_book(
     let intent = (&book.version_id, &book.name);
     let digest = match book.minimum_margin_bps {
         None => hash_input("create_price_book", &book.price_book_id, &intent),
-        Some(threshold) => hash_input("create_price_book", &book.price_book_id, &(intent, threshold)),
+        Some(threshold) => hash_input(
+            "create_price_book",
+            &book.price_book_id,
+            &(intent, threshold),
+        ),
     }
     .map_err(storage_failure)?;
     if let Some(receipt) = prior(db, &actor.tenant, key)
@@ -1395,11 +1402,18 @@ pub(crate) async fn create_book_version(
     .map_err(|error| rejected(error.code, error.category))?;
     book.minimum_margin_bps = match draft.minimum_margin_bps {
         Some(threshold) => Some(threshold),
-        None => get_book_version(db, &actor.tenant, book_id, &identity.current_version_id)
-            .await
-            .map_err(storage_failure)?
-            .ok_or_else(|| rejected("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND", ErrorCategory::NotFound))?
-            .minimum_margin_bps,
+        None => {
+            get_book_version(db, &actor.tenant, book_id, &identity.current_version_id)
+                .await
+                .map_err(storage_failure)?
+                .ok_or_else(|| {
+                    rejected(
+                        "CATALOG_PRICE_BOOK_VERSION_NOT_FOUND",
+                        ErrorCategory::NotFound,
+                    )
+                })?
+                .minimum_margin_bps
+        }
     };
     book.validate_persisted()
         .map_err(|error| rejected(error.code, error.category))?;

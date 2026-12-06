@@ -390,15 +390,16 @@ fn pinned_cost(
     currency: &str,
     now: i64,
 ) -> Option<QuoteCostSnapshot> {
-    item.resolve_cost(currency, now).map(|cost| QuoteCostSnapshot {
-        catalog_item_version_id: item.version_id.clone(),
-        unit: item.unit.clone(),
-        currency_code: cost.currency_code.clone(),
-        unit_minor: cost.unit_amount_minor_units.to_string(),
-        source_reference: cost.source_reference.clone(),
-        effective_from_unix_nanos: cost.effective_from_unix_nanos,
-        effective_to_unix_nanos: cost.effective_to_unix_nanos,
-    })
+    item.resolve_cost(currency, now)
+        .map(|cost| QuoteCostSnapshot {
+            catalog_item_version_id: item.version_id.clone(),
+            unit: item.unit.clone(),
+            currency_code: cost.currency_code.clone(),
+            unit_minor: cost.unit_amount_minor_units.to_string(),
+            source_reference: cost.source_reference.clone(),
+            effective_from_unix_nanos: cost.effective_from_unix_nanos,
+            effective_to_unix_nanos: cost.effective_to_unix_nanos,
+        })
 }
 
 async fn price_draft(

@@ -277,7 +277,10 @@ fn economics_wire(
         MarginAssessment::NoRule => wire::MarginAssessment::MARGIN_ASSESSMENT_NO_RULE,
     };
     let optional_money = |amount: &Option<String>| {
-        amount.as_deref().map(|raw| money(raw, currency)).transpose()
+        amount
+            .as_deref()
+            .map(|raw| money(raw, currency))
+            .transpose()
     };
     let lines = value
         .lines

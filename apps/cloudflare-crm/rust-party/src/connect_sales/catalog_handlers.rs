@@ -42,12 +42,14 @@ fn cost_input(
         .costs
         .iter()
         .map(|cost| {
-            let amount = cost.unit_amount.as_option().ok_or_else(|| {
-                ConnectError::invalid_argument("CATALOG_COST_AMOUNT_REQUIRED")
-            })?;
-            let from = cost.effective_from.as_option().ok_or_else(|| {
-                ConnectError::invalid_argument("CATALOG_COST_FROM_REQUIRED")
-            })?;
+            let amount = cost
+                .unit_amount
+                .as_option()
+                .ok_or_else(|| ConnectError::invalid_argument("CATALOG_COST_AMOUNT_REQUIRED"))?;
+            let from = cost
+                .effective_from
+                .as_option()
+                .ok_or_else(|| ConnectError::invalid_argument("CATALOG_COST_FROM_REQUIRED"))?;
             Ok(crm_catalog::CatalogCost {
                 currency_code: amount.currency_code.clone(),
                 unit_amount_minor_units: amount.minor_units,
@@ -422,7 +424,11 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .as_option()
             .map(super::service_terms_wire::terms_input)
             .transpose()?;
-        item.cost_schedule = input.cost_schedule.as_option().map(cost_input).transpose()?;
+        item.cost_schedule = input
+            .cost_schedule
+            .as_option()
+            .map(cost_input)
+            .transpose()?;
         let saved = catalog::create_item(&self.d1()?, &self.actor, item, &key, &self.request_id)
             .await
             .map_err(|failure| {
@@ -459,7 +465,11 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             family: input.family,
             unit: input.unit,
             lifecycle: lifecycle(input.lifecycle)?,
-            cost_schedule: input.cost_schedule.as_option().map(cost_input).transpose()?,
+            cost_schedule: input
+                .cost_schedule
+                .as_option()
+                .map(cost_input)
+                .transpose()?,
             service_terms: input
                 .service_terms
                 .as_option()
