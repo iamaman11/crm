@@ -170,7 +170,7 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
   </Card>;
 }
 
-function DraftInbox({account,draftId,refresh,admin}:{account:EmailAccount;draftId:string;refresh:Refresh;admin:boolean}){
+function DraftInbox({account,draftId,admin}:{account:EmailAccount;draftId:string;admin:boolean}){
   const accountId=account.accountId;
   const [cursor,setCursor]=useState("");
   const [thread,setThread]=useState("");
@@ -181,7 +181,9 @@ function DraftInbox({account,draftId,refresh,admin}:{account:EmailAccount;draftI
   const detail=useQuery(useCallback((signal:AbortSignal)=>draftId?
     api.emailInbox.getEmailDraft({accountId,draftId},{signal}):Promise.resolve(undefined),
   [accountId,draftId]));
-  const reload=async()=>{await Promise.all([drafts.reload(),detail.reload(),refresh()]);};
+  // Draft writes cannot change account metadata. Refresh the original record
+  // projections without tearing down the composer during its own readback.
+  const reload=async()=>{await Promise.all([drafts.reload(),detail.reload()]);};
   const selected=detail.error||detail.busy?undefined:detail.data?.draft;
   return <>
     <Card title="Локальные черновики">
@@ -279,8 +281,8 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         <QueryNotice query={selected}/>
         {!accountId&&<FeedbackPanel tone="warning" title="Выберите Email-аккаунт"/>}
         {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
-        {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={refresh}/>}
-        {account&&!manage&&account.canRead&&<DraftInbox key={account.accountId} account={account} draftId={draftId} refresh={refresh} admin={!!admin}/>}
+        {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={accounts.reload}/>}
+        {account&&!manage&&account.canRead&&<DraftInbox key={account.accountId} account={account} draftId={draftId} admin={!!admin}/>}
       </div>
     </div>}
   </>;
