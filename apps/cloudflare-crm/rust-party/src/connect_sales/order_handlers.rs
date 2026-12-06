@@ -470,12 +470,14 @@ fn return_intent_wire(value: &crm_orders::refund_intents::RefundIntent) -> wire:
         kind: match value.request.kind {
             ReturnKind::Return => wire::OrderReturnKind::ORDER_RETURN_KIND_RETURN,
             ReturnKind::Refund => wire::OrderReturnKind::ORDER_RETURN_KIND_REFUND,
-        }.into(),
+        }
+        .into(),
         amount: Some(core_v2::ExactMoney {
             minor_units: value.request.amount_minor,
             currency_code: value.request.currency_code.clone(),
             ..Default::default()
-        }).into(),
+        })
+        .into(),
         reason: value.request.reason.clone(),
         requested_by: value.requested_by.clone(),
         requested_at: Some(instant(value.requested_at)).into(),
@@ -495,13 +497,21 @@ impl OrdersV2Service {
         create: bool,
         command: owner::refund_intents::Command,
         operation: &'static str,
-    ) -> std::result::Result<(wire::OrderReturnIntent, core_v2::MutationReceipt), ConnectError> {
+    ) -> std::result::Result<(wire::OrderReturnIntent, core_v2::MutationReceipt), ConnectError>
+    {
         id(order_id)?;
         id(intent_id)?;
         let (key, expected) = wire_precondition(pre, create)?;
         let db = self.db()?;
-        let saved = owner::refund_intents::mutate(&self.context(&db, &key), order_id, intent_id, expected.unwrap_or(0), command)
-            .await.map_err(|failure| self.write_error(operation, failure))?;
+        let saved = owner::refund_intents::mutate(
+            &self.context(&db, &key),
+            order_id,
+            intent_id,
+            expected.unwrap_or(0),
+            command,
+        )
+        .await
+        .map_err(|failure| self.write_error(operation, failure))?;
         let receipt = core_v2::MutationReceipt {
             request_id: self.request_id.clone(),
             resource_version: saved.intent.version,
@@ -523,11 +533,18 @@ impl wire::OrderService for OrdersV2Service {
         use crm_orders::refund_intents::{RequestIntent, ReturnKind};
         let input = req.to_owned_message();
         let kind = match input.kind {
-            buffa::EnumValue::Known(wire::OrderReturnKind::ORDER_RETURN_KIND_RETURN) => ReturnKind::Return,
-            buffa::EnumValue::Known(wire::OrderReturnKind::ORDER_RETURN_KIND_REFUND) => ReturnKind::Refund,
+            buffa::EnumValue::Known(wire::OrderReturnKind::ORDER_RETURN_KIND_RETURN) => {
+                ReturnKind::Return
+            }
+            buffa::EnumValue::Known(wire::OrderReturnKind::ORDER_RETURN_KIND_REFUND) => {
+                ReturnKind::Refund
+            }
             _ => return Err(ConnectError::invalid_argument("ORDERS_RETURN_KIND_INVALID")),
         };
-        let amount = input.amount.as_option().ok_or_else(|| ConnectError::invalid_argument("ORDERS_RETURN_AMOUNT_REQUIRED"))?;
+        let amount = input
+            .amount
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("ORDERS_RETURN_AMOUNT_REQUIRED"))?;
         let command = owner::refund_intents::Command::Request {
             expected_order_version: input.expected_order_version,
             request: RequestIntent {
@@ -537,8 +554,21 @@ impl wire::OrderService for OrdersV2Service {
                 reason: input.reason.clone(),
             },
         };
-        let (intent, receipt) = self.write_return_intent(&input.order_id, &input.intent_id, input.precondition.as_option(), true, command, "RequestOrderReturnIntent").await?;
-        RpcResponse::ok(wire::RequestOrderReturnIntentResponse { intent: Some(intent).into(), receipt: Some(receipt).into(), ..Default::default() })
+        let (intent, receipt) = self
+            .write_return_intent(
+                &input.order_id,
+                &input.intent_id,
+                input.precondition.as_option(),
+                true,
+                command,
+                "RequestOrderReturnIntent",
+            )
+            .await?;
+        RpcResponse::ok(wire::RequestOrderReturnIntentResponse {
+            intent: Some(intent).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]
@@ -548,8 +578,21 @@ impl wire::OrderService for OrdersV2Service {
         req: ServiceRequest<'_, wire::CancelOrderReturnIntentRequest>,
     ) -> ServiceResult<wire::CancelOrderReturnIntentResponse> {
         let input = req.to_owned_message();
-        let (intent, receipt) = self.write_return_intent(&input.order_id, &input.intent_id, input.precondition.as_option(), false, owner::refund_intents::Command::Cancel(input.reason.clone()), "CancelOrderReturnIntent").await?;
-        RpcResponse::ok(wire::CancelOrderReturnIntentResponse { intent: Some(intent).into(), receipt: Some(receipt).into(), ..Default::default() })
+        let (intent, receipt) = self
+            .write_return_intent(
+                &input.order_id,
+                &input.intent_id,
+                input.precondition.as_option(),
+                false,
+                owner::refund_intents::Command::Cancel(input.reason.clone()),
+                "CancelOrderReturnIntent",
+            )
+            .await?;
+        RpcResponse::ok(wire::CancelOrderReturnIntentResponse {
+            intent: Some(intent).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]
@@ -561,22 +604,30 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         id(&input.intent_id)?;
         let db = self.db()?;
-        let value = owner::refund_intents::get(&db, &self.actor.tenant, &input.intent_id).await
+        let value = owner::refund_intents::get(&db, &self.actor.tenant, &input.intent_id)
+            .await
             .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
             .ok_or_else(|| ConnectError::not_found("ORDERS_RETURN_INTENT_NOT_FOUND"))?;
         let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
-            Some(key) => owner::refund_intents::evidence(&db, &self.actor.tenant, &input.intent_id, key).await
-                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?,
+            Some(key) => {
+                owner::refund_intents::evidence(&db, &self.actor.tenant, &input.intent_id, key)
+                    .await
+                    .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+            }
             None => None,
         };
         RpcResponse::ok(wire::GetOrderReturnIntentResponse {
             intent: Some(return_intent_wire(&value)).into(),
-            confirmed_mutation: evidence.map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                request_id: self.request_id.clone(),
-                resource_version: version,
-                original_request_id,
-                ..Default::default()
-            }).into(),
+            confirmed_mutation: evidence
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
+                .into(),
             ..Default::default()
         })
     }
@@ -590,20 +641,24 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         id(&input.order_id)?;
         let (cursor, size) = page(input.page.as_option())?;
-        if !cursor.is_empty() { id(cursor)?; }
+        if !cursor.is_empty() {
+            id(cursor)?;
+        }
         let db = self.db()?;
-        owner::get(&db, &self.actor.tenant, &input.order_id).await
+        owner::get(&db, &self.actor.tenant, &input.order_id)
+            .await
             .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
             .ok_or_else(|| ConnectError::not_found("ORDERS_NOT_FOUND"))?;
-        let (intents, next) = owner::refund_intents::list(&db, &self.actor.tenant, &input.order_id, cursor, size).await
-            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+        let (intents, next) =
+            owner::refund_intents::list(&db, &self.actor.tenant, &input.order_id, cursor, size)
+                .await
+                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(wire::ListOrderReturnIntentsResponse {
             intents: intents.iter().map(return_intent_wire).collect(),
             page_info: Some(page_info(next)).into(),
             ..Default::default()
         })
     }
-
 
     #[worker::send]
     async fn get_order_settlement(

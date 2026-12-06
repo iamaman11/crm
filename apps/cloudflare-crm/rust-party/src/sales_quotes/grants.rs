@@ -71,7 +71,11 @@ fn replay(row: Row, digest: &str) -> d1_write::WriteResult<Saved> {
     })
 }
 
-pub(crate) async fn get(db: &D1Database, tenant: &str, grant_id: &str) -> Result<Option<QuoteGrant>> {
+pub(crate) async fn get(
+    db: &D1Database,
+    tenant: &str,
+    grant_id: &str,
+) -> Result<Option<QuoteGrant>> {
     bind(db,
         "SELECT state,digest,request_id FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=? ORDER BY version DESC LIMIT 1",
         &[text(tenant),text(grant_id)])?.first::<Row>(None).await?
@@ -87,7 +91,8 @@ pub(crate) async fn evidence(
     let row = bind(db,
         "SELECT state,digest,request_id FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=? AND idempotency_key=?",
         &[text(tenant),text(grant_id),text(key)])?.first::<Row>(None).await?;
-    row.map(|row| Ok((decode(&row)?.version, row.request_id))).transpose()
+    row.map(|row| Ok((decode(&row)?.version, row.request_id)))
+        .transpose()
 }
 
 pub(crate) async fn list(
@@ -100,7 +105,11 @@ pub(crate) async fn list(
     let rows = bind(db,
         "SELECT g.state,g.digest,g.request_id FROM crm_sales_quote_grant_events g WHERE g.tenant=? AND g.quote_id=? AND g.grant_id>? AND g.version=(SELECT MAX(e.version) FROM crm_sales_quote_grant_events e WHERE e.tenant=g.tenant AND e.grant_id=g.grant_id) ORDER BY g.grant_id LIMIT ?",
         &[text(tenant),text(quote_id),text(after),number((size+1) as i64)])?.all().await?;
-    let mut grants = rows.results::<Row>()?.iter().map(decode).collect::<Result<Vec<_>>>()?;
+    let mut grants = rows
+        .results::<Row>()?
+        .iter()
+        .map(decode)
+        .collect::<Result<Vec<_>>>()?;
     let next = if grants.len() > size {
         grants.truncate(size);
         grants.last().map(|g| g.grant_id.clone())
@@ -118,12 +127,18 @@ pub(crate) async fn mutate(
     command: Command,
 ) -> d1_write::WriteResult<Saved> {
     if ctx.actor.role != "admin" {
-        return Err(d1_write::rejected("SALES_QUOTE_GRANT_DENIED", ErrorCategory::Authorization));
+        return Err(d1_write::rejected(
+            "SALES_QUOTE_GRANT_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
     if !id(grant_id) || !id(quote_id) || !(8..=120).contains(&ctx.key.len()) {
-        return Err(d1_write::rejected("SALES_QUOTE_GRANT_INVALID", ErrorCategory::InvalidArgument));
+        return Err(d1_write::rejected(
+            "SALES_QUOTE_GRANT_INVALID",
+            ErrorCategory::InvalidArgument,
+        ));
     }
-    let bytes = serde_json::to_vec(&(&ctx.actor.identity,grant_id,quote_id,expected,&command))
+    let bytes = serde_json::to_vec(&(&ctx.actor.identity, grant_id, quote_id, expected, &command))
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let digest = format!("{:x}", Sha256::digest(bytes));
     if let Some(row) = prior(ctx).await.map_err(read_failed)? {
@@ -134,42 +149,83 @@ pub(crate) async fn mutate(
     let missing = || d1_write::rejected("SALES_QUOTE_GRANT_NOT_FOUND", ErrorCategory::NotFound);
     let (grant, action, previous_version) = match command {
         Command::Issue(input) => {
-            if expected.is_some() || get(ctx.db,&ctx.actor.tenant,grant_id).await.map_err(read_failed)?.is_some() {
+            if expected.is_some()
+                || get(ctx.db, &ctx.actor.tenant, grant_id)
+                    .await
+                    .map_err(read_failed)?
+                    .is_some()
+            {
                 return Err(conflict());
             }
-            let quote = quote_get(ctx.db,&ctx.actor.tenant,quote_id,None).await.map_err(read_failed)?
-                .ok_or_else(|| d1_write::rejected("SALES_QUOTE_NOT_FOUND",ErrorCategory::NotFound))?;
-            let member_version = access_members::member_version(ctx.db,&ctx.actor.tenant,&input.subject)
-                .await.map_err(read_failed)?.ok_or_else(|| d1_write::rejected("SALES_QUOTE_GRANT_SUBJECT_INACTIVE",ErrorCategory::Authorization))?;
+            let quote = quote_get(ctx.db, &ctx.actor.tenant, quote_id, None)
+                .await
+                .map_err(read_failed)?
+                .ok_or_else(|| {
+                    d1_write::rejected("SALES_QUOTE_NOT_FOUND", ErrorCategory::NotFound)
+                })?;
+            let member_version =
+                access_members::member_version(ctx.db, &ctx.actor.tenant, &input.subject)
+                    .await
+                    .map_err(read_failed)?
+                    .ok_or_else(|| {
+                        d1_write::rejected(
+                            "SALES_QUOTE_GRANT_SUBJECT_INACTIVE",
+                            ErrorCategory::Authorization,
+                        )
+                    })?;
             let authority = QuoteGrantAuthority {
                 tenant: ctx.actor.tenant.clone(),
                 quote_id: quote.quote_id,
                 quote_revision: quote.revision,
                 quote_version: quote.version,
                 quote_status: quote.status,
-                quote_expires_at_unix_nanos: quote.expires_at.parse().map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?,
+                quote_expires_at_unix_nanos: quote
+                    .expires_at
+                    .parse()
+                    .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?,
                 subject: input.subject.clone(),
                 member_version,
             };
-            (QuoteGrant::issue(grant_id,&input,&authority,&ctx.actor.identity,now).map_err(domain)?,"issue",0)
+            (
+                QuoteGrant::issue(grant_id, &input, &authority, &ctx.actor.identity, now)
+                    .map_err(domain)?,
+                "issue",
+                0,
+            )
         }
         Command::Revoke => {
-            let current = get(ctx.db,&ctx.actor.tenant,grant_id).await.map_err(read_failed)?.ok_or_else(missing)?;
-            if current.quote_id != quote_id { return Err(missing()); }
+            let current = get(ctx.db, &ctx.actor.tenant, grant_id)
+                .await
+                .map_err(read_failed)?
+                .ok_or_else(missing)?;
+            if current.quote_id != quote_id {
+                return Err(missing());
+            }
             let previous_version = expected.ok_or_else(conflict)?;
-            (current.revoke(previous_version,&ctx.actor.identity,now).map_err(domain)?,"revoke",previous_version)
+            (
+                current
+                    .revoke(previous_version, &ctx.actor.identity, now)
+                    .map_err(domain)?,
+                "revoke",
+                previous_version,
+            )
         }
     };
-    let state = serde_json::to_string(&grant).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let state =
+        serde_json::to_string(&grant).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let write = bind(ctx.db,
         "INSERT INTO crm_sales_quote_grant_events(tenant,grant_id,quote_id,version,action,state,actor,request_id,occurred_at_unix_nanos,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_quote_grant_events WHERE tenant=? AND idempotency_key=?) AND (?='revoke' OR (EXISTS(SELECT 1 FROM crm_sales_quote_events q WHERE q.tenant=? AND q.quote_id=? AND q.version=CAST(? AS INTEGER) AND q.revision=CAST(? AS INTEGER) AND q.status='approved' AND q.expires_at_unix_nanos>=CAST(? AS INTEGER) AND q.version=(SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=q.tenant AND quote_id=q.quote_id)) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND version=CAST(? AS INTEGER))))",
         &[text(&ctx.actor.tenant),text(grant_id),text(quote_id),number(grant.version),text(action),text(&state),text(&ctx.actor.identity),text(ctx.request_id),number(now),text(ctx.key),text(&digest),
           text(&ctx.actor.tenant),text(grant_id),number(previous_version),text(&ctx.actor.tenant),text(ctx.key),
           text(action),text(&ctx.actor.tenant),text(quote_id),number(grant.quote_version),number(grant.quote_revision),number(grant.expires_at_unix_nanos),
           text(&ctx.actor.tenant),text(&grant.subject),number(grant.member_version)]) .map_err(read_failed)?.run().await;
-    match d1_write::confirm(write,prior(ctx),CONFLICT,UNCONFIRMED).await? {
-        d1_write::Confirmation::Applied => Ok(Saved{grant,original_request_id:ctx.request_id.to_owned(),replayed:false}),
-        d1_write::Confirmation::Replayed(row) => replay(row,&digest),
+    match d1_write::confirm(write, prior(ctx), CONFLICT, UNCONFIRMED).await? {
+        d1_write::Confirmation::Applied => Ok(Saved {
+            grant,
+            original_request_id: ctx.request_id.to_owned(),
+            replayed: false,
+        }),
+        d1_write::Confirmation::Replayed(row) => replay(row, &digest),
     }
 }
 
@@ -197,7 +253,9 @@ pub(crate) async fn check(
     let row = bind(db,
         "SELECT g.state,q.revision quote_revision,q.version quote_version,q.status quote_status,CAST(q.expires_at_unix_nanos AS TEXT) quote_expiry,CAST(m.version AS TEXT) member_version FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_events q ON q.tenant=g.tenant AND q.quote_id=g.quote_id JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=? AND m.active=1 WHERE g.tenant=? AND g.quote_id=? AND g.grant_id=? AND json_extract(g.state,'$.subject')=m.email AND g.version=(SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id) AND q.version=(SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=q.tenant AND quote_id=q.quote_id)",
         &[text(&actor.identity),text(&actor.tenant),text(quote_id),text(grant_id)])?.first::<CheckRow>(None).await?;
-    let Some(row) = row else { return Ok(None); };
+    let Some(row) = row else {
+        return Ok(None);
+    };
     let grant: QuoteGrant = serde_json::from_str(&row.state).map_err(|_| corrupt())?;
     let authority = QuoteGrantAuthority {
         tenant: actor.tenant.clone(),
@@ -209,5 +267,7 @@ pub(crate) async fn check(
         subject: actor.identity.clone(),
         member_version: row.member_version.parse().map_err(|_| corrupt())?,
     };
-    Ok(grant.permits(version,action,&authority,now).then_some(grant))
+    Ok(grant
+        .permits(version, action, &authority, now)
+        .then_some(grant))
 }

@@ -124,15 +124,29 @@ pub(crate) async fn mutate(
     if !valid_id(order_id) || !valid_id(intent_id) || !(8..=120).contains(&ctx.key.len()) {
         return Err(invalid("ORDERS_RETURN_INTENT_INVALID"));
     }
-    let digest = digest(ctx, order_id, expected, "return_intent", &(intent_id, &command))?;
+    let digest = digest(
+        ctx,
+        order_id,
+        expected,
+        "return_intent",
+        &(intent_id, &command),
+    )?;
     if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
         return replay(receipt, &digest);
     }
     let tenant = &ctx.actor.tenant;
     let now = crate::now_nanos();
     let (intent, action) = match command {
-        Command::Request { expected_order_version, request } => {
-            if expected != 0 || get(ctx.db, tenant, intent_id).await.map_err(read_failed)?.is_some() {
+        Command::Request {
+            expected_order_version,
+            request,
+        } => {
+            if expected != 0
+                || get(ctx.db, tenant, intent_id)
+                    .await
+                    .map_err(read_failed)?
+                    .is_some()
+            {
                 return Err(conflict(INTENT_CONFLICT));
             }
             let order = super::load(ctx.db, tenant, order_id)
@@ -140,8 +154,15 @@ pub(crate) async fn mutate(
                 .map_err(read_failed)?
                 .ok_or_else(|| rejected("ORDERS_NOT_FOUND", ErrorCategory::NotFound))?;
             (
-                RefundIntent::request(intent_id, &order, expected_order_version, request, &ctx.actor.identity, now)
-                    .map_err(domain)?,
+                RefundIntent::request(
+                    intent_id,
+                    &order,
+                    expected_order_version,
+                    request,
+                    &ctx.actor.identity,
+                    now,
+                )
+                .map_err(domain)?,
                 "request",
             )
         }
@@ -150,9 +171,13 @@ pub(crate) async fn mutate(
                 .await
                 .map_err(read_failed)?
                 .filter(|intent| intent.order_id == order_id)
-                .ok_or_else(|| rejected("ORDERS_RETURN_INTENT_NOT_FOUND", ErrorCategory::NotFound))?;
+                .ok_or_else(|| {
+                    rejected("ORDERS_RETURN_INTENT_NOT_FOUND", ErrorCategory::NotFound)
+                })?;
             (
-                current.cancel(expected, &reason, &ctx.actor.identity, now).map_err(domain)?,
+                current
+                    .cancel(expected, &reason, &ctx.actor.identity, now)
+                    .map_err(domain)?,
                 "cancel",
             )
         }
