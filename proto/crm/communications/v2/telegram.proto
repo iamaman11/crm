@@ -651,7 +651,6 @@ message GetEmailMutationReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
-
 enum EmailDraftState {
   EMAIL_DRAFT_STATE_UNSPECIFIED = 0;
   EMAIL_DRAFT_STATE_LOCAL_ONLY = 1;
