@@ -1221,7 +1221,10 @@ pub async fn list_threads(
             "ambiguous" => ObservationThreadState::Ambiguous,
             _ => return Err(Error::Storage),
         };
-        let message_count = row.message_count.parse::<u64>().map_err(|_| Error::Storage)?;
+        let message_count = row
+            .message_count
+            .parse::<u64>()
+            .map_err(|_| Error::Storage)?;
         if message_count == 0 {
             return Err(Error::Storage);
         }
