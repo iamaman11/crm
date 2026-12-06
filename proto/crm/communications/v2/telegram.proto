@@ -166,6 +166,7 @@ message TelegramConversation {
 enum AttachmentAvailability {
   ATTACHMENT_AVAILABILITY_UNSPECIFIED = 0;
   ATTACHMENT_AVAILABILITY_METADATA_ONLY = 1;
+  ATTACHMENT_AVAILABILITY_QUARANTINED = 2;
 }
 
 // Exact source observation. The identifier is not a storage/download handle.
@@ -824,6 +825,16 @@ message GetEmailObservationRequest {
   string observation_id = 2;
 }
 
+// Opaque, message-scoped metadata identity, never a download handle.
+// The encrypted observation retains the original source reference.
+message EmailObservationAttachmentMetadata {
+  string attachment_id = 1;
+  string source_observation_id = 2;
+  string media_type = 3;
+  optional uint64 size_bytes = 4;
+  AttachmentAvailability availability = 5;
+}
+
 message GetEmailObservationResponse {
   EmailObservation observation = 1;
   string body = 2;
@@ -831,6 +842,8 @@ message GetEmailObservationResponse {
   repeated string references = 4;
   EmailThreadState thread_state = 5;
   optional string root_message_id = 6;
+  bool attachment_metadata_observed = 7;
+  repeated EmailObservationAttachmentMetadata attachments = 8;
 }
 
 service EmailInboxService {

@@ -174,7 +174,11 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     const cipher = createCipheriv("aes-256-gcm",deriveObservationKey(observationDomain),nonce);
     cipher.setAAD(Buffer.from([observationDomain,"tenant-a",emailId,key].join("\0")));
     const content = {message_id:messageId,source_id:sourceId,sender:"sender@example.test",recipients:["recipient@example.test"],
-      subject:"Observed test email",body:"Encrypted observation body",in_reply_to:[],references};
+      subject:"Observed test email",body:"Encrypted observation body",in_reply_to:[],references,
+      ...(references.length?{attachments:[
+        {source_reference:"test-part-1",media_type:"Application/PDF",size_bytes:"101"},
+        {source_reference:"test-part-2",media_type:"image/png",size_bytes:"9223372036854775808"},
+      ]}:{})};
     const bytes=Buffer.concat([cipher.update(JSON.stringify(content),"utf8"),cipher.final(),cipher.getAuthTag()]);
     await sql("INSERT INTO crm_email_observations(tenant,account_id,message_key,source_key,direction,occurred_at,observed_at,reference_keys,ciphertext,nonce,key_version) "+
       "VALUES('tenant-a',?,?,?,'inbound',CAST(? AS INTEGER),CAST(? AS INTEGER),?,X'"+bytes.toString("hex")+"',X'"+nonce.toString("hex")+"',1)",
@@ -186,10 +190,20 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(pendingObservation.body.threadState,3);
   assert.equal(pendingObservation.body.rootMessageId,undefined);
   assert.equal(pendingObservation.body.body,"Encrypted observation body");
+  assert.equal(pendingObservation.body.attachmentMetadataObserved,true);
+  assert.deepEqual(pendingObservation.body.attachments.map(item=>[
+    item.sourceObservationId,item.mediaType,item.sizeBytes,item.availability,
+  ]),[[childObservation,"application/pdf",101n,1],[childObservation,"image/png",9223372036854775808n,2]]);
+  assert.ok(pendingObservation.body.attachments.every(item=>/^[a-f0-9]{64}$/.test(item.attachmentId)));
+  assert.equal(new Set(pendingObservation.body.attachments.map(item=>item.attachmentId)).size,2);
   const parentObservation=await seedObservation(parentMessageId,[],"100");
   const resolvedObservation=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:childObservation});
   assert.equal(resolvedObservation.body.threadState,2);
   assert.equal(resolvedObservation.body.rootMessageId,parentMessageId);
+  assert.deepEqual(resolvedObservation.body.attachments,pendingObservation.body.attachments);
+  const parentDetails=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:parentObservation});
+  assert.equal(parentDetails.body.attachmentMetadataObserved,false);
+  assert.deepEqual(parentDetails.body.attachments,[]);
   const observedPage=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{accountId:emailId,page:{pageSize:1}});
   assert.equal(observedPage.body.observations[0]?.observationId,childObservation);
   const observedToken=observedPage.body.pageInfo?.nextPageToken;

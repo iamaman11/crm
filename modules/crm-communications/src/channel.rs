@@ -620,9 +620,13 @@ impl UnavailableAttachment {
             .ok_or_else(|| invalid("COMMUNICATIONS_ATTACHMENT_TYPE_INVALID"))?;
         let token = |value: &str| {
             !value.is_empty()
+                && value.len() <= 127
                 && value
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))^_.+-".contains(&byte))
         };
         if !token(kind) || !token(subtype) {
             return Err(invalid("COMMUNICATIONS_ATTACHMENT_TYPE_INVALID"));
@@ -647,6 +651,14 @@ impl UnavailableAttachment {
 
     pub const fn availability(&self) -> AttachmentAvailability {
         self.availability
+    }
+
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    pub const fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes
     }
 
     pub fn may_disclose_metadata(

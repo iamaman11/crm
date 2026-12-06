@@ -787,6 +787,20 @@ pub struct ObservationPayload {
     pub body: String,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
+    // Absent means the adapter did not observe attachment metadata.
+    attachments: Option<Vec<ObservationAttachmentPayload>>,
+}
+
+#[derive(Deserialize)]
+struct ObservationAttachmentPayload {
+    source_reference: String,
+    media_type: String,
+    size_bytes: Option<String>,
+}
+
+pub struct ObservationAttachmentView {
+    pub attachment_id: String,
+    pub metadata: crm_communications::UnavailableAttachment,
 }
 
 pub struct ObservationView {
@@ -795,6 +809,7 @@ pub struct ObservationView {
     pub occurred_at: String,
     pub observed_at: String,
     pub payload: ObservationPayload,
+    pub attachments: Option<Vec<ObservationAttachmentView>>,
 }
 
 const OBSERVATION_COLUMNS: &str = "o.message_key,o.source_key,o.direction,CAST(o.occurred_at AS TEXT) AS occurred_at,CAST(o.observed_at AS TEXT) AS observed_at,o.reference_keys,o.ciphertext,o.nonce,o.key_version";
@@ -858,7 +873,54 @@ async fn decode_observation(
     .map_err(|_| Error::Storage)?;
     let payload: ObservationPayload =
         serde_json::from_str(&plaintext).map_err(|_| Error::Storage)?;
-    observation_headers(actor, account, &payload)?;
+    let (identity, _) = observation_headers(actor, account, &payload)?;
+    let owner = crm_communications::ChannelMessageIdentity::Email(identity);
+    let attachments = if let Some(items) = &payload.attachments {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut result = Vec::new();
+        for item in items {
+            if !seen.insert(item.source_reference.as_str()) {
+                return Err(Error::Storage);
+            }
+            let size = item
+                .size_bytes
+                .as_deref()
+                .map(|value| {
+                    let parsed = value.parse::<u64>().map_err(|_| Error::Storage)?;
+                    if parsed.to_string() != value {
+                        return Err(Error::Storage);
+                    }
+                    Ok(parsed)
+                })
+                .transpose()?;
+            // D1 uses signed 64-bit sizes. Out-of-range metadata is
+            // quarantined, not a claim that the bytes were inspected.
+            let metadata = crm_communications::UnavailableAttachment::try_new(
+                owner.clone(),
+                &item.source_reference,
+                &item.media_type,
+                size,
+                i64::MAX as u64,
+            )
+            .map_err(|_| Error::Storage)?;
+            let attachment_id = email_observation_fingerprint(
+                env,
+                &actor.tenant,
+                account.as_str(),
+                &format!("attachment:{}", row.message_key),
+                &item.source_reference,
+            )
+            .await
+            .map_err(|_| Error::Storage)?;
+            result.push(ObservationAttachmentView {
+                attachment_id,
+                metadata,
+            });
+        }
+        Some(result)
+    } else {
+        None
+    };
     if payload.source_id.is_empty() || payload.source_id.chars().any(char::is_control) {
         return Err(Error::Storage);
     }
@@ -914,6 +976,7 @@ async fn decode_observation(
         occurred_at: row.occurred_at,
         observed_at: row.observed_at,
         payload,
+        attachments,
     })
 }
 

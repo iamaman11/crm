@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
-import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,MemberRole,
+import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,AttachmentAvailability,MemberRole,
   ContactPointKind,ContactPointStatus,type EmailAccount,type EmailDraft,type EmailObservation} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -198,6 +198,14 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
       <p>Message-ID: {detail.data.observation.messageId}</p>
       <p>{detail.data.rootMessageId?"Корень цепочки: "+detail.data.rootMessageId:"Связь цепочки не подтверждена"}</p>
       <div className={styles.bubble}><p>{detail.data.body}</p></div>
+      <h4>Вложения</h4>
+      {!detail.data.attachmentMetadataObserved?<p>Сведения о вложениях недоступны.</p>:
+        detail.data.attachments.length===0?<p>Вложения не наблюдались.</p>:
+          <ul>{detail.data.attachments.map(attachment=><li key={attachment.attachmentId}>
+            {attachment.mediaType} · {attachment.sizeBytes===undefined?"Размер неизвестен":attachment.sizeBytes.toString()+" байт"} · {
+              attachment.availability===AttachmentAvailability.QUARANTINED?"Метаданные в карантине":"Только метаданные"}.
+            Файл недоступен для загрузки; проверка содержимого не подтверждена.
+          </li>)}</ul>}
     </>}</>}
   </Card>
     {account.canReply&&!detail.busy&&!detail.error&&detail.data?.observation?.direction===EmailObservationDirection.INBOUND&&
