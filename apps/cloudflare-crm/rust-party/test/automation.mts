@@ -9,7 +9,7 @@ import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/par
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { CustomerSuccessService, HealthSnapshotStatus } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
-import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
@@ -44,7 +44,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      accountId:caseAccountId,primaryPartyId:partyId,name:caseAccountId,precondition:key("account")
    })).status,200);
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
-     email:person,role:1,precondition:key("person")
+     email:person,role:MemberRole.ADMIN,precondition:key("person")
    })).status,200);
    assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{
      teamId,name:teamId,description:"Automation fixture",
@@ -60,6 +60,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      priority:CasePriority.NORMAL,queueId:q1,assigneeIdentity:"native-a@example.test",
      precondition:key("case")
    })).status,200);
+   // Support only permits active Admins as assignees; the dedicated member
+   // above is intentionally not the Viewer used by other Task fixtures.
    // One owner event before publication must not be backfilled.
    assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{
      caseId,queueId:q1,assigneeIdentity:person,precondition:key("before",1n)
@@ -84,6 +86,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,c.addInternalNote,admin,{
      caseId,text:"Non-assignment fixture",precondition:key("note",4n)
    })).body.case?.version,5n);
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{
+     caseId,queueId:q2,assigneeIdentity:"native-a@example.test",precondition:key("unchanged",5n)
+   })).body.case?.version,6n);
+   await fixtureRpc(dispatch,c.getCase,viewer,{caseId});
    await tick();await tick();
    const persisted=await rows();
    assert.deepEqual(persisted.map(r=>r.source_version),[3,4]);
@@ -104,7 +110,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",
      original_support_receipts:true,publication_fence:true,assignee_change:true,queue_change:true,
-     unrelated_note_ignored:true,replay_once:true,tenant_isolation:true}));
+     unrelated_note_ignored:true,unchanged_assignment_ignored:true,read_ignored:true,replay_once:true,tenant_isolation:true}));
 
    // P186: owner-scored comparable bands, not an Automation-side rubric.
    // The dedicated active Account has no contacts or Sales deals. Its normal
@@ -200,7 +206,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(changedTeam.status,200,formatRpcFailure(changedTeam));
    assert.equal(changedTeam.body.task?.version,3n);
    const ordinaryUpdate=await fixtureRpc(dispatch,tasks.updateTask,admin,{
-     taskId:sourceTask,subject:{set:"Ordinary subject change"},precondition:key("task-title",3n)
+     taskId:sourceTask,subject:{operation:{case:"set",value:"Ordinary subject change"}},precondition:key("task-title",3n)
    });
    assert.equal(ordinaryUpdate.status,200,formatRpcFailure(ordinaryUpdate));
    assert.equal(ordinaryUpdate.body.task?.version,4n);

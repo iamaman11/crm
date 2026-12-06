@@ -1515,7 +1515,10 @@ async fn claim_scheduled_run(
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
     let stored_source_type = if matches!(
         source_type,
-        "deal_changed" | "case_assignment_changed" | "health_threshold_crossed" | "task_assignment_changed"
+        "deal_changed"
+            | "case_assignment_changed"
+            | "health_threshold_crossed"
+            | "task_assignment_changed"
     ) {
         "deal_created"
     } else {
