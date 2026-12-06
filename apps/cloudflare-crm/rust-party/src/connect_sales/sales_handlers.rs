@@ -89,6 +89,7 @@ impl GroupRow {
 }
 
 mod partner_grants;
+mod partner_programs;
 mod partner_registration;
 
 mod sales_export;
@@ -1567,6 +1568,24 @@ pub(super) fn deal_create_input(
 }
 
 impl sale_wire::DealService for SalesV2Service {
+    #[worker::send]
+    async fn set_partner_program(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::SetPartnerProgramRequest>,
+    ) -> ServiceResult<sale_wire::SetPartnerProgramResponse> {
+        self.record_partner_program(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_partner_program(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetPartnerProgramRequest>,
+    ) -> ServiceResult<sale_wire::GetPartnerProgramResponse> {
+        self.read_partner_program(req.to_owned_message()).await
+    }
+
     #[worker::send]
     async fn issue_deal_partner_grant(
         &self,

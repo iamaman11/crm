@@ -1522,6 +1522,8 @@ message PartnerRegistration {
   optional int64 decision_deal_version = 15;
   optional int64 decision_partner_account_version = 16;
   PartnerGrantReference grant = 17;
+  optional int64 program_version = 18;
+  optional int64 decision_program_version = 19;
 }
 message RegisterDealPartnerRequest {
   string registration_id = 1;
@@ -1585,6 +1587,7 @@ message PartnerRegistrationGrant {
   google.protobuf.Timestamp issued_at = 12;
   optional string revoked_by = 13;
   google.protobuf.Timestamp revoked_at = 14;
+  optional int64 program_version = 15;
 }
 message IssueDealPartnerGrantRequest {
   string grant_id = 1;
@@ -1625,7 +1628,47 @@ message ListDealPartnerGrantsResponse {
   repeated PartnerRegistrationGrant grants = 1;
   crm.core.v2.PageInfo page_info = 2;
 }
+message PartnerProgramTerms {
+  string program = 1;
+  string tier = 2;
+  string certification_reference = 3;
+  google.protobuf.Timestamp certified_until = 4;
+  bool source = 5;
+  bool influence = 6;
+  bool active = 7;
+}
+message PartnerProgram {
+  string account_id = 1;
+  int64 account_version = 2;
+  int64 version = 3;
+  PartnerProgramTerms terms = 4;
+  string actor = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+message SetPartnerProgramRequest {
+  string account_id = 1;
+  PartnerProgramTerms terms = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message SetPartnerProgramResponse {
+  PartnerProgram program = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartnerProgramRequest {
+  string account_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetPartnerProgramResponse {
+  PartnerProgram program = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
 service DealService {
+  rpc SetPartnerProgram(SetPartnerProgramRequest) returns (SetPartnerProgramResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartnerProgram(GetPartnerProgramRequest) returns (GetPartnerProgramResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc IssueDealPartnerGrant(IssueDealPartnerGrantRequest) returns (IssueDealPartnerGrantResponse) {
     option idempotency_level = IDEMPOTENT;
   }

@@ -33,6 +33,8 @@ pub(super) fn wire(
                 ..Default::default()
             })
             .into(),
+        program_version: value.program_version,
+        decision_program_version: value.decision_program_version,
         registered_by: value.registered_by.clone(),
         registered_at: Some(ContactPointV2Service::timestamp(value.registered_at)).into(),
         decision: value

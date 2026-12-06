@@ -178,7 +178,7 @@ CREATE TRIGGER crm_sales_partner_registration_guard BEFORE INSERT ON crm_sales_p
     OR COALESCE(length(trim(json_extract(NEW.state,'$.decision.reason'))),0)=0
     OR NOT EXISTS(SELECT 1 FROM crm_sales_partner_registration_events p WHERE p.tenant=NEW.tenant AND p.registration_id=NEW.registration_id AND p.version=1
       AND json_extract(NEW.state,'$.decision.at_unix_nanos')>=json_extract(p.state,'$.registered_at')
-      AND json_remove(p.state,'$.version','$.decision')=json_remove(NEW.state,'$.version','$.decision')))
+      AND json_remove(p.state,'$.version','$.decision','$.decision_program_version')=json_remove(NEW.state,'$.version','$.decision','$.decision_program_version')))
     THEN RAISE(ABORT,'SALES_PARTNER_TRANSITION_INVALID') END;
 END;
 CREATE TRIGGER crm_sales_partner_registration_immutable_update BEFORE UPDATE ON crm_sales_partner_registration_events BEGIN
@@ -448,4 +448,66 @@ AFTER UPDATE OF state ON crm_sales_pipeline_records BEGIN
      FROM json_each(NEW.state,'$.stages') s
      WHERE json_extract(s.value,'$.stage_id')=json_extract(crm_sales_deal_records.state,'$.stage.stage_id')
      LIMIT 1);
+END;
+
+
+-- Original Sales-owned certification membership, one current revision per
+-- partner organization. No external certification or financial assertion.
+CREATE TABLE crm_sales_partner_program_events (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ account_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state)='object'),
+ actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+ request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+ idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+ digest TEXT NOT NULL CHECK(length(digest)=64),
+ PRIMARY KEY(tenant,account_id,version),
+ UNIQUE(tenant,idempotency_key),
+ FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
+);
+CREATE TRIGGER crm_sales_partner_program_guard BEFORE INSERT ON crm_sales_partner_program_events BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_sales_partner_program_events WHERE tenant=NEW.tenant AND account_id=NEW.account_id),1)
+ OR json_extract(NEW.state,'$.account_id') IS NOT NEW.account_id
+ OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+ OR json_extract(NEW.state,'$.actor') IS NOT NEW.actor
+ OR NOT EXISTS(SELECT 1 FROM crm_account_records a WHERE a.tenant=NEW.tenant AND a.id=NEW.account_id AND a.version=json_extract(NEW.state,'$.account_version') AND (json_extract(NEW.state,'$.terms.active')=0 OR json_extract(a.state,'$.status')='active'))
+ THEN RAISE(ABORT,'SALES_PARTNER_PROGRAM_VERSION_CONFLICT') END;
+END;
+CREATE TRIGGER crm_sales_partner_program_immutable_update BEFORE UPDATE ON crm_sales_partner_program_events BEGIN SELECT RAISE(ABORT,'SALES_PARTNER_PROGRAM_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_partner_program_immutable_delete BEFORE DELETE ON crm_sales_partner_program_events BEGIN SELECT RAISE(ABORT,'SALES_PARTNER_PROGRAM_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_partner_program_audit AFTER INSERT ON crm_sales_partner_program_events BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.partner_program.set',NEW.account_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_sales_partner_registration_program_guard BEFORE INSERT ON crm_sales_partner_registration_events
+WHEN NEW.action IN ('register','accept') BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_sales_partner_program_events p
+ WHERE p.tenant=NEW.tenant AND p.account_id=NEW.partner_account_id
+ AND p.version=(SELECT MAX(version) FROM crm_sales_partner_program_events WHERE tenant=p.tenant AND account_id=p.account_id)
+ AND p.version=CASE WHEN NEW.action='register' THEN json_extract(NEW.state,'$.program_version') ELSE json_extract(NEW.state,'$.decision_program_version') END
+ AND json_extract(p.state,'$.terms.active')=1
+ AND json_extract(p.state,'$.terms.certified_until')>CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+ AND json_extract(p.state,'$.terms.'||json_extract(NEW.state,'$.input.contribution'))=1
+ AND (NEW.action<>'register' OR json_type(NEW.state,'$.input.grant') IS NULL OR EXISTS(
+   SELECT 1 FROM crm_sales_partner_grant_events g WHERE g.tenant=NEW.tenant
+   AND g.grant_id=json_extract(NEW.state,'$.input.grant.grant_id')
+   AND g.version=json_extract(NEW.state,'$.input.grant.version')
+   AND json_extract(g.state,'$.program_version')=p.version
+ ))
+ ) THEN RAISE(ABORT,'SALES_PARTNER_PROGRAM_INELIGIBLE') END;
+END;
+CREATE TRIGGER crm_sales_partner_grant_program_guard BEFORE INSERT ON crm_sales_partner_grant_events
+WHEN NEW.action='issue' BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_sales_partner_program_events p
+ WHERE p.tenant=NEW.tenant AND p.account_id=json_extract(NEW.state,'$.scope.partner_account_id')
+ AND p.version=(SELECT MAX(version) FROM crm_sales_partner_program_events WHERE tenant=p.tenant AND account_id=p.account_id)
+ AND p.version=json_extract(NEW.state,'$.program_version')
+ AND json_extract(p.state,'$.terms.active')=1
+ AND json_extract(p.state,'$.terms.certified_until')>CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+ AND json_extract(p.state,'$.terms.certified_until')>=json_extract(NEW.state,'$.scope.expires_at')
+ AND json_extract(p.state,'$.terms.'||json_extract(NEW.state,'$.scope.contribution'))=1
+ ) THEN RAISE(ABORT,'SALES_PARTNER_PROGRAM_INELIGIBLE') END;
 END;

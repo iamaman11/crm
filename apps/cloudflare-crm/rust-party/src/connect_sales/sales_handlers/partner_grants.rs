@@ -6,6 +6,7 @@ use crm_sales::partner_registration::{PartnerContribution, PartnerGrant};
 fn grant_wire(value: &PartnerGrant) -> sale_wire::PartnerRegistrationGrant {
     let scope = &value.scope;
     sale_wire::PartnerRegistrationGrant {
+        program_version: value.program_version,
         grant_id: value.grant_id.clone(),
         deal_id: scope.deal_id.clone(),
         deal_version: scope.deal_version,

@@ -30,6 +30,16 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
   const inactive=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? AND json_extract(state,'$.status')='inactive' ORDER BY id LIMIT 1","tenant-a",customerAccountId);
   assert.equal(inactive.length,1,"Independent inactive partner fixture required");
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,{...a,partnerAccountId:String(inactive[0]?.id)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,a)).status,409,"active account alone is not certified");
+  const terms={program:"Reseller",tier:"Gold",certificationReference:"reviewed-certificate",certifiedUntil:ts(Date.now()+3_600_000),source:true,influence:true,active:true};
+  const enroll=(accountId:string)=>({accountId,terms,precondition:key()});
+  const enrollment=enroll(a.partnerAccountId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setPartnerProgram,viewer,enrollment)).status,403);
+  const enrolled=await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,enrollment);
+  assert.equal(enrolled.body.program?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,enrollment)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerProgram,tenantB,{accountId:a.partnerAccountId})).status,404);
+  await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,enroll(b.partnerAccountId));
   const first=await fixtureRpc(dispatch,rpc.registerDealPartner,admin,a);
   assert.equal(first.body.registration?.version,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.registerDealPartner,admin,a)).body.receipt?.replayed,true);
@@ -142,4 +152,18 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
     } finally {await viewerContext.close();}
   } finally {await browser.close();}
   console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true}));
+  // A grant issued on one program revision is invalid after suspension,
+  // even when the signed principal, account and Deal remain unchanged.
+  const expiringGrantId="partner-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:expiringGrantId,partnerAccountId:winner.partnerAccountId,precondition:key()});
+  const paused=await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,{
+    accountId:winner.partnerAccountId,terms:{...terms,active:false},precondition:{...key(),expectedVersion:1n}
+  });
+  assert.equal(paused.body.program?.version,2n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{
+    ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:expiringGrantId,version:1n}
+  })).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:"partner-grant-"+randomUUID(),partnerAccountId:winner.partnerAccountId,precondition:key()})).status,409);
+  assert.equal((await fixtureRpc(dispatch,rpc.getPartnerProgram,viewer,{accountId:winner.partnerAccountId})).body.program?.terms?.active,false);
+  console.log(JSON.stringify({event:"crm.native.partner-program",result:"PASS",membership:true,role:true,tenant:true,replay:true,revision_revokes_privilege:true}));
 }
