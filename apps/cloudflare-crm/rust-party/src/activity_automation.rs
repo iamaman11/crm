@@ -566,7 +566,11 @@ pub(super) async fn put(
             JsValue::from_str(stored_trigger),
             JsValue::from_f64(if is_deal_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if is_case_assignment_changed { 1.0 } else { 0.0 }),
-            JsValue::from_f64(if is_health_threshold_crossed { 1.0 } else { 0.0 }),
+            JsValue::from_f64(if is_health_threshold_crossed {
+                1.0
+            } else {
+                0.0
+            }),
             JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
@@ -598,7 +602,11 @@ pub(super) async fn put(
             JsValue::from_str(stored_trigger),
             JsValue::from_f64(if is_deal_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if is_case_assignment_changed { 1.0 } else { 0.0 }),
-            JsValue::from_f64(if is_health_threshold_crossed { 1.0 } else { 0.0 }),
+            JsValue::from_f64(if is_health_threshold_crossed {
+                1.0
+            } else {
+                0.0
+            }),
             JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
