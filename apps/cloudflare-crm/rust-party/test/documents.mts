@@ -135,6 +135,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   // or altering the voided original. All historical receipts remain.
   const abandonedId="doc-"+randomUUID();
   await fixtureRpc(dispatch,rpc.createDocument,admin,{...input,documentId:abandonedId,replacesDocumentId:winner.documentId,precondition:key()});
+  const staleDiscovery=(await fixtureRpc(dispatch,rpc.listDocuments,viewer,{discoveryQuery:abandonedId})).body.documents[0];
+  assert.ok(staleDiscovery&&staleDiscovery.documentId===abandonedId&&staleDiscovery.version===1n);
   const replacementAttempt={...input,documentId:"doc-"+randomUUID(),replacesDocumentId:winner.documentId,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,replacementAttempt)).status,409);
   const cancel={documentId:abandonedId,reason:"Abandoned correction",precondition:pre(1n)};
@@ -323,7 +325,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       await page.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).waitFor();
       await page.reload();await page.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).waitFor();
       await page.goBack();await hit.waitFor();
-      const previous="#documents?"+new URLSearchParams({documentId:abandonedId,version:"1"});
+      const previous="#documents?"+new URLSearchParams({documentId:staleDiscovery.documentId,version:String(staleDiscovery.version)});
       await page.goto(f.base+"/"+previous);
       await page.getByText("Текущий статус: Отменён · версия 2",{exact:true}).waitFor();
       await page.getByText("Черновик · версия 1 · Историческая версия",{exact:true}).waitFor();

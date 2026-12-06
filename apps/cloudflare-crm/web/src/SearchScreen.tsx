@@ -18,19 +18,23 @@ const documentSources:Partial<Record<DocumentSourceKind,string>>={
  * Each original owner authorizes its own signed tenant and viewer reads. */
 export function SearchScreen({query,source="all",cursor=""}:{query:string;source?:SearchSource;cursor?:string}) {
   const term=query.trim();
-  const showOriginal=source!=="knowledge"&&source!=="documents";
+  const showParties=source==="all"||source==="parties";
+  const showAccounts=source==="all"||source==="accounts";
+  const showDeals=source==="all"||source==="sales";
+  const showTasks=source==="all"||source==="tasks";
+  const showOriginal=showParties||showAccounts||showDeals||showTasks;
   const showKnowledge=source==="all"||source==="knowledge";
   const showDocuments=source==="all"||source==="documents";
   const found=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showOriginal)return undefined;
     const [parties,accounts,deals,tasks]=await Promise.all([
-      api.partyRecords.listParties({page:{pageSize:15},search:term},{signal}),
-      api.accounts.listAccounts({page:{pageSize:15},search:term},{signal}),
-      api.deals.listDeals({page:{pageSize:15},search:term},{signal}),
-      api.tasks.listTasks({page:{pageSize:15},search:term},{signal})
+      showParties?api.partyRecords.listParties({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined),
+      showAccounts?api.accounts.listAccounts({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined),
+      showDeals?api.deals.listDeals({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined),
+      showTasks?api.tasks.listTasks({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined)
     ]);
     return {parties,accounts,deals,tasks};
-  },[term,showOriginal]));
+  },[term,showOriginal,showParties,showAccounts,showDeals,showTasks]));
   const knowledge=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showKnowledge)return undefined;
     return api.knowledge.searchArticles({query:term,page:{pageSize:15,pageToken:source==="knowledge"?cursor:""}},{signal});
@@ -53,7 +57,7 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
     {!term?<p>Введите название, имя или ID для поиска.</p>:<>
       {showOriginal&&<QueryNotice query={found}/>}
       {showOriginal&&!found.busy&&!found.error&&found.data&&<>
-        {(source==="all"||source==="parties")&&<section aria-label="Найденные участники">
+        {showParties&&found.data.parties&&<section aria-label="Найденные участники">
           <h2>Люди и организации</h2>
           {found.data.parties.parties.length===0?<p>Участники не найдены.</p>:
             <ul>{found.data.parties.parties.map(party=>
@@ -61,7 +65,7 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             )}</ul>}
           {found.data.parties.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href="#parties">Открыть раздел участников</a>.</p>}
         </section>}
-        {(source==="all"||source==="accounts")&&<section aria-label="Найденные клиенты">
+        {showAccounts&&found.data.accounts&&<section aria-label="Найденные клиенты">
           <h2>Клиенты</h2>
           {found.data.accounts.accounts.length===0?<p>Клиенты не найдены.</p>:
             <ul>{found.data.accounts.accounts.map(account=>
@@ -69,7 +73,7 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             )}</ul>}
           {found.data.accounts.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href="#accounts">Открыть раздел клиентов</a>.</p>}
         </section>}
-        {(source==="all"||source==="sales")&&<section aria-label="Найденные сделки">
+        {showDeals&&found.data.deals&&<section aria-label="Найденные сделки">
           <h2>Сделки</h2>
           {found.data.deals.deals.length===0?<p>Сделки не найдены.</p>:
             <ul>{found.data.deals.deals.map(deal=>
@@ -77,7 +81,7 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             )}</ul>}
           {found.data.deals.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href="#sales">Открыть раздел сделок</a>.</p>}
         </section>}
-        {(source==="all"||source==="tasks")&&<section aria-label="Найденные задачи">
+        {showTasks&&found.data.tasks&&<section aria-label="Найденные задачи">
           <h2>Задачи</h2>
           {found.data.tasks.tasks.length===0?<p>Задачи не найдены.</p>:
             <ul>{found.data.tasks.tasks.map(task=>

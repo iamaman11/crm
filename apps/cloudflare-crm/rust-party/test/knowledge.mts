@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {KnowledgeService,ArticleRevisionStatus as Status} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,collectFixturePages,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={
@@ -175,6 +175,18 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
       await region.getByRole("link",{name:discoveryTitle,exact:true}).first().waitFor();
       assert.equal(await region.getByRole("link",{name:discoveryTitle,exact:true}).count(),15);
       assert.equal(await discovery.getByRole("region",{name:"Найденные документы"}).count(),0);
+      assert.equal(await region.getByText(content.body,{exact:true}).count(),0);
+      const rpcPattern="**"+fixtureRpcPath(m.searchArticles);
+      await discovery.route(rpcPattern,route=>route.abort());
+      await discovery.getByLabel("Поиск по CRM",{exact:true}).fill("missing-"+suffix);
+      await discovery.getByRole("button",{name:"Найти",exact:true}).click();
+      const retry=region.getByRole("button",{name:"Повторить чтение",exact:true});
+      await retry.waitFor();
+      assert.equal(await region.getByText("Статьи не найдены.",{exact:true}).count(),0);
+      await discovery.unroute(rpcPattern);await retry.click();
+      await region.getByText("Статьи не найдены.",{exact:true}).waitFor();
+      await discovery.getByLabel("Поиск по CRM",{exact:true}).fill(discoveryTitle);
+      await discovery.getByRole("button",{name:"Найти",exact:true}).click();
       await region.getByRole("link",{name:"Следующая страница статей"}).click();
       await region.getByRole("link",{name:discoveryTitle,exact:true}).waitFor();
       assert.equal(await region.getByRole("link",{name:discoveryTitle,exact:true}).count(),1);

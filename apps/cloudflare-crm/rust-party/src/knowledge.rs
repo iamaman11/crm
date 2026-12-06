@@ -311,7 +311,8 @@ pub(super) async fn list(
         || (!f.after.is_empty() && !valid_id(f.after))
         || f.category.len() > 120
         || f.tag.len() > 80
-        || f.search.is_some_and(|q| q.len() > 240 && q.chars().count() > 200)
+        || f.search
+            .is_some_and(|q| q.len() > 240 && q.chars().count() > 200)
         || f.size > 100
     {
         return Err(invalid("KNOWLEDGE_FILTER_INVALID"));
