@@ -151,10 +151,81 @@ pub(super) async fn candidates_typed(
     Ok(Ok(found))
 }
 
+/// Read-only inventory of known original owner references. No owner record is
+/// redirected. The same tenant-constrained projection is run again before merge.
+/// Do not enumerate provider-specific identifiers or disclose owner payloads.
+#[derive(Deserialize)]
+pub(super) struct OriginalReferenceSummary {
+    pub(super) party_id: String,
+    pub(super) resource_kind: String,
+    pub(super) reference_count: u64,
+}
+
+async fn original_reference_inventory(
+    db: &D1Database,
+    tenant: &str,
+    first: &str,
+    second: &str,
+) -> Result<Vec<OriginalReferenceSummary>> {
+    bind(
+        db,
+        "WITH input(tenant,first_id,second_id) AS (VALUES(?,?,?)),
+         selected(tenant,party_id) AS (
+           SELECT tenant,first_id FROM input UNION SELECT tenant,second_id FROM input
+         ), counts(party_id,resource_kind,reference_count) AS (
+           SELECT p.party_id,'account',COUNT(a.id) FROM selected p JOIN crm_account_records a
+             ON a.tenant=p.tenant AND (a.primary_party=p.party_id OR EXISTS(
+               SELECT 1 FROM json_each(a.state,'$.party_associations') j
+               WHERE json_extract(j.value,'$.party_id')=p.party_id)) GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'contact_point',COUNT(c.id)
+             FROM selected p JOIN crm_contact_point_records c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'relationship',COUNT(c.id)
+             FROM selected p JOIN crm_party_relationship_records c
+               ON c.tenant=p.tenant AND (c.from_party=p.party_id OR c.to_party=p.party_id) GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'consent',COUNT(c.id)
+             FROM selected p JOIN crm_consent_records c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'source_identity',COUNT(c.source_id)
+             FROM selected p JOIN crm_party_source_identities c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'lead',COUNT(c.id)
+             FROM selected p JOIN crm_sales_lead_records c
+               ON c.tenant=p.tenant AND c.original_party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'lead_history',COUNT(c.id)
+             FROM selected p JOIN crm_sales_lead_events c
+               ON c.tenant=p.tenant AND c.original_party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'support_case',COUNT(c.id)
+             FROM selected p JOIN crm_support_cases c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'quality_evaluation',COUNT(c.id)
+             FROM selected p JOIN crm_data_quality_evaluation_jobs c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'quality_finding',COUNT(c.id)
+             FROM selected p JOIN crm_data_quality_findings c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+           UNION ALL SELECT p.party_id,'export_selection',COUNT(c.job_id)
+             FROM selected p JOIN crm_customer_data_export_selection c
+               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
+         )
+         SELECT party_id,resource_kind,reference_count FROM counts
+           WHERE reference_count>0 ORDER BY party_id,resource_kind",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(first),
+            JsValue::from_str(second),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<OriginalReferenceSummary>()
+}
+
 pub(super) struct PartyComparison {
     pub(super) first: Party,
     pub(super) second: Party,
     pub(super) operator_confirmed: bool,
+    pub(super) original_references: Vec<OriginalReferenceSummary>,
 }
 
 /// Returns selected-first order and active governed lineage, not independent
@@ -183,10 +254,18 @@ pub(super) async fn compare_typed(
     let right = graph
         .resolve(pair.right())
         .map_err(|e| worker::Error::RustError(e.code))?;
+    let original_references = original_reference_inventory(
+        db,
+        tenant,
+        first.party_id().as_str(),
+        second.party_id().as_str(),
+    )
+    .await?;
     Ok(Some(PartyComparison {
         first,
         second,
         operator_confirmed: left.canonical_party_ref() == right.canonical_party_ref(),
+        original_references,
     }))
 }
 
@@ -390,6 +469,10 @@ pub(super) async fn create_merge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
+    // Repeat the known direct reference inventory before committing a canonical
+    // link. Fail closed if its source cannot be read. All owner IDs stay intact.
+    let _references =
+        original_reference_inventory(db, tenant, &source_party_id, &survivor_party_id).await?;
     // Preserve the original value decision and source version; never copy
     // or overwrite a Party field. Old decisions remain explicitly unknown.
     let survivorship = (|| {

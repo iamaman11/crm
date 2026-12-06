@@ -28,6 +28,13 @@ message ComparePartiesRequest {
   string second_party_id = 2;
 }
 
+// A current read-only count of original owner references; no transfer is performed.
+message OriginalReferenceSummary {
+  string party_id = 1;
+  string resource_kind = 2;
+  uint64 reference_count = 3;
+}
+
 message ComparePartiesResponse {
   crm.parties.v3.Party first_party = 1;
   crm.parties.v3.Party second_party = 2;
@@ -35,6 +42,8 @@ message ComparePartiesResponse {
   bool identity_confirmed = 4;
   // Active operator-governed canonical lineage, not independent identity proof.
   bool operator_confirmed = 5;
+  // Frozen direct owner reference inventory, including secondary account membership.
+  repeated OriginalReferenceSummary original_references = 6;
 }
 
 // Original source version chosen by the merge operator; absent on legacy

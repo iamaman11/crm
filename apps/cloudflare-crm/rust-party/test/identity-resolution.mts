@@ -90,6 +90,15 @@ export async function verifyIdentityResolution(
      partyId:p,kind:PartyKind.PERSON,displayName:name,
      precondition:{idempotencyKey:"identity-l03-party-"+randomUUID()}});
  }
+ const originalContactId="merge-original-contact-"+randomUUID();
+ await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+   contactPointId:originalContactId,partyId:mergeSourceId,kind:ContactPointKind.EMAIL,
+   value:"merge-"+randomUUID()+"@example.test",preferred:false,
+   precondition:{idempotencyKey:"merge-contact-"+randomUUID()}});
+ const previewPair={firstPartyId:mergeSourceId,secondPartyId:mergeSurvivorId};
+ const referencePreview=await fixtureRpc(dispatch,methods.compareParties,viewer,previewPair);
+ assert.ok(referencePreview.body.originalReferences.some(r=>r.partyId===mergeSourceId&&
+   r.resourceKind==="contact_point"&&r.referenceCount===1n),"original ContactPoint counted before merge");
  const mergeOpId="native-merge-"+randomUUID();
  const mergeKey="identity-l03-merge-"+randomUUID();
  const intent={
@@ -153,6 +162,9 @@ export async function verifyIdentityResolution(
  assert.equal(mergedComparison.body.identityConfirmed,false);
  assert.equal(mergedComparison.body.firstParty?.displayName,"Merge source");
  assert.equal(mergedComparison.body.secondParty?.displayName,"Merge survivor");
+ assert.deepEqual(mergedComparison.body.originalReferences,referencePreview.body.originalReferences);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant=? AND id=? AND party_id=?",
+   "tenant-a",originalContactId,mergeSourceId),1,"actual original reference preserved");
  assert.equal(merged.body.receipt?.replayed,false);
  assert.equal(merged.body.receipt?.resourceVersion,1n);
  assert.equal((await fixtureRpc(dispatch, methods.mergeParty,admin,intent)).body.receipt?.replayed,true);

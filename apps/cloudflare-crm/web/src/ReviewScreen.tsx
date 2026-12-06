@@ -5,6 +5,11 @@ import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryN
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
 
+const referenceLabels:Record<string,string>={account:"Клиенты",contact_point:"Контакты",relationship:"Связи",
+  consent:"Согласия",source_identity:"Идентификаторы источника",lead:"Лиды",lead_history:"История лидов",
+  support_case:"Обращения",quality_evaluation:"Проверки качества",quality_finding:"Замечания качества",
+  export_selection:"Выборки экспорта"};
+
 export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [cursor,setCursor]=useState("");
   const [selectedCandidate,setSelectedCandidate]=useState("");
@@ -124,6 +129,14 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
           <option value={comparison.data.firstParty.partyId}>{comparison.data.firstParty.displayName}</option>
           <option value={comparison.data.secondParty.partyId}>{comparison.data.secondParty.displayName}</option>
         </SelectField>
+        <h3>Прямые исходные ссылки</h3>
+        <p>Текущая инвентаризация известных типов записей. Ссылки не переносятся; закрытые ресурсы и косвенные связи остаются у исходных владельцев.</p>
+        {comparison.data.originalReferences.length===0?<p>В проверенных типах ссылок не найдено.</p>:
+          <ul>{comparison.data.originalReferences.map(r=><li key={r.partyId+":"+r.resourceKind}>
+            <a href={partyHref(r.partyId)}>{r.partyId===comparison.data?.firstParty?.partyId?
+              comparison.data.firstParty.displayName:comparison.data?.secondParty?.displayName??r.partyId}</a>
+            {" · "}{referenceLabels[r.resourceKind]??r.resourceKind}: {r.referenceCount.toString()}
+          </li>)}</ul>}
         {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.
           {" "}Имя канонической записи — из выбранного участника, версия {survivor.version.toString()}.
           {" "}Исходное имя не перезаписывается.</p>}

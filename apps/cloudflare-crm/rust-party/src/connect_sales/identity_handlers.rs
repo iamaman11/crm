@@ -157,6 +157,16 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             same_party_id: false,
             identity_confirmed: false,
             operator_confirmed: comparison.operator_confirmed,
+            original_references: comparison
+                .original_references
+                .into_iter()
+                .map(|r| identity_wire::OriginalReferenceSummary {
+                    party_id: r.party_id,
+                    resource_kind: r.resource_kind,
+                    reference_count: r.reference_count,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         })
     }
