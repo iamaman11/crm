@@ -160,6 +160,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const [expandedDeal,setExpandedDeal]=useState("");
   const [detailRevision,setDetailRevision]=useState(0);
   const [pipelineEditor,setPipelineEditor]=useState<SalesPipeline|"new"|null>(null);
+  const [stageMigration,setStageMigration]=useState<Record<string,{targetStageId:string;reasonCode:string}>>({});
   const [pipelineCloneSource,setPipelineCloneSource]=useState<SalesPipeline|undefined>();
   const [pipelineDraftId,setPipelineDraftId]=useState<string>(newId);
   const [pipelineName,setPipelineName]=useState("");
@@ -369,6 +370,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       if(pipeline&&!current)throw Error("Воронка не найдена");
       const source=clone?current:undefined;
       setPipelineCloneSource(source);
+      setStageMigration({});
       setPipelineEditor(source?"new":current??"new");
       setPipelineDraftId(source?newId():current?.pipelineId??newId());
       setPipelineName(source?source.name+" — копия":current?.name??"");
@@ -823,6 +825,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             api.deals.updatePipeline,{
               pipelineId:pipelineEditor.pipelineId,name:pipelineName,stages,
               archived:pipelineArchived,
+              migration:pipelineEditor.stages.flatMap(source=>{
+                const mapping=stageMigration[source.stageId];
+                return !source.archived&&!stages.some(stage=>stage.stageId===source.stageId&&!stage.archived)&&mapping?.targetStageId?
+                  [{sourceStageId:source.stageId,targetStageId:mapping.targetStageId,reasonCode:mapping.reasonCode}]:[];
+              }),
               precondition:{idempotencyKey:pipelineMutation.key,
                 expectedVersion:pipelineEditor.version}
             },pipelineEditor.pipelineId
@@ -844,6 +851,18 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           <input type="checkbox" checked={pipelineArchived} onChange={e=>setPipelineArchived(e.target.checked)}/>
           Архивировать воронку
         </label>}
+        {pipelineEditor&&pipelineEditor!=="new"&&!pipelineArchived&&pipelineEditor.stages.filter(source=>!source.archived&&!stageEdits.some(stage=>stage.stageId===source.stageId&&!stage.archived)).map(source=><fieldset key={source.stageId}>
+          <legend>Миграция активных сделок: {source.name}</legend>
+          <p>Если стадия занята, выберите согласованный этап назначения. Сделки и новая конфигурация сохраняются одной операцией; исторические закрытые сделки не перемещаются.</p>
+          <SelectField label={"Новый этап для "+source.name} value={stageMigration[source.stageId]?.targetStageId??""}
+            onChange={event=>{setStageMigration(previous=>({...previous,[source.stageId]:{targetStageId:event.target.value,reasonCode:previous[source.stageId]?.reasonCode??""}}));pipelineMutation.changed();}}>
+            <option value="">Не перемещать сделки</option>
+            {stageEdits.filter(stage=>!stage.archived).map(stage=><option key={stage.stageId} value={stage.stageId}>{stage.name}</option>)}
+          </SelectField>
+          {stageMigration[source.stageId]?.targetStageId&&<TextField label={"Причина миграции "+source.name}
+            value={stageMigration[source.stageId]?.reasonCode??""} required
+            onChange={event=>{setStageMigration(previous=>({...previous,[source.stageId]:{targetStageId:previous[source.stageId]?.targetStageId??"",reasonCode:event.target.value}}));pipelineMutation.changed();}}/>}
+        </fieldset>)}
         {pipelineCloneSource?<p>Источник: {pipelineCloneSource.name}, версия {pipelineCloneSource.version.toString()}. Копируются этапы и правила, без сделок, назначений и прав. Настройте копию после сохранения.</p>:<>
         <h3>Этапы</h3>
         {stageEdits.map((stage,index)=><Card key={stage.stageId} title={"Этап "+(index+1)}>

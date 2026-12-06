@@ -273,6 +273,8 @@ END;
 
 -- Preserve the original single Sales event writer and its immutable history.
 -- A move reason is not a close reason; do not rewrite older events.
+ALTER TABLE crm_sales_pipeline_records ADD COLUMN last_migration TEXT NOT NULL DEFAULT '[]'
+  CHECK(json_valid(last_migration) AND json_type(last_migration)='array');
 ALTER TABLE crm_sales_deal_events ADD COLUMN previous_pipeline_id TEXT;
 ALTER TABLE crm_sales_deal_events ADD COLUMN previous_catalog_version INTEGER;
 ALTER TABLE crm_sales_deal_events ADD COLUMN completed_exit_checklist TEXT
@@ -334,7 +336,12 @@ AFTER UPDATE ON crm_sales_deal_records WHEN NEW.version>OLD.version BEGIN
    CASE WHEN COALESCE(json_extract(OLD.state,'$.opportunity_team'),'[]')<>COALESCE(json_extract(NEW.state,'$.opportunity_team'),'[]')
      THEN COALESCE(json_extract(NEW.state,'$.opportunity_team'),'[]') ELSE NULL END,
    json_extract(OLD.state,'$.stage.pipeline_id'),
-   (SELECT version FROM crm_sales_pipeline_records p
+   (SELECT version - CASE WHEN p.request_id=NEW.request_id AND EXISTS (
+       SELECT 1 FROM json_each(p.last_migration) m
+       WHERE json_extract(m.value,'$.deal_id')=NEW.id
+         AND json_extract(m.value,'$.expected_version')=OLD.version
+         AND json_extract(m.value,'$.receipt_key')=NEW.idem_key
+     ) THEN 1 ELSE 0 END FROM crm_sales_pipeline_records p
       WHERE p.tenant=OLD.tenant AND p.id=json_extract(OLD.state,'$.stage.pipeline_id')),
    CASE WHEN NEW.last_action='sales_deals.advance' THEN NEW.last_stage_checklist ELSE NULL END
  );
@@ -343,15 +350,102 @@ END;
 -- A version alone does not prove that the expected transition committed.
 -- If a competing Deal update won the same next version, abort the whole
 -- linked D1 batch, including any newly staged follow-up task.
-CREATE TRIGGER crm_sales_link_exact_source_guard
+DROP TRIGGER crm_sales_link_source_version;
+CREATE TRIGGER crm_sales_link_source_version
 BEFORE INSERT ON crm_sales_link_delivery_records BEGIN
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1 FROM crm_sales_deal_records d
     JOIN crm_sales_deal_events e
       ON e.tenant=d.tenant AND e.deal_id=d.id AND e.deal_version=d.version
-    WHERE d.tenant=NEW.tenant AND d.id=NEW.deal_id AND d.version=NEW.deal_version
+    JOIN crm_sales_deal_receipts r
+      ON r.tenant=d.tenant AND r.key=d.idem_key AND r.digest=d.idem_digest
+    WHERE r.original_request_id=NEW.request_id AND d.tenant=NEW.tenant AND d.id=NEW.deal_id AND d.version=NEW.deal_version
       AND d.request_id=NEW.request_id AND d.actor=NEW.actor
       AND e.request_id=NEW.request_id AND e.actor=NEW.actor
       AND e.action IN ('moved','closed')
   ) THEN RAISE(ABORT,'SALES_LINK_SOURCE_COMMIT_MISMATCH') END;
+END;
+
+
+-- Explicit structural remapping belongs to the original catalog transaction.
+-- The Rust owner prepares exact per-Deal projections; SQL checks their full
+-- coverage and old versions, then applies them before the ordinary rank rebase.
+DROP TRIGGER crm_sales_pipeline_references_guard;
+CREATE TRIGGER crm_sales_pipeline_references_guard
+BEFORE UPDATE ON crm_sales_pipeline_records BEGIN
+ SELECT CASE WHEN EXISTS (
+  SELECT 1 FROM json_each(NEW.last_migration) m
+  WHERE NOT EXISTS (
+    SELECT 1 FROM crm_sales_deal_records d
+    JOIN json_each(NEW.state,'$.stages') s
+    WHERE d.tenant=NEW.tenant AND d.id=json_extract(m.value,'$.deal_id')
+      AND d.version=json_extract(m.value,'$.expected_version')
+      AND json_extract(d.state,'$.status')='open'
+      AND json_extract(d.state,'$.stage.pipeline_id')=NEW.id
+      AND json_extract(d.state,'$.stage.stage_id')=json_extract(m.value,'$.source_stage_id')
+      AND json_extract(NEW.state,'$.archived')=0
+      AND json_extract(s.value,'$.stage_id')=json_extract(m.value,'$.target_stage_id')
+      AND json_extract(s.value,'$.ordinal')=json_extract(m.value,'$.target_ordinal')
+      AND json_extract(s.value,'$.archived')=0
+      AND NOT EXISTS (SELECT 1 FROM json_each(NEW.state,'$.stages') source
+        WHERE json_extract(source.value,'$.stage_id')=json_extract(m.value,'$.source_stage_id')
+        AND json_extract(source.value,'$.archived')=0)
+  )
+ ) OR (SELECT COUNT(*) FROM json_each(NEW.last_migration)) <>
+      (SELECT COUNT(DISTINCT json_extract(value,'$.deal_id')) FROM json_each(NEW.last_migration))
+ THEN RAISE(ABORT,'SALES_PIPELINE_MIGRATION_STALE') END;
+ SELECT CASE WHEN EXISTS (
+  SELECT 1 FROM crm_sales_deal_records d
+  WHERE d.tenant=NEW.tenant AND json_extract(d.state,'$.stage.pipeline_id')=NEW.id
+    AND ((json_extract(NEW.state,'$.archived')=1 AND json_extract(d.state,'$.status')='open')
+      OR NOT EXISTS (
+        SELECT 1 FROM json_each(NEW.state,'$.stages') s
+        WHERE json_extract(s.value,'$.stage_id')=json_extract(d.state,'$.stage.stage_id')
+          AND (json_extract(d.state,'$.status')!='open' OR json_extract(s.value,'$.archived')=0)
+      ))
+    AND NOT (json_extract(d.state,'$.status')='open' AND EXISTS (
+      SELECT 1 FROM json_each(NEW.last_migration) m
+      WHERE json_extract(m.value,'$.deal_id')=d.id
+        AND json_extract(m.value,'$.expected_version')=d.version
+    ))
+ ) THEN RAISE(ABORT,'SALES_PIPELINE_REFERENCED_STAGE_CHANGED') END;
+END;
+
+DROP TRIGGER crm_sales_pipeline_rebase_deal_ranks;
+CREATE TRIGGER crm_sales_pipeline_rebase_deal_ranks
+AFTER UPDATE OF state ON crm_sales_pipeline_records BEGIN
+ UPDATE crm_sales_deal_records
+ SET state=json_set(crm_sales_deal_records.state,
+     '$.stage.stage_id',json_extract(m.value,'$.target_stage_id'),
+     '$.stage.ordinal',json_extract(m.value,'$.target_ordinal'),
+     '$.probability_basis_points',json_extract(m.value,'$.probability_basis_points'),
+     '$.updated_at_unix_nanos',json_extract(m.value,'$.occurred_at_unix_nanos'),
+     '$.version',crm_sales_deal_records.version+1),
+     version=crm_sales_deal_records.version+1,
+     idem_key=json_extract(m.value,'$.receipt_key'),
+     idem_digest=json_extract(m.value,'$.receipt_digest'),
+     request_id=NEW.request_id,actor=NEW.actor,last_action='sales_deals.advance',
+     last_reason_code=json_extract(m.value,'$.reason_code'),last_stage_checklist=NULL
+ FROM json_each(NEW.last_migration) m
+ WHERE crm_sales_deal_records.tenant=NEW.tenant AND crm_sales_deal_records.id=json_extract(m.value,'$.deal_id')
+   AND crm_sales_deal_records.version=json_extract(m.value,'$.expected_version');
+ SELECT CASE WHEN (SELECT COUNT(*) FROM json_each(NEW.last_migration)) <>
+   (SELECT COUNT(*) FROM json_each(NEW.last_migration) m
+     JOIN crm_sales_deal_receipts r ON r.tenant=NEW.tenant
+       AND r.key=json_extract(m.value,'$.receipt_key')
+       AND r.digest=json_extract(m.value,'$.receipt_digest')
+       AND r.original_request_id=NEW.request_id)
+ THEN RAISE(ABORT,'SALES_PIPELINE_MIGRATION_COMMIT_MISMATCH') END;
+ UPDATE crm_sales_deal_records
+ SET state=json_set(state,'$.stage.ordinal',(
+   SELECT json_extract(s.value,'$.ordinal')
+   FROM json_each(NEW.state,'$.stages') s
+   WHERE json_extract(s.value,'$.stage_id')=json_extract(crm_sales_deal_records.state,'$.stage.stage_id')
+   LIMIT 1))
+ WHERE tenant=NEW.tenant AND json_extract(state,'$.stage.pipeline_id')=NEW.id
+   AND json_extract(state,'$.stage.ordinal') IS NOT (
+     SELECT json_extract(s.value,'$.ordinal')
+     FROM json_each(NEW.state,'$.stages') s
+     WHERE json_extract(s.value,'$.stage_id')=json_extract(crm_sales_deal_records.state,'$.stage.stage_id')
+     LIMIT 1);
 END;

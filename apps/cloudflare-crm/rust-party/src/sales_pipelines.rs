@@ -1,6 +1,6 @@
 //! One Cloudflare D1 boundary for the original crm_sales::SalesPipeline owner.
 use super::bind;
-use crm_sales::{PipelineStage, PipelineStageInput, SalesPipeline};
+use crm_sales::{PipelineStage, PipelineStageInput, SalesPipeline, StageMigrationMapping};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -25,6 +25,22 @@ pub(super) struct UpdateInput {
     pub name: String,
     pub stages: Vec<PipelineStageInput>,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migration: Vec<StageMigrationMapping>,
+}
+
+#[derive(Serialize)]
+struct MigrationProjection {
+    deal_id: String,
+    expected_version: i64,
+    source_stage_id: String,
+    target_stage_id: String,
+    target_ordinal: u16,
+    probability_basis_points: u16,
+    occurred_at_unix_nanos: i64,
+    reason_code: String,
+    receipt_key: String,
+    receipt_digest: String,
 }
 
 #[derive(Deserialize)]
@@ -272,12 +288,88 @@ pub(super) async fn update(
             )));
         }
     };
+    if let Err(error) = existing.validate_migration(&changed, &input.migration) {
+        return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument)));
+    }
+    let mut migration = Vec::new();
+    if !input.migration.is_empty() {
+        let mapping_json = serde_json::to_string(&input.migration)
+            .map_err(|error| worker::Error::RustError(error.to_string()))?;
+        let rows = bind(
+            db,
+            "SELECT d.state FROM crm_sales_deal_records d WHERE d.tenant=? AND json_extract(d.state,'$.stage.pipeline_id')=? AND json_extract(d.state,'$.status')='open' AND EXISTS (SELECT 1 FROM json_each(?) m WHERE json_extract(m.value,'$.source_stage_id')=json_extract(d.state,'$.stage.stage_id')) ORDER BY d.id",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(&existing.pipeline_id),
+                JsValue::from_str(&mapping_json),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<StateRow>()?;
+        let now = super::now_nanos();
+        for row in rows {
+            let mut deal = super::sales_deals::decode(&row.state)?;
+            let Some(mapping) = input
+                .migration
+                .iter()
+                .find(|mapping| mapping.source_stage_id == deal.stage().stage_id().as_str())
+            else {
+                return Ok(Err(Failure::domain(
+                    "SALES_PIPELINE_MIGRATION_MAPPING_INVALID",
+                    ErrorCode::InvalidArgument,
+                )));
+            };
+            let Some(target) = changed.stage(&mapping.target_stage_id) else {
+                return Ok(Err(Failure::domain(
+                    "SALES_PIPELINE_MIGRATION_MAPPING_INVALID",
+                    ErrorCode::InvalidArgument,
+                )));
+            };
+            if let Err(error) = target.check_entry(&deal, true) {
+                return Ok(Err(Failure::domain(error.code, ErrorCode::Aborted)));
+            }
+            let target_stage = crm_sales::DealStage::try_new(
+                deal.stage().pipeline_id().clone(),
+                crm_sales::StageId::try_new(target.stage_id.clone())
+                    .map_err(|error| worker::Error::RustError(error.code))?,
+                target.ordinal,
+            )
+            .map_err(|error| worker::Error::RustError(error.code))?;
+            let probability = crm_core_contracts::BasisPoints::try_new(
+                target.probability_basis_points,
+            )
+            .map_err(|error| worker::Error::RustError(error.code))?;
+            let expected_version = deal.version();
+            if let Err(error) = deal.migrate_stage(target_stage, probability, now) {
+                return Ok(Err(Failure::domain(error.code, ErrorCode::Aborted)));
+            }
+            let receipt_digest = digest(
+                "pipeline.migrate_deal",
+                &(&hash, deal.deal_id().as_str(), expected_version),
+            );
+            migration.push(MigrationProjection {
+                deal_id: deal.deal_id().as_str().to_owned(),
+                expected_version,
+                source_stage_id: mapping.source_stage_id.clone(),
+                target_stage_id: mapping.target_stage_id.clone(),
+                target_ordinal: target.ordinal,
+                probability_basis_points: deal.probability().get(),
+                occurred_at_unix_nanos: now,
+                reason_code: mapping.reason_code.clone(),
+                receipt_key: format!("pipeline-migration:{receipt_digest}"),
+                receipt_digest,
+            });
+        }
+    }
+    let migration = serde_json::to_string(&migration)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
     let state = changed
         .encode()
         .map_err(|e| worker::Error::RustError(e.code))?;
     let result = bind(
         db,
-        "UPDATE crm_sales_pipeline_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action='sales_pipeline.update' WHERE tenant=? AND id=? AND version=? AND NOT EXISTS (
+        "UPDATE crm_sales_pipeline_records SET state=?1,version=?2,idem_key=?3,idem_digest=?4,request_id=?5,actor=?6,last_action='sales_pipeline.update',last_migration=?10 WHERE tenant=?7 AND id=?8 AND version=?9 AND NOT EXISTS (
 SELECT 1 FROM crm_sales_deal_records d
   WHERE d.tenant=crm_sales_pipeline_records.tenant
     AND json_extract(d.state,'$.stage.pipeline_id')=crm_sales_pipeline_records.id
@@ -290,6 +382,12 @@ SELECT 1 FROM crm_sales_deal_records d
           AND (json_extract(d.state,'$.status')!='open'
             OR json_extract(s.value,'$.archived')=0)
       )
+    ) AND NOT (
+      json_extract(d.state,'$.status')='open'
+      AND EXISTS (SELECT 1 FROM json_each(?10) m
+        WHERE json_extract(m.value,'$.deal_id')=d.id
+        AND json_extract(m.value,'$.expected_version')=d.version
+        AND json_extract(m.value,'$.source_stage_id')=json_extract(d.state,'$.stage.stage_id'))
     )) AND NOT EXISTS (
 SELECT 1 FROM crm_sales_routing_rule_records r
  WHERE r.tenant=crm_sales_pipeline_records.tenant
@@ -311,6 +409,7 @@ SELECT 1 FROM crm_sales_routing_rule_records r
             JsValue::from_str(tenant),
             JsValue::from_str(&changed.pipeline_id),
             JsValue::from_f64(input.expected_version as f64),
+            JsValue::from_str(&migration),
         ],
     )?
     .run()

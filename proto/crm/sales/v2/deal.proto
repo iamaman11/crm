@@ -425,12 +425,20 @@ message CreatePipelineResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message StageMigrationMapping {
+  string source_stage_id = 1;
+  string target_stage_id = 2;
+  string reason_code = 3;
+}
+
 message UpdatePipelineRequest {
   string pipeline_id = 1;
   string name = 2;
   repeated PipelineStageInput stages = 3;
   bool archived = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // Explicit administrator-approved remapping of stages leaving the active catalog.
+  repeated StageMigrationMapping migration = 6;
 }
 
 message UpdatePipelineResponse {

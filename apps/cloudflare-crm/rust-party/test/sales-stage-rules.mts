@@ -218,5 +218,29 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     precondition:{expectedVersion:2n,idempotencyKey:"w8d-stage-source-archive"}
   });
   assert.equal(archived.status,200,formatRpcFailure(archived));
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true}));
+  const migrationKey="w8d-catalog-migration";
+  const migrationStages=stages.map(s=>s.stageId==="initial"?{...s,archived:true}:s);
+  const newStage={stageId:"new-qualified",name:"New qualified",probabilityBasisPoints:4000};
+  const proposed={pipelineId:copyId,name:"Migrated copy",stages:[...migrationStages,newStage],
+    precondition:{expectedVersion:2n,idempotencyKey:migrationKey}};
+  assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,proposed)).status,409);
+  const migration=[{sourceStageId:"initial",targetStageId:"new-qualified",reasonCode:"catalog.reconfigured"}];
+  assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,viewer,{...proposed,migration})).status,403);
+  const migrated=await fixtureRpc(dispatch,sales.updatePipeline,admin,{...proposed,migration});
+  assert.equal(migrated.status,200,formatRpcFailure(migrated));
+  assert.equal(migrated.body.pipeline?.version,3n);
+  const migratedDeal=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.deal;
+  assert.equal(migratedDeal?.version,9n);
+  assert.equal(migratedDeal?.stage?.stageId,"new-qualified");
+  assert.equal(migratedDeal?.dealId,dealId);
+  assert.deepEqual(migratedDeal?.amount,moved.body.deal?.amount);
+  assert.equal((await fixtureRpc(dispatch,sales.updatePipeline,admin,{...proposed,migration})).body.receipt?.replayed,true);
+  const migrationEvent=(await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId,page:{pageSize:10}})).body.events[0];
+  assert.equal(migrationEvent?.previousStageId,"initial");
+  assert.equal(migrationEvent?.stageId,"new-qualified");
+  assert.equal(migrationEvent?.previousCatalogVersion,2n);
+  assert.equal(migrationEvent?.catalogVersion,3n);
+  assert.equal(migrationEvent?.reasonCode,"catalog.reconfigured");
+  assert.equal(migrationEvent?.completedExitChecklist,undefined);
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true,catalog_migration:true}));
 }

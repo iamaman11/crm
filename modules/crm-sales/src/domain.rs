@@ -915,6 +915,37 @@ impl Deal {
         Ok(())
     }
 
+    /// Structural catalog migration is not a commercial transition or a
+    /// completion of the former stage's checklist. Only the owner-approved
+    /// mapping to the new catalog revision may call this operation.
+    pub fn migrate_stage(
+        &mut self,
+        target: DealStage,
+        probability: BasisPoints,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_monotonic_time(occurred_at_unix_nanos)?;
+        if self.status != DealStatus::Open
+            || self.stage.pipeline_id != target.pipeline_id
+            || self.stage.stage_id == target.stage_id
+        {
+            return Err(conflict(
+                "SALES_PIPELINE_MIGRATION_STAGE_INVALID",
+                "migration must remap an open deal within its pipeline",
+            ));
+        }
+        let version = self.version.checked_add(1).ok_or_else(|| {
+            conflict("SALES_DEAL_VERSION_OVERFLOW", "deal version overflow")
+        })?;
+        if matches!(self.probability, ProbabilityEstimate::StageDefault(_)) {
+            self.probability = ProbabilityEstimate::StageDefault(probability);
+        }
+        self.stage = target;
+        self.updated_at_unix_nanos = occurred_at_unix_nanos;
+        self.version = version;
+        Ok(())
+    }
+
     pub fn close(&mut self, command: CloseDeal) -> Result<(), SdkError> {
         self.close_with_credit(command, crate::CloseCreditContext::default())
     }

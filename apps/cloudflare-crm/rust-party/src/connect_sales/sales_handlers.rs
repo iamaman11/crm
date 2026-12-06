@@ -3020,6 +3020,15 @@ impl sale_wire::DealService for SalesV2Service {
                 name: input.name,
                 stages: Self::stage_inputs(&input.stages)?,
                 archived: input.archived,
+                migration: input
+                    .migration
+                    .iter()
+                    .map(|mapping| crm_sales::StageMigrationMapping {
+                        source_stage_id: mapping.source_stage_id.clone(),
+                        target_stage_id: mapping.target_stage_id.clone(),
+                        reason_code: mapping.reason_code.clone(),
+                    })
+                    .collect(),
             },
             &key,
             &self.d1()?,

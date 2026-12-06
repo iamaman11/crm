@@ -37,6 +37,14 @@ pub struct PipelineRevision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct StageMigrationMapping {
+    pub source_stage_id: String,
+    pub target_stage_id: String,
+    pub reason_code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineStageInput {
     pub stage_id: String,
     pub name: String,
@@ -366,6 +374,35 @@ impl SalesPipeline {
                 .checked_add(1)
                 .ok_or_else(|| conflict("SALES_PIPELINE_VERSION_OVERFLOW"))?,
         })
+    }
+
+    /// Only stages leaving the active catalog can be remapped. Migrations
+    /// cannot be used to circumvent ordinary stage-transition rules.
+    pub fn validate_migration(
+        &self,
+        next: &Self,
+        mappings: &[StageMigrationMapping],
+    ) -> Result<(), SdkError> {
+        let mut sources = BTreeSet::new();
+        for mapping in mappings {
+            if self.pipeline_id != next.pipeline_id
+                || next.archived
+                || !sources.insert(&mapping.source_stage_id)
+                || !self
+                    .stage(&mapping.source_stage_id)
+                    .is_some_and(|stage| !stage.archived)
+                || next
+                    .stage(&mapping.source_stage_id)
+                    .is_some_and(|stage| !stage.archived)
+                || !next
+                    .stage(&mapping.target_stage_id)
+                    .is_some_and(|stage| !stage.archived)
+                || ReasonCode::try_new(mapping.reason_code.clone()).is_err()
+            {
+                return Err(invalid("SALES_PIPELINE_MIGRATION_MAPPING_INVALID"));
+            }
+        }
+        Ok(())
     }
 
     fn validate_stages(input: Vec<PipelineStageInput>) -> Result<Vec<PipelineStage>, SdkError> {
