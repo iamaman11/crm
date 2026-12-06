@@ -16,7 +16,7 @@ import {navigateTo} from "./navigation";
 import {minorUnits,decimalUnits,moneyText,basisPoints,percent,weightedMoneyText} from "./money";
 import {allPipelines} from "./salesPipelineCatalog";
 import styles from "./App.module.css";
-import {allOwners,ownerValue,ownerWire,ownerLabel} from "./ownerCatalog";
+import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./ownerCatalog";
 import {allTerritories} from "./SalesCoverage";
 import {RoutingExplanation} from "./SalesRouting";
 
@@ -417,7 +417,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         onAdvance={()=>void open(focusedDealId,"advance")}
         onClose={()=>void open(focusedDealId,"close")}
         onReopen={()=>void open(focusedDealId,"reopen")}/>
-      <QuotePanel key={focusedDealId} dealId={focusedDealId}/>
+      <QuotePanel key={focusedDealId} dealId={focusedDealId} choices={ownerChoices}/>
     </section>:<>
     <PageHeader title="Сделки" description="Сначала все сделки из всех воронок. Выберите воронку для Kanban: количество по этапам вычисляется на сервере, колонки имеют независимую пагинацию." actions={<>
       <Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
@@ -1237,7 +1237,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   </div>;
 }
 
-function QuotePanel({dealId}:{dealId:string}) {
+function QuotePanel({dealId,choices}:{dealId:string;choices:ReturnType<typeof ownerChoices>}) {
   const [quoteBoard,setQuoteBoard]=useState(false);
   const [cursor,setCursor]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
@@ -1654,7 +1654,7 @@ function QuotePanel({dealId}:{dealId:string}) {
     {q&&<div>
       <h3>Предложение {q.quoteId}</h3>
       <QuoteSnapshot quote={q}/>
-      {canWrite&&<QuoteGrantPanel key={q.quoteId} quote={q}/>}
+      {canWrite&&<QuoteGrantPanel key={q.quoteId} quote={q} choices={choices}/>}
       {actions?.revise&&<Button disabled={blocked} onClick={()=>edit("revise")}>Создать редакцию</Button>}{" "}
       {actions?.submit&&<Button disabled={blocked} onClick={()=>void transition("submit")}>Отправить на согласование</Button>}{" "}
       {actions?.approve&&<Button disabled={blocked} onClick={()=>void transition("approve")}>Согласовать</Button>}{" "}

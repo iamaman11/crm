@@ -1,4 +1,5 @@
 import {DealPartnerGrants} from "./DealPartnerGrants";
+import type {ownerChoices} from "./ownerCatalog";
 import {useCallback,useState} from "react";
 import {Button,SelectField,TextField} from "@ultimate-crm/ui";
 import {DealStatus,PartnerContribution,PartnerDecision} from "@ultimate-crm/client/cloudflare";
@@ -7,7 +8,7 @@ import {api,dateText,newId} from "./api";
 import {AccountPicker,AccountName} from "./Pickers";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-export function DealPartners({deal,canManage}:{deal:Deal;canManage:boolean}){
+export function DealPartners({deal,canManage,choices}:{deal:Deal;canManage:boolean;choices:ReturnType<typeof ownerChoices>}){
   const [partner,setPartner]=useState("");
   const [contribution,setContribution]=useState(PartnerContribution.SOURCE);
   const [reference,setReference]=useState("");
@@ -60,7 +61,7 @@ export function DealPartners({deal,canManage}:{deal:Deal;canManage:boolean}){
       <TextField label="Ссылка на источник регистрации" value={reference} onChange={event=>{setReference(event.target.value);mutation.changed();}} required/>
       <Button type="submit" disabled={busy||!partner||partner===deal.accountId||!reference.trim()}>Зарегистрировать партнёра</Button>
     </form>}
-    <DealPartnerGrants deal={deal} canManage={canManage} refreshRegistrations={list.reload}/>
+    <DealPartnerGrants deal={deal} canManage={canManage} choices={choices} refreshRegistrations={list.reload}/>
     <MutationNotice state={mutation}/>
   </section>;
 }

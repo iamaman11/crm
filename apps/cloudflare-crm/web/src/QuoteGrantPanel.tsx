@@ -3,16 +3,15 @@ import {Button,SelectField,TextField} from "@ultimate-crm/ui";
 import {QuoteGrantAction,QuoteStatus} from "@ultimate-crm/client/cloudflare";
 import type {Quote} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
-import {allMembers,humanMember} from "./memberCatalog";
+import type {ownerChoices} from "./ownerCatalog";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-export function QuoteGrantPanel({quote}:{quote:Quote}) {
+export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<typeof ownerChoices>}) {
   const [subject,setSubject]=useState("");
   const [action,setAction]=useState(QuoteGrantAction.VIEW_QUOTE);
   const [expiry,setExpiry]=useState("");
   const [cursor,setCursor]=useState("");
-  const members=useQuery(useCallback(allMembers,[]));
-  const grants=useQuery(useCallback(signal=>api.quotes.listQuoteGrants({quoteId:quote.quoteId,
+   const grants=useQuery(useCallback(signal=>api.quotes.listQuoteGrants({quoteId:quote.quoteId,
     page:{pageSize:25,pageToken:cursor}},{signal}),[quote.quoteId,cursor]));
   const mutation=useMutation({
     storageKey:"crm.sales.quote-grants.pending.v1:"+quote.quoteId,
@@ -45,10 +44,9 @@ export function QuoteGrantPanel({quote}:{quote:Quote}) {
           precondition:{idempotencyKey:mutation.key}},grantId);
       },async()=>{setSubject("");setExpiry("");await grants.reload();});
     }}>
-      <QueryNotice query={members}/>
       <SelectField label="Подтверждённый получатель права" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required>
         <option value="">Выберите человека</option>
-        {members.data?.filter(member=>member.active&&humanMember(member.email)).map(member=><option key={member.email} value={member.email}>{member.email}</option>)}
+        {choices.filter(choice=>choice.eligible&&choice.value.startsWith("actor:")).map(choice=><option key={choice.value} value={choice.value.slice(6)}>{choice.label}</option>)}
       </SelectField>
       <SelectField label="Разрешённое действие" value={action} onChange={event=>{setAction(event.target.value===String(QuoteGrantAction.ACCEPT_QUOTE)?QuoteGrantAction.ACCEPT_QUOTE:QuoteGrantAction.VIEW_QUOTE);mutation.changed();}}>
         <option value={QuoteGrantAction.VIEW_QUOTE}>Просмотр</option>

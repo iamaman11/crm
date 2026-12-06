@@ -4,11 +4,10 @@ import {DealStatus,PartnerContribution} from "@ultimate-crm/client/cloudflare";
 import type {Deal} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {AccountName,AccountPicker} from "./Pickers";
-import {allMembers,humanMember} from "./memberCatalog";
+import type {ownerChoices} from "./ownerCatalog";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-function IssueGrant({deal,refresh}:{deal:Deal;refresh:()=>Promise<unknown>}) {
-  const members=useQuery(useCallback(allMembers,[]));
+function IssueGrant({deal,refresh,choices}:{deal:Deal;refresh:()=>Promise<unknown>;choices:ReturnType<typeof ownerChoices>}) {
   const [partner,setPartner]=useState("");
   const [subject,setSubject]=useState("");
   const [contribution,setContribution]=useState(PartnerContribution.SOURCE);
@@ -32,11 +31,10 @@ function IssueGrant({deal,refresh}:{deal:Deal;refresh:()=>Promise<unknown>}) {
       },grantId);
     },async()=>{setPartner("");setSubject("");setExpiry("");await refresh();});
   }}>
-    <QueryNotice query={members}/>
     <AccountPicker label="Организация для права партнёра" value={partner} onSelect={value=>{setPartner(value);mutation.changed();}}/>
     <SelectField label="Получатель права регистрации" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required>
       <option value="">Выберите человека</option>
-      {members.data?.filter(member=>member.active&&humanMember(member.email)).map(member=><option key={member.email} value={member.email}>{member.email}</option>)}
+      {choices.filter(choice=>choice.eligible&&choice.value.startsWith("actor:")).map(choice=><option key={choice.value} value={choice.value.slice(6)}>{choice.label}</option>)}
     </SelectField>
     <SelectField label="Разрешённый вид вклада" value={contribution} onChange={event=>{setContribution(event.target.value===String(PartnerContribution.INFLUENCE)?PartnerContribution.INFLUENCE:PartnerContribution.SOURCE);mutation.changed();}}>
       <option value={PartnerContribution.SOURCE}>Источник</option>
@@ -48,7 +46,7 @@ function IssueGrant({deal,refresh}:{deal:Deal;refresh:()=>Promise<unknown>}) {
   </form>;
 }
 
-export function DealPartnerGrants({deal,canManage,refreshRegistrations}:{deal:Deal;canManage:boolean;refreshRegistrations:()=>Promise<unknown>}) {
+export function DealPartnerGrants({deal,canManage,refreshRegistrations,choices}:{deal:Deal;canManage:boolean;refreshRegistrations:()=>Promise<unknown>;choices:ReturnType<typeof ownerChoices>}) {
   const [cursor,setCursor]=useState("");
   const [reference,setReference]=useState("");
   const grants=useQuery(useCallback(signal=>api.deals.listDealPartnerGrants({
@@ -90,7 +88,7 @@ export function DealPartnerGrants({deal,canManage,refreshRegistrations}:{deal:De
     </div>)}
     {grants.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(grants.data?.pageInfo?.nextPageToken??"")}>Следующая страница прав партнёра</Button>}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница прав партнёра</Button>}
-    {canManage&&deal.status===DealStatus.OPEN&&<IssueGrant deal={deal} refresh={grants.reload}/>}
+    {canManage&&deal.status===DealStatus.OPEN&&<IssueGrant deal={deal} refresh={grants.reload} choices={choices}/>}
     <MutationNotice state={revoke}/>
     <MutationNotice state={register}/>
   </section>;
