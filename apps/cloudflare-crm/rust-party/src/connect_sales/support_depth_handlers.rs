@@ -410,7 +410,6 @@ fn case_feedback_wire(row: owner::CaseFeedback) -> wire::CaseFeedback {
     }
 }
 
-
 fn feedback_measurement(kind: SurveyKind) -> wire::FeedbackMeasurement {
     use wire::FeedbackMeasurement as Measurement;
     match kind {
@@ -501,21 +500,37 @@ impl wire::CaseDepthService for CaseDepthV2Service {
                 ..Default::default()
             });
         }
-        let case = self.check_case_version(&db, &input.case_id, input.case_version).await?;
+        let case = self
+            .check_case_version(&db, &input.case_id, input.case_version)
+            .await?;
         if case.status != crm_support::CaseStatus::Resolved {
-            return Err(ConnectError::failed_precondition("SUPPORT_FEEDBACK_CASE_NOT_RESOLVED"));
+            return Err(ConnectError::failed_precondition(
+                "SUPPORT_FEEDBACK_CASE_NOT_RESOLVED",
+            ));
         }
         checked_id(&input.survey_id)?;
         let source = match input.source {
             s if s == Source::FEEDBACK_EVIDENCE_SOURCE_CONTACT_NOTE => "contact_note",
             s if s == Source::FEEDBACK_EVIDENCE_SOURCE_DOCUMENT_REFERENCE => "document_reference",
             s if s == Source::FEEDBACK_EVIDENCE_SOURCE_STAFF_ATTESTATION => "staff_attestation",
-            _ => return Err(ConnectError::invalid_argument("SUPPORT_FEEDBACK_SOURCE_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SUPPORT_FEEDBACK_SOURCE_INVALID",
+                ));
+            }
         };
         let outcome = match (input.outcome, input.score) {
-            (o, Some(score)) if o == WireOutcome::FEEDBACK_EVIDENCE_OUTCOME_ANSWER => Outcome::Answer(score),
-            (o, None) if o == WireOutcome::FEEDBACK_EVIDENCE_OUTCOME_NO_RESPONSE => Outcome::NoResponse,
-            _ => return Err(ConnectError::invalid_argument("SUPPORT_FEEDBACK_OUTCOME_INVALID")),
+            (o, Some(score)) if o == WireOutcome::FEEDBACK_EVIDENCE_OUTCOME_ANSWER => {
+                Outcome::Answer(score)
+            }
+            (o, None) if o == WireOutcome::FEEDBACK_EVIDENCE_OUTCOME_NO_RESPONSE => {
+                Outcome::NoResponse
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SUPPORT_FEEDBACK_OUTCOME_INVALID",
+                ));
+            }
         };
         let kind = if version == 1 {
             let survey = owner::current_survey(&db, &self.actor.tenant, &input.survey_id)
@@ -523,23 +538,37 @@ impl wire::CaseDepthService for CaseDepthV2Service {
                 .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
                 .ok_or_else(|| ConnectError::not_found("SUPPORT_SURVEY_NOT_FOUND"))?;
             if survey.version != input.survey_version || survey.active != 1 {
-                return Err(ConnectError::failed_precondition("SUPPORT_SURVEY_NOT_CURRENT"));
+                return Err(ConnectError::failed_precondition(
+                    "SUPPORT_SURVEY_NOT_CURRENT",
+                ));
             }
             survey.kind
         } else {
             let prior = crate::support_feedback::current(
-                &db, &self.actor.tenant, &input.case_id, &input.survey_id, &input.reference,
+                &db,
+                &self.actor.tenant,
+                &input.case_id,
+                &input.survey_id,
+                &input.reference,
             )
             .await
             .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_FEEDBACK_EVIDENCE_NOT_FOUND"))?;
             if prior.version != version - 1 || prior.survey_version != input.survey_version {
-                return Err(ConnectError::new(connectrpc::error::ErrorCode::Aborted, "SUPPORT_FEEDBACK_EVIDENCE_VERSION_CONFLICT"));
+                return Err(ConnectError::new(
+                    connectrpc::error::ErrorCode::Aborted,
+                    "SUPPORT_FEEDBACK_EVIDENCE_VERSION_CONFLICT",
+                ));
             }
             prior.kind
         };
         crm_support::feedback::validate(
-            survey_kind(&kind)?, outcome, &input.reference, &input.evidence, &input.correction, version,
+            survey_kind(&kind)?,
+            outcome,
+            &input.reference,
+            &input.evidence,
+            &input.correction,
+            version,
         )
         .map_err(|e| ConnectError::invalid_argument(e.code))?;
         let row = crate::support_feedback::Evidence {
@@ -551,7 +580,11 @@ impl wire::CaseDepthService for CaseDepthV2Service {
             survey_version: input.survey_version,
             kind,
             source: source.to_owned(),
-            outcome: match outcome { Outcome::Answer(_) => "answer", Outcome::NoResponse => "no_response" }.to_owned(),
+            outcome: match outcome {
+                Outcome::Answer(_) => "answer",
+                Outcome::NoResponse => "no_response",
+            }
+            .to_owned(),
             score: input.score,
             evidence: input.evidence,
             correction: input.correction,
@@ -584,24 +617,36 @@ impl wire::CaseDepthService for CaseDepthV2Service {
                 .map_err(|_| ConnectError::invalid_argument("SUPPORT_FEEDBACK_CURSOR_INVALID"))?;
             checked_id(&cursor.0)?;
             if cursor.1.is_empty() || cursor.1.len() > 200 || cursor.2 <= 0 {
-                return Err(ConnectError::invalid_argument("SUPPORT_FEEDBACK_CURSOR_INVALID"));
+                return Err(ConnectError::invalid_argument(
+                    "SUPPORT_FEEDBACK_CURSOR_INVALID",
+                ));
             }
             cursor
         };
         let (rows, next) = crate::support_feedback::list(
-            &db, &self.actor.tenant, &input.case_id, &cursor, size, input.include_history,
+            &db,
+            &self.actor.tenant,
+            &input.case_id,
+            &cursor,
+            size,
+            input.include_history,
         )
         .await
         .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         let summary = if input.include_history {
             Vec::new()
         } else {
-            feedback_summary(crate::support_feedback::summarize(&rows)
-                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?)
+            feedback_summary(
+                crate::support_feedback::summarize(&rows)
+                    .map_err(|e| diagnostics::read_error(&self.request_id, &e))?,
+            )
         };
         let complete_scope = raw.is_empty() && next.is_none();
         RpcResponse::ok(wire::ListCaseFeedbackEvidenceResponse {
-            records: rows.into_iter().map(feedback_evidence_wire).collect::<Checked<_>>()?,
+            records: rows
+                .into_iter()
+                .map(feedback_evidence_wire)
+                .collect::<Checked<_>>()?,
             summary,
             complete_scope,
             page_info: page_info(next).into(),

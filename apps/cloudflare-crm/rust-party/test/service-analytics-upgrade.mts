@@ -21,8 +21,8 @@ export async function verifyServiceAnalyticsUpgrade(cwd:string){
   // Select only the frozen base even when sibling migrations are present in an
   // integration checkout. The fixture must not apply any other writer's DDL.
   const frozenNames=names.filter(name=>/^\d{4}_/.test(name)&&Number(name.slice(0,4))>=1&&Number(name.slice(0,4))<=77);
-  assert.deepEqual(frozenNames.map(name=>Number(name.slice(0,4))),Array.from({length:77},(_,i)=>i+1),
-    "all frozen migrations 0001–0077 must be present exactly once");
+  assert.deepEqual(frozenNames.map(name=>Number(name.slice(0,4))),Array.from({length:77},(_,i)=>i+1).filter(n=>n!==62),
+    "all 76 frozen migrations 0001–0077 (0062 unused) must be present exactly once");
   mkdirSync(migrations);
   for(const name of frozenNames)copyFileSync(join(source,name),join(migrations,name));
   const configPath=join(root,"wrangler.jsonc");
@@ -54,7 +54,7 @@ export async function verifyServiceAnalyticsUpgrade(cwd:string){
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),frozenNames);
 
     await sql("INSERT INTO crm_tenants(id,name) VALUES('t','Analytics upgrade'),('b','Foreign')");
-    await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES('admin@analytics-upgrade.test','t','admin',1),('viewer@analytics-upgrade.test','t','viewer',1),('foreign@analytics-upgrade.test','b','admin',1)");
+    await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES('admin@analytics-upgrade.test','t','admin',1),('reviewer@analytics-upgrade.test','t','admin',1),('viewer@analytics-upgrade.test','t','viewer',1),('foreign@analytics-upgrade.test','b','admin',1)");
     const actor="admin@analytics-upgrade.test";
     const team=JSON.stringify({name:"Analytics upgrade team",active:true,member_emails:[actor]});
     await sql("INSERT INTO crm_access_teams(tenant,id,state,version,idem_key,idem_digest,request_id,actor) VALUES('t','team',?,1,'team-key','team-digest','team-request',?)",team,actor);
@@ -72,6 +72,20 @@ export async function verifyServiceAnalyticsUpgrade(cwd:string){
     await sql("UPDATE crm_support_cases SET status='resolved',version=2,updated_at=12,event_kind='resolve',reason='Completed',idem_key='resolve-one',idem_digest='resolve-digest',request_id='resolve-request',actor=? WHERE tenant='t' AND id='one'",actor);
     await sql("INSERT INTO crm_support_survey_versions(tenant,survey_id,version,kind,question,active,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','survey',1,'csat','Question',1,?,13,'survey-key','survey-digest','survey-request')",actor);
     await sql("INSERT INTO crm_support_feedback_responses(tenant,survey_id,survey_version,case_id,case_version,respondent_key,score,comment,consent_evidence,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','survey',1,'one',2,'legacy',4,'Legacy answer','Recorded consent',?,14,'legacy-key','legacy-digest','legacy-request')",actor);
+    // Populate a real published Knowledge revision and its case feedback history
+    // through the existing guarded SQL, including separate reviewer and receipts.
+    const reviewer="reviewer@analytics-upgrade.test";
+    const knowledgeState={article_id:"article",revision_id:"revision",locale:"en",revision_number:1,
+      version:1,status:"draft",author_identity:actor,created_at:10,content:{title:"Upgrade article",body:"Existing knowledge"}};
+    const digest="a".repeat(64);
+    await sql("INSERT INTO crm_knowledge_revisions(tenant,article_id,revision_id,locale,revision_number,version,status,state,actor,action,idem_key,idem_digest,request_id) VALUES('t','article','revision','en',1,1,'draft',?,?,'create','knowledge-create',?,'knowledge-create-request')",JSON.stringify(knowledgeState),actor,digest);
+    await sql("UPDATE crm_knowledge_revisions SET version=2,status='in_review',state=?,actor=?,action='submit',idem_key='knowledge-submit',idem_digest=?,request_id='knowledge-submit-request' WHERE tenant='t' AND revision_id='revision'",JSON.stringify({...knowledgeState,version:2,status:"in_review"}),actor,digest);
+    await sql("UPDATE crm_knowledge_revisions SET version=3,status='published',state=?,actor=?,action='publish',idem_key='knowledge-publish',idem_digest=?,request_id='knowledge-publish-request' WHERE tenant='t' AND revision_id='revision'",JSON.stringify({...knowledgeState,version:3,status:"published",reviewer_identity:reviewer,published_at:14}),reviewer,digest);
+    for(const [version,outcome] of [[1,"suggested"],[2,"helpful"],[3,"solved"]] as const){
+      await sql("INSERT INTO crm_support_suggestion_events(tenant,case_id,suggestion_id,version,case_version,article_id,revision_id,locale,title,outcome,actor,occurred_at,idem_key,idem_digest,request_id) VALUES('t','one','suggestion',?,2,'article','revision','en','Upgrade article',?,?,15,?,'knowledge-feedback-digest',?)",version,outcome,actor,"knowledge-feedback-"+version,"knowledge-feedback-request-"+version);
+    }
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_suggestion_events"))[0]?.n,3);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_knowledge_revisions WHERE status='published'"))[0]?.n,1);
     const tableNames=(await sql("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'crm_support_%' OR name LIKE 'crm_knowledge_%' OR name IN ('crm_tenants','crm_users','crm_access_teams','crm_party_records','crm_audit')) ORDER BY name")).map(row=>String(row.name));
     const snapshot=async()=>Object.fromEntries(await Promise.all(tableNames.map(async table=>{
       const rows=await sql("SELECT * FROM "+table);
@@ -97,6 +111,6 @@ export async function verifyServiceAnalyticsUpgrade(cwd:string){
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_depth_receipts WHERE resource_kind='feedback_evidence'"))[0]?.n,2);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE action='support.depth.feedback_evidence'"))[0]?.n,2);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-    console.log(JSON.stringify({event:"crm.service-analytics.populated-d1-upgrade",result:"PASS",prior_migrations:frozenNames.length,preserved_tables:tableNames.length,legacy_feedback:true,immutable_corrections:true,receipt_audit:true}));
+    console.log(JSON.stringify({event:"crm.service-analytics.populated-d1-upgrade",result:"PASS",prior_migrations:frozenNames.length,preserved_tables:tableNames.length,legacy_feedback:true,knowledge_feedback_preserved:true,immutable_corrections:true,receipt_audit:true}));
   }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }

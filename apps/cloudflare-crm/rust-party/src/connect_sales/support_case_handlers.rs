@@ -297,7 +297,6 @@ impl SupportV2Service {
     }
 }
 
-
 fn report_priority(priority: Priority) -> wire::CasePriority {
     match priority {
         Priority::Low => wire::CasePriority::CASE_PRIORITY_LOW,
@@ -316,7 +315,9 @@ fn report_milestone(
     use wire::ReportObservationState as State;
     match value {
         Observation::Recorded {
-            at, wall_seconds, sla,
+            at,
+            wall_seconds,
+            sla,
         } => wire::ReportMilestone {
             state: State::REPORT_OBSERVATION_STATE_RECORDED.into(),
             occurred_at_unix_seconds: Some(at),
@@ -443,7 +444,11 @@ fn report_case(row: crate::support_reporting::ReportRow) -> wire::ServiceReportC
         .into(),
         reopened_in_interval: facts.reopened_in_interval,
         response_clock: Some(report_clock(facts.response_clock, row.current_sla_version)).into(),
-        resolution_clock: Some(report_clock(facts.resolution_clock, row.current_sla_version)).into(),
+        resolution_clock: Some(report_clock(
+            facts.resolution_clock,
+            row.current_sla_version,
+        ))
+        .into(),
         ..Default::default()
     }
 }
