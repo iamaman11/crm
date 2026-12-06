@@ -1578,6 +1578,15 @@ impl SalesV2Service {
             name: pipeline.name.clone(),
             version: pipeline.version,
             archived: pipeline.archived,
+            cloned_from: pipeline
+                .cloned_from
+                .as_ref()
+                .map(|origin| sale_wire::PipelineRevision {
+                    pipeline_id: origin.pipeline_id.clone(),
+                    version: origin.version,
+                    ..Default::default()
+                })
+                .into(),
             stages: pipeline
                 .stages
                 .iter()

@@ -89,5 +89,42 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const adminApplied=await fixtureRpc(dispatch,sales.advanceStage,admin,restricted);
   assert.equal(adminApplied.status,200,formatRpcFailure(adminApplied));
   assert.equal(adminApplied.body.deal?.stage?.stageId,"final");
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true}));
+  const copyId="wave8-stage-rules-copy";
+  const cloneRequest={pipelineId:copyId,name:"Independent copy",cloneFrom:{pipelineId,version:1n},
+    precondition:{idempotencyKey:"w8d-stage-copy"}};
+  assert.equal((await fixtureRpcError(dispatch,sales.createPipeline,viewer,cloneRequest)).status,403);
+  const copy=await fixtureRpc(dispatch,sales.createPipeline,admin,cloneRequest);
+  assert.equal(copy.status,200,formatRpcFailure(copy));
+  assert.deepEqual(copy.body.pipeline?.stages,created.body.pipeline?.stages);
+  assert.equal(copy.body.pipeline?.clonedFrom?.pipelineId,pipelineId);
+  assert.equal(copy.body.pipeline?.clonedFrom?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,sales.listStageDeals,viewer,{
+    pipelineId:copyId,stageId:"final"
+  })).body.totalCount,0n);
+  assert.equal((await fixtureRpcError(dispatch,sales.createPipeline,admin,{
+    ...cloneRequest,pipelineId:"w8d-clone-mixed",stages,
+    precondition:{idempotencyKey:"w8d-stage-copy-mixed"}
+  })).status,400);
+  const changed=await fixtureRpc(dispatch,sales.updatePipeline,admin,{
+    pipelineId:copyId,name:"Independent changed copy",
+    stages:stages.map((s,i)=>i===0?{...s,name:"New initial"}:s),
+    precondition:{expectedVersion:1n,idempotencyKey:"w8d-stage-copy-update"}
+  });
+  assert.equal(changed.status,200,formatRpcFailure(changed));
+  assert.equal(changed.body.pipeline?.clonedFrom?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId})).body.pipeline?.stages[0]?.name,"Initial");
+  const sourceEdit=await fixtureRpc(dispatch,sales.updatePipeline,admin,{
+    pipelineId,name:"Changed source",stages,
+    precondition:{expectedVersion:1n,idempotencyKey:"w8d-stage-source-update"}
+  });
+  assert.equal(sourceEdit.status,200,formatRpcFailure(sourceEdit));
+  assert.equal((await fixtureRpc(dispatch,sales.createPipeline,admin,cloneRequest)).body.receipt?.replayed,true,
+    "the original clone receipt is replayable even after the source changes");
+  assert.equal((await fixtureRpcError(dispatch,sales.createPipeline,admin,{
+    ...cloneRequest,pipelineId:"w8d-clone-stale",
+    precondition:{idempotencyKey:"w8d-stage-copy-stale"}
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,tenantB,{pipelineId:copyId})).status,404);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a","w8d-clone-stale"))[0]?.n,0);
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true}));
 }

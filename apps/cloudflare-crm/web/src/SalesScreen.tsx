@@ -142,6 +142,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const [expandedDeal,setExpandedDeal]=useState("");
   const [detailRevision,setDetailRevision]=useState(0);
   const [pipelineEditor,setPipelineEditor]=useState<SalesPipeline|"new"|null>(null);
+  const [pipelineCloneSource,setPipelineCloneSource]=useState<SalesPipeline|undefined>();
   const [pipelineDraftId,setPipelineDraftId]=useState<string>(newId);
   const [pipelineName,setPipelineName]=useState("");
   const [pipelineArchived,setPipelineArchived]=useState(false);
@@ -339,7 +340,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     setDroppedStageId(mode==="advance"?droppedOn:"");
     setEditorMode(mode);mutation.changed();
   };
-  const editPipeline=async(pipeline?:SalesPipeline)=>{
+  const editPipeline=async(pipeline?:SalesPipeline,clone=false)=>{
     if(pipelineMutation.busy||pipelineMutation.pending)return;
     try {
       // A catalog mutation may have committed before the React list re-renders.
@@ -347,10 +348,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       // never with a stale render's SalesPipeline snapshot.
       const current=pipeline?(await api.deals.getPipeline({pipelineId:pipeline.pipelineId})).pipeline:undefined;
       if(pipeline&&!current)throw Error("Воронка не найдена");
-      setPipelineEditor(current??"new");
-      setPipelineDraftId(current?.pipelineId??newId());
-      setPipelineName(current?.name??"");
-      setPipelineArchived(current?.archived??false);
+      const source=clone?current:undefined;
+      setPipelineCloneSource(source);
+      setPipelineEditor(source?"new":current??"new");
+      setPipelineDraftId(source?newId():current?.pipelineId??newId());
+      setPipelineName(source?source.name+" — копия":current?.name??"");
+      setPipelineArchived(source?false:current?.archived??false);
       setStageEdits(stageDrafts(current));
       setPipelineDirty(false);
       pipelineMutation.changed();
@@ -412,6 +415,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         onClick={()=>void editPipeline()}>Создать воронку</Button>{" "}
       {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline(activePipeline)}>Настроить воронку</Button>}{" "}
+       {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+         onClick={()=>void editPipeline(activePipeline,true)}>Копировать воронку</Button>}{" "}
       <Button disabled={mutation.busy||mutation.pending||editorRead.busy||!activePipeline||!readyStage} onClick={()=>{
         setSelected(undefined);setAdvance(undefined);setFormAccountId(accountId);
         setProbabilityChoice(String(ProbabilitySource.STAGE_DEFAULT));
@@ -762,7 +767,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     {activePipeline&&!query.busy&&query.data?.every(entry=>entry.totalCount===0n)&&<p>В выбранной воронке сделок пока нет.</p>}
 
     <RecordPanel open={pipelineEditor!==null} dirty={pipelineDirty}
-      title={pipelineEditor==="new"?"Новая воронка":"Настройка воронки"}
+      title={pipelineCloneSource?"Копирование воронки":pipelineEditor==="new"?"Новая воронка":"Настройка воронки"}
       onClose={()=>{
         if(pipelineMutation.busy||pipelineMutation.pending)return;
         if(!pipelineDirty||window.confirm("Несохранённые изменения воронки будут потеряны. Закрыть?"))
@@ -781,7 +786,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           });
           if(pipelineEditor==="new")return prepareMutation(
             api.deals.createPipeline,{
-              pipelineId:pipelineDraftId,name:pipelineName,stages,
+              pipelineId:pipelineDraftId,name:pipelineName,
+              ...(pipelineCloneSource?{cloneFrom:{pipelineId:pipelineCloneSource.pipelineId,version:pipelineCloneSource.version}}:{stages}),
               precondition:{idempotencyKey:pipelineMutation.key}
             },pipelineDraftId
           );
@@ -810,6 +816,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           <input type="checkbox" checked={pipelineArchived} onChange={e=>setPipelineArchived(e.target.checked)}/>
           Архивировать воронку
         </label>}
+        {pipelineCloneSource?<p>Источник: {pipelineCloneSource.name}, версия {pipelineCloneSource.version.toString()}. Копируются этапы и правила, без сделок, назначений и прав. Настройте копию после сохранения.</p>:<>
         <h3>Этапы</h3>
         {stageEdits.map((stage,index)=><Card key={stage.stageId} title={"Этап "+(index+1)}>
           <TextField label={"Название этапа "+(index+1)} value={stage.name}
@@ -839,6 +846,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           setStageEdits(before=>[...before,newStageDraft("","10")]);
           pipelineMutation.changed();setPipelineDirty(true);
         }}>Добавить этап</Button>{" "}
+        </>}
+        {pipelineEditor&&pipelineEditor!=="new"&&pipelineEditor.clonedFrom&&<p>Копия исходной воронки, версия {pipelineEditor.clonedFrom.version.toString()}.</p>}
         <Button type="submit" disabled={pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}
         <Button type="button" variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending} onClick={()=>{
           if(!pipelineDirty||window.confirm("Несохранённые изменения воронки будут потеряны. Закрыть?"))

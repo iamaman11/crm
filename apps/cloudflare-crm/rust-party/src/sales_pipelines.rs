@@ -13,6 +13,8 @@ pub(super) struct CreateInput {
     pub pipeline_id: String,
     pub name: String,
     pub stages: Vec<PipelineStageInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_from: Option<crm_sales::PipelineRevision>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,30 +147,56 @@ pub(super) async fn create(
     if let Some(prior) = receipt(db, tenant, key).await? {
         return replay(prior);
     }
-    let pipeline = match SalesPipeline::create(input.pipeline_id, input.name, input.stages) {
+    let result = if let Some(origin) = &input.clone_from {
+        if !input.stages.is_empty() || origin.version < 1 {
+            return Ok(Err(Failure::domain(
+                "SALES_PIPELINE_CLONE_INPUT_INVALID",
+                ErrorCode::InvalidArgument,
+            )));
+        }
+        let Some(source) = get(db, tenant, &origin.pipeline_id).await? else {
+            return Ok(Err(Failure::domain(
+                "SALES_PIPELINE_CLONE_SOURCE_NOT_FOUND",
+                ErrorCode::NotFound,
+            )));
+        };
+        source.clone_as(origin.version, input.pipeline_id, input.name)
+    } else {
+        SalesPipeline::create(input.pipeline_id, input.name, input.stages)
+    };
+    let pipeline = match result {
         Ok(pipeline) => pipeline,
-        Err(err) => return Ok(Err(Failure::domain(err.code, ErrorCode::InvalidArgument))),
+        Err(err) => {
+            let code = if err.category == crm_module_sdk::ErrorCategory::Conflict {
+                ErrorCode::Aborted
+            } else {
+                ErrorCode::InvalidArgument
+            };
+            return Ok(Err(Failure::domain(err.code, code)));
+        }
     };
     let state = pipeline
         .encode()
         .map_err(|e| worker::Error::RustError(e.code))?;
-    let inserted = bind(
-        db,
-        "INSERT INTO crm_sales_pipeline_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,last_action) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(&pipeline.pipeline_id),
-            JsValue::from_str(&state),
-            JsValue::from_f64(pipeline.version as f64),
-            JsValue::from_str(key),
-            JsValue::from_str(&hash),
-            JsValue::from_str(request_id),
-            JsValue::from_str(actor),
-            JsValue::from_str("sales_pipeline.create"),
-        ],
-    )?
-    .run()
-    .await;
+    let mut sql = String::from(
+        "INSERT INTO crm_sales_pipeline_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,last_action) SELECT ?,?,?,?,?,?,?,?,? WHERE 1=1",
+    );
+    let mut values = vec![
+        JsValue::from_str(tenant),
+        JsValue::from_str(&pipeline.pipeline_id),
+        JsValue::from_str(&state),
+        JsValue::from_f64(pipeline.version as f64),
+        JsValue::from_str(key),
+        JsValue::from_str(&hash),
+        JsValue::from_str(request_id),
+        JsValue::from_str(actor),
+        JsValue::from_str("sales_pipeline.create"),
+    ];
+    if let Some(origin) = &pipeline.cloned_from {
+        append_version_guard(&mut sql, &mut values, tenant, &origin.pipeline_id, origin.version);
+    }
+    sql.push_str(" ON CONFLICT(tenant,id) DO NOTHING");
+    let inserted = bind(db, &sql, &values)?.run().await;
     match super::d1_write::confirm(
         inserted,
         receipt(db, tenant, key),

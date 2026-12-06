@@ -24,6 +24,15 @@ pub struct SalesPipeline {
     pub version: i64,
     pub archived: bool,
     pub stages: Vec<PipelineStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloned_from: Option<PipelineRevision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineRevision {
+    pub pipeline_id: String,
+    pub version: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,7 +164,43 @@ impl SalesPipeline {
             version: 1,
             archived: false,
             stages,
+            cloned_from: None,
         })
+    }
+
+    /// Copy the exact owner-validated configuration, never the source deals,
+    /// permissions, routing assignments, audit or mutation receipts.
+    pub fn clone_as(
+        &self,
+        expected_version: i64,
+        pipeline_id: String,
+        name: String,
+    ) -> Result<Self, SdkError> {
+        if expected_version != self.version {
+            return Err(conflict("SALES_PIPELINE_CLONE_SOURCE_STALE"));
+        }
+        if pipeline_id == self.pipeline_id {
+            return Err(invalid("SALES_PIPELINE_CLONE_SELF"));
+        }
+        let mut copy = Self::create(pipeline_id, name, self.stage_inputs())?;
+        copy.cloned_from = Some(PipelineRevision {
+            pipeline_id: self.pipeline_id.clone(),
+            version: self.version,
+        });
+        Ok(copy)
+    }
+
+    fn stage_inputs(&self) -> Vec<PipelineStageInput> {
+        self.stages
+            .iter()
+            .map(|s| PipelineStageInput {
+                stage_id: s.stage_id.clone(),
+                name: s.name.clone(),
+                probability_basis_points: s.probability_basis_points,
+                archived: s.archived,
+                rules: s.rules.clone(),
+            })
+            .collect()
     }
 
     pub fn reconfigure(
@@ -177,6 +222,7 @@ impl SalesPipeline {
             name,
             archived,
             stages,
+            cloned_from: self.cloned_from.clone(),
             version: self
                 .version
                 .checked_add(1)
@@ -253,19 +299,15 @@ impl SalesPipeline {
         {
             return Err(invalid("SALES_PIPELINE_STATE_INVALID"));
         }
-        let checked = Self::validate_stages(
-            value
-                .stages
-                .iter()
-                .map(|s| PipelineStageInput {
-                    stage_id: s.stage_id.clone(),
-                    name: s.name.clone(),
-                    probability_basis_points: s.probability_basis_points,
-                    archived: s.archived,
-                    rules: s.rules.clone(),
-                })
-                .collect(),
-        )?;
+        if value.cloned_from.as_ref().is_some_and(|origin| {
+            origin.version < 1
+                || origin.pipeline_id == value.pipeline_id
+                || !identifier(&origin.pipeline_id)
+                || PipelineId::try_new(origin.pipeline_id.clone()).is_err()
+        }) {
+            return Err(invalid("SALES_PIPELINE_CLONE_SOURCE_INVALID"));
+        }
+        let checked = Self::validate_stages(value.stage_inputs())?;
         if checked != value.stages {
             return Err(invalid("SALES_PIPELINE_STAGE_ORDER_INVALID"));
         }
@@ -367,6 +409,34 @@ mod tests {
             !decoded
                 .transition_policy(source, decoded.stage("review").unwrap())
                 .allow_skip
+        );
+    }
+
+    #[test]
+    fn clone_preserves_source_revision_and_independent_configuration() {
+        let source = SalesPipeline::create("source".into(), "Source".into(), draft()).unwrap();
+        let copy = source.clone_as(1, "copy".into(), "Copy".into()).unwrap();
+        assert_eq!(copy.stages, source.stages);
+        assert_eq!(copy.version, 1);
+        assert_eq!(copy.cloned_from.as_ref().unwrap().pipeline_id, "source");
+        assert_eq!(copy.cloned_from.as_ref().unwrap().version, 1);
+        let mut changes = copy.stage_inputs();
+        changes[0].name = "Edited".into();
+        let edited = copy.reconfigure(1, "Copy 2".into(), false, changes).unwrap();
+        assert_eq!(edited.cloned_from, copy.cloned_from);
+        assert_ne!(edited.stages, source.stages);
+        assert_eq!(source.version, 1);
+        assert_eq!(
+            SalesPipeline::decode(edited.encode().unwrap().as_bytes()).unwrap(),
+            edited
+        );
+        assert_eq!(
+            source.clone_as(2, "stale".into(), "Stale".into()).unwrap_err().code,
+            "SALES_PIPELINE_CLONE_SOURCE_STALE"
+        );
+        assert_eq!(
+            source.clone_as(1, "source".into(), "Self".into()).unwrap_err().code,
+            "SALES_PIPELINE_CLONE_SELF"
         );
     }
 
