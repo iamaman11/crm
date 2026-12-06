@@ -1504,12 +1504,16 @@ fn email_draft(
         draft_id: item.draft_id.clone(),
         thread_id: item.thread_id.clone(),
         parent_draft_id: item.parent_draft_id.clone(),
-        party_link: item.party_link.as_ref().map(|link| telegram_wire::EmailDraftPartyLink {
-            party_id: link.party().to_owned(),
-            contact_point_id: link.contact().to_owned(),
-            customer_account_id: link.account().map(str::to_owned),
-            ..Default::default()
-        }).into(),
+        party_link: item
+            .party_link
+            .as_ref()
+            .map(|link| telegram_wire::EmailDraftPartyLink {
+                party_id: link.party().to_owned(),
+                contact_point_id: link.contact().to_owned(),
+                customer_account_id: link.account().map(str::to_owned),
+                ..Default::default()
+            })
+            .into(),
         recipient: item.content.recipient().as_str().to_owned(),
         subject: item.content.subject().to_owned(),
         author_identity: item.actor_identity.clone(),
@@ -1538,13 +1542,18 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
         let content = EmailDraftContent::try_new(address, input.subject, input.body)
             .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
-        let party_link = input.party_link.as_option().map(|link| {
-            crm_communications::EmailDraftPartyLink::try_new(
-                &link.party_id,
-                &link.contact_point_id,
-                link.customer_account_id.as_deref(),
-            )
-        }).transpose().map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let party_link = input
+            .party_link
+            .as_option()
+            .map(|link| {
+                crm_communications::EmailDraftPartyLink::try_new(
+                    &link.party_id,
+                    &link.contact_point_id,
+                    link.customer_account_id.as_deref(),
+                )
+            })
+            .transpose()
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
         let saved = crate::email_inbox::create_draft(
             &self.env,
             &self.email_op(&key),

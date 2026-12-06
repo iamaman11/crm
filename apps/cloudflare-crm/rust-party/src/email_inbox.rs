@@ -508,7 +508,10 @@ pub async fn create_draft(
     let (point_version, account_version) = if let Some(link) = link {
         let (point, account) =
             validate_draft_link(&db, op.actor, link, input.content.recipient()).await?;
-        (Some(point.to_string()), account.map(|version| version.to_string()))
+        (
+            Some(point.to_string()),
+            account.map(|version| version.to_string()),
+        )
     } else {
         (None, None)
     };

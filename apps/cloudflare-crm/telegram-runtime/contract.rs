@@ -198,11 +198,9 @@ impl RuntimeAttachment {
         let token = |value: &str| {
             !value.is_empty()
                 && value.len() <= 127
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"!##[derive(PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeMessage {^_.+-".contains(&byte))
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte)
+                })
         };
         token(kind) && token(subtype)
     }
@@ -223,7 +221,10 @@ pub struct RuntimeMessage {^_.+-".contains(&byte))
             .parse::<i64>()
             .ok()
             .is_some_and(|id| id != 0 && id.to_string() == self.source_id)
-            && self.media_type.as_deref().is_none_or(Self::valid_media_type)
+            && self
+                .media_type
+                .as_deref()
+                .is_none_or(Self::valid_media_type)
             && self.size_bytes.as_deref().is_none_or(|value| {
                 value
                     .parse::<i64>()
