@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { AutomationService } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationConditionField, AutomationConditionOperator, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -127,19 +127,40 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    };
    const first=await refresh("baseline");
    assert.equal(first.snapshot.score,63);
-   const healthPut={ruleId:healthRule,trigger:6,enabled:true,
+   const healthPut={ruleId:healthRule,trigger:AutomationTrigger.HEALTH_THRESHOLD_CROSSED,enabled:true,
      taskSubject:"Health risk crossing "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
-     conditions:{anyOf:[{allOf:[{field:11,operator:3,integerOperand:60n},{field:10,operator:1,textOperand:"at_risk"}]}]},
-     precondition:key("health-rule")};
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:60n},
+       {field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"at_risk"}
+     ]}]},precondition:key("health-rule")};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
-     ...healthPut,trigger:3,precondition:key("health-wrong-source")
+     ...healthPut,trigger:AutomationTrigger.DEAL_CREATED,precondition:key("health-wrong-source")
    })).status,400);
+   for(const [label,predicate] of [
+     ["negative",{field:AutomationConditionField.CURRENT_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:-1n}],
+     ["over100",{field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_MOST,integerOperand:101n}],
+     ["text-score",{field:AutomationConditionField.CURRENT_HEALTH_SCORE,operator:AutomationConditionOperator.EQUAL,textOperand:"60"}],
+     ["unknown-band",{field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"unknown"}],
+     ["ordered-band",{field:AutomationConditionField.PREVIOUS_HEALTH_BAND,operator:AutomationConditionOperator.AT_LEAST,textOperand:"watch"}]
+   ] as const){
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+       ...healthPut,conditions:{anyOf:[{allOf:[predicate]}]},precondition:key("health-invalid-"+label)
+     })).status,400);
+   }
    const publishedHealth=await fixtureRpc(dispatch,automation.putAutomationRule,admin,healthPut);
    assert.equal(publishedHealth.status,200,formatRpcFailure(publishedHealth));
    const healthRows=()=>sql("SELECT source_health_id,source_health_previous_id,task_id,condition_outcome,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY seq","tenant-a",healthRule);
    await tick();assert.equal((await healthRows()).length,0);
    const same=await refresh("same");
    assert.equal(same.snapshot.score,first.snapshot.score);
+   await tick();assert.equal((await healthRows()).length,0);
+   // A real owner mutation changes the score without crossing a band.
+   // NORMAL (4 penalty) -> LOW (2 penalty) changes watch 63 -> watch 65.
+   assert.equal((await fixtureRpc(dispatch,c.changeCasePriority,admin,{
+     caseId,priority:CasePriority.LOW,precondition:key("health-same-band",6n)
+   })).body.case?.version,7n);
+   const sameBand=await refresh("same-band");
+   assert.equal(sameBand.snapshot.score,65);
    await tick();assert.equal((await healthRows()).length,0);
    const urgentCase="w8-health-case-"+suffix;
    assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
@@ -148,7 +169,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      precondition:key("health-case")
    })).status,200);
    const down=await refresh("down");
-   assert.equal(down.snapshot.score,51);
+   assert.equal(down.snapshot.score,53);
    assert.equal((await fixtureRpc(dispatch,cs.refreshHealth,admin,down.input)).body.receipt?.replayed,true);
    const still=await refresh("still");
    assert.equal(still.snapshot.score,down.snapshot.score);
@@ -156,11 +177,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      caseId:urgentCase,resolutionReason:"Resolved fixture",precondition:key("health-resolve",1n)
    })).status,200);
    const up=await refresh("up");
-   assert.equal(up.snapshot.score,63);
+   assert.equal(up.snapshot.score,65);
    await tick();await tick();
    const healthPersisted=await healthRows();
    assert.deepEqual(healthPersisted.map(r=>[r.source_health_id,r.source_health_previous_id,r.condition_outcome]),[
-     [down.input.snapshotId,same.input.snapshotId,"matched"],
+     [down.input.snapshotId,sameBand.input.snapshotId,"matched"],
      [up.input.snapshotId,still.input.snapshotId,"false"]
    ]);
    for(const row of healthPersisted){
@@ -176,7 +197,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...healthPut,enabled:false,precondition:key("health-disable",1n)
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-health-threshold",result:"PASS",
-     original_customer_success_snapshots:true,baseline_no_backfill:true,unchanged_no_event:true,
+     original_customer_success_snapshots:true,baseline_no_backfill:true,unchanged_no_event:true,same_band_score_change_no_event:true,invalid_operands_rejected:true,
      downward_crossing_once:true,upward_condition_false:true,exact_predecessor:true,tenant_isolation:true}));
 
    // P185 also covers reassignment of original Activities Tasks, without

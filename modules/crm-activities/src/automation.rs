@@ -1016,6 +1016,50 @@ mod tests {
     }
 
     #[test]
+    fn health_threshold_rejects_unknown_or_non_crossing_facts() {
+        let rule = rule(AutomationTrigger::HealthThresholdCrossed);
+        for facts in [
+            HealthChangeFacts {
+                previous_band: "unknown",
+                current_band: "at_risk",
+                previous_score: 70,
+                current_score: 55,
+            },
+            HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "watch",
+                previous_score: 63,
+                current_score: 65,
+            },
+            HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "healthy",
+                previous_score: 63,
+                current_score: 101,
+            },
+            HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "at_risk",
+                previous_score: 55,
+                current_score: 55,
+            },
+        ] {
+            assert!(
+                rule.plan(
+                    AutomationSource::HealthThresholdCrossed {
+                        snapshot_id: "snapshot-invalid",
+                        account_id: "account-1",
+                        source_version: 1,
+                        facts,
+                    },
+                    100,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn task_assignment_identity_is_versioned_and_never_treated_as_overdue() {
         let rule = rule(AutomationTrigger::TaskAssignmentChanged);
         let plan = |source_version| {
