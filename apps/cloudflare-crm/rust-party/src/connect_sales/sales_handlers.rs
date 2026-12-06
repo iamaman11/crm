@@ -2982,9 +2982,11 @@ impl sale_wire::DealService for SalesV2Service {
                 pipeline_id: input.pipeline_id,
                 name: input.name,
                 stages: Self::stage_inputs(&input.stages)?,
-                clone_from: input.clone_from.as_option().map(|origin| crm_sales::PipelineRevision {
-                    pipeline_id: origin.pipeline_id.clone(),
-                    version: origin.version,
+                clone_from: input.clone_from.as_option().map(|origin| {
+                    crm_sales::PipelineRevision {
+                        pipeline_id: origin.pipeline_id.clone(),
+                        version: origin.version,
+                    }
                 }),
             },
             &key,

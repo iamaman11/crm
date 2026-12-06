@@ -193,7 +193,13 @@ pub(super) async fn create(
         JsValue::from_str("sales_pipeline.create"),
     ];
     if let Some(origin) = &pipeline.cloned_from {
-        append_version_guard(&mut sql, &mut values, tenant, &origin.pipeline_id, origin.version);
+        append_version_guard(
+            &mut sql,
+            &mut values,
+            tenant,
+            &origin.pipeline_id,
+            origin.version,
+        );
     }
     sql.push_str(" ON CONFLICT(tenant,id) DO NOTHING");
     let inserted = bind(db, &sql, &values)?.run().await;

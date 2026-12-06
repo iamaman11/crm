@@ -13,8 +13,7 @@ use crm_module_sdk::{ErrorCategory, RecordId, ResourceRef, SdkError};
 use crm_sales::{
     AdvanceDealStage, CloseDeal, CreateDeal, Deal, DealOwner, DealStage, DealStatus,
     ForecastCategory, PipelineId, ProbabilityEstimate, ProbabilitySource, ReasonCode, ReopenDeal,
-    SalesOwnerScope, StageId, UpdateDeal, decode_deal_state,
-    encode_deal_state,
+    SalesOwnerScope, StageId, UpdateDeal, decode_deal_state, encode_deal_state,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -620,13 +619,14 @@ async fn create_with(
         .as_ref()
         .map(|r| &r.decision.selected_owner)
         .or(input.owner.as_ref());
-    let Some((catalog_stage, pipeline_version)) = super::sales_pipelines::active_stage_with_version(
-        db,
-        tenant,
-        &input.pipeline_id,
-        &input.stage_id,
-    )
-    .await?
+    let Some((catalog_stage, pipeline_version)) =
+        super::sales_pipelines::active_stage_with_version(
+            db,
+            tenant,
+            &input.pipeline_id,
+            &input.stage_id,
+        )
+        .await?
     else {
         return Ok(rejected(
             "SALES_STAGE_NOT_IN_CATALOG",
@@ -1618,13 +1618,11 @@ async fn stage_mutation(
         StageMutation::Move(value) => value.expected_version,
         StageMutation::Close(value) => value.expected_version,
     };
-    let Some(pipeline) = super::sales_pipelines::get(
-        db,
-        tenant,
-        deal.stage().pipeline_id().as_str(),
-    )
-    .await?
-    .filter(|pipeline| !pipeline.archived) else {
+    let Some(pipeline) =
+        super::sales_pipelines::get(db, tenant, deal.stage().pipeline_id().as_str())
+            .await?
+            .filter(|pipeline| !pipeline.archived)
+    else {
         return Ok(rejected(
             "SALES_STAGE_NOT_IN_CATALOG",
             ErrorCategory::Conflict,
@@ -1905,13 +1903,14 @@ pub(super) async fn reopen_typed(
     };
     // Reopen only into a live, currently ranked catalog stage.
     // The D1 BEFORE UPDATE guard separately closes the catalog race.
-    let Some((catalog_stage, pipeline_version)) = super::sales_pipelines::active_stage_with_version(
-        db,
-        tenant,
-        deal.stage().pipeline_id().as_str(),
-        deal.stage().stage_id().as_str(),
-    )
-    .await?
+    let Some((catalog_stage, pipeline_version)) =
+        super::sales_pipelines::active_stage_with_version(
+            db,
+            tenant,
+            deal.stage().pipeline_id().as_str(),
+            deal.stage().stage_id().as_str(),
+        )
+        .await?
     else {
         return Ok(rejected(
             "SALES_REOPEN_INACTIVE_STAGE",
