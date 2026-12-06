@@ -554,6 +554,9 @@ impl AutomationV2Service {
         let disposition = match row.disposition()? {
             RunDisposition::Committed => WireDisposition::AUTOMATION_RUN_DISPOSITION_COMMITTED,
             RunDisposition::RetryReady => WireDisposition::AUTOMATION_RUN_DISPOSITION_RETRY_READY,
+            RunDisposition::AuthorityMissing => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING
+            }
             RunDisposition::WaitingAssignee => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_ASSIGNEE
             }

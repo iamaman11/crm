@@ -138,6 +138,8 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_CANCELLED = 9;
   AUTOMATION_RUN_DISPOSITION_SOURCE_STALE = 10;
   AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED = 11;
+  // The pinned human publisher no longer has the exact active admin authority.
+  AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING = 12;
 }
 message AutomationRun {
   string rule_id = 1;

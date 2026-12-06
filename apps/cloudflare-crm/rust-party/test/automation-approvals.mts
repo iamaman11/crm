@@ -108,6 +108,50 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     {email:second,active:true,precondition:key("restore",2n)})).status,200);
   await tick();assert.equal((await revoked.get()).run?.approvalGate?.status,Gate.AUTHORITY_MISSING);
   assert.equal(await count(revoked.run.taskId),0);await revoked.disable();
+  // A separate human published the rule. Approval by a still-authorized
+  // administrator must not grant the revoked publisher authority to execute.
+  const publisher="w8-publisher-"+suffix+"@example.test";
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.provisionMember,admin,
+    {email:publisher,role:MemberRole.ADMIN,precondition:key("publisher-member")})).status,200);
+  const publisherRule="w8-publisher-rule-"+suffix,publisherDeal="w8-publisher-deal-"+suffix;
+  assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,jwt(publisher),{
+    ruleId:publisherRule,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,
+    taskSubject:"W8 authority fence",assigneeEmail:first,dueAfterSeconds:0n,
+    approvalPolicy:{mode:Mode.SINGLE,firstApprover:first,secondApprover:"",delaySeconds:0n,expirySeconds:3600n},
+    precondition:key("publisher-rule")
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,
+    {...dealCreationInput(publisherDeal,accountId,contactId),name:"W8 publisher source",
+      precondition:key("publisher-deal")})).status,200);
+  await tick();
+  const publisherRead={ruleId:publisherRule,sourceId:publisherDeal,sourceType:AutomationTrigger.DEAL_CREATED,expectedRuleVersion:1n};
+  const pinned=(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,publisherRead)).body.run;
+  assert.ok(pinned?.approvalGate);
+  assert.equal(pinned.attemptCount,0n);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,{
+    ruleId:publisherRule,sourceId:publisherDeal,ruleVersion:1n,expectedTaskId:pinned.taskId,
+    decision:Decision.APPROVE,precondition:key("publisher-approved")
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,
+    {email:publisher,active:false,precondition:key("publisher-revoke",1n)})).status,200);
+  await tick();
+  const blocked=(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,publisherRead)).body.run;
+  assert.equal(blocked?.disposition,12);
+  assert.equal(blocked?.attemptCount,0n);
+  assert.equal(await count(pinned.taskId),0);
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,
+    {email:publisher,active:true,precondition:key("publisher-restore",2n)})).status,200);
+  await Promise.all([tick(),tick()]);
+  const stillBlocked=(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,publisherRead)).body.run;
+  assert.equal(stillBlocked?.disposition,12,"restored membership cannot revive the old pinned authority");
+  assert.equal(await count(pinned.taskId),0);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?",
+    "tenant-a",pinned.taskId))[0]?.n,0);
+  assert.equal((await fixtureRpc(dispatch,methods.cancelAutomationRun,admin,{
+    ...publisherRead,precondition:key("publisher-cancel")
+  })).status,200);
+  console.log(JSON.stringify({event:"crm.native-w8-automation-publisher-fence",result:"PASS",revoked:true,
+    restored_does_not_revive:true,zero_effect:true,closed_ui:true}));
   console.log(JSON.stringify({event:"crm.native-f2-durable-approvals",result:"PASS",serial:true,parallel:true,
     signed_authority:true,receipt_recovery:true,expiry:true,cancellation:true,revocation_fenced:true,
     original_task_owner:true,cron_independent:true}));

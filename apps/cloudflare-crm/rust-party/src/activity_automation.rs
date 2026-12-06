@@ -128,6 +128,7 @@ pub(super) struct RunRow {
     pub completed_at_unix_millis: Option<i64>,
     receipt_exists: i64,
     rule_current: i64,
+    publisher_authorized: i64,
     assignee_active: i64,
     pub attempt_count: i64,
     pub next_attempt_at_unix_millis: i64,
@@ -149,6 +150,7 @@ pub(super) enum RunDisposition {
     RetryReady,
     WaitingAssignee,
     RuleSuperseded,
+    AuthorityMissing,
     ReconcileReceipt,
     Executing,
     Backoff,
@@ -179,6 +181,7 @@ impl RunRow {
             "pending" if self.receipt_exists == 1 => Ok(RunDisposition::ReconcileReceipt),
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
+            "pending" if self.publisher_authorized != 1 => Ok(RunDisposition::AuthorityMissing),
             "pending" if self.assignee_active != 1 => Ok(RunDisposition::WaitingAssignee),
             "pending"
                 if self
@@ -535,6 +538,8 @@ const RUN_SELECT: &str = concat!(
     " AND t.key=a.task_id) AS receipt_exists,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=a.tenant",
     " AND r.id=a.rule_id AND r.version=a.rule_version AND r.enabled=1) AS rule_current,",
+    "EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant",
+    " AND v.rule_id=a.rule_id AND v.version=a.rule_version) AS publisher_authorized,",
     "EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant",
     " AND u.email=json_extract(a.task_intent,'$.assignee_email') AND u.active=1)",
     " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis,",
@@ -867,6 +872,11 @@ async fn execute_claimed(
         RunDisposition::RuleSuperseded => {
             return Err(ConnectError::failed_precondition(
                 "AUTOMATION_RULE_DISABLED",
+            ));
+        }
+        RunDisposition::AuthorityMissing => {
+            return Err(ConnectError::failed_precondition(
+                "AUTOMATION_RULE_PUBLISHER_AUTHORITY_MISSING",
             ));
         }
         RunDisposition::WaitingAssignee => {
@@ -1326,6 +1336,8 @@ async fn dispatch_tenant(
             "  WHERE r.tenant=crm_activity_automation_runs.tenant",
             "   AND r.id=crm_activity_automation_runs.rule_id",
             "   AND r.version=crm_activity_automation_runs.rule_version AND r.enabled=1",
+            "   AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
+            "    WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
             "   AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=r.tenant",
             "    AND u.email=r.assignee_email AND u.active=1))))",
             " ORDER BY seq LIMIT ?"
@@ -1604,6 +1616,10 @@ async fn acquire_attempt(
             " AND cancel_request_id IS NULL AND attempt_count<?",
             " AND lease_until_unix_millis<=unixepoch('now')*1000",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000 AND source_stale=0",
+            " AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
+            " WHERE v.tenant=crm_activity_automation_runs.tenant",
+            " AND v.rule_id=crm_activity_automation_runs.rule_id",
+            " AND v.version=crm_activity_automation_runs.rule_version)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",

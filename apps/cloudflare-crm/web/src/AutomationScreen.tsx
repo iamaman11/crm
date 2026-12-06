@@ -15,6 +15,8 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Задача подтверждена",detail:"",retry:false};
     case AutomationRunDisposition.RETRY_READY:
       return {title:"Готово к повтору",detail:"Повторяется только сохранённое намерение.",retry:true};
+    case AutomationRunDisposition.AUTHORITY_MISSING:
+      return {title:"Полномочие отозвано",detail:"Полномочие автора закреплённой версии больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.",retry:false};
     case AutomationRunDisposition.WAITING_ASSIGNEE:
       return {title:"Ожидает ответственного",detail:"Ответственный неактивен. Восстановите доступ и обновите историю.",retry:false};
     case AutomationRunDisposition.RULE_SUPERSEDED:
