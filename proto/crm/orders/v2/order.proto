@@ -170,7 +170,91 @@ message ReconcileOrderResponse {
   uint32 rejected_operations = 4;
   bool reconciliation_complete = 5;
 }
+// Operator evidence only; these states never assert external payment.
+enum OrderSettlementSource {
+  ORDER_SETTLEMENT_SOURCE_UNSPECIFIED = 0;
+  ORDER_SETTLEMENT_SOURCE_BANK_STATEMENT = 1;
+  ORDER_SETTLEMENT_SOURCE_ERP_EXPORT = 2;
+  ORDER_SETTLEMENT_SOURCE_OTHER_EXTERNAL_RECORD = 3;
+}
+enum OrderSettlementAction {
+  ORDER_SETTLEMENT_ACTION_UNSPECIFIED = 0;
+  ORDER_SETTLEMENT_ACTION_RECORD = 1;
+  ORDER_SETTLEMENT_ACTION_REVIEW = 2;
+  ORDER_SETTLEMENT_ACTION_CORRECT = 3;
+  ORDER_SETTLEMENT_ACTION_VOID = 4;
+}
+enum OrderSettlementMatch {
+  ORDER_SETTLEMENT_MATCH_UNSPECIFIED = 0;
+  ORDER_SETTLEMENT_MATCH_UNKNOWN = 1;
+  ORDER_SETTLEMENT_MATCH_UNDER = 2;
+  ORDER_SETTLEMENT_MATCH_MATCHED = 3;
+  ORDER_SETTLEMENT_MATCH_OVER = 4;
+  ORDER_SETTLEMENT_MATCH_CURRENCY_MISMATCH = 5;
+}
+message OrderSettlementFact {
+  crm.core.v2.ExactMoney amount = 1;
+  google.protobuf.Timestamp occurred_at = 2;
+  string evidence_reference = 3;
+}
+message OrderSettlementEvent {
+  int64 version = 1;
+  int64 order_version = 2;
+  OrderSettlementAction action = 3;
+  OrderSettlementSource source = 4;
+  string source_reference = 5;
+  OrderSettlementFact fact = 6;
+  string reason = 7;
+  string actor = 8;
+  string request_id = 9;
+  google.protobuf.Timestamp recorded_at = 10;
+}
+message OrderSettlement {
+  string order_id = 1;
+  // Independent reconciliation version; empty state starts at 1.
+  int64 version = 2;
+  int64 order_version = 3;
+  crm.core.v2.ExactMoney order_total = 4;
+  uint32 currency_precision = 5;
+  // Only active evidence in the order currency; no FX.
+  crm.core.v2.ExactMoney recorded_amount = 6;
+  OrderSettlementMatch match_state = 7;
+  // Newest 50 events, in ascending version order within the page.
+  repeated OrderSettlementEvent events = 8;
+  // Pass to GetOrderSettlement to read strictly older events.
+  optional int64 next_history_before_version = 9;
+}
+message GetOrderSettlementRequest {
+  string order_id = 1;
+  optional string receipt_idempotency_key = 2;
+  optional int64 history_before_version = 3;
+}
+message GetOrderSettlementResponse {
+  OrderSettlement settlement = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ApplyOrderSettlementRequest {
+  string order_id = 1;
+  int64 expected_order_version = 2;
+  OrderSettlementAction action = 3;
+  OrderSettlementSource source = 4;
+  string source_reference = 5;
+  // Required for record/correct; absent for review/void.
+  OrderSettlementFact fact = 6;
+  string reason = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message ApplyOrderSettlementResponse {
+  OrderSettlement settlement = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 service OrderService {
+  rpc GetOrderSettlement(GetOrderSettlementRequest) returns (GetOrderSettlementResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ApplyOrderSettlement(ApplyOrderSettlementRequest) returns (ApplyOrderSettlementResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc CreateOrder(CreateOrderRequest) returns (CreateOrderResponse) {
     option idempotency_level = IDEMPOTENT;
   }

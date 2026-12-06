@@ -297,7 +297,222 @@ impl SupportV2Service {
     }
 }
 
+fn report_priority(priority: Priority) -> wire::CasePriority {
+    match priority {
+        Priority::Low => wire::CasePriority::CASE_PRIORITY_LOW,
+        Priority::Normal => wire::CasePriority::CASE_PRIORITY_NORMAL,
+        Priority::High => wire::CasePriority::CASE_PRIORITY_HIGH,
+        Priority::Urgent => wire::CasePriority::CASE_PRIORITY_URGENT,
+    }
+}
+
+fn report_milestone(
+    value: crm_support::reporting::Observation,
+    case_version: Option<i64>,
+    sla_version: Option<i64>,
+) -> wire::ReportMilestone {
+    use crm_support::reporting::Observation;
+    use wire::ReportObservationState as State;
+    match value {
+        Observation::Recorded {
+            at,
+            wall_seconds,
+            sla,
+        } => wire::ReportMilestone {
+            state: State::REPORT_OBSERVATION_STATE_RECORDED.into(),
+            occurred_at_unix_seconds: Some(at),
+            wall_seconds: Some(wall_seconds),
+            business_seconds: sla.map(|s| s.business_seconds),
+            breached: sla.map(|s| s.breached),
+            case_event_version: case_version,
+            sla_event_version: sla_version,
+            ..Default::default()
+        },
+        other => wire::ReportMilestone {
+            state: match other {
+                Observation::OutsideInterval => State::REPORT_OBSERVATION_STATE_OUTSIDE_INTERVAL,
+                Observation::Unknown => State::REPORT_OBSERVATION_STATE_UNKNOWN,
+                Observation::NotApplicable => State::REPORT_OBSERVATION_STATE_NOT_APPLICABLE,
+                Observation::Recorded { .. } => unreachable!(),
+            }
+            .into(),
+            ..Default::default()
+        },
+    }
+}
+
+fn report_clock(
+    value: crm_support::reporting::ClockObservation,
+    sla_version: Option<i64>,
+) -> wire::ReportClock {
+    use crm_support::reporting::ClockState;
+    use wire::ReportClockState as State;
+    wire::ReportClock {
+        state: match value.state {
+            ClockState::Unknown => State::REPORT_CLOCK_STATE_UNKNOWN,
+            ClockState::Running => State::REPORT_CLOCK_STATE_RUNNING,
+            ClockState::Paused => State::REPORT_CLOCK_STATE_PAUSED,
+            ClockState::Completed => State::REPORT_CLOCK_STATE_COMPLETED,
+        }
+        .into(),
+        breached: value.breached,
+        sla_version,
+        ..Default::default()
+    }
+}
+
+fn report_milestone_summary(
+    value: crm_support::reporting::MilestoneSummary,
+) -> wire::ReportMilestoneSummary {
+    wire::ReportMilestoneSummary {
+        samples: value.samples,
+        wall_mean_millis: value.wall_mean_millis(),
+        sla_samples: value.sla_samples,
+        business_mean_millis: value.business_mean_millis(),
+        sla_breached: value.sla_breached,
+        sla_unknown: value.sla_unknown,
+        unknown: value.unknown,
+        outside_interval: value.outside_interval,
+        not_applicable: value.not_applicable,
+        ..Default::default()
+    }
+}
+
+fn report_clock_summary(value: crm_support::reporting::ClockSummary) -> wire::ReportClockSummary {
+    wire::ReportClockSummary {
+        unknown: value.unknown,
+        running: value.running,
+        paused: value.paused,
+        completed: value.completed,
+        breached: value.breached,
+        not_breached: value.not_breached,
+        ..Default::default()
+    }
+}
+
+fn report_summary(value: crm_support::reporting::Summary) -> wire::ServiceReportSummary {
+    wire::ServiceReportSummary {
+        cases: value.cases,
+        backlog: value.backlog,
+        resolved: value.resolved,
+        age_samples: value.age_samples,
+        age_mean_millis: value.age_mean_millis(),
+        age_unknown: value.age_unknown,
+        reopened_cases: value.reopened_cases,
+        groups: value
+            .groups
+            .into_iter()
+            .map(|group| wire::ServiceReportBacklogGroup {
+                queue_id: group.queue_id,
+                assignee_identity: group.assignee,
+                status: wire_status(group.status).into(),
+                priority: report_priority(group.priority).into(),
+                count: group.count,
+                ..Default::default()
+            })
+            .collect(),
+        first_response: Some(report_milestone_summary(value.first_response)).into(),
+        first_resolution: Some(report_milestone_summary(value.first_resolution)).into(),
+        response_clock: Some(report_clock_summary(value.response_clock)).into(),
+        resolution_clock: Some(report_clock_summary(value.resolution_clock)).into(),
+        ..Default::default()
+    }
+}
+
+fn report_case(row: crate::support_reporting::ReportRow) -> wire::ServiceReportCase {
+    let facts = row.facts;
+    wire::ServiceReportCase {
+        case_id: row.id,
+        subject: row.subject,
+        queue_id: facts.queue_id,
+        assignee_identity: facts.assignee,
+        status: wire_status(facts.status).into(),
+        priority: report_priority(facts.priority).into(),
+        case_version: row.version,
+        age_seconds: facts.age_seconds,
+        first_response: Some(report_milestone(
+            facts.first_response,
+            row.response_case_version,
+            row.response_sla_version,
+        ))
+        .into(),
+        first_resolution: Some(report_milestone(
+            facts.first_resolution,
+            row.resolution_case_version,
+            row.resolution_sla_version,
+        ))
+        .into(),
+        reopened_in_interval: facts.reopened_in_interval,
+        response_clock: Some(report_clock(facts.response_clock, row.current_sla_version)).into(),
+        resolution_clock: Some(report_clock(
+            facts.resolution_clock,
+            row.current_sla_version,
+        ))
+        .into(),
+        ..Default::default()
+    }
+}
+
 impl wire::CaseService for SupportV2Service {
+    #[worker::send]
+    async fn get_service_report(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetServiceReportRequest>,
+    ) -> ServiceResult<wire::GetServiceReportResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = page(input.page.as_option())?;
+        if !cursor.is_empty() {
+            checked_id(cursor)?;
+        }
+        for id in [
+            input.queue_id.as_deref(),
+            input.party_id.as_deref(),
+            input.account_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            checked_id(id)?;
+        }
+        let interval = crm_support::reporting::Interval::new(
+            input.from_unix_seconds,
+            input.to_unix_seconds,
+            crate::now_nanos() / 1_000_000_000,
+        )
+        .map_err(|_| ConnectError::invalid_argument("SUPPORT_REPORT_INTERVAL_INVALID"))?;
+        let filters = owner::Filters {
+            queue: input.queue_id,
+            status: input.status.map(parse_status).transpose()?,
+            priority: input.priority.map(parse_priority).transpose()?,
+            assignee: input.assignee_identity,
+            party: input.party_id,
+            account: input.account_id,
+            ..Default::default()
+        };
+        let report = crate::support_reporting::report(
+            &self.0.d1()?,
+            &self.0.tenant,
+            cursor,
+            size,
+            filters,
+            interval,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?;
+        let complete_scope = cursor.is_empty() && report.next.is_none();
+        RpcResponse::ok(wire::GetServiceReportResponse {
+            cases: report.rows.into_iter().map(report_case).collect(),
+            summary: Some(report_summary(report.summary)).into(),
+            page_info: page_info(report.next).into(),
+            captured_at_unix_seconds: report.captured,
+            from_unix_seconds: interval.from,
+            to_unix_seconds: interval.to,
+            complete_scope,
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_queue(
         &self,

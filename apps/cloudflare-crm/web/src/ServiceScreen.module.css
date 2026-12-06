@@ -1,0 +1,16 @@
+/* Native form controls must not size an implicit grid track from the
+   longest option (e.g. a case subject plus its UUID). Keep this fix local
+   to Service; shared data-table scroll containers remain independently scrollable. */
+.screen {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.screen :is(div,label):has(> select) {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.screen select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}

@@ -32,6 +32,12 @@ export const sectionLabels={
 } as const;
 export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
+export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
+export type SearchSource=typeof searchSources[number];
+export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
+export type DocumentSelection={documentId:string;version:bigint};
+export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
+export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
 export type Route =
@@ -41,8 +47,8 @@ export type Route =
   | {kind:"account";accountId:string}
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
-  | {kind:"search";query:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};orderId?:string;contractId?:string}
+  | {kind:"search";query:string;source?:SearchSource;cursor?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -120,11 +126,16 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   if(path==="search"){
     const queries=params.getAll("query");
     const query=queries[0]??"";
+    const sources=params.getAll("source"),cursors=params.getAll("cursor");
+    const selected=sources[0]??"all",cursor=cursors[0]??"";
     let unknownParameter=false;
-    params.forEach((_,key)=>{if(key!=="query")unknownParameter=true;});
-    if(queries.length>1||unknownParameter||[...query].length>200)
+    params.forEach((_,key)=>{if(!["query","source","cursor"].includes(key))unknownParameter=true;});
+    if(queries.length>1||sources.length>1||cursors.length>1||unknownParameter||!isDiscoveryQuery(query)||
+       !isSearchSource(selected)||(cursors.length>0&&(!query.trim()||!cursor||
+       (selected!=="knowledge"&&selected!=="documents")||
+       !/^[A-Za-z0-9_.:-]{1,180}$/.test(cursor))))
       return {kind:"not-found",path:source};
-    return {kind:"search",query};
+    return {kind:"search",query,...(selected!=="all"?{source:selected}:{}),...(cursor?{cursor}:{})};
   }
   if(path==="accounts"){
     try {
@@ -196,6 +207,23 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       (records.length>0&&!validTeamId(id)))return {kind:"not-found",path:source};
     return {kind:"section",screen:path,partyId:"",accountId,
       ...(id?(path==="orders"?{orderId:id}:{contractId:id}):{})};
+  }
+  if(path==="knowledge"&&question>=0){
+    const articleId=params.get("articleId")??"",locale=params.get("locale")??"",revisionId=params.get("revisionId")??"";
+    const allowed=["articleId","locale","revisionId"];
+    if([...params.keys()].some(key=>!allowed.includes(key)||params.getAll(key).length!==1)||
+       !/^[A-Za-z0-9_.-]{1,120}$/.test(articleId)||!/^([a-z]{2,8})(-[a-z0-9]{1,8})*$/.test(locale)||locale.length>35||
+       !/^[A-Za-z0-9_.-]{1,120}$/.test(revisionId))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"knowledge",partyId:"",accountId:"",knowledgeSelection:{articleId,locale,revisionId}};
+  }
+  if(path==="documents"&&(params.has("documentId")||params.has("version"))){
+    const documentId=params.get("documentId")??"",raw=params.get("version")??"";
+    if([...params.keys()].some(key=>!["documentId","version"].includes(key)||params.getAll(key).length!==1)||
+       !/^[A-Za-z0-9_.:-]{1,180}$/.test(documentId)||documentId==="."||documentId===".."||
+       !/^[1-9][0-9]{0,18}$/.test(raw))return {kind:"not-found",path:source};
+    const version=BigInt(raw);
+    if(version>9223372036854775807n)return {kind:"not-found",path:source};
+    return {kind:"section",screen:"documents",partyId:"",accountId:"",documentSelection:{documentId,version}};
   }
   if(path==="documents"){
     const accountId=params.get("accountId")??"",id=params.get("sourceId")??"",kind=params.get("sourceKind");
@@ -420,9 +448,19 @@ export function dealHref(dealId:string):string {
 }
 
 /** The one URL-owned query survives Back and reload; no browser-side result cache. */
-export function searchHref(query:string):string {
-  const term=query.trim();
-  return "#search"+(term?"?"+new URLSearchParams({query:term}).toString():"");
+export function searchHref(query:string,source:SearchSource="all",cursor=""):string {
+  const params=new URLSearchParams();
+  if(query.trim())params.set("query",query.trim());
+  if(source!=="all")params.set("source",source);
+  if(cursor)params.set("cursor",cursor);
+  return "#search"+(params.size?"?"+params.toString():"");
+}
+
+export function knowledgeRevisionHref({articleId,locale,revisionId}:KnowledgeSelection):string {
+  return "#knowledge?"+new URLSearchParams({articleId,locale,revisionId}).toString();
+}
+export function documentRevisionHref({documentId,version}:DocumentSelection):string {
+  return "#documents?"+new URLSearchParams({documentId,version:String(version)}).toString();
 }
 
 export function documentsHref(accountId:string,source?:{kind:CommercialSourceKind;id:string}):string {

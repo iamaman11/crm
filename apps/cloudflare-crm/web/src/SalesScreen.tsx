@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -1069,6 +1069,16 @@ function quoteStatusLabel(status:QuoteStatus) {
     default:return "Не определено";
   }
 }
+function marginAssessmentText(value:MarginAssessment){
+  switch(value){
+    case MarginAssessment.COMPLIANT:return "Маржа соответствует установленному порогу.";
+    case MarginAssessment.BELOW_THRESHOLD:return "Маржа ниже порога — требуется согласование исключения.";
+    case MarginAssessment.UNKNOWN_COST:return "Неполная экономика: себестоимость неизвестна — требуется согласование исключения.";
+    case MarginAssessment.ZERO_REVENUE:return "Маржа в процентах не определена при нулевой выручке — требуется согласование исключения.";
+    case MarginAssessment.NO_RULE:return "Порог маржи не установлен — требуется согласование исключения.";
+    default:return "Оценка маржи не получена.";
+  }
+}
 function QuoteSnapshot({quote}:{quote:Quote}) {
   const c=quote.calculation;
   if(!c)return <p>Расчёт не получен.</p>;
@@ -1081,13 +1091,25 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
     <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
     <p>Налог: {moneyText(c.taxAmount,currencies)} · Сборы: {moneyText(c.feeAmount,currencies)}</p>
     <p>Точность: {c.currencyPrecision}. Округление: {c.rounding}. Политика {c.approvalPolicyVersion.toString()}; порог {c.reviewAboveBps} bps, предел {c.maximumDiscountBps} bps.</p>
-    <p>{c.reviewRequired?"Превышен порог скидки.":"Скидки в пределах стандартного порога."} {c.taxesIncluded?"Налоги включены в итог как явные суммы.":"Налоговые начисления не заданы."}</p>
+    <p>{c.reviewRequired?"Требуется согласование исключения.":"Нет исключений по проверенным порогам."} {c.discountReviewRequired?"Скидка превышает допустимый порог без исключения.":""} {c.taxesIncluded?"Налоги включены в итог как явные суммы.":"Налоговые начисления не заданы."} Независимое внутреннее согласование обязательно.</p>
+    <section aria-label="Экономика предложения">
+      <h4>Экономика предложения</h4>
+      {c.economics?<>
+        <p>Расчётная валовая маржа, не фактическая прибыль. Выручка строк после скидки, без отдельных налогов и сборов.</p>
+        <p>Выручка для маржи: {moneyText(c.economics.revenueAmount,currencies)}</p>
+        <p>Себестоимость: {c.economics.costAmount?moneyText(c.economics.costAmount,currencies):"неполная"}</p>
+        <p>Валовая маржа: {moneyText(c.economics.grossMarginAmount,currencies)} · {c.economics.marginPercent===undefined?"процент не определён":c.economics.marginPercent+" %"}</p>
+        <p>Правило прайс-листа v{c.economics.priceBookVersionNumber.toString()} ({c.economics.priceBookVersionId}); минимальная маржа: {c.economics.minimumMarginBps===undefined?"не задана":c.economics.minimumMarginBps+" bps"}</p>
+        <p>{marginAssessmentText(c.economics.assessment)}</p>
+      </>:<p>Историческая редакция: себестоимость и маржа не были зафиксированы.</p>}
+    </section>
     {c.lines.map((line,index)=><details key={line.catalogItemVersionId+":"+index}>
       <summary>{line.itemName} · {line.quantity} {line.unit} · {moneyText(line.netAmount,currencies)}</summary>
       <p>Цена: {moneyText(line.unitAmount,currencies)}; до скидки: {moneyText(line.grossAmount,currencies)}; скидка: {line.discountBps} bps ({moneyText(line.discountAmount,currencies)}); начисления: {moneyText(line.chargeAmount,currencies)}; итого по строке: {moneyText(line.totalAmount,currencies)}</p>
       <p>Catalog: {line.catalogItemId} / {line.catalogItemVersionId}; Price Book: {line.priceBookId} / {line.priceBookVersionId}; Price Entry: {line.priceEntryId}</p>
       {line.configuration&&<p>Конфигурация: {line.configuration.configurationId} · {line.configuration.configurationVersionId} · товар {line.configuration.catalogItemVersionId}; опции: {line.configuration.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}; bundles: {line.configuration.selectedBundleIds.join(", ")||"нет"}</p>}
       {line.charges.map(charge=><p key={charge.chargeId}>Начисление {charge.kind===QuoteChargeKind.TAX?"налог":"сбор"} «{charge.label}»: {moneyText(charge.amount,currencies)} · источник {charge.sourceReference} v{charge.sourceVersion.toString()} · доказательство {charge.evidenceRef} · {charge.roundingPolicy}</p>)}
+      {c.economics?.lines[index]?.cost?<p>Себестоимость строки: {moneyText(c.economics.lines[index]?.costAmount,currencies)} · маржа: {moneyText(c.economics.lines[index]?.grossMarginAmount,currencies)} · единица: {moneyText(c.economics.lines[index]?.cost?.unitAmount,currencies)} / {line.unit} · источник: {c.economics.lines[index]?.cost?.sourceReference} · версия: {c.economics.lines[index]?.cost?.catalogItemVersionId} · {dateText(c.economics.lines[index]?.cost?.effectiveFrom)} — {c.economics.lines[index]?.cost?.effectiveTo?dateText(c.economics.lines[index]?.cost?.effectiveTo):"без окончания"}</p>:<p>Себестоимость строки неизвестна.</p>}
       <p>{line.matchExplanation}</p>
     </details>)}
     {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}
@@ -1333,6 +1355,7 @@ function QuotePanel({dealId}:{dealId:string}) {
           <option value="">Выберите версию</option>
           {availableBooks.map(b=><option key={b.versionId} value={b.versionId}>{b.name} · {b.versionNumber.toString()} · {b.versionId}</option>)}
         </SelectField>
+        <p>Минимальная маржа выбранной версии: {availableBooks.find(b=>b.versionId===bookVersion)?.minimumMarginBps??"не задана"} bps. Экономику рассчитывает сервер при сохранении.</p>
         <TextField label="Валюта предложения" value={currency} onChange={e=>{setCurrency(e.target.value);mutation.changed();}} required/>
         <TextField label="Срок действия предложения" type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);mutation.changed();}} required/>
         <TextField label="Сегмент (необязательно)" value={segment} onChange={e=>{setSegment(e.target.value);mutation.changed();}}/>
@@ -1506,8 +1529,9 @@ function QuotePanel({dealId}:{dealId:string}) {
       {comparison.error&&<p role="alert">{comparison.error}</p>}
       {comparison.data?.before?.quoteId===q.quoteId&&comparison.data.after&&<div>
         <p>{comparison.data.currencyChanged?"Валюта изменилась; денежная разница несопоставима.":"Разница итогов: "+(comparison.data.netDelta?.minorUnits.toString()??"—")+" "+(comparison.data.netDelta?.currencyCode??"")+" (minor units)"}</p>
+        {comparison.data.economicsChanged&&<p>Экономика изменилась. Разница себестоимости: {comparison.data.costDelta?.minorUnits.toString()??"не определена"} {comparison.data.costDelta?.currencyCode??""} · разница валовой маржи: {comparison.data.grossMarginDelta?.minorUnits.toString()??"не определена"} {comparison.data.grossMarginDelta?.currencyCode??""} (minor units).</p>}
         {comparison.data.lineChanges.map(change=><div key={change.lineIndex+":"+change.catalogItemId}>
-          <p>Строка {change.lineIndex+1} · {change.catalogItemId}</p>
+          <p>Строка {change.lineIndex+1} · {change.catalogItemId}{change.economicsChanged?" · экономика изменилась":""}</p>
           {change.configurationChanged&&<>
             <p>Конфигурация: {change.beforeConfiguration?.configurationVersionId??"нет"} → {change.afterConfiguration?.configurationVersionId??"нет"}</p>
             <p>Опции до: {change.beforeConfiguration?.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}</p>

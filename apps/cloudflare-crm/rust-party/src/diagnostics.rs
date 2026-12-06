@@ -134,6 +134,15 @@ enum Event<'a> {
         phase: Phase,
         reason: ReadFailureReason,
     },
+    #[serde(rename = "crm.native.search.read")]
+    SearchRead {
+        operation: &'static str,
+        request_id: &'a str,
+        page_size: u32,
+        fetched_rows: usize,
+        d1_rows_read: Option<usize>,
+        d1_duration_ms: Option<f64>,
+    },
     #[serde(rename = "crm.native.mutation.outcome")]
     Mutation {
         operation: &'static str,
@@ -177,6 +186,25 @@ pub(super) fn request(
         status,
         error_code,
         duration_ms,
+    });
+}
+
+// Actual primary read statement metadata; no query, tenant or record contents.
+pub(super) fn search_read(
+    operation: &'static str,
+    request_id: &str,
+    page_size: u32,
+    fetched_rows: usize,
+    result: &worker::D1Result,
+) {
+    let meta = result.meta().ok().flatten();
+    emit(Event::SearchRead {
+        operation,
+        request_id,
+        page_size,
+        fetched_rows,
+        d1_rows_read: meta.as_ref().and_then(|v| v.rows_read),
+        d1_duration_ms: meta.and_then(|v| v.duration),
     });
 }
 

@@ -2,6 +2,10 @@
 use super::sales_quote_handlers::configuration_wire;
 use super::*;
 use crate::{accounts, diagnostics, now_nanos, orders as owner, sales_quotes};
+use crm_orders::settlement::{
+    Settlement, SettlementAction, SettlementCommand, SettlementFact, SettlementMatch,
+    SettlementSource,
+};
 use crm_orders::{OperationKind, OperationOutcome, OperationStatus, Order, OrderStatus};
 use crm_sales::quotes::{
     QuoteCalculation, QuoteCharge, QuoteChargeKind as DomainQuoteChargeKind,
@@ -292,6 +296,108 @@ fn saved(
     };
     Ok((order_wire(&value.order)?, receipt))
 }
+fn settlement_source(
+    value: buffa::EnumValue<wire::OrderSettlementSource>,
+) -> std::result::Result<SettlementSource, ConnectError> {
+    use wire::OrderSettlementSource::*;
+    match value {
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_SOURCE_BANK_STATEMENT) => {
+            Ok(SettlementSource::BankStatement)
+        }
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_SOURCE_ERP_EXPORT) => {
+            Ok(SettlementSource::ErpExport)
+        }
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_SOURCE_OTHER_EXTERNAL_RECORD) => {
+            Ok(SettlementSource::OtherExternalRecord)
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_SETTLEMENT_SOURCE_INVALID",
+        )),
+    }
+}
+
+fn settlement_action(
+    value: buffa::EnumValue<wire::OrderSettlementAction>,
+) -> std::result::Result<SettlementAction, ConnectError> {
+    use wire::OrderSettlementAction::*;
+    match value {
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_ACTION_RECORD) => Ok(SettlementAction::Record),
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_ACTION_REVIEW) => Ok(SettlementAction::Review),
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_ACTION_CORRECT) => Ok(SettlementAction::Correct),
+        buffa::EnumValue::Known(ORDER_SETTLEMENT_ACTION_VOID) => Ok(SettlementAction::Void),
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_SETTLEMENT_ACTION_INVALID",
+        )),
+    }
+}
+
+fn settlement_wire(value: &Settlement) -> wire::OrderSettlement {
+    use wire::{
+        OrderSettlementAction as Action, OrderSettlementMatch as Match,
+        OrderSettlementSource as Source,
+    };
+    let amount = |minor_units, currency_code: &str| core_v2::ExactMoney {
+        minor_units,
+        currency_code: currency_code.to_owned(),
+        ..Default::default()
+    };
+    let events = value
+        .events
+        .iter()
+        .map(|event| wire::OrderSettlementEvent {
+            version: event.version,
+            order_version: event.order_version,
+            action: match event.action {
+                SettlementAction::Record => Action::ORDER_SETTLEMENT_ACTION_RECORD,
+                SettlementAction::Review => Action::ORDER_SETTLEMENT_ACTION_REVIEW,
+                SettlementAction::Correct => Action::ORDER_SETTLEMENT_ACTION_CORRECT,
+                SettlementAction::Void => Action::ORDER_SETTLEMENT_ACTION_VOID,
+            }
+            .into(),
+            source: match event.source {
+                SettlementSource::BankStatement => Source::ORDER_SETTLEMENT_SOURCE_BANK_STATEMENT,
+                SettlementSource::ErpExport => Source::ORDER_SETTLEMENT_SOURCE_ERP_EXPORT,
+                SettlementSource::OtherExternalRecord => {
+                    Source::ORDER_SETTLEMENT_SOURCE_OTHER_EXTERNAL_RECORD
+                }
+            }
+            .into(),
+            source_reference: event.source_reference.clone(),
+            fact: Some(wire::OrderSettlementFact {
+                amount: Some(amount(event.fact.amount_minor, &event.fact.currency_code)).into(),
+                occurred_at: Some(instant(event.fact.occurred_at_unix_nanos)).into(),
+                evidence_reference: event.fact.evidence_reference.clone(),
+                ..Default::default()
+            })
+            .into(),
+            reason: event.reason.clone(),
+            actor: event.actor.clone(),
+            request_id: event.request_id.clone(),
+            recorded_at: Some(instant(event.recorded_at_unix_nanos)).into(),
+            ..Default::default()
+        })
+        .collect();
+    wire::OrderSettlement {
+        order_id: value.order_id.clone(),
+        version: value.version,
+        order_version: value.order_version,
+        order_total: Some(amount(value.order_total_minor, &value.currency_code)).into(),
+        currency_precision: value.currency_precision,
+        recorded_amount: Some(amount(value.recorded_minor, &value.currency_code)).into(),
+        match_state: match value.match_state {
+            SettlementMatch::Unknown => Match::ORDER_SETTLEMENT_MATCH_UNKNOWN,
+            SettlementMatch::Under => Match::ORDER_SETTLEMENT_MATCH_UNDER,
+            SettlementMatch::Matched => Match::ORDER_SETTLEMENT_MATCH_MATCHED,
+            SettlementMatch::Over => Match::ORDER_SETTLEMENT_MATCH_OVER,
+            SettlementMatch::CurrencyMismatch => Match::ORDER_SETTLEMENT_MATCH_CURRENCY_MISMATCH,
+        }
+        .into(),
+        events,
+        next_history_before_version: value.next_history_before_version,
+        ..Default::default()
+    }
+}
+
 impl OrdersV2Service {
     fn db(&self) -> std::result::Result<D1Database, ConnectError> {
         self.env
@@ -344,6 +450,111 @@ impl OrdersV2Service {
     }
 }
 impl wire::OrderService for OrdersV2Service {
+    #[worker::send]
+    async fn get_order_settlement(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetOrderSettlementRequest>,
+    ) -> ServiceResult<wire::GetOrderSettlementResponse> {
+        let input = req.to_owned_message();
+        id(&input.order_id)?;
+        let db = self.db()?;
+        if input
+            .history_before_version
+            .is_some_and(|version| version <= 2)
+        {
+            return Err(ConnectError::invalid_argument(
+                "ORDERS_SETTLEMENT_HISTORY_CURSOR_INVALID",
+            ));
+        }
+        let value = owner::settlement::get(
+            &db,
+            &self.actor.tenant,
+            &input.order_id,
+            input.history_before_version,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+        .ok_or_else(|| ConnectError::not_found("ORDERS_NOT_FOUND"))?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            Some(key) => owner::settlement::evidence(&db, &self.actor.tenant, &input.order_id, key)
+                .await
+                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                ),
+            None => None,
+        };
+        RpcResponse::ok(wire::GetOrderSettlementResponse {
+            settlement: Some(settlement_wire(&value)).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn apply_order_settlement(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ApplyOrderSettlementRequest>,
+    ) -> ServiceResult<wire::ApplyOrderSettlementResponse> {
+        let input = req.to_owned_message();
+        id(&input.order_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let expected = expected
+            .ok_or_else(|| ConnectError::invalid_argument("ORDERS_SETTLEMENT_VERSION_REQUIRED"))?;
+        let fact = input
+            .fact
+            .as_option()
+            .map(|fact| {
+                let amount = fact.amount.as_option().ok_or_else(|| {
+                    ConnectError::invalid_argument("ORDERS_SETTLEMENT_AMOUNT_REQUIRED")
+                })?;
+                Ok::<_, ConnectError>(SettlementFact {
+                    amount_minor: amount.minor_units,
+                    currency_code: amount.currency_code.clone(),
+                    occurred_at_unix_nanos: required_time(fact.occurred_at.as_option())?,
+                    evidence_reference: fact.evidence_reference.clone(),
+                })
+            })
+            .transpose()?;
+        let command = SettlementCommand {
+            action: settlement_action(input.action)?,
+            source: settlement_source(input.source)?,
+            source_reference: input.source_reference.clone(),
+            fact,
+            reason: input.reason.clone(),
+            expected_order_version: input.expected_order_version,
+        };
+        let db = self.db()?;
+        let saved = owner::settlement::apply(
+            &self.context(&db, &key),
+            &input.order_id,
+            expected,
+            &command,
+            now_nanos(),
+        )
+        .await
+        .map_err(|failure| self.write_error("ApplyOrderSettlement", failure))?;
+        let receipt = core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            resource_version: saved.settlement.version,
+            replayed: saved.replayed,
+            original_request_id: saved.original_request_id,
+            ..Default::default()
+        };
+        RpcResponse::ok(wire::ApplyOrderSettlementResponse {
+            settlement: Some(settlement_wire(&saved.settlement)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_order(
         &self,

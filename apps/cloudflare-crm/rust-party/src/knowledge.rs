@@ -298,6 +298,7 @@ pub(super) struct Filter<'a> {
     pub status: Option<Status>,
     pub history: bool,
     pub search: Option<&'a str>,
+    pub request_id: &'a str,
     pub after: &'a str,
     pub size: u32,
 }
@@ -311,7 +312,8 @@ pub(super) async fn list(
         || (!f.after.is_empty() && !valid_id(f.after))
         || f.category.len() > 120
         || f.tag.len() > 80
-        || f.search.is_some_and(|q| q.len() > 240)
+        || f.search
+            .is_some_and(|q| q.chars().count() > 200 || q.chars().any(char::is_control))
         || f.size > 100
     {
         return Err(invalid("KNOWLEDGE_FILTER_INVALID"));
@@ -330,7 +332,7 @@ pub(super) async fn list(
     };
     let status = f.status.map(Status::as_str).unwrap_or("");
     let q = f.search.unwrap_or("");
-    let rows=bind(db,concat!("SELECT state FROM crm_knowledge_revisions WHERE tenant=? AND revision_id>?",
+    let result=bind(db,concat!("SELECT state FROM crm_knowledge_revisions WHERE tenant=? AND revision_id>?",
         " AND (?='' OR article_id=?) AND (?='' OR locale=?) AND (?='' OR json_extract(state,'$.content.category')=?)",
         " AND (?='' OR EXISTS(SELECT 1 FROM json_each(state,'$.content.tags') WHERE value=?))",
         " AND (?='' OR status=?)",
@@ -340,6 +342,16 @@ pub(super) async fn list(
         " ORDER BY revision_id LIMIT ?"),
         &[s(&actor.tenant),s(f.after),s(f.article),s(f.article),s(f.locale),s(f.locale),s(f.category),s(f.category),s(f.tag),s(f.tag),
           s(status),s(status),s(mode),s(mode),n(now()),s(q),s(q),n(i64::from(f.size)+1)])
-        .map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Row>().map_err(|_|storage())?;
+        .map_err(|_|storage())?.all().await.map_err(|_|storage())?;
+    let rows = result.results::<Row>().map_err(|_| storage())?;
+    if !q.is_empty() {
+        super::diagnostics::search_read(
+            "SearchArticles",
+            f.request_id,
+            f.size,
+            rows.len(),
+            &result,
+        );
+    }
     rows.iter().map(|r| decode(&r.state)).collect()
 }

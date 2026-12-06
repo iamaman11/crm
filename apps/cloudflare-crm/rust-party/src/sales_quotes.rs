@@ -10,8 +10,8 @@ use crm_catalog::{CatalogItemKind, ResolvePriceRequest, format_quantity, parse_q
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use crm_sales::quotes::{
     QuoteAcceptance, QuoteApprovalPolicy, QuoteCalculation, QuoteCharge,
-    QuoteConfigurationOptionSnapshot, QuoteConfigurationSnapshot, QuotePriceSnapshot,
-    QuoteRevision, QuoteStatus,
+    QuoteConfigurationOptionSnapshot, QuoteConfigurationSnapshot, QuoteCostSnapshot,
+    QuoteMarginRule, QuotePriceSnapshot, QuoteRevision, QuoteStatus,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -385,6 +385,23 @@ pub(super) async fn accepted_revision(
     )))
 }
 
+fn pinned_cost(
+    item: &crm_catalog::CatalogItemVersion,
+    currency: &str,
+    now: i64,
+) -> Option<QuoteCostSnapshot> {
+    item.resolve_cost(currency, now)
+        .map(|cost| QuoteCostSnapshot {
+            catalog_item_version_id: item.version_id.clone(),
+            unit: item.unit.clone(),
+            currency_code: cost.currency_code.clone(),
+            unit_minor: cost.unit_amount_minor_units.to_string(),
+            source_reference: cost.source_reference.clone(),
+            effective_from_unix_nanos: cost.effective_from_unix_nanos,
+            effective_to_unix_nanos: cost.effective_to_unix_nanos,
+        })
+}
+
 async fn price_draft(
     ctx: &Context<'_>,
     deal_id: &str,
@@ -415,6 +432,7 @@ async fn price_draft(
         return Err(invalid("SALES_QUOTE_PRICE_BOOK_NOT_PUBLISHED"));
     }
     let mut inputs = Vec::with_capacity(draft.lines.len());
+    let mut costs = Vec::with_capacity(draft.lines.len());
     for line in draft.lines {
         if !id(&line.item_id) || !id(&line.item_version_id) {
             return Err(invalid("SALES_QUOTE_ITEM_INVALID"));
@@ -516,6 +534,7 @@ async fn price_draft(
             }
             _ => return Err(invalid("SALES_QUOTE_CONFIGURATION_SELECTION_INVALID")),
         };
+        costs.push(pinned_cost(&item, &price.currency_code, now));
         inputs.push((
             QuotePriceSnapshot {
                 catalog_item_id: item.item_id,
@@ -550,7 +569,18 @@ async fn price_draft(
             line.charges,
         ));
     }
-    QuoteCalculation::calculate_with_charges(policy(), inputs).map_err(domain)
+    QuoteCalculation::calculate_with_charges(policy(), inputs)
+        .and_then(|calculation| {
+            calculation.with_economics(
+                QuoteMarginRule {
+                    price_book_version_id: book.version_id,
+                    price_book_version_number: book.version_number,
+                    minimum_margin_bps: book.minimum_margin_bps,
+                },
+                costs,
+            )
+        })
+        .map_err(domain)
 }
 
 /// Only new transitions validate eligibility against current typed Catalog
@@ -562,7 +592,7 @@ async fn require_fresh(ctx: &Context<'_>, revision: &QuoteRevision, now: i64) ->
         .map_err(read_failed)?
         .ok_or_else(|| conflict("SALES_QUOTE_DEAL_STALE"))?;
     let account = deal.account().map(|value| value.resource_id.clone());
-    for line in &revision.calculation.lines {
+    for (index, line) in revision.calculation.lines.iter().enumerate() {
         let pin = &line.price;
         if pin.customer_account_id != account {
             return Err(conflict("SALES_QUOTE_CUSTOMER_STALE"));
@@ -579,6 +609,17 @@ async fn require_fresh(ctx: &Context<'_>, revision: &QuoteRevision, now: i64) ->
             || book.version_id != pin.price_book_version_id
         {
             return Err(conflict("SALES_QUOTE_PRICE_STALE"));
+        }
+        if let Some(economics) = &revision.calculation.economics {
+            let rule = &economics.rule;
+            if rule.price_book_version_id != book.version_id
+                || rule.price_book_version_number != book.version_number
+                || rule.minimum_margin_bps != book.minimum_margin_bps
+                || economics.lines.get(index).map(|value| &value.cost)
+                    != Some(&pinned_cost(&item, &pin.currency_code, now))
+            {
+                return Err(conflict("SALES_QUOTE_ECONOMICS_STALE"));
+            }
         }
         if let Some(configuration) = &pin.configuration {
             let current = catalog::get_published_configuration(
@@ -777,6 +818,7 @@ async fn prepare(
                         return Err(invalid("SALES_QUOTE_ACCEPTANCE_BEFORE_APPROVAL"));
                     }
                     let status = revision.accept(prior, &value, actor, now).map_err(domain)?;
+                    require_fresh(ctx, &revision, now).await?;
                     acceptance = Some(value);
                     ("accept", status)
                 }
@@ -852,7 +894,7 @@ pub(super) async fn mutate(
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?)",
+        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?) AND (? NOT IN ('submit','approve','accept') OR NOT EXISTS (SELECT 1 FROM json_each(?, '$.calculation.lines') l WHERE NOT EXISTS (SELECT 1 FROM crm_catalog_item_records i WHERE i.tenant=? AND i.id=json_extract(l.value,'$.price.catalog_item_id') AND i.current_version_id=json_extract(l.value,'$.price.catalog_item_version_id') AND i.published_version_id=i.current_version_id) OR NOT EXISTS (SELECT 1 FROM crm_catalog_price_book_records b WHERE b.tenant=? AND b.id=json_extract(l.value,'$.price.price_book_id') AND b.current_version_id=json_extract(l.value,'$.price.price_book_version_id') AND b.published_version_id=b.current_version_id)))",
         &[
             text(&ctx.actor.tenant),
             text(quote_id),
@@ -878,6 +920,10 @@ pub(super) async fn mutate(
             number(expected.unwrap_or(0)),
             text(&ctx.actor.tenant),
             text(ctx.key),
+            text(next.action),
+            text(&next.snapshot),
+            text(&ctx.actor.tenant),
+            text(&ctx.actor.tenant),
         ],
     )
     .map_err(read_failed)?;

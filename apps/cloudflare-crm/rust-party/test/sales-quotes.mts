@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -24,10 +24,11 @@ export async function verifySalesQuotes(f:Fixture) {
   const itemId="quote-item-"+randomUUID(),itemVersion="quote-iv-"+randomUUID();
   const bookId="quote-book-"+randomUUID(),bookVersion="quote-bv-"+randomUUID();
   const item={itemId,versionId:itemVersion,kind:CatalogItemKind.PRODUCT,
-    sku:"QUOTE-"+randomUUID().slice(0,8),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE};
+    sku:"QUOTE-"+randomUUID().slice(0,8),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,
+    costSchedule:{costs:[{unitAmount:{minorUnits:3n,currencyCode:"USD"},sourceReference:"fixture-cost-v1",effectiveFrom:ts(Date.now()-3600000)}]}};
   assert.equal((await fixtureRpc(dispatch,catalog.createCatalogItem,admin,{...item,precondition:key()})).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:itemVersion,precondition:pre(1n)})).status,200);
-  assert.equal((await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,name:"Quote fixture",precondition:key()})).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,name:"Quote fixture",minimumMarginBps:2500,precondition:key()})).status,200);
   const entryId="quote-entry-"+randomUUID();
   assert.equal((await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
     priceEntryId:entryId,priceBookId:bookId,priceBookVersionId:bookVersion,
@@ -122,6 +123,12 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(calc?.taxAmount?.minorUnits,8n);
   assert.equal(calc?.feeAmount?.minorUnits,2n);
   assert.equal(calc?.netAmount?.minorUnits,14n);
+  assert.equal(calc?.economics?.revenueAmount?.minorUnits,4n);
+  assert.equal(calc?.economics?.costAmount?.minorUnits,3n);
+  assert.equal(calc?.economics?.grossMarginAmount?.minorUnits,1n);
+  assert.equal(calc?.economics?.marginPercent,"25.00");
+  assert.equal(calc?.economics?.assessment,MarginAssessment.COMPLIANT);
+  assert.equal(calc?.economics?.lines[0]?.cost?.sourceReference,"fixture-cost-v1");
   assert.equal(calc?.currencyPrecision,2);
   assert.equal(calc?.reviewRequired,true);
   assert.equal(calc?.lines[0]?.priceEntryId,entryId);
@@ -141,6 +148,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(quoteConfig[0]?.configuration_version_id,configurationVersion1);
   assert.equal(quoteConfig[0]?.catalog_item_version_id,itemVersion);
   const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
+  assert.deepEqual(read.body.quote?.calculation?.economics,calc?.economics);
   assert.equal(read.body.canMutate,false);
   assert.equal(read.body.quote?.actions?.revise,false);
   const submit=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId,precondition:pre(1n)});
@@ -289,21 +297,83 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpcError(dispatch,rpc.submitQuote,admin,{quoteId:staleConfigId,precondition:pre(1n)})).status,409);
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
+  const staleAcceptanceId="quote-stale-accept-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleAcceptanceId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:staleAcceptanceId,precondition:pre(2n)});
   const nextItemVersion="quote-iv-"+randomUUID();
-  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",costSchedule:{costs:[{...item.costSchedule.costs[0]!,unitAmount:{minorUnits:6n,currencyCode:"USD"},sourceReference:"fixture-cost-v2"}]},precondition:pre(1n)});
   await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:nextItemVersion,precondition:pre(2n)});
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:staleId,precondition:pre(2n)})).status,409);
   assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleId})).body.quote?.status,QuoteStatus.SUBMITTED);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:staleAcceptanceId,source:"email",evidenceRef:"stale-cost",occurredAt:ts(Date.now()),precondition:pre(3n)
+  })).status,409);
+  const oldCost=await fixtureRpc(dispatch,catalog.getCatalogItem,viewer,{itemId,versionId:itemVersion});
+  const newCost=await fixtureRpc(dispatch,catalog.getCatalogItem,viewer,{itemId,versionId:nextItemVersion});
+  assert.equal(oldCost.body.item?.costSchedule?.costs[0]?.unitAmount?.minorUnits,3n);
+  assert.equal(newCost.body.item?.costSchedule?.costs[0]?.unitAmount?.minorUnits,6n);
   await verifyBrowser(f,quoteId);
-  return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:approvalRaceId,cancellationQuoteId,browserQuoteId};
+  // Reprice a stale lineage against exact new published item and Price Book versions.
+  const nextBookVersion="quote-bv-"+randomUUID();
+  await fixtureRpc(dispatch,catalog.createPriceBookVersion,admin,{priceBookId:bookId,versionId:nextBookVersion,name:"Economics v2",minimumMarginBps:3000,precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
+    priceEntryId:"quote-entry-"+randomUUID(),priceBookId:bookId,priceBookVersionId:nextBookVersion,
+    catalogItemId:itemId,catalogItemVersionId:nextItemVersion,unitAmount:{minorUnits:5n,currencyCode:"USD"},
+    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(2n)
+  });
+  await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:nextBookVersion,precondition:pre(2n)});
+  const newDraft={...draft,priceBookVersionId:nextBookVersion,lines:[{
+    $typeName:"crm.sales.v2.QuoteLineInput" as const,
+    catalogItemId:itemId,catalogItemVersionId:nextItemVersion,quantity:"1",discountBps:0,
+    selectedOptionIds:[],selectedBundleIds:[],charges:[]
+  }]};
+  const revised=await fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId:staleAcceptanceId,draft:newDraft,precondition:pre(3n)});
+  assert.equal(revised.body.quote?.revision,2n);
+  const loss=revised.body.quote?.calculation?.economics;
+  assert.equal(loss?.costAmount?.minorUnits,6n);
+  assert.equal(loss?.grossMarginAmount?.minorUnits,-1n);
+  assert.equal(loss?.marginPercent,"-20.00");
+  assert.equal(loss?.minimumMarginBps,3000);
+  assert.equal(loss?.assessment,MarginAssessment.BELOW_THRESHOLD);
+  assert.equal(revised.body.quote?.calculation?.reviewRequired,true);
+  const costComparison=await fixtureRpc(dispatch,rpc.compareQuoteRevisions,viewer,{quoteId:staleAcceptanceId,beforeRevision:1n,afterRevision:2n});
+  assert.equal(costComparison.body.before?.calculation?.economics?.costAmount?.minorUnits,3n);
+  assert.equal(costComparison.body.after?.calculation?.economics?.costAmount?.minorUnits,6n);
+  assert.equal(costComparison.body.economicsChanged,true);
+  assert.equal(costComparison.body.costDelta?.minorUnits,3n);
+  assert.equal(costComparison.body.grossMarginDelta?.minorUnits,-2n);
+  assert.equal(costComparison.body.lineChanges[0]?.economicsChanged,true);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(4n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId:staleAcceptanceId,precondition:pre(5n)})).status,403);
+  const denied=await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:staleAcceptanceId,reason:"Margin below approved threshold",precondition:pre(5n)});
+  assert.equal(denied.body.quote?.status,QuoteStatus.REJECTED);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
+
+  // The downstream Documents/Contracts fixture must use a current, independently
+  // approved quote. Keep the stale approved fixture above for the rejection tests;
+  // never weaken acceptance freshness merely to satisfy a downstream test.
+  const downstreamQuoteId="quote-downstream-approved-"+randomUUID();
+  const downstreamCreated=await fixtureRpc(dispatch,rpc.createQuote,admin,{
+    quoteId:downstreamQuoteId,dealId,draft:newDraft,precondition:key()
+  });
+  assert.equal(downstreamCreated.body.quote?.calculation?.economics?.assessment,MarginAssessment.BELOW_THRESHOLD);
+  assert.equal(downstreamCreated.body.quote?.calculation?.reviewRequired,true);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:downstreamQuoteId,precondition:pre(1n)});
+  const downstreamApproved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
+    quoteId:downstreamQuoteId,precondition:pre(2n)
+  });
+  assert.equal(downstreamApproved.body.quote?.status,QuoteStatus.APPROVED);
+  assert.equal(downstreamApproved.body.quote?.calculation?.economics?.assessment,MarginAssessment.BELOW_THRESHOLD);
+  return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:downstreamQuoteId,cancellationQuoteId,browserQuoteId};
 }
 
 async function verifyBrowser(f:Fixture,quoteId:string) {
   const browser=await chromium.launch({headless:true});
   try {
     for (const [token,writable] of [[f.admin,true],[f.viewer,false]] as const) {
-      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC",viewport:writable?{width:1280,height:800}:{width:390,height:844}});
       try {
         const page=await context.newPage();
         const list=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/ListQuotes")&&r.request().method()==="POST");
@@ -315,6 +385,11 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
         await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
         await section.getByRole("button",{name:new RegExp(quoteId)}).click();
         await section.getByRole("heading",{name:"История предложения",exact:true}).waitFor();
+        await section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
+        await section.getByText(/Валовая маржа:.*25\.00 %/).first().waitFor();
+        await page.reload();
+        await section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
         assert.equal(await section.getByRole("button",{name:"Создать предложение",exact:true}).count(),writable?1:0);
       } finally { await context.close(); }
     }
@@ -404,6 +479,29 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       await validate("cpu-x86,os-linux");
       await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
       await catalogPage.getByText("Проверенная версия: "+catalog.configurationVersionId+" · товар: "+catalog.itemVersion,{exact:true}).waitFor();
+      const savedCost=catalogPage.getByRole("region",{name:"Сохранённая себестоимость"});
+      await savedCost.getByText(/fixture-cost-v1/).waitFor();
+      const sku="COST-"+randomUUID().slice(0,8);
+      const newItemForm=catalogPage.locator("form").filter({has:catalogPage.getByRole("heading",{name:"Новая позиция",exact:true})});
+      await newItemForm.getByLabel("Артикул / код",{exact:true}).fill(sku);
+      await newItemForm.getByLabel("Название",{exact:true}).fill("Governed zero cost");
+      await newItemForm.getByRole("button",{name:"Добавить интервал себестоимости",exact:true}).click();
+      await newItemForm.getByLabel("Себестоимость, minor units 1",{exact:true}).fill("0");
+      await newItemForm.getByLabel("Источник себестоимости 1",{exact:true}).fill("browser-zero-cost");
+      const itemPublished=catalogPage.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/PublishCatalogItem")&&r.request().method()==="POST");
+      await newItemForm.getByRole("button",{name:"Создать и опубликовать",exact:true}).click();
+      assert.equal((await itemPublished).status(),200);
+      const createdCost=(await f.sql("SELECT cost_schedule FROM crm_catalog_item_versions WHERE tenant=? AND sku=?","tenant-a",sku))[0];
+      assert.equal(JSON.parse(String(createdCost?.cost_schedule)).costs[0].unit_amount_minor_units,0);
+      assert.equal(JSON.parse(String(createdCost?.cost_schedule)).costs[0].source_reference,"browser-zero-cost");
+      const bookName="Browser margin "+randomUUID().slice(0,8);
+      await catalogPage.getByLabel("Название прайс-листа",{exact:true}).fill(bookName);
+      await catalogPage.getByLabel("Минимальная маржа (bps)",{exact:true}).fill("3000");
+      const bookCreated=catalogPage.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/CreatePriceBook")&&r.request().method()==="POST");
+      await catalogPage.getByRole("button",{name:"Создать прайс-лист",exact:true}).click();
+      assert.equal((await bookCreated).status(),200);
+      const persistedRule=(await f.sql("SELECT minimum_margin_bps FROM crm_catalog_price_book_versions WHERE tenant=? AND name=?","tenant-a",bookName))[0];
+      assert.equal(Number(persistedRule?.minimum_margin_bps),3000);
     } finally {await catalogContext.close();}
     const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
     const open=async(token:string)=>{
@@ -474,6 +572,8 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
         assert.equal(persistedConfiguration[0]?.configuration_id,catalog.configurationId);
         assert.equal(persistedConfiguration[0]?.configuration_version_id,catalog.configurationVersionId);
         await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        await author.section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
+        await author.section.getByText(/Валовая маржа:.*25[.]00 %/).first().waitFor();
         submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
         await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
         assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);

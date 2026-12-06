@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
 import {verifyKnowledge} from "./knowledge.mts";
+import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
@@ -22,6 +23,8 @@ import {verifyServiceCases} from "./service-cases.mts";
 import {verifyServiceRouting} from "./service-routing.mts";
 import {verifyServiceSla} from "./service-sla.mts";
 import {verifyServiceDepth} from "./service-depth.mts";
+import {verifyServiceAnalytics} from "./service-analytics.mts";
+import {verifyServiceAnalyticsUpgrade} from "./service-analytics-upgrade.mts";
 import {verifySalesForecastUpgrade} from "./sales-forecast-upgrade.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
 import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
@@ -36,6 +39,7 @@ import {verifyIdentityResolution} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
+import {verifyOrderSettlementUpgrade} from "./orders-settlement-upgrade.mts";
 import {verifyContracts} from "./contracts.mts";
 import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
 import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
@@ -201,7 +205,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  // Immutable configuration only: no provider I/O or Party mutation.
  await verifyEnrichment({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
- await verifyKnowledge({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,base});
+ await verifyKnowledge({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,base,sourceSha});
 
  const {linkedTaskId}=await verifyAccountOverview({
    dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,partyId:id,contactId,
@@ -275,6 +279,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,...customerSuccessContext});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
+ await verifyServiceAnalytics({dispatch:rpcFetch,sql,admin,viewer,tenantB});
+ await verifyServiceAnalyticsUpgrade(cwd);
  await verifyServiceDepthUpgrade(cwd);
  await verifyServiceRoutingUpgrade(cwd);
  await verifyCustomerSuccessRenewalUpgrade(cwd);
@@ -319,7 +325,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
  await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
- await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
+ const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
+ const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
+ const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
+ await verifyOrderSettlementUpgrade(cwd,settlementOrderEvents,settlementEvidenceEvents);
  const contractFixtureId=await verifyContracts({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha},orderQuoteFixture.approvedUnacceptedQuoteId);
  const contractSeed=(await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=1","tenant-a",contractFixtureId))[0];
  assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
@@ -361,5 +370,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
+  // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
+  await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
+    reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
 
 });

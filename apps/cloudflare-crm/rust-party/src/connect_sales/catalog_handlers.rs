@@ -35,6 +35,69 @@ fn lifecycle(
     }
 }
 
+fn cost_input(
+    value: &catalog_wire::CatalogCostSchedule,
+) -> std::result::Result<crm_catalog::CatalogCostSchedule, ConnectError> {
+    let costs = value
+        .costs
+        .iter()
+        .map(|cost| {
+            let amount = cost
+                .unit_amount
+                .as_option()
+                .ok_or_else(|| ConnectError::invalid_argument("CATALOG_COST_AMOUNT_REQUIRED"))?;
+            let from = cost
+                .effective_from
+                .as_option()
+                .ok_or_else(|| ConnectError::invalid_argument("CATALOG_COST_FROM_REQUIRED"))?;
+            Ok(crm_catalog::CatalogCost {
+                currency_code: amount.currency_code.clone(),
+                unit_amount_minor_units: amount.minor_units,
+                source_reference: cost.source_reference.clone(),
+                effective_from_unix_nanos: ContactPointV2Service::nanos(from)?,
+                effective_to_unix_nanos: cost
+                    .effective_to
+                    .as_option()
+                    .map(ContactPointV2Service::nanos)
+                    .transpose()?,
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+    let schedule = crm_catalog::CatalogCostSchedule { costs };
+    schedule
+        .validate()
+        .map_err(|error| ConnectError::invalid_argument(error.code))?;
+    Ok(schedule)
+}
+
+fn cost_wire(value: &crm_catalog::CatalogCostSchedule) -> catalog_wire::CatalogCostSchedule {
+    catalog_wire::CatalogCostSchedule {
+        costs: value
+            .costs
+            .iter()
+            .map(|cost| catalog_wire::CatalogCost {
+                unit_amount: Some(core_v2::ExactMoney {
+                    minor_units: cost.unit_amount_minor_units,
+                    currency_code: cost.currency_code.clone(),
+                    ..Default::default()
+                })
+                .into(),
+                source_reference: cost.source_reference.clone(),
+                effective_from: Some(ContactPointV2Service::timestamp(
+                    cost.effective_from_unix_nanos,
+                ))
+                .into(),
+                effective_to: cost
+                    .effective_to_unix_nanos
+                    .map(ContactPointV2Service::timestamp)
+                    .into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 fn item_wire(value: &CatalogItemVersion) -> catalog_wire::CatalogItem {
     let kind = match value.kind {
         CatalogItemKind::Product => catalog_wire::CatalogItemKind::CATALOG_ITEM_KIND_PRODUCT,
@@ -57,6 +120,7 @@ fn item_wire(value: &CatalogItemVersion) -> catalog_wire::CatalogItem {
         family: value.family.clone(),
         unit: value.unit.clone(),
         lifecycle: lifecycle.into(),
+        cost_schedule: value.cost_schedule.as_ref().map(cost_wire).into(),
         service_terms: value
             .service_terms
             .as_ref()
@@ -80,6 +144,7 @@ fn book_wire(value: &PriceBookVersion) -> catalog_wire::PriceBook {
         version_id: value.version_id.clone(),
         version_number: value.version_number,
         name: value.name.clone(),
+        minimum_margin_bps: value.minimum_margin_bps,
         created_at: Some(ContactPointV2Service::timestamp(
             value.created_at_unix_nanos,
         ))
@@ -359,6 +424,11 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             .as_option()
             .map(super::service_terms_wire::terms_input)
             .transpose()?;
+        item.cost_schedule = input
+            .cost_schedule
+            .as_option()
+            .map(cost_input)
+            .transpose()?;
         let saved = catalog::create_item(&self.d1()?, &self.actor, item, &key, &self.request_id)
             .await
             .map_err(|failure| {
@@ -395,6 +465,11 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             family: input.family,
             unit: input.unit,
             lifecycle: lifecycle(input.lifecycle)?,
+            cost_schedule: input
+                .cost_schedule
+                .as_option()
+                .map(cost_input)
+                .transpose()?,
             service_terms: input
                 .service_terms
                 .as_option()
@@ -548,7 +623,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
     ) -> ServiceResult<catalog_wire::CreatePriceBookResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let book = PriceBookVersion::new(
+        let mut book = PriceBookVersion::new(
             CatalogV2Service::valid_id(&input.price_book_id)?,
             CatalogV2Service::valid_id(&input.version_id)?,
             1,
@@ -556,6 +631,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             now_nanos(),
         )
         .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        book.minimum_margin_bps = input.minimum_margin_bps;
         let saved = catalog::create_book(&self.d1()?, &self.actor, book, &key, &self.request_id)
             .await
             .map_err(|failure| {
@@ -589,6 +665,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             catalog::BookDraft {
                 version_id: CatalogV2Service::valid_id(&input.version_id)?,
                 name: input.name,
+                minimum_margin_bps: input.minimum_margin_bps,
             },
             expected.unwrap_or_default(),
             &key,

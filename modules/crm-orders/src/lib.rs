@@ -6,6 +6,7 @@ pub const CRATE_NAME: &str = "crm-orders";
 pub const MODULE_ID: &str = "crm.orders";
 
 pub mod domain;
+pub mod settlement;
 
 pub use domain::*;
 

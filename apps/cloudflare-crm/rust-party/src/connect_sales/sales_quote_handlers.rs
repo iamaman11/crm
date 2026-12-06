@@ -221,7 +221,16 @@ fn line_revision_changes(
         let old_charges = old.map(|line| line.charges.as_slice()).unwrap_or_default();
         let new_charges = new.map(|line| line.charges.as_slice()).unwrap_or_default();
         let configuration_changed = old_configuration != new_configuration;
-        if !configuration_changed && old_charges == new_charges {
+        let old_economics = before
+            .economics
+            .as_ref()
+            .and_then(|value| value.lines.get(index));
+        let new_economics = after
+            .economics
+            .as_ref()
+            .and_then(|value| value.lines.get(index));
+        let economics_changed = old_economics != new_economics;
+        if !configuration_changed && old_charges == new_charges && !economics_changed {
             continue;
         }
         let old_total = charge_total(old_charges)?;
@@ -245,6 +254,7 @@ fn line_revision_changes(
                 .unwrap_or_default(),
             line_index: index as u32,
             configuration_changed,
+            economics_changed,
             before_configuration: old_configuration.map(configuration_wire).into(),
             after_configuration: new_configuration.map(configuration_wire).into(),
             before_charges: old_charges
@@ -262,10 +272,106 @@ fn line_revision_changes(
     Ok(changes)
 }
 
+fn economics_delta(
+    left: &QuoteCalculation,
+    right: &QuoteCalculation,
+    field: fn(&crm_sales::quotes::QuoteEconomics) -> &Option<String>,
+) -> std::result::Result<Option<core_v2::ExactMoney>, ConnectError> {
+    if left.currency_code != right.currency_code {
+        return Ok(None);
+    }
+    let old = left
+        .economics
+        .as_ref()
+        .and_then(|value| field(value).as_ref());
+    let new = right
+        .economics
+        .as_ref()
+        .and_then(|value| field(value).as_ref());
+    match (old, new) {
+        (Some(old), Some(new)) => {
+            let old = money(old, &left.currency_code)?.minor_units;
+            let new = money(new, &right.currency_code)?.minor_units;
+            Ok(new.checked_sub(old).map(|minor_units| core_v2::ExactMoney {
+                minor_units,
+                currency_code: right.currency_code.clone(),
+                ..Default::default()
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn economics_wire(
+    value: &crm_sales::quotes::QuoteEconomics,
+    currency: &str,
+) -> std::result::Result<wire::QuoteEconomics, ConnectError> {
+    use crm_sales::quotes::MarginAssessment;
+    let assessment = match value.assessment {
+        MarginAssessment::Compliant => wire::MarginAssessment::MARGIN_ASSESSMENT_COMPLIANT,
+        MarginAssessment::BelowThreshold => {
+            wire::MarginAssessment::MARGIN_ASSESSMENT_BELOW_THRESHOLD
+        }
+        MarginAssessment::UnknownCost => wire::MarginAssessment::MARGIN_ASSESSMENT_UNKNOWN_COST,
+        MarginAssessment::ZeroRevenue => wire::MarginAssessment::MARGIN_ASSESSMENT_ZERO_REVENUE,
+        MarginAssessment::NoRule => wire::MarginAssessment::MARGIN_ASSESSMENT_NO_RULE,
+    };
+    let optional_money = |amount: &Option<String>| {
+        amount
+            .as_deref()
+            .map(|raw| money(raw, currency))
+            .transpose()
+    };
+    let lines = value
+        .lines
+        .iter()
+        .map(|line| {
+            let cost = line
+                .cost
+                .as_ref()
+                .map(|pin| {
+                    Ok::<_, ConnectError>(wire::QuoteCostSnapshot {
+                        catalog_item_version_id: pin.catalog_item_version_id.clone(),
+                        unit: pin.unit.clone(),
+                        unit_amount: Some(money(&pin.unit_minor, &pin.currency_code)?).into(),
+                        source_reference: pin.source_reference.clone(),
+                        effective_from: Some(timestamp(pin.effective_from_unix_nanos)).into(),
+                        effective_to: pin.effective_to_unix_nanos.map(timestamp).into(),
+                        ..Default::default()
+                    })
+                })
+                .transpose()?;
+            Ok(wire::QuoteLineEconomics {
+                cost: cost.into(),
+                revenue_amount: Some(money(&line.revenue_minor, currency)?).into(),
+                cost_amount: optional_money(&line.cost_minor)?.into(),
+                gross_margin_amount: optional_money(&line.gross_margin_minor)?.into(),
+                ..Default::default()
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+    Ok(wire::QuoteEconomics {
+        price_book_version_id: value.rule.price_book_version_id.clone(),
+        price_book_version_number: value.rule.price_book_version_number,
+        minimum_margin_bps: value.rule.minimum_margin_bps,
+        lines,
+        revenue_amount: Some(money(&value.revenue_minor, currency)?).into(),
+        cost_amount: optional_money(&value.cost_minor)?.into(),
+        gross_margin_amount: optional_money(&value.gross_margin_minor)?.into(),
+        margin_percent: value.margin_percent.clone(),
+        assessment: assessment.into(),
+        ..Default::default()
+    })
+}
+
 fn calculation(
     value: QuoteCalculation,
 ) -> std::result::Result<wire::QuoteCalculation, ConnectError> {
     let currency = &value.currency_code;
+    let discount_review_required = value
+        .lines
+        .iter()
+        .any(|line| line.discount_bps > value.policy.review_above_bps);
     let lines = value
         .lines
         .into_iter()
@@ -325,12 +431,19 @@ fn calculation(
         review_above_bps: value.policy.review_above_bps,
         maximum_discount_bps: value.policy.maximum_discount_bps,
         review_required: value.review_required,
+        discount_review_required,
         gross_amount: Some(money(&value.gross_minor, currency)?).into(),
         discount_amount: Some(money(&value.discount_minor, currency)?).into(),
         net_amount: Some(money(&value.net_minor, currency)?).into(),
         charges_amount: Some(money(&value.charges_minor, currency)?).into(),
         tax_amount: Some(money(&value.tax_minor, currency)?).into(),
         fee_amount: Some(money(&value.fee_minor, currency)?).into(),
+        economics: value
+            .economics
+            .as_ref()
+            .map(|economics| economics_wire(economics, currency))
+            .transpose()?
+            .into(),
         lines,
         ..Default::default()
     })
@@ -813,6 +926,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
             .calculation;
         let line_changes = line_revision_changes(&left, &right)?;
         let currency_changed = left.currency_code != right.currency_code;
+        let economics_changed = left.economics != right.economics;
+        let cost_delta = economics_delta(&left, &right, |value| &value.cost_minor)?;
+        let gross_margin_delta = economics_delta(&left, &right, |value| &value.gross_margin_minor)?;
         let net_delta = if currency_changed {
             None
         } else {
@@ -830,6 +946,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
             currency_changed,
             net_delta: net_delta.into(),
             line_changes,
+            economics_changed,
+            cost_delta: cost_delta.into(),
+            gross_margin_delta: gross_margin_delta.into(),
             ..Default::default()
         })
     }

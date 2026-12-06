@@ -3,14 +3,14 @@ import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {KnowledgeService,ArticleRevisionStatus as Status} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import {fixtureRpc,fixtureRpcError,collectFixturePages} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,collectFixturePages,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={
   dispatch:RpcDispatch; sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string; viewer:string; tenantB:string; jwt:(email:string)=>string; base:string;
+  admin:string; viewer:string; tenantB:string; jwt:(email:string)=>string; base:string; sourceSha:string;
 };
-export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,base}:Fixture){
+export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,base,sourceSha}:Fixture){
   const m=KnowledgeService.method;
   const suffix=randomUUID(),articleId="knowledge-"+suffix;
   const reviewerEmail="knowledge-reviewer-"+suffix+"@example.test";
@@ -63,6 +63,7 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
   });
   assert.deepEqual(found.map(r=>r.revisionId).sort(),[en2.revisionId,ru1.revisionId].sort());
   assert.equal((await fixtureRpc(dispatch,m.searchArticles,tenantB,{query:suffix})).body.revisions.length,0);
+  assert.deepEqual((await fixtureRpc(dispatch,m.searchArticles,admin,{query:suffix,category:"Help",tag:"product",page:{pageSize:100}})).body.revisions.map(r=>r.revisionId),found.map(r=>r.revisionId));
   assert.equal((await fixtureRpcError(dispatch,m.listArticleRevisions,viewer,{articleId,includeHistory:true})).status,403);
   const history=(await fixtureRpc(dispatch,m.listArticleRevisions,admin,{articleId,includeHistory:true})).body.revisions;
   assert.equal(history.length,3);
@@ -100,6 +101,41 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
   const audits=await sql("SELECT action,subject_id,actor,request_id FROM crm_audit WHERE subject_id LIKE ? ORDER BY rowid",articleId+"%");
   assert.ok(audits.some(a=>a.action==="knowledge.article.publish"&&a.actor===reviewerEmail&&a.subject_id===en3.revisionId));
   assert.ok(audits.some(a=>a.action==="knowledge.article.supersede"&&a.subject_id===en2.revisionId));
+  // Many same-title publications prove bounded stable owner keyset pages,
+  // ASCII case folding and literal Unicode (no invented NFC conversion).
+  const discoveryTitle="Поиск Café "+suffix;
+  const expectedIds:string[]=[];
+  for(let i=0;i<16;i++){
+    const id=articleId+"-discovery-"+String(i).padStart(2,"0");
+    const ref={articleId:id,revisionId:id+"-rev",locale:"ru"};
+    expectedIds.push(ref.revisionId);
+    await fixtureRpc(dispatch,m.createArticleRevision,admin,{...ref,content:{...content,title:discoveryTitle},expectedPreviousRevision:0n,precondition:pre("discover-create-"+i)});
+    await fixtureRpc(dispatch,m.submitArticleReview,admin,{...ref,precondition:pre("discover-submit-"+i,1n)});
+    await fixtureRpc(dispatch,m.publishArticleRevision,reviewer,{...ref,precondition:pre("discover-publish-"+i,2n)});
+  }
+  const auditBefore=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const receiptsBefore=await sql("SELECT COUNT(*) n FROM crm_knowledge_receipts WHERE tenant='tenant-a'");
+  const first=(await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle,page:{pageSize:15}})).body;
+  assert.equal(first.revisions.length,15);assert.ok(first.pageInfo?.nextPageToken);
+  const all=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle,page:{pageSize:15,pageToken}});
+    return {items:body.revisions,nextPageToken:body.pageInfo?.nextPageToken};
+  },15);
+  assert.deepEqual(all.map(r=>r.revisionId),expectedIds);
+  assert.deepEqual((await fixtureRpc(dispatch,m.searchArticles,admin,{query:discoveryTitle,page:{pageSize:15}})).body,first);
+  assert.equal((await fixtureRpc(dispatch,m.searchArticles,tenantB,{query:discoveryTitle})).body.revisions.length,0);
+  assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle.replace("Café","café"),page:{pageSize:25}})).body.revisions.length,16);
+  assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle.normalize("NFD")})).body.revisions.length,0);
+  assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:"я".repeat(200)})).body.revisions.length,0);
+  for(const char of ["x","я","😀"]){
+    assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:char.repeat(200)})).body.revisions.length,0);
+    assert.equal((await fixtureRpcError(dispatch,m.searchArticles,viewer,{query:char.repeat(201)})).status,400);
+  }
+  for(const query of ["bad\nquery","bad\u0085query"]){
+    assert.equal((await fixtureRpcError(dispatch,m.searchArticles,viewer,{query})).status,400);
+  }
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),auditBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_knowledge_receipts WHERE tenant='tenant-a'"),receiptsBefore);
   const browser=await chromium.launch({headless:true});
   try {
     const a=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin}});
@@ -137,9 +173,63 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
     await view.reload();await view.getByLabel("Поиск статей",{exact:true}).fill(title);
     await view.getByRole("heading",{name:title,exact:true}).waitFor();
     assert.equal(await view.getByRole("button",{name:"Новая статья",exact:true}).count(),0);
+    const mobile=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
+    try{
+      const discovery=await mobile.newPage();
+      await discovery.goto(base+"/#search?"+new URLSearchParams({query:"bad\u0085query",source:"knowledge"}));
+      await discovery.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
+      await discovery.goto(base+"/#search?"+new URLSearchParams({query:discoveryTitle,source:"knowledge"}));
+      const region=discovery.getByRole("region",{name:"Найденные статьи"});
+      await region.getByRole("link",{name:discoveryTitle,exact:true}).first().waitFor();
+      assert.equal(await region.getByRole("link",{name:discoveryTitle,exact:true}).count(),15);
+      const queryField=discovery.getByLabel("Поиск по CRM",{exact:true});
+      const submit=discovery.getByRole("button",{name:"Найти",exact:true});
+      await queryField.fill("x".repeat(201));
+      assert.equal(await submit.isEnabled(),false);
+      await queryField.fill("😀".repeat(200));
+      assert.equal(await submit.isEnabled(),true);
+      await queryField.fill(discoveryTitle);
+      assert.equal(await discovery.getByRole("region",{name:"Найденные документы"}).count(),0);
+      assert.equal(await region.getByText(content.body,{exact:true}).count(),0);
+      const rpcPattern="**"+fixtureRpcPath(m.searchArticles);
+      await discovery.route(rpcPattern,route=>route.abort());
+      await discovery.getByLabel("Поиск по CRM",{exact:true}).fill("missing-"+suffix);
+      await discovery.getByRole("button",{name:"Найти",exact:true}).click();
+      const retry=region.getByRole("button",{name:"Повторить чтение",exact:true});
+      await retry.waitFor();
+      assert.equal(await region.getByText("Статьи не найдены.",{exact:true}).count(),0);
+      await discovery.unroute(rpcPattern);await retry.click();
+      await region.getByText("Статьи не найдены.",{exact:true}).waitFor();
+      await discovery.getByLabel("Поиск по CRM",{exact:true}).fill(discoveryTitle);
+      await discovery.getByRole("button",{name:"Найти",exact:true}).click();
+      await region.getByRole("link",{name:"Следующая страница статей"}).click();
+      await region.getByRole("link",{name:"В начало результатов статей"}).waitFor();
+      await region.getByRole("link",{name:discoveryTitle,exact:true}).waitFor();
+      assert.equal(await region.getByRole("link",{name:discoveryTitle,exact:true}).count(),1);
+      const href=await region.getByRole("link",{name:discoveryTitle,exact:true}).getAttribute("href");assert.ok(href);
+      await region.getByRole("link",{name:discoveryTitle,exact:true}).click();
+      await discovery.getByText(content.body,{exact:true}).waitFor();
+      await discovery.reload();await discovery.getByText(content.body,{exact:true}).waitFor();
+      await discovery.goBack();await region.getByRole("link",{name:discoveryTitle,exact:true}).waitFor();
+      // Retire exactly the result between discovery and navigation.
+      const last=all.at(-1);assert.ok(last);
+      await fixtureRpc(dispatch,m.retireArticleRevision,reviewer,{articleId:last.articleId,locale:last.locale,revisionId:last.revisionId,precondition:pre("discover-retire",last.version)});
+      await discovery.goto(base+"/"+href);
+      await discovery.getByRole("heading",{name:"База знаний",exact:true}).waitFor();
+      await discovery.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+      assert.equal(await discovery.getByText(content.body,{exact:true}).count(),0);
+      const adminStale=await a.newPage();await adminStale.goto(base+"/"+href);
+      await adminStale.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+      assert.equal(await adminStale.getByText(content.body,{exact:true}).count(),0);
+      await adminStale.close();
+    }finally{await mobile.close();}
   }finally{await browser.close();}
   await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{email:reviewerEmail,active:false,precondition:pre("deactivate",1n)});
   const denied=await fixtureRpcError(dispatch,m.retireArticleRevision,reviewer,{...en3,precondition:pre("inactive",3n)});
   assert.ok([401,403,404].includes(denied.status));
   assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,admin,en3)).body.revision?.status,Status.PUBLISHED);
+  console.log(JSON.stringify({event:"crm.search-discovery.knowledge",result:"PASS",source_sha:sourceSha,
+    published_only:true,tenant_ab:true,viewer_admin_parity:true,unicode_bounds:true,literal_normalization:true,
+    page_sizes:[15,1],no_read_audit_receipt:true,query_failure_retry_empty:true,
+    mobile_filter_open_back_reload:true,retired_source_denied:true}));
 }

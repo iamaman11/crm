@@ -66,6 +66,88 @@ pub enum CatalogLifecycle {
     Retired,
 }
 
+/// Governed cost input for one currency and half-open validity interval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogCost {
+    pub currency_code: String,
+    pub unit_amount_minor_units: i64,
+    pub source_reference: String,
+    pub effective_from_unix_nanos: i64,
+    pub effective_to_unix_nanos: Option<i64>,
+}
+
+impl CatalogCost {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        CurrencyCode::try_new(self.currency_code.clone()).map_err(|_| {
+            failure(
+                "CATALOG_COST_CURRENCY_INVALID",
+                ErrorCategory::InvalidArgument,
+                "Unsupported cost currency.",
+            )
+        })?;
+        required_text(&self.source_reference, 240, "CATALOG_COST_SOURCE_REQUIRED")?;
+        if self.unit_amount_minor_units < 0
+            || self.effective_from_unix_nanos < 0
+            || self
+                .effective_to_unix_nanos
+                .is_some_and(|end| end <= self.effective_from_unix_nanos)
+        {
+            return Err(failure(
+                "CATALOG_COST_INVALID",
+                ErrorCategory::InvalidArgument,
+                "Invalid cost or validity interval.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn effective_at(&self, currency: &str, at: i64) -> bool {
+        self.currency_code == currency
+            && at >= self.effective_from_unix_nanos
+            && self.effective_to_unix_nanos.is_none_or(|end| at < end)
+    }
+}
+
+/// A present empty schedule removes all known costs in a new item version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogCostSchedule {
+    pub costs: Vec<CatalogCost>,
+}
+
+impl CatalogCostSchedule {
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.costs.len() > 100 {
+            return Err(failure(
+                "CATALOG_COST_LIMIT",
+                ErrorCategory::InvalidArgument,
+                "Too many cost intervals.",
+            ));
+        }
+        for (index, cost) in self.costs.iter().enumerate() {
+            cost.validate()?;
+            for other in &self.costs[..index] {
+                if cost.currency_code == other.currency_code
+                    && cost
+                        .effective_to_unix_nanos
+                        .is_none_or(|end| other.effective_from_unix_nanos < end)
+                    && other
+                        .effective_to_unix_nanos
+                        .is_none_or(|end| cost.effective_from_unix_nanos < end)
+                {
+                    return Err(failure(
+                        "CATALOG_COST_INTERVAL_OVERLAP",
+                        ErrorCategory::InvalidArgument,
+                        "Overlapping cost intervals in one currency.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogItemVersion {
@@ -84,6 +166,8 @@ pub struct CatalogItemVersion {
     pub published_at_unix_nanos: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_terms: Option<crate::service_terms::ServiceTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_schedule: Option<CatalogCostSchedule>,
 }
 
 impl CatalogItemVersion {
@@ -136,6 +220,7 @@ impl CatalogItemVersion {
             created_at_unix_nanos,
             published_at_unix_nanos: None,
             service_terms: None,
+            cost_schedule: None,
         })
     }
 
@@ -167,8 +252,27 @@ impl CatalogItemVersion {
         if let Some(terms) = &self.service_terms {
             terms.validate()?;
         }
+        if let Some(schedule) = &self.cost_schedule {
+            schedule.validate()?;
+        }
         let _ = rebuilt;
         Ok(())
+    }
+
+    /// The caller selects an exact published item version; no currency conversion.
+    pub fn resolve_cost(&self, currency: &str, at: i64) -> Option<&CatalogCost> {
+        if self.lifecycle != CatalogLifecycle::Active
+            || self
+                .published_at_unix_nanos
+                .is_none_or(|published| at < published)
+        {
+            return None;
+        }
+        self.cost_schedule
+            .as_ref()?
+            .costs
+            .iter()
+            .find(|cost| cost.effective_at(currency, at))
     }
 }
 
@@ -181,6 +285,8 @@ pub struct PriceBookVersion {
     pub name: String,
     pub created_at_unix_nanos: i64,
     pub published_at_unix_nanos: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_margin_bps: Option<u32>,
 }
 
 impl PriceBookVersion {
@@ -208,6 +314,7 @@ impl PriceBookVersion {
             name,
             created_at_unix_nanos,
             published_at_unix_nanos: None,
+            minimum_margin_bps: None,
         })
     }
 
@@ -227,6 +334,13 @@ impl PriceBookVersion {
                 "CATALOG_PRICE_BOOK_PERSISTED_TIME_INVALID",
                 ErrorCategory::InvalidArgument,
                 "Published time cannot precede creation time.",
+            ));
+        }
+        if self.minimum_margin_bps.is_some_and(|value| value > 10_000) {
+            return Err(failure(
+                "CATALOG_MINIMUM_MARGIN_INVALID",
+                ErrorCategory::InvalidArgument,
+                "Margin threshold must be between zero and 10000 basis points.",
             ));
         }
         Ok(())
@@ -704,6 +818,47 @@ mod tests {
             item.published_at_unix_nanos = Some(20);
         }
         item
+    }
+
+    #[test]
+    fn cost_intervals_currency_and_explicit_zero() {
+        let mut value = item(CatalogLifecycle::Active, true);
+        let zero = CatalogCost {
+            currency_code: "USD".into(),
+            unit_amount_minor_units: 0,
+            source_reference: "cost-v1".into(),
+            effective_from_unix_nanos: 20,
+            effective_to_unix_nanos: Some(40),
+        };
+        let next = CatalogCost {
+            unit_amount_minor_units: 5,
+            effective_from_unix_nanos: 40,
+            effective_to_unix_nanos: None,
+            ..zero.clone()
+        };
+        let schedule = CatalogCostSchedule {
+            costs: vec![zero.clone(), next.clone()],
+        };
+        schedule.validate().unwrap();
+        let overlapping = CatalogCostSchedule {
+            costs: vec![zero.clone(), zero.clone()],
+        };
+        assert_eq!(
+            overlapping.validate().unwrap_err().code,
+            "CATALOG_COST_INTERVAL_OVERLAP"
+        );
+        value.cost_schedule = Some(schedule);
+        assert!(value.resolve_cost("USD", 19).is_none());
+        assert_eq!(value.resolve_cost("USD", 20), Some(&zero));
+        assert_eq!(value.resolve_cost("USD", 40), Some(&next));
+        assert!(value.resolve_cost("EUR", 40).is_none());
+        value.cost_schedule = Some(CatalogCostSchedule {
+            costs: vec![zero.clone()],
+        });
+        assert!(value.resolve_cost("USD", 40).is_none());
+        let mut negative = zero;
+        negative.unit_amount_minor_units = -1;
+        assert!(negative.validate().is_err());
     }
 
     fn book(published: bool) -> PriceBookVersion {

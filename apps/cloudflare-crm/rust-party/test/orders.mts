@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {OrderService,OrderOperationOutcome,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementMatch,OrderSettlementSource} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {QuoteService} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -182,14 +182,196 @@ export async function verifyOrders(f:Fixture){
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   await assert.rejects(sql("UPDATE crm_order_events SET action=? WHERE tenant=? AND order_id=?","tampered","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
-  await verifyOrdersBrowser(f);
+  await verifySettlement(f,orderId,cancelOrderId);
+  await verifyLongSettlement(f,cancelOrderId);
+  await verifyOrdersBrowser(f,cancelOrderId);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
     account_owner_resolution:true,versioned_changes:true,cas_race:true,fulfillment_replay:true,
     manual_fulfillment_reconciliation:true,cancellation_outcome:true,tenant_isolation:true,immutable_events:true}));
+  return orderId;
 }
 
 
-async function verifyOrdersBrowser(f:Fixture){
+async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
+  const {dispatch,sql,admin,viewer,tenantB}=f;
+  const rpc=OrderService.method;
+  const read=async()=> (await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement;
+  const initial=await read();
+  assert.ok(initial);
+  assert.equal(initial.version,1n);
+  assert.equal(initial.orderVersion,5n);
+  assert.equal(initial.orderTotal?.minorUnits,14n,"accepted Quote total already includes charges");
+  assert.equal(initial.matchState,OrderSettlementMatch.UNKNOWN);
+  assert.deepEqual(initial,(await fixtureRpc(dispatch,rpc.getOrderSettlement,admin,{orderId})).body.settlement);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrderSettlement,tenantB,{orderId})).status,404);
+  const reference="bank/statement/"+randomUUID();
+  const first={
+    orderId,expectedOrderVersion:5n,source:OrderSettlementSource.BANK_STATEMENT,
+    action:OrderSettlementAction.RECORD,sourceReference:reference,
+    fact:{amount:{minorUnits:5n,currencyCode:"USD"},occurredAt:ts(Date.now()),evidenceReference:"statement-line-1"},
+    reason:"Recorded operator evidence, no external verification",precondition:pre(1n)
+  };
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,viewer,first)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,tenantB,first)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,orderId:"missing-"+randomUUID()})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,expectedOrderVersion:4n})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,source:OrderSettlementSource.UNSPECIFIED})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,sourceReference:"unknown"})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,fact:{...first.fact,amount:{minorUnits:0n,currencyCode:"USD"}}})).status,400);
+  const recorded=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first);
+  assert.equal(recorded.body.settlement?.matchState,OrderSettlementMatch.UNDER);
+  assert.equal(recorded.body.settlement?.recordedAmount?.minorUnits,5n);
+  assert.equal(recorded.body.receipt?.resourceVersion,2n);
+  assert.equal(recorded.body.settlement?.events[0]?.actor,"native-a@example.test");
+  assert.equal((await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,reason:"Different payload"})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...first,precondition:pre(2n)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{
+    ...first,orderId:cancelOrderId,expectedOrderVersion:3n,precondition:pre(1n)
+  })).status,409,"same tenant source identity cannot be used for another order");
+  const lookup=await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId,receiptIdempotencyKey:first.precondition.idempotencyKey});
+  assert.equal(lookup.body.confirmedMutation?.originalRequestId,recorded.body.receipt?.requestId);
+  assert.equal(lookup.body.confirmedMutation?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{
+    orderId:cancelOrderId,receiptIdempotencyKey:first.precondition.idempotencyKey
+  })).body.confirmedMutation,undefined);
+  const second={...first,sourceReference:"bank/statement/"+randomUUID(),
+    fact:{...first.fact,amount:{minorUnits:9n,currencyCode:"USD"}},precondition:pre(2n)};
+  const race=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.applyOrderSettlement,admin,second),
+    fixtureRpcRace(dispatch,rpc.applyOrderSettlement,admin,{...second,sourceReference:"bank/statement/"+randomUUID(),precondition:pre(2n)})
+  ]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  const matched=await read();
+  assert.ok(matched);
+  assert.equal(matched.matchState,OrderSettlementMatch.MATCHED);
+  assert.equal(matched.recordedAmount?.minorUnits,14n);
+  assert.equal(matched.version,3n);
+  const winningReference=matched.events[1]?.sourceReference;
+  assert.ok(winningReference);
+  const correction={...second,sourceReference:winningReference,action:OrderSettlementAction.CORRECT,
+    fact:{...second.fact,amount:{minorUnits:10n,currencyCode:"USD"}},reason:"Corrected supplied statement",precondition:pre(3n)};
+  const corrected=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,correction);
+  assert.equal(corrected.body.settlement?.matchState,OrderSettlementMatch.OVER);
+  assert.equal(corrected.body.settlement?.recordedAmount?.minorUnits,15n);
+  assert.equal(corrected.body.settlement?.events[1]?.fact?.amount?.minorUnits,9n,"old evidence retained");
+  const review={orderId,expectedOrderVersion:5n,source:first.source,sourceReference:winningReference,
+    action:OrderSettlementAction.REVIEW,reason:"Discrepancy explained by supplied statement",precondition:pre(4n)};
+  const reviewed=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,review);
+  assert.equal(reviewed.body.settlement?.recordedAmount?.minorUnits,15n);
+  assert.equal(reviewed.body.settlement?.events.at(-1)?.action,OrderSettlementAction.REVIEW);
+  const wrongCurrency={...first,sourceReference:"bank/statement/"+randomUUID(),
+    fact:{...first.fact,amount:{minorUnits:2n,currencyCode:"EUR"}},precondition:pre(5n)};
+  const mismatch=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,wrongCurrency);
+  assert.equal(mismatch.body.settlement?.matchState,OrderSettlementMatch.CURRENCY_MISMATCH);
+  assert.equal(mismatch.body.settlement?.recordedAmount?.minorUnits,15n,"no conversion or double counting");
+  const voided=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...review,sourceReference:wrongCurrency.sourceReference,action:OrderSettlementAction.VOID,reason:"Invalid for this order",precondition:pre(6n)
+  });
+  assert.equal(voided.body.settlement?.matchState,OrderSettlementMatch.OVER);
+  assert.equal(voided.body.settlement?.events.at(-1)?.fact?.amount?.currencyCode,"EUR");
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{
+    ...wrongCurrency,precondition:pre(7n)
+  })).status,409,"void never releases external identity");
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{
+    ...review,sourceReference:"unknown-but-not-recorded",precondition:pre(7n)
+  })).status,400);
+
+  const before=await read();
+  const beforeRows=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId);
+  const beforeAudit=await sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",orderId);
+  const fault={...first,sourceReference:"bank/statement/"+randomUUID(),precondition:pre(7n)};
+  await sql("CREATE TRIGGER fixture_settlement_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='orders.settlement.record' BEGIN SELECT RAISE(ABORT,'FIXTURE_SETTLEMENT_AUDIT_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,fault)).status,503);
+    assert.deepEqual(await read(),before);
+    assert.deepEqual(await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId),beforeRows);
+    assert.deepEqual(await sql("SELECT * FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid","tenant-a",orderId),beforeAudit);
+    assert.equal((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{
+      orderId,receiptIdempotencyKey:fault.precondition.idempotencyKey
+    })).body.confirmedMutation,undefined);
+  }finally{await sql("DROP TRIGGER fixture_settlement_audit_abort");}
+  const recovered=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,fault);
+  assert.equal(recovered.body.receipt?.resourceVersion,8n);
+  assert.equal((await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,fault)).body.receipt?.replayed,true);
+  assert.deepEqual(await read(),(await fixtureRpc(dispatch,rpc.getOrderSettlement,admin,{orderId})).body.settlement);
+  assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:5,status:"fulfilled"}]);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_receipts WHERE tenant=? AND order_id=?","tenant-a",orderId))[0]?.n,5);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,7);
+  await assert.rejects(sql("UPDATE crm_order_settlement_events SET state='{}' WHERE tenant=? AND order_id=?","tenant-a",orderId));
+  await assert.rejects(sql("DELETE FROM crm_order_settlement_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native.order-settlement",result:"PASS",exact_money:true,role_tenant:true,
+    partial_multiple:true,currency_mismatch:true,duplicate_reference:true,correction_review_void:true,
+    cas_race:true,replay_receipt:true,atomic_audit_abort:true,original_order_unchanged:true}));
+}
+
+async function verifyLongSettlement(f:Fixture,orderId:string){
+  const {dispatch,sql,admin,viewer}=f,rpc=OrderService.method;
+  const sourceReference="bank/long/"+randomUUID();
+  const first={orderId,expectedOrderVersion:3n,source:OrderSettlementSource.BANK_STATEMENT,
+    action:OrderSettlementAction.RECORD,sourceReference,
+    fact:{amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),evidenceReference:"statement-long"},
+    reason:"Long evidence history",precondition:pre(1n)};
+  const original=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first);
+  let version=2n;
+  // Real typed RPCs and physical D1, not synthetic history or SQL bypass.
+  for(let amount=2n;amount<=202n;amount++){
+    const response=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+      ...first,action:OrderSettlementAction.CORRECT,fact:{...first.fact,amount:{minorUnits:amount,currencyCode:"USD"}},
+      precondition:pre(version)
+    });
+    version++;
+    assert.equal(response.body.settlement?.version,version);
+    assert.equal(response.body.settlement?.recordedAmount?.minorUnits,amount);
+    assert.ok((response.body.settlement?.events.length??0)<=50);
+  }
+  assert.equal(version,203n);
+  const review={orderId,expectedOrderVersion:3n,source:first.source,sourceReference,
+    action:OrderSettlementAction.REVIEW,reason:"Reviewed beyond 200 events",precondition:pre(version)};
+  const reviewed=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,review);
+  assert.equal(reviewed.body.settlement?.version,204n);
+  assert.equal(reviewed.body.settlement?.events.length,50);
+  const voided=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...review,action:OrderSettlementAction.VOID,reason:"Voided beyond 200 events",precondition:pre(204n)
+  });
+  assert.equal(voided.body.settlement?.version,205n);
+  assert.equal(voided.body.settlement?.matchState,OrderSettlementMatch.UNKNOWN);
+  assert.equal(voided.body.settlement?.recordedAmount?.minorUnits,0n);
+  const replay=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first);
+  assert.equal(replay.body.receipt?.replayed,true);
+  assert.deepEqual(replay.body.settlement,original.body.settlement,"historical receipt page remains exact");
+  const replayPage=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,review);
+  assert.equal(replayPage.body.receipt?.replayed,true);
+  assert.deepEqual(replayPage.body.settlement,reviewed.body.settlement,"full historical page and cursor remain exact");
+  const latest=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement;
+  assert.ok(latest);
+  assert.equal(latest.events.length,50);
+  assert.deepEqual(latest,voided.body.settlement);
+  let cursor=latest.nextHistoryBeforeVersion;
+  const versions=latest.events.map(event=>event.version);
+  while(cursor!==undefined){
+    const page=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId,historyBeforeVersion:cursor})).body.settlement;
+    assert.ok(page);
+    assert.equal(page.version,205n);
+    assert.ok(page.events.length>0&&page.events.length<=50);
+    assert.ok(page.events.every(event=>event.version<cursor!));
+    versions.unshift(...page.events.map(event=>event.version));
+    cursor=page.nextHistoryBeforeVersion;
+  }
+  assert.deepEqual(versions,Array.from({length:204},(_,i)=>BigInt(i+2)));
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrderSettlement,viewer,{orderId,historyBeforeVersion:2n})).status,400);
+  const rows=await sql("SELECT COUNT(*) n,MAX(length(state)) max_state,MAX(length(event)) max_event FROM crm_order_settlement_events WHERE tenant=? AND order_id=?","tenant-a",orderId);
+  assert.equal(rows[0]?.n,204);
+  assert.ok(Number(rows[0]?.max_state)<1000,"receipt projection must stay constant-size");
+  assert.ok(Number(rows[0]?.max_event)<2500);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,204);
+  assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:3,status:"cancelled"}]);
+  console.log(JSON.stringify({event:"crm.native.order-settlement-long-history",result:"PASS",events:204,
+    page_size:50,correction_review_void_after_200:true,historical_receipt:true,constant_size_receipt:true,physical_audit:true}));
+}
+
+async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
   const browser=await chromium.launch({headless:true});
   const orderId="order-browser-"+randomUUID();
   // The accepted fixture has 14 USD minor units total and 4 before charges.
@@ -292,6 +474,70 @@ async function verifyOrdersBrowser(f:Fixture){
       await assertDetailMoney(page);
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
+      // A real typed write from the mobile UI, with acknowledgement loss and
+      // receipt-only recovery after reload. The Order lifecycle stays intact.
+      await page.setViewportSize({width:390,height:844});
+      await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      const settlementReference="bank/browser/"+randomUUID();
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(settlementReference);
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("14");
+      await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+      await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("statement-browser-1");
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Предоставлена выписка");
+      const settlementRoute="**"+fixtureRpcPath(OrderService.method.applyOrderSettlement);
+      const settlementRequests:string[]=[];
+      await page.route(settlementRoute,async route=>{
+        const response=await route.fetch();
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+        settlementRequests.push(response.headers()["x-request-id"]??"");
+        await route.abort("failed");
+      });
+      await page.getByRole("button",{name:"Сохранить сверку",exact:true}).click();
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\. Версия при записи: 2\./}).waitFor();
+      await page.getByText("Внутреннее совпадение сумм — не подтверждение оплаты",{exact:true}).waitFor();
+      assert.equal(settlementRequests.length,1);
+      assert.ok(settlementRequests[0]);
+      await page.unroute(settlementRoute);
+      await page.getByText(settlementReference,{exact:false}).waitFor();
+      await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
+      const save=async()=>{
+        const pending=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/ApplyOrderSettlement")&&r.request().method()==="POST");
+        await page.getByRole("button",{name:"Сохранить сверку",exact:true}).click();
+        const response=await pending;
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      };
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.CORRECT));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(settlementReference);
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("13");
+      await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+      await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("statement-browser-corrected");
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Уточнена сумма");
+      await save();
+      await page.getByText("Зарегистрированная сумма меньше суммы заказа",{exact:true}).waitFor();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.REVIEW));
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Расхождение рассмотрено");
+      await save();
+      await page.getByText(/v4 · Рассмотреть/).waitFor();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.VOID));
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Аннулирование ошибочного подтверждения");
+      await save();
+      await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      await page.getByText(/v5 · Аннулировать/).waitFor();
+      await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
+      assert.deepEqual((await f.sql("SELECT action FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId)).map(row=>row.action),["record","correct","review","void"]);
+      assert.equal((await f.sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,4);
+      await page.reload();
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await page.getByText(/v5 · Аннулировать/).waitFor();
+      await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({
@@ -313,6 +559,26 @@ async function verifyOrdersBrowser(f:Fixture){
       await assertDetailMoney(page);
       assert.equal(await page.getByRole("button",{name:"Запросить исполнение",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Запросить отмену",exact:true}).count(),0);
+      await page.getByText(/v5 · Аннулировать/).waitFor();
+      await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Сохранить сверку",exact:true}).count(),0);
+      assert.equal(await page.getByLabel("Действие сверки",{exact:true}).count(),0);
+      // The large immutable history is navigable by a Viewer on mobile.
+      await page.setViewportSize({width:390,height:844});
+      await page.getByRole("button",{name:"Открыть заказ "+longOrderId,exact:true}).click();
+      await page.getByText(/^v205 · Аннулировать/).waitFor();
+      assert.equal(await page.getByText(/^v2 · Зарегистрировать/).count(),0);
+      for(let i=0;i<4;i++){
+        const response=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/GetOrderSettlement")&&r.request().method()==="POST");
+        await page.getByRole("button",{name:"Более ранние события сверки",exact:true}).click();
+        assert.equal((await response).status(),200);
+      }
+      await page.getByText(/^v2 · Зарегистрировать/).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Более ранние события сверки",exact:true}).count(),0);
+      await page.getByRole("button",{name:"К последним событиям сверки",exact:true}).click();
+      await page.getByText(/^v205 · Аннулировать/).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Сохранить сверку",exact:true}).count(),0);
+      console.log(JSON.stringify({event:"crm.browser.order-settlement-history",result:"PASS",mobile:true,viewer:true,oldest_and_newest:true}));
     }finally{await viewerContext.close();}
   }finally{await browser.close();}
 }
