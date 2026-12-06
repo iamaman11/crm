@@ -813,6 +813,9 @@ message EmailObservation {
 message ListEmailObservationsRequest {
   string account_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Exact case-sensitive RFC Message-ID, including angle brackets.
+  // Empty selects ordinary timeline; exact search cannot use a page token.
+  string exact_message_id = 3;
 }
 
 message ListEmailObservationsResponse {

@@ -1652,6 +1652,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             &self.env,
             &self.actor,
             &account,
+            req.exact_message_id,
             req.page.page_token,
             limit,
         )

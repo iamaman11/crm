@@ -125,7 +125,13 @@ checked at the write boundary; no Party, Account or ContactPoint is created
 or modified by Communications. Explicitly associated drafts contribute their
 record references to the existing verified Privacy scope.
 
-RFC Message-ID/References resolution remains a domain contract: the persisted
-local draft continuation is not evidence of imported or received RFC messages.
-Attachment metadata is not evidence of bytes, scanning, download authority,
-or external delivery.
+Stored Email observations are distinct from local drafts. Their encrypted
+headers resolve RFC Message-ID/References within the exact mailbox; missing
+ancestors and ambiguous threads remain explicit. The Inbox supports exact,
+case-sensitive Message-ID search using the mailbox-scoped keyed index after
+live access checks. No subject/body search or plaintext search index is
+provided. A local reply may refer to a stored inbound observation but remains
+unsent. Optional attachment metadata distinguishes unknown inventory from
+observed empty inventory, uses opaque message-scoped identifiers, and never
+claims file bytes, scanning, download authority or external delivery. The
+storage fixtures exercise reads, not a configured Email ingress adapter.

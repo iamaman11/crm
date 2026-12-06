@@ -984,11 +984,60 @@ pub async fn list_observations(
     env: &Env,
     actor: &Actor,
     account: &EmailAccountId,
+    message_id: &str,
     token: &str,
     limit: u32,
 ) -> Result<Page<ObservationView>> {
     if !(1..=100).contains(&limit) || token.len() > 160 {
         return Err(Error::Invalid);
+    }
+    if !message_id.is_empty() {
+        if !token.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let message = crm_communications::EmailMessageId::try_new(message_id)
+            .map_err(|_| Error::Invalid)?;
+        let db = human_db(env, actor)?;
+        draft_access(&db, actor, account, false).await?;
+        let key = super::telegram_messages::email_observation_fingerprint(
+            env,
+            &actor.tenant,
+            account.as_str(),
+            "message",
+            message.as_str(),
+        )
+        .await
+        .map_err(|_| Error::Storage)?;
+        // Exact keyed lookup uses the existing primary key, not a plaintext
+        // index, body scan or a cross-account search.
+        let sql = format!(
+            "SELECT {OBSERVATION_COLUMNS} FROM crm_email_observations o \
+             WHERE o.tenant=?1 AND o.account_id=?2 AND o.message_key=?3 \
+             AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?4)"
+        );
+        let row = bind(
+            &db,
+            &sql,
+            &[
+                j(&actor.tenant),
+                j(account.as_str()),
+                j(&key),
+                j(&actor.identity),
+            ],
+        )
+        .map_err(|_| Error::Storage)?
+        .first::<ObservationRow>(None)
+        .await
+        .map_err(|_| Error::Storage)?;
+        let mut items = Vec::new();
+        if let Some(row) = row {
+            items.push(decode_observation(env, actor, account, row).await?);
+        }
+        draft_access(&db, actor, account, false).await?;
+        return Ok(Page {
+            items,
+            next_page_token: None,
+        });
     }
     let (time, key) = if token.is_empty() {
         (JsValue::NULL, JsValue::NULL)

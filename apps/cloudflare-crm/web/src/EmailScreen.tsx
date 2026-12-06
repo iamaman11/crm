@@ -173,15 +173,23 @@ function DraftComposer({account,parent,observation,refresh,admin}:{account:Email
 
 function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:string;admin:boolean}){
   const [cursor,setCursor]=useState("");
+  const [searchDraft,setSearchDraft]=useState("");
+  const [exactMessageId,setExactMessageId]=useState("");
   const accountId=account.accountId;
   const list=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailObservations({
-    accountId,page:{pageSize:50,pageToken:cursor}
-  },{signal}),[accountId,cursor]));
+    accountId,exactMessageId,page:{pageSize:50,pageToken:cursor}
+  },{signal}),[accountId,cursor,exactMessageId]));
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
   [accountId,selected]));
   return <><Card title="Сохранённые наблюдения Email">
     <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
+    <form className={styles.search} onSubmit={event=>{event.preventDefault();setExactMessageId(searchDraft.trim());setCursor("");}}>
+      <input aria-label="Точный Message-ID" placeholder="&lt;id@example.test&gt;" maxLength={998} value={searchDraft}
+        onChange={event=>setSearchDraft(event.target.value)}/>
+      <Button type="submit" disabled={list.busy}>Найти письмо</Button>
+      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setExactMessageId("");setCursor("");}}>Сбросить</Button>
+    </form>
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>
     <ul className={styles.dialogs}>{!list.busy&&!list.error&&list.data?.observations.map(item=><li key={item.observationId}>
@@ -189,7 +197,7 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
         <strong>{item.subject||"(без темы)"}</strong><small>{item.sender} · {dateText(item.occurredAt)}</small>
       </button>
     </li>)}</ul>
-    {!list.busy&&!list.error&&list.data?.observations.length===0&&<p>Сохранённых наблюдений нет.</p>}
+    {!list.busy&&!list.error&&list.data?.observations.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":"Сохранённых наблюдений нет."}</p>}
     <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")}
       onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
     {selected&&<><QueryNotice query={detail}/>{!detail.busy&&!detail.error&&detail.data?.observation&&<>
