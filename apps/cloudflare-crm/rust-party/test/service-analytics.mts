@@ -197,17 +197,30 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
   const viewport=page.viewportSize();
   await page.setViewportSize({width:390,height:844});
   await expect(panel).toBeVisible();
+  // Exercise the populated report at mobile width as well as the feedback panel.
+  const mobileReport=page.getByRole("region",{name:"Аналитика обращений",exact:true});
+  await mobileReport.getByLabel("Отчёт: очередь",{exact:true}).selectOption(String(row.queue_id));
+  await mobileReport.getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
+  await expect(mobileReport.getByRole("link",{name:"Источник: "+String(row.subject),exact:true})).toBeVisible();
+  await expect(current.getByText(/browser-evidence.*запись v2.*Оценка 5/)).toBeVisible();
   const mobile=await page.evaluate(()=>{
     const viewport=window.innerWidth,documentWidth=document.documentElement.scrollWidth;
     const overflow=Array.from(document.querySelectorAll("main *")).filter(element=>{
+      // A wide table inside its own scroll container is intentional; option
+      // popup geometry is not the geometry of the closed control.
+      if(element.tagName==="OPTION"||element.closest(".crm-table-scroll"))return false;
       const rect=element.getBoundingClientRect();
       return rect.width>0&&rect.right>viewport+1;
     }).slice(0,12).map(element=>({tag:element.tagName,width:Math.round(element.getBoundingClientRect().width)}));
-    return {viewport,documentWidth,overflow};
+    const selects=Array.from(document.querySelectorAll("main select")).filter(element=>element.getBoundingClientRect().width>0);
+    const overflowingSelects=selects.filter(element=>element.getBoundingClientRect().right>viewport+1).length;
+    return {viewport,documentWidth,overflow,visibleSelects:selects.length,overflowingSelects};
   });
   // Only geometry and tags, never customer data, in the safe CI diagnostics.
   console.log(JSON.stringify({event:"crm.service-analytics.mobile-layout",...mobile}));
   assert.ok(mobile.documentWidth<=mobile.viewport+1,"Service analytics mobile overflow");
+  assert.ok(mobile.visibleSelects>0,"Service mobile form controls absent");
+  assert.equal(mobile.overflowingSelects,0,"Service mobile form controls exceed viewport");
   if(viewport)await page.setViewportSize(viewport);
   checkpoint("service-analytics-report-drilldown-feedback-correction-reload-mobile");
 }

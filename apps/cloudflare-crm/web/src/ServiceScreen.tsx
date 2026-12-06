@@ -7,6 +7,7 @@ import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflar
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
 import {ServiceAnalytics,CaseFeedbackEvidencePanel} from "./ServiceAnalytics";
+import styles from "./ServiceScreen.module.css";
 import {ServiceRouting} from "./ServiceRouting";
 import {CaseCoveragePanel} from "./CaseCoveragePanel";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
@@ -109,7 +110,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const teamName=(id:string)=>catalog.teams.find(t=>t.teamId===id)?.name??id;
   const queueName=(id:string)=>catalog.queues.find(q=>q.queueId===id)?.name??id;
   const record=detail.data?.record;
-  return <>
+  return <div className={styles.screen}>
     <PageHeader title="Обращения" description="Ручной приём и внутренняя работа с обращениями клиентов."
       actions={canWrite&&<Button disabled={locked||!eligibleQueue} onClick={()=>open({kind:"create",id:newId()})}>Новое обращение</Button>}/>
     {(initialPartyId||initialAccountId)&&<p>Обращения выбранного клиента. <a href="#service">Все обращения</a></p>}
@@ -320,7 +321,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       <MutationNotice state={queueMutation}/>
     </RecordPanel>}
     {!queueEditor&&<MutationNotice state={queueMutation}/>}
-  </>;
+  </div>;
 }
 
 function readCommercialSelection(data:FormData){
