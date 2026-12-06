@@ -710,10 +710,12 @@ pub(super) async fn preview_own_scope(
     let communications = super::telegram_privacy::inventory(db, tenant, id).await?;
     let (quality_resources, quality_pages) =
         super::data_quality::privacy_scope_inventory(db, tenant, id).await?;
+    let (data_resources, data_proof) =
+        super::customer_data_operations_jobs::privacy_scope_inventory(db, tenant, id).await?;
     let tenant_id = TenantId::try_new(tenant.to_owned())
         .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_TENANT_INVALID".into()))?;
     let cursor_digest: [u8; 32] = Sha256::digest(b"").into();
-    let mut contributions = Vec::with_capacity(8);
+    let mut contributions = Vec::with_capacity(9);
     let mut missing_owner_module_ids = Vec::new();
     for contract in registry.contracts() {
         let owner = contract.owner_module_id().as_str();
@@ -726,6 +728,20 @@ pub(super) async fn preview_own_scope(
                     subject.identity_resolution_generation,
                     communications.resources.clone(),
                     communications.proof.clone(),
+                )
+                .map_err(as_scope_error)?,
+            );
+            continue;
+        }
+        if owner == crm_customer_data_operations::MODULE_ID {
+            contributions.push(
+                OwnerScopeContribution::new(
+                    contract.clone(),
+                    tenant_id.clone(),
+                    subject.canonical_party_id.clone(),
+                    subject.identity_resolution_generation,
+                    data_resources.clone(),
+                    data_proof.clone(),
                 )
                 .map_err(as_scope_error)?,
             );

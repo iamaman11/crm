@@ -291,6 +291,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                         .map_err(|_| ConnectError::internal("Privacy scope owner size overflow"))?,
                     contribution_digest: owner.digest().to_vec(),
                     page_count: owner.completeness().page_count(),
+                    partial: !owner.completeness().complete(),
                     ..Default::default()
                 })
             })

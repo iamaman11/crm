@@ -26,3 +26,11 @@ WHEN NEW.status='active' BEGIN
   SELECT 1 FROM incoming WHERE depth=64
  ) THEN RAISE(ABORT,'IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED') END;
 END;
+
+-- Subject-filtered reads of committed original data-operation records.
+-- A whole source/export artifact may contain multiple subjects.
+CREATE INDEX crm_customer_data_import_rows_subject
+ ON crm_customer_data_import_rows(tenant,json_extract(state,'$.target_party_id'),job_id,row_position)
+ WHERE status='succeeded';
+CREATE INDEX crm_customer_data_export_selection_subject
+ ON crm_customer_data_export_selection(tenant,party_id,job_id);

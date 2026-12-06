@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {PrivacyCaseService} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {
   CustomerDataOperationsSourceService,
@@ -644,4 +646,90 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     export_selection_snapshot:true,immutable_chunk_download_after_reload:true,
     viewer_denied:true,migration_0049:true,
   }));
+}
+
+/** A separate disposable tenant proves that shared CSV jobs do not widen a
+ * verified subject's scope to the second imported person's rows or artifacts. */
+export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:JobFixture){
+  const tenant="tenant-privacy-data";
+  const registered=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{
+    displayName:"Privacy scoped source",precondition:{idempotencyKey:"privacy-data-source-register"},
+  });
+  const sourceId=registered.body.source?.sourceId;
+  assert.ok(sourceId);
+  const bytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
+    "privacy-person-one,person,Privacy Person One\r\n"+
+    "privacy-person-two,person,Privacy Person Two\r\n");
+  const artifactId=await uploadArtifact(dispatch,admin,bytes,"privacy-data-source");
+  let job=await createImportJob(dispatch,admin,artifactId,sourceId,"Privacy scoped source",
+    "privacy-data-import","privacy-data-import-create");
+  job=await validateAllRows(dispatch,admin,job,"privacy-data-validate");
+  job=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.finalizePartyImportValidation,admin,{
+    importJobId:job.importJobId,expectedVersion:job.version,
+    precondition:{idempotencyKey:"privacy-data-finalize"},
+  })).body.importJob!;
+  job=await executeAllRows(dispatch,admin,job,"privacy-data-execute");
+  assert.equal(job.succeededRows,2);
+  const rows=await sql("SELECT row_id,version,json_extract(state,'$.target_party_id') AS party_id "+
+    "FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? ORDER BY row_position",tenant,job.importJobId);
+  assert.equal(rows.length,2);
+  const own=rows[0],other=rows[1];
+  assert.ok(own&&other&&typeof own.party_id==="string"&&typeof other.party_id==="string");
+  const ownParty=own.party_id;
+  assert.notEqual(ownParty,other.party_id);
+  const createdExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    exportJobId:"privacy-data-export",kindFilter:PartyExportKind.PERSON,maximumResources:2,
+    precondition:{idempotencyKey:"privacy-data-export-create"},
+  });
+  const exportJob=(await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
+    exportJobId:"privacy-data-export",expectedVersion:createdExport.body.exportJob!.version,
+    precondition:{idempotencyKey:"privacy-data-export-execute"},
+  })).body.exportJob!;
+  assert.equal(exportJob.status,PartyExportJobStatus.COMPLETED);
+  const selection=await sql("SELECT party_id,json_extract(state,'$.item_id') AS id "+
+    "FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenant,exportJob.exportJobId);
+  assert.equal(selection.length,2);
+  const ownSelection=selection.find(row=>row.party_id===ownParty);
+  const otherSelection=selection.find(row=>row.party_id===other.party_id);
+  assert.ok(ownSelection&&otherSelection);
+  const contact=ContactPointService.method,privacy=PrivacyCaseService.method;
+  const contactPointId="privacy-data-contact";
+  await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+    contactPointId,partyId:ownParty,kind:1,value:"privacy-data-admin@example.test",preferred:false,
+    precondition:{idempotencyKey:"privacy-data-contact-create"},
+  });
+  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+    contactPointId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-contact-verify"},
+  });
+  const caseId="privacy-data-case";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId,kind:2,precondition:{idempotencyKey:"privacy-data-case-create"},
+  });
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-case-submit"},
+  });
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId,partyId:ownParty,contactPointId,
+    precondition:{expectedVersion:2n,idempotencyKey:"privacy-data-case-verify"},
+  });
+  const before=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
+  const preview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+  assert.equal(preview.complete,false);
+  const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
+  assert.ok(owner?.partial);
+  assert.equal(owner.resourceCount,2);
+  assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
+  const resources=preview.resources.filter(row=>row.ownerModuleId==="crm.customer-data-operations");
+  assert.deepEqual(resources.map(row=>({type:row.resourceType,id:row.resourceId,version:Number(row.resourceVersion)})),[
+    {type:"crm.customer-data-operations.export-selection-item",id:ownSelection.id,version:1},
+    {type:"crm.customer-data-operations.import-row",id:own.row_id,version:own.version},
+  ]);
+  assert.ok(!preview.resources.some(row=>[other.row_id,otherSelection.id,artifactId,job.importJobId,
+    exportJob.exportJobId,exportJob.artifactId,other.party_id].includes(row.resourceId)));
+  assert.deepEqual((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body,preview);
+  assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,viewer,{caseId})).body.code,"permission_denied");
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
+  console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",
+    partial_owner:true,subject_bound_import:true,subject_bound_export_selection:true,
+    mixed_artifact_excluded:true,counterparty_excluded:true,read_only_no_audit:true}));
 }

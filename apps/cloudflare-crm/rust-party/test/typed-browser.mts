@@ -2381,8 +2381,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? "+
      "AND subject_id=? AND action='customer_privacy.subject.verify_own'",tenantA,r4CaseId))[0]).n,1);
    checkpoint("R4a signed human ContactPoint -> original PrivacyCase subject verification, D1 receipt and audit");
-   // Only the verified human can inspect the current eight-owner preview.
-   // It must remain incomplete (two other canonical owner contributions)
+   // Only the verified human can inspect the current owner preview.
+   // Eight covered, one partial and one missing; execution stays forbidden.
    // and must not create a D1 case receipt or audit write.
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    const beforeScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
@@ -2392,12 +2392,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    }).click();
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
    await page.getByText(/Проверено владельцев: 8 из 10/).waitFor();
-   await expect(page.getByText(/Ещё не охвачены: crm\./)).toBeVisible();
+   await expect(page.getByText(/Частично охвачены: crm.customer-data-operations/)).toBeVisible();
+   await expect(page.getByText(/Ещё не охвачены: crm.customer-enrichment/)).toBeVisible();
    const afterScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;
    assert.equal(afterScopeReads,beforeScopeReads,"Privacy preview must be read-only in real Chromium");
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
-   checkpoint("R4a own-scope preview: current 8/10 owner contributions, two explicitly missing, D1 read-only");
+   checkpoint("R4a own-scope preview: current 8/10 owner contributions, one partial, one missing, D1 read-only");
 
    }else{
      checkpoint("R4a human-only positive verification reserved for signed human browser; service principal cannot verify");

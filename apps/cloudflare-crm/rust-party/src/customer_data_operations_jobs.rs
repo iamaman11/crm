@@ -2696,3 +2696,175 @@ pub(super) async fn export_artifact_chunk_count(
     row.map(|value| u32::try_from(value.count).unwrap_or(0))
         .ok_or_else(|| worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_COUNT_MISSING".into()))
 }
+
+#[derive(Deserialize)]
+struct PrivacyImportRow {
+    job_id: String,
+    row_position: u32,
+    row_id: String,
+    version: i64,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct PrivacySelectionRow {
+    job_id: String,
+    manifest_position: u32,
+    party_resource_version: i64,
+    state: String,
+}
+
+/// A deliberately partial, reference-only inventory. Completed import rows
+/// and export selection items have authoritative subject bindings. Unparsed
+/// source bytes, unresolved rows and mixed-subject artifacts do not. Never
+/// return a job ID or artifact ID as if it were the subject's own record.
+pub(super) async fn privacy_scope_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(
+    Vec<crm_customer_privacy::ScopeResource>,
+    crm_customer_privacy::ContributionCompletenessProof,
+)> {
+    use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into());
+    let import_retention =
+        RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let selection_retention =
+        RetentionPolicyId::try_new(EXPORT_SELECTION_ITEM_STATE_RETENTION_POLICY_ID)
+            .map_err(|_| invalid())?;
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    let mut after_job = String::new();
+    let mut after_position = 0u32;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT job_id,row_position,row_id,version,state
+             FROM crm_customer_data_import_rows
+             WHERE tenant=? AND status='succeeded'
+               AND json_extract(state,'$.target_party_id')=?
+               AND (job_id>? OR (job_id=? AND row_position>?))
+             ORDER BY job_id,row_position LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_job),
+                JsValue::from_str(&after_job),
+                JsValue::from_f64(f64::from(after_position)),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacyImportRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
+            let snapshot = value.snapshot();
+            if value.status() != ImportRowStatus::Succeeded
+                || value.job_id().as_str() != row.job_id
+                || value.row_id().as_str() != row.row_id
+                || value.row_position() != row.row_position
+                || value.version() != row.version
+                || snapshot
+                    .target_party_id
+                    .as_ref()
+                    .is_none_or(|id| id.as_str() != party_id)
+                || value
+                    .prepared_party()
+                    .is_none_or(|party| party.party_id().as_str() != party_id)
+                || (row.job_id.as_str(), row.row_position) <= (after_job.as_str(), after_position)
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.import-row",
+                    RecordId::try_new(row.row_id).map_err(|_| invalid())?,
+                    u64::try_from(row.version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    import_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_job = row.job_id;
+            after_position = row.row_position;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let import_cursor = (after_job, after_position);
+    let mut after_job = String::new();
+    loop {
+        // Original export selection has UNIQUE(tenant,job_id,party_id).
+        // Each matching job therefore supplies at most one selection item.
+        let rows = bind(
+            db,
+            "SELECT job_id,manifest_position,party_resource_version,state
+             FROM crm_customer_data_export_selection
+             WHERE tenant=? AND party_id=? AND job_id>?
+             ORDER BY job_id LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_job),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacySelectionRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item =
+                decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if item.job_id().as_str() != row.job_id
+                || item.party_id().as_str() != party_id
+                || item.manifest_position() != row.manifest_position
+                || item.party_resource_version() != row.party_resource_version
+                || row.job_id <= after_job
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.export-selection-item",
+                    RecordId::try_new(item.item_id().as_str()).map_err(|_| invalid())?,
+                    u64::try_from(item.version()).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    selection_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_job = row.job_id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let digest: [u8; 32] = Sha256::digest(
+        serde_json::to_vec(&(
+            "customer-data-subject-reference-preview-v1",
+            tenant,
+            party_id,
+            import_cursor,
+            after_job,
+            pages,
+            count,
+        ))
+        .map_err(|_| invalid())?,
+    )
+    .into();
+    let proof = ContributionCompletenessProof::new(false, pages, count, count, digest)
+        .map_err(|_| invalid())?;
+    Ok((resources, proof))
+}

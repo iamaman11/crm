@@ -34,7 +34,7 @@ import {verifyAutomation} from "./automation.mts";
 import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
-import {verifyCustomerDataOperationsJobs} from "./customer-data-operations-jobs.mts";
+import {verifyCustomerDataOperationsJobs,verifyPrivacyDataOperations} from "./customer-data-operations-jobs.mts";
 import {verifyIdentityResolution,verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
@@ -368,6 +368,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
+ await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-privacy-data","Privacy data fixture");
+ await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+   "privacy-data-admin@example.test","tenant-privacy-data","admin",
+   "privacy-data-viewer@example.test","tenant-privacy-data","viewer");
+ await verifyPrivacyDataOperations({dispatch:rpcFetch,sql,
+   admin:jwt("privacy-data-admin@example.test"),viewer:jwt("privacy-data-viewer@example.test")});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
   // Identity scale is independent of the legacy tenant A bounded CSV fixtures.

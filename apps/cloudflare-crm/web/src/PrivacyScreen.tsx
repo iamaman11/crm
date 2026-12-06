@@ -95,10 +95,11 @@ export function PrivacyScreen() {
           <Card title="Неполный предварительный состав">
             <p>Данные читаются из действующей CRM, но не сохраняются как окончательный Privacy scope.
               До охвата всех владельцев экспорт и исполнение запрещены.</p>
-            <p>Проверено владельцев: {scope.data.owners.length} из {scope.data.owners.length+scope.data.missingOwnerModuleIds.length}.
+            <p>Проверено владельцев: {scope.data.owners.filter(owner=>!owner.partial).length} из {scope.data.owners.length+scope.data.missingOwnerModuleIds.length}.
               Данных: {scope.data.resources.length}.</p>
             <ul>{scope.data.owners.map(owner=><li key={owner.ownerModuleId}>
               {owner.ownerModuleId}: {owner.resourceCount} · страниц {owner.pageCount}
+              {owner.partial&&" · Частичный состав"}
             </li>)}</ul>
             <ul>{scope.data.resources.map(r=>
               <li key={r.ownerModuleId+":"+r.resourceType+":"+r.resourceId}>
@@ -107,6 +108,7 @@ export function PrivacyScreen() {
                   {" · Политика хранения: "}{r.retentionPolicyId||"Не определена"}</p>
               </li>)}</ul>
             <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
+            {scope.data.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {scope.data.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
             <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.join(", ")}.</p>
           </Card>}
       </>}

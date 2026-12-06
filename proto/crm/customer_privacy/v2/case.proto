@@ -5,7 +5,7 @@ package crm.customer_privacy.v2;
 import "crm/core/v2/operation.proto";
 
 // CRM connects intake and signed-human own-subject verification.
-// Staff/document verification, complete nine-owner discovery, exports and
+// Staff/document verification, complete owner discovery, exports and
 // erasure execution remain NOT_CONNECTED until original owner evidence is live.
 enum PrivacyCaseKind {
   PRIVACY_CASE_KIND_UNSPECIFIED = 0;
@@ -89,8 +89,8 @@ message CancelPrivacyCaseResponse {
 }
 
 // Read-only current-state preview for the subject verified by signed Access.
-// NOT a frozen/complete discovery snapshot: only Parties and ContactPoints
-// have live owner contributions. Do not authorize export/erasure from this.
+// NOT a frozen/complete discovery snapshot. Some owners may return only
+// a partial contribution. Do not authorize export/erasure from this.
 message PreviewOwnPrivacyScopeRequest {
   string case_id = 1;
 }
@@ -107,6 +107,8 @@ message PrivacyScopePreviewOwner {
   uint32 resource_count = 2;
   bytes contribution_digest = 3;
   uint32 page_count = 4;
+  // True if the owner contributes only a known subset of subject resources.
+  bool partial = 5;
 }
 message PreviewOwnPrivacyScopeResponse {
   string case_id = 1;
