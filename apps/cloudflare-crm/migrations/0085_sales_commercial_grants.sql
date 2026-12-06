@@ -511,3 +511,29 @@ WHEN NEW.action='issue' BEGIN
  AND json_extract(p.state,'$.terms.'||json_extract(NEW.state,'$.scope.contribution'))=1
  ) THEN RAISE(ABORT,'SALES_PARTNER_PROGRAM_INELIGIBLE') END;
 END;
+
+-- A recorded contract renewal is an original amend event, never a new contract
+-- or external financial event. Fence the exact previous immutable revision.
+CREATE TRIGGER crm_contract_explicit_renewal_guard
+BEFORE INSERT ON crm_contract_events
+WHEN json_extract(NEW.snapshot,'$.revisions[#-1].version')=NEW.version
+ AND json_type(NEW.snapshot,'$.revisions[#-1].renewed_from_revision') IS NOT NULL
+BEGIN
+  SELECT CASE WHEN NEW.action<>'amend' OR NOT EXISTS(
+    SELECT 1 FROM crm_contract_events p
+    WHERE p.tenant=NEW.tenant AND p.contract_id=NEW.contract_id AND p.version=NEW.version-1
+      AND json_type(p.snapshot,'$.execution')='object'
+      AND json_type(p.snapshot,'$.termination')='null'
+      AND json_array_length(NEW.snapshot,'$.revisions')=json_array_length(p.snapshot,'$.revisions')+1
+      AND json_extract(json_remove(NEW.snapshot,'$.revisions[#-1]'),'$.revisions')
+        =json_extract(p.snapshot,'$.revisions')
+      AND json_extract(NEW.snapshot,'$.revisions[#-1].renewed_from_revision')
+        =json_extract(p.snapshot,'$.revisions[#-1].version')
+      AND NEW.occurred_at<json_extract(p.snapshot,'$.revisions[#-1].terms.expires_at')
+      AND json_extract(NEW.snapshot,'$.revisions[#-1].terms.effective_from')
+        =json_extract(p.snapshot,'$.revisions[#-1].terms.expires_at')
+      AND json_extract(NEW.snapshot,'$.revisions[#-1].terms.expires_at')
+        >json_extract(NEW.snapshot,'$.revisions[#-1].terms.effective_from')
+      AND length(trim(json_extract(NEW.snapshot,'$.revisions[#-1].terms.renewal_reference')))>0
+  ) THEN RAISE(ABORT,'CONTRACTS_RENEWAL_REVISION_OR_INTERVAL_CONFLICT') END;
+END;

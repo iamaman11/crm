@@ -81,6 +81,13 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,renewFromRevision:1n})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,terms:{...renewal.terms,effectiveFrom:ts(end-1)}})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,terms:{...renewal.terms,renewalReference:" "}})).status,400);
+  await sql("CREATE TRIGGER fixture_fail_contract_renewal_audit BEFORE INSERT ON crm_audit WHEN NEW.action='contracts.amend' AND NEW.subject_id='"+contractId+"' BEGIN SELECT RAISE(ABORT,'fixture_contract_renewal_audit_failure'); END");
+  try{
+    const failed=await fixtureRpcError(dispatch,rpc.amendContract,admin,renewal);
+    assert.equal(failed.status,503);
+    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contract_events WHERE tenant=? AND contract_id=?","tenant-a",contractId),[{n:3}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contract_receipts WHERE tenant=? AND key=?","tenant-a",renewal.precondition.idempotencyKey),[{n:0}]);
+  }finally{await sql("DROP TRIGGER fixture_fail_contract_renewal_audit");}
   const renewed=await fixtureRpc(dispatch,rpc.amendContract,admin,renewal);
   assert.equal(renewed.body.contract?.version,4n);
   assert.equal(renewed.body.contract?.revisions.at(-1)?.renewedFromRevision,3n);
@@ -120,7 +127,7 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   await assert.rejects(sql("UPDATE crm_contract_events SET action='create' WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   await assert.rejects(sql("DELETE FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId));
-  const subscriptionContractId=await verifyBrowser(f,browserSource.orderId,browserSource.version);
+  const subscriptionContractId=await verifyBrowser(f,browserSource.orderId,browserSource.version,contractId);
   const documentProof=await verifyDocuments(f,subscriptionContractId,browserSource,proposalQuoteId);
   await verifySubscriptions(f,subscriptionContractId);
   await verifyDocumentSourceChange(f,documentProof);
@@ -128,7 +135,7 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   return contractId;
 }
 
-async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint){
+async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint,renewedContractId:string){
   const browser=await chromium.launch({headless:true});
   const id="contract-browser-"+randomUUID();
   const local=(ms:number)=>new Date(ms).toISOString().slice(0,16);
@@ -174,6 +181,13 @@ async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint){
       await page.getByRole("button",{name:"Открыть договор "+id,exact:true}).click();
       await page.getByText(/manual-browser-evidence/).waitFor();
       await page.getByText("Итого: 0.14 USD",{exact:false}).waitFor();
+      await page.getByRole("button",{name:"Записать продление",exact:true}).waitFor();
+      await page.getByRole("button",{name:"Открыть договор "+renewedContractId,exact:true}).click();
+      await page.getByText("Записанное продление редакции v3",{exact:true}).waitFor();
+      await page.getByText("Продление: recorded-renewal-2",{exact:true}).waitFor();
+      await page.reload();
+      await page.getByRole("button",{name:"Открыть договор "+renewedContractId,exact:true}).click();
+      await page.getByText("Записанное продление редакции v3",{exact:true}).waitFor();
     }finally{await admin.close();}
     const viewer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.viewer},timezoneId:"UTC"});
     try{
