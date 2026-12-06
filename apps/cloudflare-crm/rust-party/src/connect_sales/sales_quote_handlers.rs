@@ -287,7 +287,7 @@ fn economics_wire(
                 .cost
                 .as_ref()
                 .map(|pin| {
-                    Ok(wire::QuoteCostSnapshot {
+                    Ok::<_, ConnectError>(wire::QuoteCostSnapshot {
                         catalog_item_version_id: pin.catalog_item_version_id.clone(),
                         unit: pin.unit.clone(),
                         unit_amount: Some(money(&pin.unit_minor, &pin.currency_code)?).into(),
@@ -390,7 +390,12 @@ fn calculation(
         charges_amount: Some(money(&value.charges_minor, currency)?).into(),
         tax_amount: Some(money(&value.tax_minor, currency)?).into(),
         fee_amount: Some(money(&value.fee_minor, currency)?).into(),
-        economics: value.economics.as_ref().map(|economics| economics_wire(economics, currency)).transpose()?.into(),
+        economics: value
+            .economics
+            .as_ref()
+            .map(|economics| economics_wire(economics, currency))
+            .transpose()?
+            .into(),
         lines,
         ..Default::default()
     })

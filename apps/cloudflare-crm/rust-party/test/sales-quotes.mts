@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -24,10 +24,11 @@ export async function verifySalesQuotes(f:Fixture) {
   const itemId="quote-item-"+randomUUID(),itemVersion="quote-iv-"+randomUUID();
   const bookId="quote-book-"+randomUUID(),bookVersion="quote-bv-"+randomUUID();
   const item={itemId,versionId:itemVersion,kind:CatalogItemKind.PRODUCT,
-    sku:"QUOTE-"+randomUUID().slice(0,8),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE};
+    sku:"QUOTE-"+randomUUID().slice(0,8),name:"Quote fixture",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,
+    costSchedule:{costs:[{unitAmount:{minorUnits:3n,currencyCode:"USD"},sourceReference:"fixture-cost-v1",effectiveFrom:ts(Date.now()-3600000)}]}};
   assert.equal((await fixtureRpc(dispatch,catalog.createCatalogItem,admin,{...item,precondition:key()})).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:itemVersion,precondition:pre(1n)})).status,200);
-  assert.equal((await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,name:"Quote fixture",precondition:key()})).status,200);
+  assert.equal((await fixtureRpc(dispatch,catalog.createPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,name:"Quote fixture",minimumMarginBps:2500,precondition:key()})).status,200);
   const entryId="quote-entry-"+randomUUID();
   assert.equal((await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
     priceEntryId:entryId,priceBookId:bookId,priceBookVersionId:bookVersion,
@@ -122,6 +123,12 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(calc?.taxAmount?.minorUnits,8n);
   assert.equal(calc?.feeAmount?.minorUnits,2n);
   assert.equal(calc?.netAmount?.minorUnits,14n);
+  assert.equal(calc?.economics?.revenueAmount?.minorUnits,4n);
+  assert.equal(calc?.economics?.costAmount?.minorUnits,3n);
+  assert.equal(calc?.economics?.grossMarginAmount?.minorUnits,1n);
+  assert.equal(calc?.economics?.marginPercent,"25.00");
+  assert.equal(calc?.economics?.assessment,MarginAssessment.COMPLIANT);
+  assert.equal(calc?.economics?.lines[0]?.cost?.sourceReference,"fixture-cost-v1");
   assert.equal(calc?.currencyPrecision,2);
   assert.equal(calc?.reviewRequired,true);
   assert.equal(calc?.lines[0]?.priceEntryId,entryId);
@@ -141,6 +148,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(quoteConfig[0]?.configuration_version_id,configurationVersion1);
   assert.equal(quoteConfig[0]?.catalog_item_version_id,itemVersion);
   const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
+  assert.deepEqual(read.body.quote?.calculation?.economics,calc?.economics);
   assert.equal(read.body.canMutate,false);
   assert.equal(read.body.quote?.actions?.revise,false);
   const submit=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId,precondition:pre(1n)});
@@ -303,7 +311,7 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
   const browser=await chromium.launch({headless:true});
   try {
     for (const [token,writable] of [[f.admin,true],[f.viewer,false]] as const) {
-      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC"});
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC",viewport:writable?{width:1280,height:800}:{width:390,height:844}});
       try {
         const page=await context.newPage();
         const list=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.QuoteService/ListQuotes")&&r.request().method()==="POST");
@@ -315,6 +323,11 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
         await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
         await section.getByRole("button",{name:new RegExp(quoteId)}).click();
         await section.getByRole("heading",{name:"История предложения",exact:true}).waitFor();
+        await section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
+        await section.getByText(/Валовая маржа:.*25\.00 %/).first().waitFor();
+        await page.reload();
+        await section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
         assert.equal(await section.getByRole("button",{name:"Создать предложение",exact:true}).count(),writable?1:0);
       } finally { await context.close(); }
     }

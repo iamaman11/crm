@@ -766,6 +766,79 @@ mod tests {
         }
     }
 
+    fn cost(amount: i64) -> QuoteCostSnapshot {
+        QuoteCostSnapshot {
+            catalog_item_version_id: "item-v1".into(),
+            unit: "each".into(),
+            currency_code: "USD".into(),
+            unit_minor: amount.to_string(),
+            source_reference: "cost-v1".into(),
+            effective_from_unix_nanos: 1,
+            effective_to_unix_nanos: None,
+        }
+    }
+
+    fn margin_rule(threshold: Option<u32>) -> QuoteMarginRule {
+        QuoteMarginRule {
+            price_book_version_id: "book-v1".into(),
+            price_book_version_number: 1,
+            minimum_margin_bps: threshold,
+        }
+    }
+
+    #[test]
+    fn exact_margin_threshold_and_unknown_are_distinct() {
+        for (price_minor, cost_minor, threshold, assessment, percent) in [
+            (4, Some(3), Some(2500), MarginAssessment::Compliant, Some("25.00")),
+            (3, Some(2), Some(3334), MarginAssessment::BelowThreshold, Some("33.33")),
+            (3, Some(2), Some(3333), MarginAssessment::Compliant, Some("33.33")),
+            (2, Some(3), Some(0), MarginAssessment::BelowThreshold, Some("-50.00")),
+            (1, Some(0), Some(10000), MarginAssessment::Compliant, Some("100.00")),
+            (1, None, Some(0), MarginAssessment::UnknownCost, None),
+            (0, Some(0), Some(0), MarginAssessment::ZeroRevenue, None),
+            (1, Some(0), None, MarginAssessment::NoRule, Some("100.00")),
+        ] {
+            let calculation = QuoteCalculation::calculate(policy(), vec![(price("USD", price_minor), 0)])
+                .unwrap()
+                .with_economics(margin_rule(threshold), vec![cost_minor.map(cost)])
+                .unwrap();
+            let economics = calculation.economics.as_ref().unwrap();
+            assert_eq!(economics.assessment, assessment);
+            assert_eq!(economics.margin_percent.as_deref(), percent);
+            assert_eq!(economics.cost_minor.is_some(), cost_minor.is_some());
+            assert_eq!(calculation.review_required, assessment != MarginAssessment::Compliant);
+            calculation.verify().unwrap();
+        }
+    }
+
+    #[test]
+    fn margin_excludes_charges_and_verifies_immutable_evidence() {
+        let mut calculation = QuoteCalculation::calculate_with_charges(
+            policy(),
+            vec![(price("USD", 5), 1000, vec![charge("tax", QuoteChargeKind::Tax, 8), charge("fee", QuoteChargeKind::Fee, 2)])],
+        )
+        .unwrap()
+        .with_economics(margin_rule(Some(2500)), vec![Some(cost(3))])
+        .unwrap();
+        let economics = calculation.economics.as_ref().unwrap();
+        assert_eq!(calculation.net_minor, "14");
+        assert_eq!(economics.revenue_minor, "4");
+        assert_eq!(economics.gross_margin_minor.as_deref(), Some("1"));
+        assert!(calculation.review_required);
+        calculation.verify().unwrap();
+        calculation.economics.as_mut().unwrap().revenue_minor = "14".into();
+        assert!(calculation.verify().is_err());
+        let mut wrong = cost(3);
+        wrong.currency_code = "EUR".into();
+        assert!(QuoteCalculation::calculate(policy(), vec![(price("USD", 5), 0)])
+            .unwrap().with_economics(margin_rule(Some(0)), vec![Some(wrong)]).is_err());
+        let mut fractional = price("USD", 2);
+        fractional.quantity_micros = 500_000;
+        fractional.resolved_total_minor = "1".into();
+        assert!(QuoteCalculation::calculate(policy(), vec![(fractional, 0)])
+            .unwrap().with_economics(margin_rule(Some(0)), vec![Some(cost(1))]).is_err());
+    }
+
     #[test]
     fn exact_money_and_rounding() {
         for (currency, precision) in [("JPY", 0), ("EUR", 2), ("KWD", 3)] {

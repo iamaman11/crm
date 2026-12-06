@@ -818,6 +818,36 @@ mod tests {
         item
     }
 
+    #[test]
+    fn cost_intervals_currency_and_explicit_zero() {
+        let mut value = item(CatalogLifecycle::Active, true);
+        let zero = CatalogCost {
+            currency_code: "USD".into(),
+            unit_amount_minor_units: 0,
+            source_reference: "cost-v1".into(),
+            effective_from_unix_nanos: 20,
+            effective_to_unix_nanos: Some(40),
+        };
+        let next = CatalogCost {
+            unit_amount_minor_units: 5,
+            effective_from_unix_nanos: 40,
+            effective_to_unix_nanos: None,
+            ..zero.clone()
+        };
+        let schedule = CatalogCostSchedule { costs: vec![zero.clone(), next.clone()] };
+        schedule.validate().unwrap();
+        let overlapping = CatalogCostSchedule { costs: vec![zero.clone(), zero.clone()] };
+        assert_eq!(overlapping.validate().unwrap_err().code, "CATALOG_COST_INTERVAL_OVERLAP");
+        value.cost_schedule = Some(schedule);
+        assert!(value.resolve_cost("USD", 19).is_none());
+        assert_eq!(value.resolve_cost("USD", 20), Some(&zero));
+        assert_eq!(value.resolve_cost("USD", 40), Some(&next));
+        assert!(value.resolve_cost("EUR", 40).is_none());
+        let mut negative = zero;
+        negative.unit_amount_minor_units = -1;
+        assert!(negative.validate().is_err());
+    }
+
     fn book(published: bool) -> PriceBookVersion {
         let mut book =
             PriceBookVersion::new("book-1".into(), "book-v1".into(), 1, "Standard".into(), 10)
