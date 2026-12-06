@@ -458,6 +458,128 @@ impl EmailThreadHeaders {
     }
 }
 
+/// Mailbox-scoped graph of observed RFC Message-ID and reference headers.
+/// Load only authorized observations from the original account. Missing nodes
+/// are not invented, and a pending association cannot become a committed root
+/// merely because another message references it.
+pub struct EmailThreadGraph {
+    scope: ChannelScope,
+    observations: std::collections::BTreeMap<EmailMessageId, EmailThreadHeaders>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailHeaderObservation {
+    Inserted,
+    Replay,
+}
+
+impl EmailThreadGraph {
+    pub fn try_new(scope: ChannelScope) -> Result<Self, SdkError> {
+        if scope.account().channel() != CommunicationChannel::Email {
+            return Err(invalid("COMMUNICATIONS_EMAIL_THREAD_SCOPE_CONFLICT"));
+        }
+        Ok(Self {
+            scope,
+            observations: std::collections::BTreeMap::new(),
+        })
+    }
+
+    pub fn observe(
+        &mut self,
+        headers: EmailThreadHeaders,
+    ) -> Result<EmailHeaderObservation, SdkError> {
+        if headers.message.scope() != self.scope {
+            return Err(invalid("COMMUNICATIONS_EMAIL_THREAD_SCOPE_CONFLICT"));
+        }
+        let id = headers.message.message_id();
+        if let Some(previous) = self.observations.get(id) {
+            return if previous == &headers {
+                Ok(EmailHeaderObservation::Replay)
+            } else {
+                Err(invalid("COMMUNICATIONS_EMAIL_HEADER_REPLAY_CONFLICT"))
+            };
+        }
+        self.observations.insert(id.clone(), headers);
+        Ok(EmailHeaderObservation::Inserted)
+    }
+
+    /// Traverse actual reference edges, including transitive ancestors.
+    /// An explicit stack avoids recursion on arbitrarily deep reply chains.
+    /// Shared ancestors are visited once; only an active-path revisit is a cycle.
+    pub fn resolve(
+        &self,
+        message: &EmailObservationKey,
+    ) -> Result<EmailThreadResolution, SdkError> {
+        use std::collections::BTreeSet;
+
+        if message.scope() != self.scope {
+            return Err(invalid("COMMUNICATIONS_EMAIL_THREAD_SCOPE_CONFLICT"));
+        }
+        let id = message.message_id();
+        let initial = self
+            .observations
+            .get(id)
+            .ok_or_else(|| invalid("COMMUNICATIONS_EMAIL_OBSERVATION_MISSING"))?;
+        let key = |root: &EmailMessageId| EmailThreadKey {
+            scope: self.scope.clone(),
+            root: root.clone(),
+        };
+        if initial.in_reply_to.is_empty() && initial.references.is_empty() {
+            return Ok(EmailThreadResolution::Root(key(id)));
+        }
+
+        let mut active = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut roots = BTreeSet::new();
+        let mut missing = false;
+        let mut stack = vec![(id, false)];
+        while let Some((current, leaving)) = stack.pop() {
+            if leaving {
+                active.remove(current);
+                visited.insert(current);
+                continue;
+            }
+            if visited.contains(current) {
+                continue;
+            }
+            if !active.insert(current) {
+                return Ok(EmailThreadResolution::Ambiguous);
+            }
+            let Some(headers) = self.observations.get(current) else {
+                missing = true;
+                active.remove(current);
+                visited.insert(current);
+                continue;
+            };
+            stack.push((current, true));
+            if headers.references.is_empty() && headers.in_reply_to.is_empty() {
+                roots.insert(current);
+                if roots.len() > 1 {
+                    return Ok(EmailThreadResolution::Ambiguous);
+                }
+            } else {
+                for parent in headers.references.iter().chain(&headers.in_reply_to) {
+                    stack.push((parent, false));
+                }
+            }
+        }
+
+        if missing {
+            let provisional = roots
+                .first()
+                .copied()
+                .or_else(|| initial.references.first())
+                .or_else(|| initial.in_reply_to.first())
+                .ok_or_else(|| invalid("COMMUNICATIONS_EMAIL_OBSERVATION_MISSING"))?;
+            Ok(EmailThreadResolution::PendingReference(key(provisional)))
+        } else if let Some(root) = roots.first() {
+            Ok(EmailThreadResolution::Resolved(key(root)))
+        } else {
+            Ok(EmailThreadResolution::Ambiguous)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentAvailability {
     MetadataOnly,
@@ -634,6 +756,66 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn email_graph_rechecks_transitive_missing_ancestors_without_false_grouping() {
+        let a = email("tenant-a", "mail-a", "<a@example.test>");
+        let b = email("tenant-a", "mail-a", "<b@example.test>");
+        let c = email("tenant-a", "mail-a", "<c@example.test>");
+        let mut graph = EmailThreadGraph::try_new(a.scope()).unwrap();
+        let child = header(c.clone(), &["<b@example.test>"]);
+        assert_eq!(
+            graph.observe(child.clone()).unwrap(),
+            EmailHeaderObservation::Inserted
+        );
+        assert_eq!(
+            graph.observe(child).unwrap(),
+            EmailHeaderObservation::Replay
+        );
+        graph
+            .observe(header(b.clone(), &["<a@example.test>"]))
+            .unwrap();
+        assert!(matches!(
+            graph.resolve(&c).unwrap(),
+            EmailThreadResolution::PendingReference(_)
+        ));
+        assert!(
+            graph
+                .observe(header(b, &["<other@example.test>"]))
+                .is_err()
+        );
+        graph.observe(header(a.clone(), &[])).unwrap();
+        assert!(graph.resolve(&c).unwrap() == EmailThreadResolution::Resolved(root(a)));
+    }
+
+    #[test]
+    fn email_graph_rejects_cycles_conflicting_roots_and_foreign_observations() {
+        let a = email("tenant-a", "mail-a", "<a@example.test>");
+        let b = email("tenant-a", "mail-a", "<b@example.test>");
+        let c = email("tenant-a", "mail-a", "<c@example.test>");
+        let mut graph = EmailThreadGraph::try_new(a.scope()).unwrap();
+        graph
+            .observe(header(a.clone(), &["<b@example.test>"]))
+            .unwrap();
+        graph
+            .observe(header(b.clone(), &["<a@example.test>"]))
+            .unwrap();
+        graph
+            .observe(header(c.clone(), &["<a@example.test>"]))
+            .unwrap();
+        assert!(graph.resolve(&c).unwrap() == EmailThreadResolution::Ambiguous);
+        let foreign = email("tenant-b", "mail-a", "<a@example.test>");
+        assert!(graph.resolve(&foreign).is_err());
+        assert!(graph.observe(header(foreign, &[])).is_err());
+
+        let mut graph = EmailThreadGraph::try_new(a.scope()).unwrap();
+        graph.observe(header(a, &[])).unwrap();
+        graph.observe(header(b, &[])).unwrap();
+        graph
+            .observe(header(c.clone(), &["<a@example.test>", "<b@example.test>"]))
+            .unwrap();
+        assert!(graph.resolve(&c).unwrap() == EmailThreadResolution::Ambiguous);
     }
 
     #[test]
