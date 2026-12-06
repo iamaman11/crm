@@ -151,7 +151,11 @@ pub struct EmailDraftContent {
 }
 
 impl EmailDraftContent {
-    pub fn try_new(recipient: EmailAddress, subject: String, body: String) -> Result<Self, SdkError> {
+    pub fn try_new(
+        recipient: EmailAddress,
+        subject: String,
+        body: String,
+    ) -> Result<Self, SdkError> {
         if subject.len() > 998
             || subject.chars().any(char::is_control)
             || body.len() > 65_536
@@ -640,12 +644,9 @@ mod email_draft_tests {
     #[test]
     fn local_draft_validation_preserves_body_and_rejects_header_injection() {
         let address = EmailAddress::try_new("A+test@EXAMPLE.TEST").unwrap();
-        let draft = EmailDraftContent::try_new(
-            address.clone(),
-            "Reply".into(),
-            "first\nsecond".into(),
-        )
-        .unwrap();
+        let draft =
+            EmailDraftContent::try_new(address.clone(), "Reply".into(), "first\nsecond".into())
+                .unwrap();
         assert_eq!(draft.recipient().as_str(), "A+test@example.test");
         assert_eq!(draft.body(), "first\nsecond");
         assert!(EmailDraftContent::try_new(address.clone(), "a\r\nb".into(), "x".into()).is_err());
