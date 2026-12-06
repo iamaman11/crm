@@ -712,6 +712,12 @@ pub(super) async fn preview_own_scope(
         }
         after = next;
     }
+    let (candidate_resources, candidate_pages) =
+        super::identity_resolution::candidate_privacy_inventory(db, tenant, id).await?;
+    identity_resources.extend(candidate_resources);
+    identity_pages = identity_pages
+        .checked_add(candidate_pages)
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_SCOPE_PAGE_OVERFLOW".into()))?;
     let registry = OwnerScopeRegistry::canonical_v2().map_err(as_scope_error)?;
     let communications = super::telegram_privacy::inventory(db, tenant, id).await?;
     let (quality_resources, quality_pages) =

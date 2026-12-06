@@ -1633,6 +1633,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.identity_resolution.v2.IdentityResolutionService/ReviewDuplicateCandidate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.identity_resolution.v2.IdentityResolutionService/GetDuplicateCandidateCase",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.identity_resolution.v2.IdentityResolutionService/FindSharedEmailCandidates",
         RpcPolicy {
             permission: RpcPermission::Read,

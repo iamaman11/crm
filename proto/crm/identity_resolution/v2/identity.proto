@@ -12,6 +12,8 @@ message SharedEmailCandidate {
   string first_contact_point_id = 3;
   string second_contact_point_id = 4;
   bool both_contacts_verified = 5;
+  int64 first_contact_version = 6;
+  int64 second_contact_version = 7;
 }
 
 message FindSharedEmailCandidatesRequest {
@@ -143,7 +145,61 @@ message ResolveCanonicalPartyResponse {
   repeated string merge_operation_path = 4;
 }
 
+// Operator review of an observed candidate, separate from canonical lineage.
+// Even two verified shared-email contacts do not establish independent identity.
+message CandidateEvidenceVersion {
+  int64 left_party_version = 1;
+  int64 right_party_version = 2;
+  string matcher_profile = 3;
+  repeated string signal_kinds = 4;
+  int64 generated_at_unix_nanos = 5;
+}
+message DuplicateCandidateCase {
+  string case_id = 1;
+  string left_party_id = 2;
+  string right_party_id = 3;
+  string status = 4;
+  int64 version = 5;
+  repeated CandidateEvidenceVersion evidence_history = 6;
+  optional string decision_reason = 7;
+}
+message ReviewDuplicateCandidateRequest {
+  string left_party_id = 1;
+  string right_party_id = 2;
+  int64 left_party_version = 3;
+  int64 right_party_version = 4;
+  string left_contact_point_id = 5;
+  string right_contact_point_id = 6;
+  int64 left_contact_version = 7;
+  int64 right_contact_version = 8;
+  // register, refresh, confirm, dismiss. Decisions use stored witnesses.
+  string action = 9;
+  crm.core.v2.MutationPrecondition precondition = 10;
+}
+message ReviewDuplicateCandidateResponse {
+  DuplicateCandidateCase candidate_case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDuplicateCandidateCaseRequest {
+  // Either deterministic case ID or the two original Party IDs.
+  string case_id = 1;
+  string first_party_id = 2;
+  string second_party_id = 3;
+  optional string receipt_idempotency_key = 4;
+}
+message GetDuplicateCandidateCaseResponse {
+  string case_id = 1;
+  DuplicateCandidateCase candidate_case = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
+
 service IdentityResolutionService {
+  rpc ReviewDuplicateCandidate(ReviewDuplicateCandidateRequest) returns (ReviewDuplicateCandidateResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDuplicateCandidateCase(GetDuplicateCandidateCaseRequest) returns (GetDuplicateCandidateCaseResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc MergeParty(MergePartyRequest) returns (MergePartyResponse) {
     option idempotency_level = IDEMPOTENT;
   }

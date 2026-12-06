@@ -857,8 +857,15 @@ fn validate_evidence_progression(
             "refreshed evidence cannot regress either authoritative Party source version",
         ));
     }
+    // The D1 contact-observation profile also pins authoritative
+    // ContactPoint versions in its signal references. A changed witness
+    // can advance evidence without changing the Party master record.
+    let contact_witness_changed = next.matcher_profile().as_str() == "contact_observation_v1"
+        && previous.matcher_profile() == next.matcher_profile()
+        && previous.signals() != next.signals();
     if next.left_party_version() == previous.left_party_version()
         && next.right_party_version() == previous.right_party_version()
+        && !contact_witness_changed
     {
         return Err(invalid(
             "IDENTITY_RESOLUTION_STALE_EVIDENCE_VERSION",

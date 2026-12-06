@@ -77,6 +77,121 @@ CREATE TRIGGER crm_party_source_field_observation_no_delete
 BEFORE DELETE ON crm_party_source_field_observations
 BEGIN SELECT RAISE(ABORT,'PARTY_SOURCE_FIELD_EVIDENCE_IMMUTABLE'); END;
 
+-- Original Identity Resolution duplicate candidate aggregate, distinct from
+-- canonical merge lineage. No Party or ContactPoint mutations.
+CREATE TABLE crm_identity_candidate_cases (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ id TEXT NOT NULL,
+ left_party TEXT NOT NULL,
+ right_party TEXT NOT NULL,
+ left_contact TEXT NOT NULL,
+ right_contact TEXT NOT NULL,
+ left_contact_version INTEGER NOT NULL CHECK(left_contact_version>0),
+ right_contact_version INTEGER NOT NULL CHECK(right_contact_version>0),
+ state TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ status TEXT NOT NULL CHECK(status IN ('open','dismissed','confirmed_duplicate')),
+ last_action TEXT NOT NULL CHECK(last_action IN ('register','refresh','confirm','dismiss')),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,id),
+ UNIQUE(tenant,left_party,right_party),
+ FOREIGN KEY(tenant,left_party) REFERENCES crm_party_records(tenant,id),
+ FOREIGN KEY(tenant,right_party) REFERENCES crm_party_records(tenant,id),
+ CHECK(left_party<right_party)
+);
+CREATE INDEX crm_identity_candidate_right_party ON crm_identity_candidate_cases(tenant,right_party,id);
+CREATE TABLE crm_identity_candidate_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ key TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ state TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,key)
+);
+CREATE TRIGGER crm_identity_candidate_receipt_no_update BEFORE UPDATE ON crm_identity_candidate_receipts
+BEGIN SELECT RAISE(ABORT,'IDENTITY_CANDIDATE_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_identity_candidate_receipt_no_delete BEFORE DELETE ON crm_identity_candidate_receipts
+BEGIN SELECT RAISE(ABORT,'IDENTITY_CANDIDATE_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_identity_candidate_no_delete BEFORE DELETE ON crm_identity_candidate_cases
+BEGIN SELECT RAISE(ABORT,'IDENTITY_CANDIDATE_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_identity_candidate_create_guard BEFORE INSERT ON crm_identity_candidate_cases BEGIN
+ SELECT CASE WHEN NEW.version!=1 OR NEW.status!='open' OR NEW.last_action!='register'
+   OR json_extract(NEW.state,'$.case_id') IS NOT NEW.id
+   OR json_extract(NEW.state,'$.left_party_id') IS NOT NEW.left_party
+   OR json_extract(NEW.state,'$.right_party_id') IS NOT NEW.right_party
+   OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+   OR json_extract(NEW.state,'$.status') IS NOT NEW.status
+   OR json_array_length(NEW.state,'$.evidence_history')!=1
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_CREATE_INVALID') END;
+ SELECT CASE WHEN
+   NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.left_party
+     AND p.version=json_extract(NEW.state,'$.evidence_history[#-1].left_party_version'))
+   OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.right_party
+     AND p.version=json_extract(NEW.state,'$.evidence_history[#-1].right_party_version'))
+   OR NOT EXISTS(SELECT 1 FROM crm_contact_point_records a JOIN crm_contact_point_records b ON b.tenant=a.tenant
+     WHERE a.tenant=NEW.tenant AND a.id=NEW.left_contact AND b.id=NEW.right_contact
+       AND a.party_id=NEW.left_party AND b.party_id=NEW.right_party
+       AND a.version=NEW.left_contact_version AND b.version=NEW.right_contact_version
+       AND json_extract(a.state,'$.kind')='email' AND json_extract(b.state,'$.kind')='email'
+       AND json_extract(a.state,'$.status')='active' AND json_extract(b.state,'$.status')='active'
+       AND json_extract(a.state,'$.normalized_value')=json_extract(b.state,'$.normalized_value')
+       AND (NEW.last_action!='confirm' OR
+         (json_extract(a.state,'$.verification.state')='verified' AND json_extract(b.state,'$.verification.state')='verified')))
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_SOURCE_CHANGED') END;
+END;
+CREATE TRIGGER crm_identity_candidate_update_guard BEFORE UPDATE ON crm_identity_candidate_cases BEGIN
+ SELECT CASE WHEN OLD.status!='open' OR NEW.tenant!=OLD.tenant OR NEW.id!=OLD.id
+   OR NEW.left_party!=OLD.left_party OR NEW.right_party!=OLD.right_party OR NEW.version!=OLD.version+1
+   OR NOT ((NEW.last_action='refresh' AND NEW.status='open')
+        OR (NEW.last_action='confirm' AND NEW.status='confirmed_duplicate')
+        OR (NEW.last_action='dismiss' AND NEW.status='dismissed'))
+   OR json_extract(NEW.state,'$.case_id') IS NOT NEW.id
+   OR json_extract(NEW.state,'$.left_party_id') IS NOT NEW.left_party
+   OR json_extract(NEW.state,'$.right_party_id') IS NOT NEW.right_party
+   OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+   OR json_extract(NEW.state,'$.status') IS NOT NEW.status
+   OR (NEW.last_action='refresh' AND (json_array_length(NEW.state,'$.evidence_history')!=json_array_length(OLD.state,'$.evidence_history')+1
+       OR json_remove(json_extract(NEW.state,'$.evidence_history'),'$[#-1]')!=json_extract(OLD.state,'$.evidence_history')))
+   OR (NEW.last_action!='refresh' AND (NEW.left_contact!=OLD.left_contact OR NEW.right_contact!=OLD.right_contact
+       OR NEW.left_contact_version!=OLD.left_contact_version OR NEW.right_contact_version!=OLD.right_contact_version
+       OR json_extract(NEW.state,'$.evidence_history')!=json_extract(OLD.state,'$.evidence_history')))
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_identity_candidate_update_sources BEFORE UPDATE ON crm_identity_candidate_cases
+WHEN NEW.last_action IN ('refresh','confirm') BEGIN
+ SELECT CASE WHEN
+   NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.left_party
+     AND p.version=json_extract(NEW.state,'$.evidence_history[#-1].left_party_version'))
+   OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.right_party
+     AND p.version=json_extract(NEW.state,'$.evidence_history[#-1].right_party_version'))
+   OR NOT EXISTS(SELECT 1 FROM crm_contact_point_records a JOIN crm_contact_point_records b ON b.tenant=a.tenant
+     WHERE a.tenant=NEW.tenant AND a.id=NEW.left_contact AND b.id=NEW.right_contact
+       AND a.party_id=NEW.left_party AND b.party_id=NEW.right_party
+       AND a.version=NEW.left_contact_version AND b.version=NEW.right_contact_version
+       AND json_extract(a.state,'$.kind')='email' AND json_extract(b.state,'$.kind')='email'
+       AND json_extract(a.state,'$.status')='active' AND json_extract(b.state,'$.status')='active'
+       AND json_extract(a.state,'$.normalized_value')=json_extract(b.state,'$.normalized_value')
+       AND (NEW.last_action!='confirm' OR
+         (json_extract(a.state,'$.verification.state')='verified' AND json_extract(b.state,'$.verification.state')='verified')))
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_SOURCE_CHANGED') END;
+END;
+CREATE TRIGGER crm_identity_candidate_created AFTER INSERT ON crm_identity_candidate_cases BEGIN
+ INSERT INTO crm_identity_candidate_receipts(tenant,key,digest,state,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'identity_resolution.candidate.'||NEW.last_action,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_identity_candidate_updated AFTER UPDATE ON crm_identity_candidate_cases BEGIN
+ INSERT INTO crm_identity_candidate_receipts(tenant,key,digest,state,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'identity_resolution.candidate.'||NEW.last_action,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+
 -- #561: original identity-owner reference snapshot at the merge commit.
 -- Keys are original owner IDs (or exact compound keys), not copies of values.
 -- The source-identity observed version is its recorded Party version; an
@@ -178,6 +293,11 @@ WHEN NEW.status='active' BEGIN
  SELECT NEW.tenant,NEW.id,p.party_id,'telegram_conversation',a.conversation_id,a.version
  FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
  JOIN crm_telegram_conversations a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'candidate_case',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_identity_candidate_cases a ON a.tenant=NEW.tenant AND (a.left_party=p.party_id OR a.right_party=p.party_id);
  INSERT INTO crm_identity_merge_reference_snapshots(tenant,operation_id,scope_version)
  VALUES(NEW.tenant,NEW.id,1);
 END;
@@ -210,3 +330,4 @@ CREATE INDEX crm_party_source_identity_privacy
  ON crm_party_source_identities(tenant,party_id,source_id,external_id_sha256);
 CREATE INDEX crm_party_source_observation_privacy
  ON crm_party_source_field_observations(tenant,party_id,operation_key,field_path);
+

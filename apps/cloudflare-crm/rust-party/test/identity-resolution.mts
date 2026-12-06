@@ -77,6 +77,7 @@ export async function verifyIdentityResolution(
    ["consent","SELECT COUNT(*) AS n FROM crm_consent_records WHERE tenant=? AND party_id=?",false],
    ["source_identity","SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant=? AND party_id=?",false],
    ["source_field_observation","SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant=? AND party_id=?",false],
+   ["candidate_case","SELECT COUNT(*) AS n FROM crm_identity_candidate_cases WHERE tenant=? AND (left_party=? OR right_party=?)",true],
    ["lead","SELECT COUNT(*) AS n FROM crm_sales_lead_records WHERE tenant=? AND original_party_id=?",false],
    ["lead_history","SELECT COUNT(*) AS n FROM crm_sales_lead_events WHERE tenant=? AND original_party_id=?",false],
    ["support_case","SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=? AND party_id=?",false],
@@ -560,5 +561,109 @@ export async function verifyIdentityCandidateScale(
  console.log(JSON.stringify({event:"crm.native-w8-canonical-depth-guard",result:"PASS",
    accepted_hops:64,rejected_hops:65,d1_trigger_rejection:true,concurrent_single_commit:true,
    receipt_and_audit_atomic:true}));
+ // Separate governed candidate review never creates canonical edges.
+ const observed=scaled.find(c=>c.firstParty?.partyId===scaleParties[3]&&c.secondParty?.partyId===scaleParties[4]);
+ assert.ok(observed?.firstParty&&observed.secondParty);
+ const pairRequest={firstPartyId:observed.firstParty.partyId,secondPartyId:observed.secondParty.partyId};
+ const empty=(await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,pairRequest)).body;
+ assert.ok(empty.caseId&&!empty.candidateCase);
+ const intent={
+   leftPartyId:pairRequest.firstPartyId,rightPartyId:pairRequest.secondPartyId,
+   leftPartyVersion:observed.firstParty.version,rightPartyVersion:observed.secondParty.version,
+   leftContactPointId:observed.firstContactPointId,rightContactPointId:observed.secondContactPointId,
+   leftContactVersion:observed.firstContactVersion,rightContactVersion:observed.secondContactVersion,
+   action:"register",precondition:{idempotencyKey:scalePrefix+"review-register"}
+ };
+ const beforeReview=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,viewer,intent,403);
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{...intent,leftContactVersion:99n},409);
+ const registered=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,intent)).body;
+ assert.equal(registered.candidateCase?.caseId,empty.caseId);
+ assert.equal(registered.candidateCase?.status,"open");
+ assert.equal(registered.candidateCase?.version,1n);
+ assert.equal((await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,intent)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,{
+   caseId:empty.caseId,receiptIdempotencyKey:intent.precondition.idempotencyKey
+ })).body.confirmedMutation?.resourceVersion,1n);
+ await sendFixtureRpc(dispatch,methods.getDuplicateCandidateCase,foreignViewer,{caseId:empty.caseId},404);
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{
+   ...intent,action:"confirm",precondition:{expectedVersion:1n,idempotencyKey:scalePrefix+"review-no-proof"}
+ },409);
+ const dismissed=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{
+   ...intent,action:"dismiss",precondition:{expectedVersion:1n,idempotencyKey:scalePrefix+"review-dismiss"}
+ })).body;
+ assert.equal(dismissed.candidateCase?.status,"dismissed");
+ assert.equal(dismissed.candidateCase?.version,2n);
+ assert.deepEqual(dismissed.candidateCase?.evidenceHistory,registered.candidateCase?.evidenceHistory);
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{
+   ...intent,action:"confirm",precondition:{expectedVersion:2n,idempotencyKey:scalePrefix+"review-terminal"}
+ },409);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_candidate_cases WHERE tenant='tenant-identity-scale' AND id=?",empty.caseId),1);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_candidate_receipts WHERE tenant='tenant-identity-scale'"),2);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeReview+2);
+ assert.equal((await fixtureRpc(dispatch,methods.compareParties,viewer,pairRequest)).body.operatorConfirmed,false);
+ // Verify the exact shared-email witnesses, then explicitly refresh.
+ const verifiedPair=[scaleParties[5]!,scaleParties[6]!] as const;
+ const verifiedContacts=verifiedPair.map((_,i)=>scalePrefix+"review-contact-"+i);
+ for(const [i,partyId] of verifiedPair.entries()){
+   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+     contactPointId:verifiedContacts[i]!,partyId,kind:ContactPointKind.EMAIL,
+     value:"identity-scale-admin@example.test",preferred:false,
+     precondition:{idempotencyKey:scalePrefix+"review-contact-create-"+i}
+   });
+ }
+ const verifiedIntent={
+   leftPartyId:verifiedPair[0],rightPartyId:verifiedPair[1],leftPartyVersion:1n,rightPartyVersion:1n,
+   leftContactPointId:verifiedContacts[0]!,rightContactPointId:verifiedContacts[1]!,
+   leftContactVersion:1n,rightContactVersion:1n,action:"register",
+   precondition:{idempotencyKey:scalePrefix+"review-positive-register"}
+ };
+ const positive=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,verifiedIntent)).body;
+ const positiveId=positive.candidateCase?.caseId;
+ assert.ok(positiveId);
+ for(const [i,contactPointId] of verifiedContacts.entries()){
+   await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{
+     contactPointId,precondition:{expectedVersion:1n,idempotencyKey:scalePrefix+"review-verify-"+i}
+   });
+ }
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{
+   ...verifiedIntent,action:"confirm",precondition:{expectedVersion:1n,idempotencyKey:scalePrefix+"review-stale"}
+ },409);
+ const refreshIntent={...verifiedIntent,leftContactVersion:2n,rightContactVersion:2n,action:"refresh",
+   precondition:{expectedVersion:1n,idempotencyKey:scalePrefix+"review-refresh"}};
+ const beforeRefresh=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ await sql("CREATE TRIGGER fixture_fail_candidate_refresh BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='identity_resolution.candidate.refresh' BEGIN SELECT RAISE(ABORT,'fixture candidate audit failure'); END;");
+ try {
+   await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,refreshIntent,503);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_candidate_cases WHERE tenant='tenant-identity-scale' AND id=? AND version=1",positiveId),1);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_candidate_receipts WHERE tenant='tenant-identity-scale' AND key=?",refreshIntent.precondition.idempotencyKey),0);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeRefresh);
+ } finally {await sql("DROP TRIGGER fixture_fail_candidate_refresh");}
+ const refreshed=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,refreshIntent)).body;
+ assert.equal(refreshed.candidateCase?.version,2n);
+ assert.equal(refreshed.candidateCase?.evidenceHistory.length,2);
+ assert.deepEqual(refreshed.candidateCase?.evidenceHistory[0],positive.candidateCase?.evidenceHistory[0]);
+ assert.deepEqual(refreshed.candidateCase?.evidenceHistory[1]?.signalKinds,["shared_verified_email_observation"]);
+ const confirmIntent={...refreshIntent,action:"confirm",
+   precondition:{expectedVersion:2n,idempotencyKey:scalePrefix+"review-positive-confirm"}};
+ const confirmed=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,confirmIntent)).body;
+ assert.equal(confirmed.candidateCase?.status,"confirmed_duplicate");
+ assert.equal(confirmed.candidateCase?.version,3n);
+ assert.deepEqual(confirmed.candidateCase?.evidenceHistory,refreshed.candidateCase?.evidenceHistory);
+ assert.equal((await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,confirmIntent)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,{
+   caseId:positiveId,receiptIdempotencyKey:verifiedIntent.precondition.idempotencyKey
+ })).body.confirmedMutation?.resourceVersion,1n);
+ const stillDistinct=(await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:verifiedPair[0],secondPartyId:verifiedPair[1]
+ })).body;
+ assert.equal(stillDistinct.identityConfirmed,false);
+ assert.equal(stillDistinct.operatorConfirmed,false);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_candidate_receipts WHERE tenant='tenant-identity-scale'"),5);
+ console.log(JSON.stringify({event:"crm.native-w8-candidate-review",result:"PASS",
+   original_case:true,tenant_isolation:true,viewer_denied:true,source_cas:true,
+   no_unverified_confirmation:true,terminal_history:true,receipt_replay:true,no_merge:true,
+   contact_version_refresh:true,audit_rollback:true,verified_operator_confirmation:true}));
 }
 

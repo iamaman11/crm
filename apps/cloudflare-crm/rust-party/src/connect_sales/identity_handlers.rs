@@ -50,7 +50,163 @@ impl IdentityV2Service {
     }
 }
 
+impl IdentityV2Service {
+    fn candidate_wire(
+        case: &crm_identity_resolution::DuplicateCandidateCase,
+    ) -> identity_wire::DuplicateCandidateCase {
+        identity_wire::DuplicateCandidateCase {
+            case_id: case.case_id().as_str().to_owned(),
+            left_party_id: case.pair().left().as_str().to_owned(),
+            right_party_id: case.pair().right().as_str().to_owned(),
+            status: identity_resolution::candidate_status(case).to_owned(),
+            version: case.version(),
+            evidence_history: case.evidence_history().iter().map(|evidence| {
+                identity_wire::CandidateEvidenceVersion {
+                    left_party_version: evidence.left_party_version(),
+                    right_party_version: evidence.right_party_version(),
+                    matcher_profile: evidence.matcher_profile().as_str().to_owned(),
+                    signal_kinds: evidence.signals().iter().map(|signal| {
+                        signal.kind().as_str().to_owned()
+                    }).collect(),
+                    generated_at_unix_nanos: evidence.generated_at_unix_nanos(),
+                    ..Default::default()
+                }
+            }).collect(),
+            decision_reason: case.decision_reason().map(|reason| reason.as_str().to_owned()),
+            ..Default::default()
+        }
+    }
+}
+
 impl identity_wire::IdentityResolutionService for IdentityV2Service {
+    #[worker::send]
+    async fn review_duplicate_candidate(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, identity_wire::ReviewDuplicateCandidateRequest>,
+    ) -> ServiceResult<identity_wire::ReviewDuplicateCandidateResponse> {
+        let input = req.to_owned_message();
+        let left = PartyV3Service::valid_id(&input.left_party_id)?;
+        let right = PartyV3Service::valid_id(&input.right_party_id)?;
+        if matches!(input.action.as_str(), "register" | "refresh") {
+            PartyV3Service::valid_id(&input.left_contact_point_id)?;
+            PartyV3Service::valid_id(&input.right_contact_point_id)?;
+        }
+        let pre = input
+            .precondition
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("mutation precondition required"))?;
+        let committed = identity_resolution::review_candidate(
+            &self.d1()?,
+            &self.actor,
+            identity_resolution::CandidateReviewInput {
+                left_party: left.as_str().to_owned(),
+                right_party: right.as_str().to_owned(),
+                left_party_version: input.left_party_version,
+                right_party_version: input.right_party_version,
+                left_contact: input.left_contact_point_id,
+                right_contact: input.right_contact_point_id,
+                left_contact_version: input.left_contact_version,
+                right_contact_version: input.right_contact_version,
+                action: input.action,
+                expected_version: pre.expected_version,
+                key: pre.idempotency_key.clone(),
+            },
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| {
+            diagnostics::mutation_adapter_error(
+                "ReviewDuplicateCandidate",
+                &self.request_id,
+                "IDENTITY_CANDIDATE_WRITE_UNAVAILABLE",
+            )
+        })?
+        .map_err(|failure| failure.connect("ReviewDuplicateCandidate", &self.request_id))?;
+        RpcResponse::ok(identity_wire::ReviewDuplicateCandidateResponse {
+            candidate_case: Some(Self::candidate_wire(&committed.case)).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: committed.case.version(),
+                replayed: committed.replayed,
+                original_request_id: Some(committed.original_request_id),
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_duplicate_candidate_case(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, identity_wire::GetDuplicateCandidateCaseRequest>,
+    ) -> ServiceResult<identity_wire::GetDuplicateCandidateCaseResponse> {
+        let db = self.d1()?;
+        let tenant = &self.actor.tenant;
+        let id = if req.case_id.is_empty() {
+            let first = PartyV3Service::valid_id(req.first_party_id)?;
+            let second = PartyV3Service::valid_id(req.second_party_id)?;
+            let pair = (|| {
+                CanonicalPartyPair::try_new(
+                    PartyReference::try_new(first.as_str())?,
+                    PartyReference::try_new(second.as_str())?,
+                )
+            })().map_err(|_| ConnectError::invalid_argument("invalid candidate pair"))?;
+            for party in [pair.left(), pair.right()] {
+                if parties::stored(&db, tenant, party.as_str()).await
+                    .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+                    .is_none()
+                {
+                    return Err(ConnectError::not_found("IDENTITY_PARTY_NOT_FOUND"));
+                }
+            }
+            crm_identity_resolution::DuplicateCandidateCaseId::for_pair(&pair)
+                .map_err(|_| ConnectError::invalid_argument("invalid candidate pair"))?
+                .as_str().to_owned()
+        } else {
+            if !req.first_party_id.is_empty() || !req.second_party_id.is_empty() {
+                return Err(ConnectError::invalid_argument("choose candidate ID or pair"));
+            }
+            PartyV3Service::valid_id(req.case_id)?.as_str().to_owned()
+        };
+        let row = identity_resolution::candidate_case_row(&db, tenant, &id).await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        let case = row.as_ref().map(|row| row.case()).transpose()
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        if case.is_none() && !req.case_id.is_empty() {
+            return Err(ConnectError::not_found("IDENTITY_CANDIDATE_NOT_FOUND"));
+        }
+        let confirmed_mutation = if let Some(key) = receipt_key(req.receipt_idempotency_key)? {
+            let receipt = identity_resolution::candidate_receipt(&db, tenant, key).await
+                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+            if let Some(receipt) = receipt {
+                let saved = crm_identity_resolution::decode_duplicate_candidate_case_state(
+                    receipt.state.as_bytes()
+                ).map_err(|_| ConnectError::unavailable("IDENTITY_CANDIDATE_RECEIPT_INVALID"))?;
+                if saved.case_id().as_str() != id {
+                    return Err(ConnectError::aborted("IDENTITY_CANDIDATE_RECEIPT_NOT_MATCHED"));
+                }
+                Some(core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: saved.version(),
+                    original_request_id: receipt.original_request_id,
+                    ..Default::default()
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        RpcResponse::ok(identity_wire::GetDuplicateCandidateCaseResponse {
+            case_id: id,
+            candidate_case: case.as_ref().map(Self::candidate_wire).into(),
+            confirmed_mutation: confirmed_mutation.into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn find_shared_email_candidates(
         &self,
@@ -104,6 +260,8 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 first_contact_point_id: candidate.first_contact_point_id.clone(),
                 second_contact_point_id: candidate.second_contact_point_id.clone(),
                 both_contacts_verified: candidate.both_verified,
+                first_contact_version: candidate.first_contact_version,
+                second_contact_version: candidate.second_contact_version,
                 ..Default::default()
             });
         }

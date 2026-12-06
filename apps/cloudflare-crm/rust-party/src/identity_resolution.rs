@@ -36,6 +36,8 @@ pub(super) struct Candidate {
     pub(super) first_contact_point_id: String,
     pub(super) second_contact_point_id: String,
     pub(super) both_verified: bool,
+    pub(super) first_contact_version: i64,
+    pub(super) second_contact_version: i64,
 }
 
 fn observed_contact(state: &str, now: i64) -> Result<Option<RecordedEmailContact>> {
@@ -147,6 +149,8 @@ pub(super) async fn candidates_typed(
             first_contact_point_id: item.left_contact_id,
             second_contact_point_id: item.right_contact_id,
             both_verified: item.both_verified,
+            first_contact_version: contact_points::decode(&row.first_state)?.version(),
+            second_contact_version: contact_points::decode(&row.second_state)?.version(),
         });
     }
     Ok(Ok(found))
@@ -198,6 +202,11 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         "source_field_observation",
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_party_source_field_observations WHERE tenant=? AND party_id=?",
         false,
+    ),
+    (
+        "candidate_case",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_identity_candidate_cases WHERE tenant=? AND (left_party=? OR right_party=?)",
+        true,
     ),
     (
         "lead",
@@ -988,4 +997,429 @@ pub(super) async fn resolve_canonical(
         ));
     }
     Ok(Some(resolution))
+}
+
+use crm_identity_resolution as candidate_domain;
+
+#[derive(Deserialize)]
+pub(super) struct CandidateCaseRow {
+    id: String,
+    left_party: String,
+    right_party: String,
+    version: i64,
+    status: String,
+    state: String,
+    left_contact: String,
+    right_contact: String,
+    left_contact_version: i64,
+    right_contact_version: i64,
+}
+impl CandidateCaseRow {
+    pub(super) fn case(&self) -> Result<candidate_domain::DuplicateCandidateCase> {
+        let case = candidate_domain::decode_duplicate_candidate_case_state(self.state.as_bytes())
+            .map_err(|e| worker::Error::RustError(e.code))?;
+        if case.case_id().as_str() != self.id
+            || case.pair().left().as_str() != self.left_party
+            || case.pair().right().as_str() != self.right_party
+            || case.version() != self.version
+            || candidate_status(&case) != self.status
+        {
+            return Err(worker::Error::RustError(
+                "IDENTITY_CANDIDATE_INDEX_STATE_MISMATCH".into(),
+            ));
+        }
+        Ok(case)
+    }
+}
+pub(super) async fn candidate_case_row(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<CandidateCaseRow>> {
+    bind(
+        db,
+        "SELECT id,left_party,right_party,version,status,state,left_contact,right_contact,
+         left_contact_version,right_contact_version FROM crm_identity_candidate_cases
+         WHERE tenant=? AND id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<CandidateCaseRow>(None)
+    .await
+}
+pub(super) async fn candidate_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<MergeReceipt>> {
+    bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_identity_candidate_receipts
+         WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<MergeReceipt>(None)
+    .await
+}
+pub(super) fn candidate_status(case: &candidate_domain::DuplicateCandidateCase) -> &'static str {
+    match case.status() {
+        candidate_domain::DuplicateCandidateCaseStatus::Open => "open",
+        candidate_domain::DuplicateCandidateCaseStatus::Dismissed => "dismissed",
+        candidate_domain::DuplicateCandidateCaseStatus::ConfirmedDuplicate => "confirmed_duplicate",
+    }
+}
+pub(super) struct CandidateReviewInput {
+    pub(super) left_party: String,
+    pub(super) right_party: String,
+    pub(super) left_party_version: i64,
+    pub(super) right_party_version: i64,
+    pub(super) left_contact: String,
+    pub(super) right_contact: String,
+    pub(super) left_contact_version: i64,
+    pub(super) right_contact_version: i64,
+    pub(super) action: String,
+    pub(super) expected_version: Option<i64>,
+    pub(super) key: String,
+}
+pub(super) struct CandidateReviewCommit {
+    pub(super) case: candidate_domain::DuplicateCandidateCase,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: String,
+}
+fn candidate_fault(error: crm_module_sdk::SdkError) -> MergeFault {
+    MergeFault::Write(super::diagnostics::MutationFailure::Rejected(Box::new(error)))
+}
+fn candidate_conflict(code: &str) -> MergeFault {
+    MergeFault::Write(super::d1_write::rejected(
+        code,
+        crm_module_sdk::ErrorCategory::Conflict,
+    ))
+}
+fn candidate_committed(
+    receipt: MergeReceipt,
+    digest: &str,
+    id: &str,
+    request_id: &str,
+) -> Result<std::result::Result<CandidateReviewCommit, MergeFault>> {
+    if receipt.digest != digest {
+        return Ok(Err(candidate_conflict("IDEMPOTENCY_CONFLICT")));
+    }
+    let case = candidate_domain::decode_duplicate_candidate_case_state(receipt.state.as_bytes())
+        .map_err(|e| worker::Error::RustError(e.code))?;
+    if case.case_id().as_str() != id {
+        return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_RECEIPT_MISMATCH")));
+    }
+    Ok(Ok(CandidateReviewCommit {
+        case,
+        replayed: receipt.original_request_id != request_id,
+        original_request_id: receipt.original_request_id,
+    }))
+}
+pub(super) async fn review_candidate(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: CandidateReviewInput,
+    request_id: &str,
+) -> Result<std::result::Result<CandidateReviewCommit, MergeFault>> {
+    use candidate_domain as d;
+    let tenant = &actor.tenant;
+    let CandidateReviewInput {
+        left_party,
+        right_party,
+        left_party_version,
+        right_party_version,
+        mut left_contact,
+        mut right_contact,
+        mut left_contact_version,
+        mut right_contact_version,
+        action,
+        expected_version,
+        key,
+    } = input;
+    if left_party >= right_party
+        || !(8..=120).contains(&key.len())
+        || !matches!(action.as_str(), "register" | "refresh" | "confirm" | "dismiss")
+        || (action == "register") != expected_version.is_none()
+    {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_CANDIDATE_REQUEST_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let pair = (|| {
+        d::CanonicalPartyPair::try_new(
+            d::PartyReference::try_new(left_party.clone())?,
+            d::PartyReference::try_new(right_party.clone())?,
+        )
+    })();
+    let pair = match pair {
+        Ok(pair) => pair,
+        Err(error) => return Ok(Err(candidate_fault(error))),
+    };
+    let id = match d::DuplicateCandidateCaseId::for_pair(&pair) {
+        Ok(id) => id,
+        Err(error) => return Ok(Err(candidate_fault(error))),
+    };
+    let digest = merge_digest(&json!([
+        "candidate-review-v1", left_party, right_party, left_party_version,
+        right_party_version, left_contact, right_contact, left_contact_version,
+        right_contact_version, action, expected_version
+    ]));
+    if let Some(receipt) = candidate_receipt(db, tenant, &key).await? {
+        return candidate_committed(receipt, &digest, id.as_str(), request_id);
+    }
+    let row = candidate_case_row(db, tenant, id.as_str()).await?;
+    if (action == "register") != row.is_none() {
+        return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_CASE_STATE_CONFLICT")));
+    }
+    let old = row.as_ref().map(CandidateCaseRow::case).transpose()?;
+    if let Some(case) = &old {
+        if expected_version != Some(case.version()) || candidate_status(case) != "open" {
+            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_VERSION_OR_STATUS_CONFLICT")));
+        }
+    }
+    let now = now_nanos();
+    let occurred = old.as_ref().map_or(now, |case| {
+        now.max(case.updated_at_unix_nanos().saturating_add(1))
+    });
+    let decision = matches!(action.as_str(), "confirm" | "dismiss");
+    if decision {
+        // Decisions refer to the immutable observed witness, not arbitrary
+        // new evidence supplied by the operator.
+        let row = row.as_ref().expect("decision requires existing case");
+        if action == "confirm"
+            && (left_contact != row.left_contact
+                || right_contact != row.right_contact
+                || left_contact_version != row.left_contact_version
+                || right_contact_version != row.right_contact_version)
+        {
+            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_REFRESH_REQUIRED")));
+        }
+        left_contact = row.left_contact.clone();
+        right_contact = row.right_contact.clone();
+        left_contact_version = row.left_contact_version;
+        right_contact_version = row.right_contact_version;
+    }
+    let evidence = if action == "dismiss" {
+        None
+    } else {
+        let Some(left) = parties::stored(db, tenant, &left_party).await? else {
+            return Ok(Err(MergeFault::domain("IDENTITY_PARTY_NOT_FOUND", ErrorCode::NotFound)));
+        };
+        let Some(right) = parties::stored(db, tenant, &right_party).await? else {
+            return Ok(Err(MergeFault::domain("IDENTITY_PARTY_NOT_FOUND", ErrorCode::NotFound)));
+        };
+        let Some(a) = contact_points::load(db, tenant, &left_contact).await? else {
+            return Ok(Err(MergeFault::domain("IDENTITY_WITNESS_NOT_FOUND", ErrorCode::NotFound)));
+        };
+        let Some(b) = contact_points::load(db, tenant, &right_contact).await? else {
+            return Ok(Err(MergeFault::domain("IDENTITY_WITNESS_NOT_FOUND", ErrorCode::NotFound)));
+        };
+        if left.version() != left_party_version
+            || right.version() != right_party_version
+            || a.party_ref().as_str() != left_party
+            || b.party_ref().as_str() != right_party
+            || a.version() != left_contact_version
+            || b.version() != right_contact_version
+            || a.kind() != ContactPointKind::Email
+            || b.kind() != ContactPointKind::Email
+            || a.status() != ContactPointStatus::Active
+            || b.status() != ContactPointStatus::Active
+            || !a.is_valid_at(now)
+            || !b.is_valid_at(now)
+            || a.normalized_value() != b.normalized_value()
+        {
+            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_SOURCE_CHANGED")));
+        }
+        let verified = a.verification().is_verified() && b.verification().is_verified();
+        if action == "confirm" && (!verified || left.kind() != right.kind()) {
+            return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_VERIFIED_WITNESS_REQUIRED")));
+        }
+        let evidence_ref = merge_digest(&json!([
+            "contact-observation-v1", left_contact, left_contact_version,
+            right_contact, right_contact_version
+        ]));
+        let built = (|| {
+            let signal = d::MatchSignal::try_new(
+                d::SignalKindCode::try_new(if verified {
+                    "shared_verified_email_observation"
+                } else {
+                    "shared_recorded_email_observation"
+                })?,
+                d::SignalSourceCode::try_new("contact_points")?,
+                d::EvidenceReference::try_new(evidence_ref)?,
+                0,
+            )?;
+            d::MatchEvidenceSnapshot::try_new(
+                pair.left().clone(),
+                left_party_version,
+                pair.right().clone(),
+                right_party_version,
+                d::MatcherProfileCode::try_new("contact_observation_v1")?,
+                0,
+                vec![signal],
+                occurred,
+            )
+        })();
+        let snapshot = match built {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Ok(Err(candidate_fault(error))),
+        };
+        if action == "confirm" {
+            let previous = old.as_ref().expect("existing case").current_evidence();
+            if previous.left_party_version() != snapshot.left_party_version()
+                || previous.right_party_version() != snapshot.right_party_version()
+                || previous.signals() != snapshot.signals()
+            {
+                return Ok(Err(candidate_conflict("IDENTITY_CANDIDATE_REFRESH_REQUIRED")));
+            }
+        }
+        Some(snapshot)
+    };
+    let case = if let Some(mut case) = old {
+        let expected = case.version();
+        let result = if action == "refresh" {
+            case.refresh_evidence(d::RefreshDuplicateCandidateEvidence {
+                expected_version: expected,
+                evidence: evidence.expect("refresh evidence"),
+                occurred_at_unix_nanos: occurred,
+            })
+        } else {
+            let reason = d::DecisionReasonCode::try_new(if action == "confirm" {
+                "operator_confirmed_duplicate"
+            } else {
+                "distinct_or_insufficient_evidence"
+            })
+            .expect("static reason");
+            let command = d::DecideDuplicateCandidateCase {
+                expected_version: expected,
+                reason,
+                occurred_at_unix_nanos: occurred,
+            };
+            if action == "confirm" {
+                case.confirm_duplicate(command)
+            } else {
+                case.dismiss(command)
+            }
+        };
+        if let Err(error) = result {
+            return Ok(Err(candidate_fault(error)));
+        }
+        case
+    } else {
+        match d::DuplicateCandidateCase::create(d::CreateDuplicateCandidateCase {
+            evidence: evidence.expect("register evidence"),
+            occurred_at_unix_nanos: occurred,
+        }) {
+            Ok(case) => case,
+            Err(error) => return Ok(Err(candidate_fault(error))),
+        }
+    };
+    let state = String::from_utf8(
+        d::encode_duplicate_candidate_case_state(&case)
+            .map_err(|e| worker::Error::RustError(e.code))?,
+    )
+    .map_err(|e| worker::Error::RustError(e.to_string()))?;
+    // State, indexed witnesses, CAS, receipt and audit share one D1 statement.
+    let mut args = vec![
+        JsValue::from_str(&left_contact),
+        JsValue::from_str(&right_contact),
+        JsValue::from_f64(left_contact_version as f64),
+        JsValue::from_f64(right_contact_version as f64),
+        JsValue::from_str(&state),
+        JsValue::from_f64(case.version() as f64),
+        JsValue::from_str(candidate_status(&case)),
+        JsValue::from_str(&action),
+        JsValue::from_str(&key),
+        JsValue::from_str(&digest),
+        JsValue::from_str(request_id),
+        JsValue::from_str(&actor.identity),
+        JsValue::from_str(tenant),
+        JsValue::from_str(id.as_str()),
+    ];
+    let statement = if let Some(expected) = expected_version {
+        args.push(JsValue::from_f64(expected as f64));
+        "UPDATE crm_identity_candidate_cases SET left_contact=?,right_contact=?,left_contact_version=?,
+         right_contact_version=?,state=?,version=?,status=?,last_action=?,idem_key=?,idem_digest=?,
+         request_id=?,actor=? WHERE tenant=? AND id=? AND version=?"
+    } else {
+        args.push(JsValue::from_str(&left_party));
+        args.push(JsValue::from_str(&right_party));
+        "INSERT INTO crm_identity_candidate_cases(left_contact,right_contact,left_contact_version,
+         right_contact_version,state,version,status,last_action,idem_key,idem_digest,request_id,
+         actor,tenant,id,left_party,right_party) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    };
+    let _acknowledgement = bind(db, statement, &args)?.run().await;
+    let receipt = match super::d1_write::require_receipt(
+        candidate_receipt(db, tenant, &key),
+        "IDENTITY_CANDIDATE_COMMIT_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(receipt) => receipt,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    candidate_committed(receipt, &digest, id.as_str(), request_id)
+}
+
+pub(super) async fn candidate_privacy_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32)> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    let invalid = || worker::Error::RustError("IDENTITY_CANDIDATE_PRIVACY_INVALID".into());
+    let retention = RetentionPolicyId::try_new(
+        candidate_domain::DUPLICATE_CANDIDATE_CASE_STATE_RETENTION_POLICY_ID,
+    )
+    .map_err(|_| invalid())?;
+    let mut resources = Vec::new();
+    let mut after = String::new();
+    let mut pages = 0u32;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT id,left_party,right_party,version,status,state,left_contact,right_contact,
+             left_contact_version,right_contact_version FROM crm_identity_candidate_cases
+             WHERE tenant=? AND (left_party=? OR right_party=?) AND id>? ORDER BY id LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<CandidateCaseRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let case = row.case()?;
+            if row.id <= after
+                || (case.pair().left().as_str() != party_id
+                    && case.pair().right().as_str() != party_id)
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.identity-resolution.candidate-case",
+                    RecordId::try_new(row.id.clone()).map_err(|_| invalid())?,
+                    u64::try_from(case.version()).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after = row.id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    Ok((resources, pages))
 }
