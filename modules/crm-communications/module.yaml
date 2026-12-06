@@ -159,6 +159,21 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.GetEmailMutationReceipt
+    - id: communications.email.create-draft
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.CreateEmailDraft
+    - id: communications.email.get-draft
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.GetEmailDraft
+    - id: communications.email.list-drafts
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailDrafts
   events: []
   objects:
     - communications.telegram_account
@@ -170,6 +185,7 @@ provides:
     - communications.telegram_sync_state
     - communications.email_account
     - communications.email_account_grant
+    - communications.email_draft
   ui_extensions: []
 consumes:
   capabilities: []
@@ -185,6 +201,7 @@ storage:
     - communications.telegram_sync_state
     - communications.email_account
     - communications.email_account_grant
+    - communications.email_draft
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -210,3 +227,4 @@ lifecycle:
     - communications.telegram_sync_state
     - communications.email_account
     - communications.email_account_grant
+    - communications.email_draft

@@ -5,6 +5,7 @@ import { ContactPointService } from "../../../../packages/client/gen/crm/contact
 import {
   EmailAccountMode,
   EmailGrantPermission,
+  EmailDraftState,
   EmailInboxService,
   EmailTransportAvailability,
   TelegramAccountMode,
@@ -95,6 +96,63 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const readerList = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, emailReaderJwt, emailPage);
   assert.equal(readerList.body.accounts[0]?.canRead, true);
   assert.equal(readerList.body.accounts[0]?.canReply, false);
+  const draftId = "email-draft-" + randomUUID();
+  const draftKey = randomUUID();
+  const draftInput = {
+    accountId: emailId, draftId, recipient: "Contact+tag@EXAMPLE.TEST",
+    subject: "Unsent local email", body: "private draft content",
+    precondition: { idempotencyKey: draftKey },
+  };
+  const draftCreate = await fixtureRpc(dispatch, emailRpc.createEmailDraft, owner, draftInput);
+  receipt(draftCreate.body.receipt, draftCreate, 1n);
+  const draftReplay = await fixtureRpc(dispatch, emailRpc.createEmailDraft, owner, draftInput);
+  assert.equal(draftReplay.body.receipt?.replayed, true);
+  const draftConflict = await fixtureRpcError(dispatch, emailRpc.createEmailDraft, owner, {
+    ...draftInput, body: "conflicting body",
+  });
+  assert.equal(draftConflict.status, 400);
+  const draftReceipt = await fixtureRpc(dispatch, emailRpc.getEmailMutationReceipt, owner, {
+    receiptIdempotencyKey: draftKey,
+  });
+  assert.equal(draftReceipt.body.resourceId, draftId);
+  assert.equal(draftReceipt.body.confirmedMutation?.originalRequestId, draftCreate.body.receipt?.requestId);
+  const draftRead = await fixtureRpc(dispatch, emailRpc.getEmailDraft, emailReaderJwt, {
+    accountId: emailId, draftId,
+  });
+  assert.equal(draftRead.body.draft?.state, EmailDraftState.LOCAL_ONLY);
+  assert.equal(draftRead.body.draft?.recipient, "Contact+tag@example.test");
+  assert.equal(draftRead.body.draft?.authorIdentity, ownerEmail);
+  assert.equal(draftRead.body.body, draftInput.body);
+  const readerDraftWrite = await fixtureRpcError(dispatch, emailRpc.createEmailDraft, emailReaderJwt, {
+    ...draftInput, draftId: randomUUID(), precondition: { idempotencyKey: randomUUID() },
+  });
+  assert.equal(readerDraftWrite.status, 403);
+  for (const token of [admin, tenantB, viewer]) {
+    const deniedDraft = await fixtureRpcError(dispatch, emailRpc.getEmailDraft, token, { accountId: emailId, draftId });
+    assert.equal(deniedDraft.status, 403);
+  }
+  const replyId = "email-draft-" + randomUUID();
+  const replyDraft = await fixtureRpc(dispatch, emailRpc.createEmailDraft, owner, {
+    ...draftInput, draftId: replyId, parentDraftId: draftId, body: "local continuation",
+    precondition: { idempotencyKey: randomUUID() },
+  });
+  receipt(replyDraft.body.receipt, replyDraft, 1n);
+  const firstDraftPage = await fixtureRpc(dispatch, emailRpc.listEmailDrafts, owner, {
+    accountId: emailId, threadId: draftId, page: { pageSize: 1 },
+  });
+  assert.equal(firstDraftPage.body.drafts.length, 1);
+  assert.equal(firstDraftPage.body.drafts[0]?.threadId, draftId);
+  const nextDraftToken = firstDraftPage.body.pageInfo?.nextPageToken;
+  assert.ok(nextDraftToken);
+  const secondDraftPage = await fixtureRpc(dispatch, emailRpc.listEmailDrafts, owner, {
+    accountId: emailId, threadId: draftId, page: { pageSize: 1, pageToken: nextDraftToken },
+  });
+  assert.equal(secondDraftPage.body.drafts.length, 1);
+  assert.notEqual(firstDraftPage.body.drafts[0]?.draftId, secondDraftPage.body.drafts[0]?.draftId);
+  const draftStorage = await sql("SELECT state,hex(ciphertext) AS cipher,thread_id FROM crm_email_drafts WHERE tenant='tenant-a' AND account_id=? ORDER BY draft_id", emailId);
+  assert.equal(draftStorage.length, 2);
+  assert.ok(draftStorage.every(row => row.state === "local_only" && row.thread_id === draftId));
+  assert.ok(draftStorage.every(row => !String(row.cipher).toLowerCase().includes(Buffer.from(draftInput.body).toString("hex"))));
   const revokeEmailInput = {
     accountId: emailId, grantId: emailGrantId,
     precondition: { idempotencyKey: randomUUID(), expectedVersion: 1n },
@@ -109,12 +167,14 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(staleRevoke.status, 400);
   const revokedEmailRead = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, emailReaderJwt, emailPage);
   assert.equal(revokedEmailRead.body.accounts.length, 0);
+  const revokedDraftRead = await fixtureRpcError(dispatch, emailRpc.getEmailDraft, emailReaderJwt, { accountId: emailId, draftId });
+  assert.equal(revokedDraftRead.status, 403);
   const emailAudit = await sql("SELECT action FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?) ORDER BY action", emailId, emailGrantId);
   assert.deepEqual(emailAudit.map(row => row.action), [
     "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",
   ]);
   const emailReceipts = await sql("SELECT count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND account_id=?", emailId);
-  assert.equal(Number(emailReceipts[0]?.n), 3);
+  assert.equal(Number(emailReceipts[0]?.n), 5);
   const accountId = "telegram-account-" + randomUUID();
   const activeAccountId = "telegram-account-" + randomUUID();
   const create = async (id: string, expectedId: bigint) => {

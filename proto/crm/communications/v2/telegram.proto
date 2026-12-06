@@ -650,7 +650,72 @@ message GetEmailMutationReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
+
+enum EmailDraftState {
+  EMAIL_DRAFT_STATE_UNSPECIFIED = 0;
+  EMAIL_DRAFT_STATE_LOCAL_ONLY = 1;
+}
+
+// A local draft has no RFC Message-ID, provider receipt or delivery attempt.
+message EmailDraft {
+  string account_id = 1;
+  string draft_id = 2;
+  string thread_id = 3;
+  optional string parent_draft_id = 4;
+  string recipient = 5;
+  string subject = 6;
+  string author_identity = 7;
+  google.protobuf.Timestamp created_at = 8;
+  EmailDraftState state = 9;
+  int64 version = 10;
+}
+
+message CreateEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+  optional string parent_draft_id = 3;
+  string recipient = 4;
+  string subject = 5;
+  string body = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+
+message CreateEmailDraftResponse {
+  string draft_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+}
+
+message GetEmailDraftResponse {
+  EmailDraft draft = 1;
+  string body = 2;
+}
+
+message ListEmailDraftsRequest {
+  string account_id = 1;
+  optional string thread_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+
+message ListEmailDraftsResponse {
+  repeated EmailDraft drafts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service EmailInboxService {
+  rpc CreateEmailDraft(CreateEmailDraftRequest) returns (CreateEmailDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetEmailDraft(GetEmailDraftRequest) returns (GetEmailDraftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEmailDrafts(ListEmailDraftsRequest) returns (ListEmailDraftsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreateEmailAccount(CreateEmailAccountRequest) returns (CreateEmailAccountResponse) {
     option idempotency_level = IDEMPOTENT;
   }

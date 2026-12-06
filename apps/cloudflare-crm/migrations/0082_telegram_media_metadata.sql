@@ -72,7 +72,7 @@ CREATE VIEW crm_email_account_access AS
 CREATE TABLE crm_email_mutation_receipts (
   tenant TEXT NOT NULL REFERENCES crm_tenants(id),
   idempotency_key TEXT NOT NULL,
-  operation TEXT NOT NULL CHECK(operation IN ('account.create','grant.create','grant.revoke')),
+  operation TEXT NOT NULL CHECK(operation IN ('account.create','grant.create','grant.revoke','draft.create')),
   account_id TEXT NOT NULL,
   resource_id TEXT NOT NULL,
   resource_version INTEGER NOT NULL CHECK(resource_version>0),
@@ -154,4 +154,53 @@ CREATE TRIGGER crm_email_grant_revoke_receipt AFTER UPDATE ON crm_email_account_
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.grant.revoke',
    NEW.grant_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+-- Unsent local drafts are not provider observations, verified inbound mail,
+-- outbound attempts or delivery receipts. Encrypt all customer content.
+CREATE TABLE crm_email_drafts (
+  tenant TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  draft_id TEXT NOT NULL CHECK(length(draft_id) BETWEEN 1 AND 128),
+  thread_id TEXT NOT NULL,
+  parent_draft_id TEXT,
+  ciphertext BLOB NOT NULL CHECK(length(ciphertext)>=16),
+  nonce BLOB NOT NULL CHECK(length(nonce)=12),
+  key_version INTEGER NOT NULL CHECK(key_version>0),
+  state TEXT NOT NULL DEFAULT 'local_only' CHECK(state='local_only'),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version=1),
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  actor_identity TEXT NOT NULL CHECK(actor_identity NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(request_id)>0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
+  PRIMARY KEY(tenant,account_id,draft_id),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id),
+  FOREIGN KEY(tenant,account_id,thread_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
+  FOREIGN KEY(tenant,account_id,parent_draft_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
+  CHECK((parent_draft_id IS NULL AND thread_id=draft_id)
+    OR (parent_draft_id IS NOT NULL AND parent_draft_id<>draft_id AND thread_id<>draft_id))
+);
+CREATE INDEX crm_email_draft_timeline ON crm_email_drafts(tenant,account_id,created_at DESC,draft_id DESC);
+CREATE INDEX crm_email_draft_thread ON crm_email_drafts(tenant,account_id,thread_id,created_at DESC,draft_id DESC);
+CREATE TRIGGER crm_email_draft_insert_guard BEFORE INSERT ON crm_email_drafts BEGIN
+ SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_email_account_access x
+  WHERE x.tenant=NEW.tenant AND x.account_id=NEW.account_id AND x.identity=NEW.actor_identity AND x.can_reply=1)
+ OR (NEW.parent_draft_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM crm_email_drafts p
+  WHERE p.tenant=NEW.tenant AND p.account_id=NEW.account_id AND p.draft_id=NEW.parent_draft_id
+    AND p.thread_id=NEW.thread_id))
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_SCOPE_INVALID') END;
+END;
+CREATE TRIGGER crm_email_draft_no_update BEFORE UPDATE ON crm_email_drafts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_draft_no_delete BEFORE DELETE ON crm_email_drafts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_draft_insert_receipt AFTER INSERT ON crm_email_drafts BEGIN
+ INSERT INTO crm_email_mutation_receipts(tenant,idempotency_key,operation,account_id,resource_id,
+   resource_version,actor_identity,payload_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idempotency_key,'draft.create',NEW.account_id,NEW.draft_id,
+   NEW.version,NEW.actor_identity,NEW.payload_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.draft.create',
+   NEW.draft_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;

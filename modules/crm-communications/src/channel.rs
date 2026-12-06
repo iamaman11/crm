@@ -122,6 +122,66 @@ impl EmailAddress {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EmailDraftId(String);
+
+impl EmailDraftId {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, SdkError> {
+        let value = value.into();
+        if value.trim() != value || value.len() > 128 {
+            return Err(invalid("COMMUNICATIONS_EMAIL_DRAFT_ID_INVALID"));
+        }
+        RecordId::try_new(value.clone())
+            .map_err(|_| invalid("COMMUNICATIONS_EMAIL_DRAFT_ID_INVALID"))?;
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A bounded local composition; not an outbound transport command.
+/// The body bound is in bytes to bound encrypted D1 rows and request memory.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EmailDraftContent {
+    recipient: EmailAddress,
+    subject: String,
+    body: String,
+}
+
+impl EmailDraftContent {
+    pub fn try_new(recipient: EmailAddress, subject: String, body: String) -> Result<Self, SdkError> {
+        if subject.len() > 998
+            || subject.chars().any(char::is_control)
+            || body.len() > 65_536
+            || body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || (subject.trim().is_empty() && body.trim().is_empty())
+        {
+            return Err(invalid("COMMUNICATIONS_EMAIL_DRAFT_CONTENT_INVALID"));
+        }
+        Ok(Self {
+            recipient,
+            subject,
+            body,
+        })
+    }
+
+    pub fn recipient(&self) -> &EmailAddress {
+        &self.recipient
+    }
+
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+}
+
 /// Message-ID is opaque, not an address. Preserve both sides verbatim; folding
 /// or deriving an ID from Subject/From may merge unrelated conversations.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -570,5 +630,26 @@ mod tests {
         assert!(
             UnavailableAttachment::try_new(owner, "../file", "application/pdf", None, 100).is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod email_draft_tests {
+    use super::*;
+
+    #[test]
+    fn local_draft_validation_preserves_body_and_rejects_header_injection() {
+        let address = EmailAddress::try_new("A+test@EXAMPLE.TEST").unwrap();
+        let draft = EmailDraftContent::try_new(
+            address.clone(),
+            "Reply".into(),
+            "first\nsecond".into(),
+        )
+        .unwrap();
+        assert_eq!(draft.recipient().as_str(), "A+test@example.test");
+        assert_eq!(draft.body(), "first\nsecond");
+        assert!(EmailDraftContent::try_new(address.clone(), "a\r\nb".into(), "x".into()).is_err());
+        assert!(EmailDraftContent::try_new(address.clone(), "".into(), "".into()).is_err());
+        assert!(EmailDraftContent::try_new(address, "a".into(), "x".repeat(65_537)).is_err());
     }
 }

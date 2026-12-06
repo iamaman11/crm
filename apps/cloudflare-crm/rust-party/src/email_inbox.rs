@@ -2,13 +2,14 @@
 //! No external transport or provider identity assertion is available.
 use super::{access::Actor, bind, now_nanos, telegram_inbox::Page};
 use crm_communications::{
-    AccountMode, ActorIdentity, EmailAccountId, EmailAddress, GrantId, GrantPermission,
-    GrantSubject,
+    AccountMode, ActorIdentity, EmailAccountId, EmailAddress, EmailDraftContent, EmailDraftId,
+    GrantId, GrantPermission, GrantSubject,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
-use worker::{D1Database, D1PreparedStatement, Env};
+use worker::{D1Database, Env, d1::D1PreparedStatement};
+use zeroize::Zeroizing;
 
 #[derive(Debug)]
 pub enum Error {
@@ -83,16 +84,13 @@ async fn lookup(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Stor
     bind(
         db,
         "SELECT resource_id,CAST(resource_version AS TEXT) AS resource_version,operation,\
-         payload_digest,original_request_id FROM crm_email_mutation_receipts \
-         WHERE tenant=? AND actor_identity=? AND idempotency_key=? \
-         AND EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin')",
-        &[
-            j(&actor.tenant),
-            j(&actor.identity),
-            j(key),
-            j(&actor.tenant),
-            j(&actor.identity),
-        ],
+         payload_digest,original_request_id FROM crm_email_mutation_receipts r \
+         WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idempotency_key=?3 \
+         AND ((r.operation='draft.create' AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+           WHERE x.tenant=r.tenant AND x.account_id=r.account_id AND x.identity=?2)) \
+         OR (r.operation<>'draft.create' AND EXISTS (SELECT 1 FROM crm_users \
+           WHERE tenant_id=?1 AND email=?2 AND active=1 AND role='admin')))",
+        &[j(&actor.tenant), j(&actor.identity), j(key)],
     )
     .map_err(|_| Error::Storage)?
     .first::<StoredReceipt>(None)
@@ -105,7 +103,6 @@ pub async fn recover(env: &Env, actor: &Actor, key: &str) -> Result<Option<Store
         return Err(Error::Invalid);
     }
     let db = human_db(env, actor)?;
-    admin(&db, actor).await?;
     lookup(&db, actor, key).await
 }
 
@@ -385,4 +382,270 @@ pub async fn list_grants(
     .results::<GrantView>()
     .map_err(|_| Error::Storage)?;
     Ok(page(items, limit, |item| &item.grant_id))
+}
+
+async fn draft_access(
+    db: &D1Database,
+    actor: &Actor,
+    account: &EmailAccountId,
+    write: bool,
+) -> Result<()> {
+    let found = bind(
+        db,
+        "SELECT account_id FROM crm_email_account_access WHERE tenant=?1 AND account_id=?2 \
+         AND identity=?3 AND (?4=0 OR can_reply=1) LIMIT 1",
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            j(&actor.identity),
+            JsValue::from_f64(if write { 1.0 } else { 0.0 }),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| Error::Storage)?;
+    if found.is_none() {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
+pub struct CreateDraft {
+    pub account: EmailAccountId,
+    pub id: EmailDraftId,
+    pub parent: Option<EmailDraftId>,
+    pub content: EmailDraftContent,
+}
+
+pub async fn create_draft(env: &Env, op: &Mutation<'_>, input: CreateDraft) -> Result<StoredReceipt> {
+    use super::telegram_messages::{email_draft_digest, encrypt_email_draft};
+    let db = human_db(env, op.actor)?;
+    draft_access(&db, op.actor, &input.account, true).await?;
+    if input.parent.as_ref() == Some(&input.id) {
+        return Err(Error::Invalid);
+    }
+    let account = input.account.as_str();
+    let id = input.id.as_str();
+    let parent = input.parent.as_ref().map(EmailDraftId::as_str);
+    let content = (
+        input.content.recipient().as_str(),
+        input.content.subject(),
+        input.content.body(),
+    );
+    let payload = Zeroizing::new(serde_json::to_string(&content).map_err(|_| Error::Storage)?);
+    let intent = Zeroizing::new(
+        serde_json::to_string(&(id, parent, &content)).map_err(|_| Error::Storage)?,
+    );
+    let hash = email_draft_digest(env, &op.actor.tenant, account, &intent)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let validate = |saved: StoredReceipt| {
+        if saved.operation != "draft.create" || saved.payload_digest != hash {
+            Err(Error::Conflict)
+        } else {
+            Ok(saved)
+        }
+    };
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    let (ciphertext, nonce, version) =
+        encrypt_email_draft(env, &op.actor.tenant, account, id, &payload)
+            .await
+            .map_err(|_| Error::Storage)?;
+    let result = bind(
+        &db,
+        "INSERT INTO crm_email_drafts(tenant,account_id,draft_id,thread_id,parent_draft_id,\
+         ciphertext,nonce,key_version,created_at,actor_identity,request_id,idempotency_key,payload_digest) \
+         SELECT ?1,?2,?3,COALESCE((SELECT thread_id FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4),?3),?4, \
+         ?5,?6,?7,CAST(?8 AS INTEGER),?9,?10,?11,?12 \
+         WHERE EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=?1 AND x.account_id=?2 AND x.identity=?9 AND x.can_reply=1) \
+         AND (?4 IS NULL OR EXISTS(SELECT 1 FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4)) \
+         ON CONFLICT DO NOTHING",
+        &[
+            j(&op.actor.tenant),
+            j(account),
+            j(id),
+            parent.map_or(JsValue::NULL, j),
+            js_sys::Uint8Array::from(ciphertext.as_slice()).buffer().into(),
+            js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),
+            JsValue::from_f64(f64::from(version)),
+            j(&now_nanos().to_string()),
+            j(&op.actor.identity),
+            j(op.request_id),
+            j(op.key),
+            j(&hash),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .run()
+    .await;
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    draft_access(&db, op.actor, &input.account, true).await?;
+    match result {
+        Ok(_) => Err(Error::Conflict),
+        Err(_) => Err(Error::Unconfirmed),
+    }
+}
+
+#[derive(Deserialize)]
+struct DraftRow {
+    draft_id: String,
+    thread_id: String,
+    parent_draft_id: Option<String>,
+    actor_identity: String,
+    created_at: String,
+    ciphertext: Vec<u8>,
+    nonce: Vec<u8>,
+    key_version: u32,
+}
+
+pub struct DraftView {
+    pub account_id: String,
+    pub draft_id: String,
+    pub thread_id: String,
+    pub parent_draft_id: Option<String>,
+    pub actor_identity: String,
+    pub created_at: String,
+    pub content: EmailDraftContent,
+}
+
+const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.actor_identity,\
+    CAST(d.created_at AS TEXT) AS created_at,d.ciphertext,d.nonce,d.key_version";
+
+async fn decode_draft(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    row: DraftRow,
+) -> Result<DraftView> {
+    let payload = super::telegram_messages::decrypt_email_draft(
+        env,
+        &actor.tenant,
+        account.as_str(),
+        &row.draft_id,
+        row.key_version,
+        &row.nonce,
+        &row.ciphertext,
+    )
+    .await
+    .map_err(|_| Error::Storage)?;
+    let (recipient, subject, body): (String, String, String) =
+        serde_json::from_str(&payload).map_err(|_| Error::Storage)?;
+    let content = EmailDraftContent::try_new(
+        EmailAddress::try_new(&recipient).map_err(|_| Error::Storage)?,
+        subject,
+        body,
+    )
+    .map_err(|_| Error::Storage)?;
+    Ok(DraftView {
+        account_id: account.as_str().to_owned(),
+        draft_id: row.draft_id,
+        thread_id: row.thread_id,
+        parent_draft_id: row.parent_draft_id,
+        actor_identity: row.actor_identity,
+        created_at: row.created_at,
+        content,
+    })
+}
+
+pub async fn get_draft(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    id: &EmailDraftId,
+) -> Result<DraftView> {
+    let db = human_db(env, actor)?;
+    let sql = format!(
+        "SELECT {DRAFT_COLUMNS} FROM crm_email_drafts d \
+         WHERE d.tenant=?1 AND d.account_id=?2 AND d.draft_id=?3 \
+         AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?4)"
+    );
+    let row = bind(
+        &db,
+        &sql,
+        &[j(&actor.tenant), j(account.as_str()), j(id.as_str()), j(&actor.identity)],
+    )
+    .map_err(|_| Error::Storage)?
+    .first::<DraftRow>(None)
+    .await
+    .map_err(|_| Error::Storage)?
+    .ok_or(Error::Forbidden)?;
+    let view = decode_draft(env, actor, account, row).await?;
+    draft_access(&db, actor, account, false).await?;
+    Ok(view)
+}
+
+pub async fn list_drafts(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    thread: Option<&EmailDraftId>,
+    token: &str,
+    limit: u32,
+) -> Result<Page<DraftView>> {
+    if !(1..=100).contains(&limit) || token.len() > 160 {
+        return Err(Error::Invalid);
+    }
+    let (time, id) = if token.is_empty() {
+        (JsValue::NULL, JsValue::NULL)
+    } else {
+        let (time, id) = token.split_once(':').ok_or(Error::Invalid)?;
+        if time
+            .parse::<i64>()
+            .ok()
+            .is_none_or(|value| value < 0 || value.to_string() != time)
+        {
+            return Err(Error::Invalid);
+        }
+        EmailDraftId::try_new(id).map_err(|_| Error::Invalid)?;
+        (j(time), j(id))
+    };
+    let db = human_db(env, actor)?;
+    draft_access(&db, actor, account, false).await?;
+    let sql = format!(
+        "SELECT {DRAFT_COLUMNS} FROM crm_email_drafts d WHERE d.tenant=?1 AND d.account_id=?2 \
+         AND (?3 IS NULL OR d.thread_id=?3) \
+         AND (?4 IS NULL OR d.created_at<CAST(?4 AS INTEGER) OR (d.created_at=CAST(?4 AS INTEGER) AND d.draft_id<?5)) \
+         AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?6) \
+         ORDER BY d.created_at DESC,d.draft_id DESC LIMIT ?7"
+    );
+    let mut rows = bind(
+        &db,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            thread.map_or(JsValue::NULL, |value| j(value.as_str())),
+            time,
+            id,
+            j(&actor.identity),
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .all()
+    .await
+    .map_err(|_| Error::Storage)?
+    .results::<DraftRow>()
+    .map_err(|_| Error::Storage)?;
+    let next_page_token = if rows.len() > limit as usize {
+        rows.truncate(limit as usize);
+        rows.last()
+            .map(|row| format!("{}:{}", row.created_at, row.draft_id))
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(decode_draft(env, actor, account, row).await?);
+    }
+    draft_access(&db, actor, account, false).await?;
+    Ok(Page {
+        items,
+        next_page_token,
+    })
 }

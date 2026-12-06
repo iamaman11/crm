@@ -2553,6 +2553,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.EmailInboxService/CreateEmailDraft",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/GetEmailDraft",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailDrafts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.EmailInboxService/CreateEmailAccount",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -2585,7 +2603,7 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
         "/crm.communications.v2.EmailInboxService/GetEmailMutationReceipt",
         RpcPolicy {
-            permission: RpcPermission::AdminRead,
+            permission: RpcPermission::Read,
         },
     ),
     (

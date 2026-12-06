@@ -162,6 +162,16 @@ async fn message_key(
     account_id: &str,
     version: u32,
 ) -> Result<Zeroizing<[u8; 32]>, OwnerConnectionError> {
+    message_key_for(env, tenant, account_id, version, MESSAGE_AAD_DOMAIN).await
+}
+
+async fn message_key_for(
+    env: &Env,
+    tenant: &str,
+    account_id: &str,
+    version: u32,
+    domain: &str,
+) -> Result<Zeroizing<[u8; 32]>, OwnerConnectionError> {
     if version != MESSAGE_KEY_VERSION {
         return storage_error();
     }
@@ -171,7 +181,7 @@ async fn message_key(
         .to_string();
     let root = decode_hex_key(&master)?;
     master.zeroize();
-    let context = format!("{MESSAGE_AAD_DOMAIN}\0{tenant}\0{account_id}\0{version}");
+    let context = format!("{domain}\0{tenant}\0{account_id}\0{version}");
     Ok(Zeroizing::new(hmac_sha256(
         root.as_ref(),
         context.as_bytes(),
@@ -360,6 +370,61 @@ pub(crate) async fn decrypt_message(
     let key = message_key(env, tenant, account_id, version).await?;
     let aad = message_aad(tenant, account_id, conversation_id);
     aes_gcm_decrypt(&key, nonce, &aad, ciphertext).await
+}
+
+// Email local storage uses the existing protected root with disjoint key
+// derivation and record-bound associated data. No external provider is used.
+const EMAIL_DRAFT_DOMAIN: &str = "crm-email-draft-v1";
+
+pub(crate) async fn encrypt_email_draft(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    draft: &str,
+    payload: &str,
+) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
+    let key = message_key_for(env, tenant, account, MESSAGE_KEY_VERSION, EMAIL_DRAFT_DOMAIN).await?;
+    let nonce = random_nonce()?;
+    let aad = format!("{EMAIL_DRAFT_DOMAIN}\0{tenant}\0{account}\0{draft}");
+    let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), payload.as_bytes()).await?;
+    Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
+}
+
+pub(crate) async fn decrypt_email_draft(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    draft: &str,
+    version: u32,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<String>, OwnerConnectionError> {
+    let key = message_key_for(env, tenant, account, version, EMAIL_DRAFT_DOMAIN).await?;
+    let aad = format!("{EMAIL_DRAFT_DOMAIN}\0{tenant}\0{account}\0{draft}");
+    aes_gcm_decrypt(&key, nonce, aad.as_bytes(), ciphertext).await
+}
+
+pub(crate) async fn email_draft_digest(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    intent: &str,
+) -> Result<String, OwnerConnectionError> {
+    use std::fmt::Write as _;
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        "crm-email-draft-intent-v1",
+    )
+    .await?;
+    let hash = hmac_sha256(key.as_ref(), intent.as_bytes());
+    let mut result = String::with_capacity(64);
+    for byte in hash {
+        write!(&mut result, "{byte:02x}").map_err(|_| OwnerConnectionError::Storage)?;
+    }
+    Ok(result)
 }
 
 fn stable_id(prefix: &str, parts: &[&str]) -> String {

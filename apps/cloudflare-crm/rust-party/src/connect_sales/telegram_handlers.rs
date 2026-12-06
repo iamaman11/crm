@@ -1454,7 +1454,122 @@ fn email_grant(
     })
 }
 
+fn email_draft_id(value: &str) -> std::result::Result<crm_communications::EmailDraftId, ConnectError> {
+    crm_communications::EmailDraftId::try_new(value)
+        .map_err(|_| email_error(crate::email_inbox::Error::Invalid))
+}
+
+fn email_draft(
+    item: &crate::email_inbox::DraftView,
+) -> std::result::Result<telegram_wire::EmailDraft, ConnectError> {
+    Ok(telegram_wire::EmailDraft {
+        account_id: item.account_id.clone(),
+        draft_id: item.draft_id.clone(),
+        thread_id: item.thread_id.clone(),
+        parent_draft_id: item.parent_draft_id.clone(),
+        recipient: item.content.recipient().as_str().to_owned(),
+        subject: item.content.subject().to_owned(),
+        author_identity: item.actor_identity.clone(),
+        created_at: Some(
+            timestamp_nanos(&item.created_at)
+                .ok_or_else(|| email_error(crate::email_inbox::Error::Storage))?,
+        )
+        .into(),
+        state: telegram_wire::EmailDraftState::EMAIL_DRAFT_STATE_LOCAL_ONLY.into(),
+        version: 1,
+        ..Default::default()
+    })
+}
+
 impl telegram_wire::EmailInboxService for EmailInboxV2Service {
+    #[worker::send]
+    async fn create_email_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::CreateEmailDraftRequest>,
+    ) -> ServiceResult<telegram_wire::CreateEmailDraftResponse> {
+        use crm_communications::{EmailAddress, EmailDraftContent};
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let address = EmailAddress::try_new(&input.recipient)
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let content = EmailDraftContent::try_new(address, input.subject, input.body)
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let saved = crate::email_inbox::create_draft(
+            &self.env,
+            &self.email_op(&key),
+            crate::email_inbox::CreateDraft {
+                account: email_id(&input.account_id)?,
+                id: email_draft_id(&input.draft_id)?,
+                parent: input.parent_draft_id.as_deref().map(email_draft_id).transpose()?,
+                content,
+            },
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::CreateEmailDraftResponse {
+            draft_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_email_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetEmailDraftRequest>,
+    ) -> ServiceResult<telegram_wire::GetEmailDraftResponse> {
+        let item = crate::email_inbox::get_draft(
+            &self.env,
+            &self.actor,
+            &email_id(req.account_id)?,
+            &email_draft_id(req.draft_id)?,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::GetEmailDraftResponse {
+            draft: Some(email_draft(&item)?).into(),
+            body: item.content.body().to_owned(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_email_drafts(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListEmailDraftsRequest>,
+    ) -> ServiceResult<telegram_wire::ListEmailDraftsResponse> {
+        let limit = inbox_page_size(req.page.page_size)?;
+        let token = req.page.page_token.to_owned();
+        let input = req.to_owned_message();
+        let thread = input.thread_id.as_deref().map(email_draft_id).transpose()?;
+        let page = crate::email_inbox::list_drafts(
+            &self.env,
+            &self.actor,
+            &email_id(&input.account_id)?,
+            thread.as_ref(),
+            &token,
+            limit,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::ListEmailDraftsResponse {
+            drafts: page
+                .items
+                .iter()
+                .map(email_draft)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_email_account(
         &self,
