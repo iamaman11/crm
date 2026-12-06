@@ -99,6 +99,8 @@ lifecycle:
             "/crm.support.v2.CaseDepthService/ListFeedbackSurveys",
             "/crm.support.v2.CaseDepthService/CaptureCaseFeedback",
             "/crm.support.v2.CaseDepthService/ListCaseFeedback",
+            "/crm.support.v2.CaseDepthService/RecordCaseFeedbackEvidence",
+            "/crm.support.v2.CaseDepthService/ListCaseFeedbackEvidence",
             "/crm.support.v2.CaseDepthService/RecordKnowledgeOutcome",
             "/crm.support.v2.CaseDepthService/SearchCaseKnowledge",
             "/crm.support.v2.CaseDepthService/GetDeflectionMetrics",
@@ -132,6 +134,7 @@ lifecycle:
             "/crm.support.v2.CaseService/GetCase",
             "/crm.support.v2.CaseService/ListCases",
             "/crm.support.v2.CaseService/ListCaseEvents",
+            "/crm.support.v2.CaseService/GetServiceReport",
         }
         sla_paths = {
             "/crm.support.v2.SlaService/SaveBusinessCalendar",
