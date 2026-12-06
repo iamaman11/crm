@@ -39,7 +39,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     },{signal})).confirmedMutation,
     refresh:async()=>{await candidateReview.reload();}
   });
-  const reviewAction=(action:"register"|"refresh"|"confirm"|"dismiss")=>void reviewMutation.runIntent(()=>{
+  const reviewAction=(action:"register"|"refresh"|"confirm"|"dismiss"|"reopen")=>void reviewMutation.runIntent(()=>{
     const c=activeCandidate,record=candidateReview.data;
     if(!c?.firstParty||!c.secondParty||!record?.caseId)throw Error("Выберите пару и прочитайте решение.");
     if(action==="confirm"&&!reviewAttested)throw Error("Требуется ручная проверка оператора.");
@@ -281,6 +281,14 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
               <ul>{candidateReview.data.candidateCase.evidenceHistory.map((e,i)=><li key={i}>
                 Версии участников {e.leftPartyVersion.toString()} / {e.rightPartyVersion.toString()} · {e.signalKinds.join(", ")}
               </li>)}</ul>
+              {candidateReview.data.candidateCase.supersededDecisions.length>0&&<ul>
+                {candidateReview.data.candidateCase.supersededDecisions.map(d=><li key={d.version.toString()}>
+                  Предыдущее решение v{d.version.toString()}: {d.status} · {d.reason}
+                </li>)}
+              </ul>}
+              {candidateReview.data.candidateCase.status!=="open"&&
+                <Button variant="secondary" disabled={reviewMutation.busy||reviewMutation.pending}
+                  onClick={()=>reviewAction("reopen")}>Новое рассмотрение (изменённые доказательства)</Button>}
               {candidateReview.data.candidateCase.status==="open"&&<>
                 <Button variant="secondary" disabled={reviewMutation.busy||reviewMutation.pending}
                   onClick={()=>reviewAction("refresh")}>Обновить доказательства</Button>{" "}

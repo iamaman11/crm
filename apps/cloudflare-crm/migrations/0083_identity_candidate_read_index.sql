@@ -91,7 +91,7 @@ CREATE TABLE crm_identity_candidate_cases (
  state TEXT NOT NULL,
  version INTEGER NOT NULL CHECK(version>0),
  status TEXT NOT NULL CHECK(status IN ('open','dismissed','confirmed_duplicate')),
- last_action TEXT NOT NULL CHECK(last_action IN ('register','refresh','confirm','dismiss')),
+ last_action TEXT NOT NULL CHECK(last_action IN ('register','refresh','confirm','dismiss','reopen')),
  idem_key TEXT NOT NULL,
  idem_digest TEXT NOT NULL,
  request_id TEXT NOT NULL,
@@ -126,6 +126,7 @@ CREATE TRIGGER crm_identity_candidate_create_guard BEFORE INSERT ON crm_identity
    OR json_extract(NEW.state,'$.version') IS NOT NEW.version
    OR json_extract(NEW.state,'$.status') IS NOT NEW.status
    OR json_array_length(NEW.state,'$.evidence_history')!=1
+   OR COALESCE(json_array_length(NEW.state,'$.superseded_decisions'),0)!=0
  THEN RAISE(ABORT,'IDENTITY_CANDIDATE_CREATE_INVALID') END;
  SELECT CASE WHEN
    NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.left_party
@@ -144,25 +145,47 @@ CREATE TRIGGER crm_identity_candidate_create_guard BEFORE INSERT ON crm_identity
  THEN RAISE(ABORT,'IDENTITY_CANDIDATE_SOURCE_CHANGED') END;
 END;
 CREATE TRIGGER crm_identity_candidate_update_guard BEFORE UPDATE ON crm_identity_candidate_cases BEGIN
- SELECT CASE WHEN OLD.status!='open' OR NEW.tenant!=OLD.tenant OR NEW.id!=OLD.id
+ SELECT CASE WHEN NEW.tenant!=OLD.tenant OR NEW.id!=OLD.id
    OR NEW.left_party!=OLD.left_party OR NEW.right_party!=OLD.right_party OR NEW.version!=OLD.version+1
-   OR NOT ((NEW.last_action='refresh' AND NEW.status='open')
-        OR (NEW.last_action='confirm' AND NEW.status='confirmed_duplicate')
-        OR (NEW.last_action='dismiss' AND NEW.status='dismissed'))
+   OR NOT ((OLD.status='open' AND NEW.last_action='refresh' AND NEW.status='open')
+        OR (OLD.status='open' AND NEW.last_action='confirm' AND NEW.status='confirmed_duplicate')
+        OR (OLD.status='open' AND NEW.last_action='dismiss' AND NEW.status='dismissed')
+        OR (OLD.status!='open' AND NEW.last_action='reopen' AND NEW.status='open'))
+   OR json_extract(NEW.state,'$.created_at_unix_nanos') IS NOT json_extract(OLD.state,'$.created_at_unix_nanos')
+   OR json_extract(NEW.state,'$.updated_at_unix_nanos')<=json_extract(OLD.state,'$.updated_at_unix_nanos')
+   OR (NEW.last_action!='reopen' AND
+       COALESCE(json_extract(NEW.state,'$.superseded_decisions'),'[]')!=
+       COALESCE(json_extract(OLD.state,'$.superseded_decisions'),'[]'))
+   OR (NEW.last_action='reopen' AND (
+       COALESCE(json_array_length(NEW.state,'$.superseded_decisions'),0)!=
+          COALESCE(json_array_length(OLD.state,'$.superseded_decisions'),0)+1
+       OR json_remove(json_extract(NEW.state,'$.superseded_decisions'),'$[#-1]')!=
+          COALESCE(json_extract(OLD.state,'$.superseded_decisions'),'[]')
+       OR json_extract(NEW.state,'$.superseded_decisions[#-1].version') IS NOT OLD.version
+       OR json_extract(NEW.state,'$.superseded_decisions[#-1].status') IS NOT OLD.status
+       OR json_extract(NEW.state,'$.superseded_decisions[#-1].reason') IS NOT json_extract(OLD.state,'$.decision_reason')
+       OR json_extract(NEW.state,'$.superseded_decisions[#-1].evidence_count') IS NOT json_array_length(OLD.state,'$.evidence_history')
+       OR json_extract(NEW.state,'$.superseded_decisions[#-1].decided_at_unix_nanos') IS NOT json_extract(OLD.state,'$.updated_at_unix_nanos')
+       OR json_extract(NEW.state,'$.decision_reason') IS NOT NULL
+       OR json_extract(NEW.state,'$.evidence_history[#-1].generated_at_unix_nanos')<=json_extract(OLD.state,'$.updated_at_unix_nanos')
+       OR (NEW.left_contact=OLD.left_contact AND NEW.right_contact=OLD.right_contact
+          AND NEW.left_contact_version=OLD.left_contact_version AND NEW.right_contact_version=OLD.right_contact_version
+          AND json_extract(NEW.state,'$.evidence_history[#-1].left_party_version')=json_extract(OLD.state,'$.evidence_history[#-1].left_party_version')
+          AND json_extract(NEW.state,'$.evidence_history[#-1].right_party_version')=json_extract(OLD.state,'$.evidence_history[#-1].right_party_version'))))
    OR json_extract(NEW.state,'$.case_id') IS NOT NEW.id
    OR json_extract(NEW.state,'$.left_party_id') IS NOT NEW.left_party
    OR json_extract(NEW.state,'$.right_party_id') IS NOT NEW.right_party
    OR json_extract(NEW.state,'$.version') IS NOT NEW.version
    OR json_extract(NEW.state,'$.status') IS NOT NEW.status
-   OR (NEW.last_action='refresh' AND (json_array_length(NEW.state,'$.evidence_history')!=json_array_length(OLD.state,'$.evidence_history')+1
+   OR (NEW.last_action IN ('refresh','reopen') AND (json_array_length(NEW.state,'$.evidence_history')!=json_array_length(OLD.state,'$.evidence_history')+1
        OR json_remove(json_extract(NEW.state,'$.evidence_history'),'$[#-1]')!=json_extract(OLD.state,'$.evidence_history')))
-   OR (NEW.last_action!='refresh' AND (NEW.left_contact!=OLD.left_contact OR NEW.right_contact!=OLD.right_contact
+   OR (NEW.last_action NOT IN ('refresh','reopen') AND (NEW.left_contact!=OLD.left_contact OR NEW.right_contact!=OLD.right_contact
        OR NEW.left_contact_version!=OLD.left_contact_version OR NEW.right_contact_version!=OLD.right_contact_version
        OR json_extract(NEW.state,'$.evidence_history')!=json_extract(OLD.state,'$.evidence_history')))
  THEN RAISE(ABORT,'IDENTITY_CANDIDATE_TRANSITION_INVALID') END;
 END;
 CREATE TRIGGER crm_identity_candidate_update_sources BEFORE UPDATE ON crm_identity_candidate_cases
-WHEN NEW.last_action IN ('refresh','confirm') BEGIN
+WHEN NEW.last_action IN ('refresh','confirm','reopen') BEGIN
  SELECT CASE WHEN
    NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.left_party
      AND p.version=json_extract(NEW.state,'$.evidence_history[#-1].left_party_version'))

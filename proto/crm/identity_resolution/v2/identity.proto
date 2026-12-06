@@ -162,6 +162,13 @@ message CandidateEvidenceVersion {
   repeated string signal_kinds = 4;
   int64 generated_at_unix_nanos = 5;
 }
+message SupersededCandidateDecision {
+  int64 version = 1;
+  uint32 evidence_count = 2;
+  string status = 3;
+  string reason = 4;
+  int64 decided_at_unix_nanos = 5;
+}
 message DuplicateCandidateCase {
   string case_id = 1;
   string left_party_id = 2;
@@ -170,6 +177,7 @@ message DuplicateCandidateCase {
   int64 version = 5;
   repeated CandidateEvidenceVersion evidence_history = 6;
   optional string decision_reason = 7;
+  repeated SupersededCandidateDecision superseded_decisions = 8;
 }
 message ReviewDuplicateCandidateRequest {
   string left_party_id = 1;
@@ -180,7 +188,7 @@ message ReviewDuplicateCandidateRequest {
   string right_contact_point_id = 6;
   int64 left_contact_version = 7;
   int64 right_contact_version = 8;
-  // register, refresh, confirm, dismiss. Decisions use stored witnesses.
+  // register, refresh, confirm, dismiss, reopen. Reopen requires new evidence.
   string action = 9;
   crm.core.v2.MutationPrecondition precondition = 10;
 }

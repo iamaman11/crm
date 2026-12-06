@@ -1259,7 +1259,7 @@ pub(super) async fn review_candidate(
         || !(8..=120).contains(&key.len())
         || !matches!(
             action.as_str(),
-            "register" | "refresh" | "confirm" | "dismiss"
+            "register" | "refresh" | "confirm" | "dismiss" | "reopen"
         )
         || (action == "register") != expected_version.is_none()
     {
@@ -1306,7 +1306,8 @@ pub(super) async fn review_candidate(
     }
     let old = row.as_ref().map(CandidateCaseRow::case).transpose()?;
     if let Some(case) = &old
-        && (expected_version != Some(case.version()) || candidate_status(case) != "open")
+        && (expected_version != Some(case.version())
+            || (candidate_status(case) == "open") == (action == "reopen"))
     {
         return Ok(Err(candidate_conflict(
             "IDENTITY_CANDIDATE_VERSION_OR_STATUS_CONFLICT",
@@ -1437,6 +1438,12 @@ pub(super) async fn review_candidate(
             case.refresh_evidence(d::RefreshDuplicateCandidateEvidence {
                 expected_version: expected,
                 evidence: evidence.expect("refresh evidence"),
+                occurred_at_unix_nanos: occurred,
+            })
+        } else if action == "reopen" {
+            case.supersede_decision(d::RefreshDuplicateCandidateEvidence {
+                expected_version: expected,
+                evidence: evidence.expect("superseding evidence"),
                 occurred_at_unix_nanos: occurred,
             })
         } else {

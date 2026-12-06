@@ -715,6 +715,43 @@ export async function verifyIdentityCandidateScale(
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",staleMerge.precondition.idempotencyKey),0);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),afterWitness);
  assert.equal((await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body.receipt?.replayed,true);
+ // Restore the original shared address through its owner and verify again.
+ await fixtureRpc(dispatch,ContactPointService.method.updateContactPoint,admin,{
+   contactPointId:verifiedContacts[0]!,value:"identity-scale-admin@example.test",status:1,
+   preferred:false,precondition:{expectedVersion:3n,idempotencyKey:scalePrefix+"review-restore-witness"}
+ });
+ await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,admin,{
+   contactPointId:verifiedContacts[0]!,precondition:{expectedVersion:4n,idempotencyKey:scalePrefix+"review-reverify-witness"}
+ });
+ const reopenIntent={...confirmIntent,action:"reopen",leftContactVersion:5n,
+   precondition:{expectedVersion:3n,idempotencyKey:scalePrefix+"review-reopen"}};
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,viewer,reopenIntent,403);
+ const reopened=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,reopenIntent)).body;
+ assert.equal(reopened.candidateCase?.version,4n);
+ assert.equal(reopened.candidateCase?.status,"open");
+ assert.equal(reopened.candidateCase?.supersededDecisions[0]?.version,3n);
+ assert.equal(reopened.candidateCase?.supersededDecisions[0]?.status,"confirmed_duplicate");
+ assert.equal(reopened.candidateCase?.supersededDecisions[0]?.evidenceCount,2);
+ assert.deepEqual(reopened.candidateCase?.evidenceHistory.slice(0,2),confirmed.candidateCase?.evidenceHistory);
+ assert.equal((await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,reopenIntent)).body.receipt?.replayed,true);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{...staleMerge,reviewedCandidate:linkedIntent.reviewedCandidate},409);
+ const reconfirmed=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{
+   ...reopenIntent,action:"confirm",precondition:{expectedVersion:4n,idempotencyKey:scalePrefix+"review-reconfirm"}
+ })).body;
+ assert.equal(reconfirmed.candidateCase?.version,5n);
+ assert.deepEqual(reconfirmed.candidateCase?.supersededDecisions,reopened.candidateCase?.supersededDecisions);
+ assert.equal((await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,{caseId:positiveId})).body.reviewFreshness,"current");
+ assert.equal((await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body.receipt?.replayed,true);
+ const nextMerge=boundaryIntent(scalePrefix+"review-new-round-merge",verifiedPair[0],verifiedPair[1]);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{...nextMerge,reviewedCandidate:linkedIntent.reviewedCandidate},409);
+ const nextLinked=(await fixtureRpc(dispatch,methods.mergeParty,admin,{
+   ...nextMerge,reviewedCandidate:{caseId:positiveId,caseVersion:5n}
+ })).body;
+ assert.equal(nextLinked.operation?.reviewedCandidate?.caseVersion,5n);
+ assert.equal((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:linkedMerge.operationId})).body.operation?.reviewedCandidate?.caseVersion,3n);
+ console.log(JSON.stringify({event:"crm.native-w8-superseding-review",result:"PASS",
+   original_evidence_preserved:true,terminal_decision_preserved:true,version_cas:true,
+   replay:true,viewer_denied:true,old_merge_reference_preserved:true,new_merge_version:true}));
  console.log(JSON.stringify({event:"crm.native-w8-reviewed-merge",result:"PASS",review_required:true,
    stale_review_denied:true,dismissed_denied:true,immutable_decision:true,replay_after_unmerge:true,
    direct_trigger_denial:true,read_freshness:true,changed_witness_denied:true,read_only:true}));

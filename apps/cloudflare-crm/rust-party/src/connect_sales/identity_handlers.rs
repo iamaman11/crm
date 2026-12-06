@@ -86,6 +86,27 @@ impl IdentityV2Service {
             decision_reason: case
                 .decision_reason()
                 .map(|reason| reason.as_str().to_owned()),
+            superseded_decisions: case
+                .superseded_decisions()
+                .iter()
+                .map(|decision| identity_wire::SupersededCandidateDecision {
+                    version: decision.version,
+                    evidence_count: decision.evidence_count as u32,
+                    status: match decision.status {
+                        crm_identity_resolution::DuplicateCandidateCaseStatus::Dismissed => {
+                            "dismissed"
+                        }
+                        crm_identity_resolution::DuplicateCandidateCaseStatus::ConfirmedDuplicate => {
+                            "confirmed_duplicate"
+                        }
+                        crm_identity_resolution::DuplicateCandidateCaseStatus::Open => "open",
+                    }
+                    .to_owned(),
+                    reason: decision.reason.as_str().to_owned(),
+                    decided_at_unix_nanos: decision.decided_at_unix_nanos,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -101,7 +122,7 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
         let input = req.to_owned_message();
         let left = PartyV3Service::valid_id(&input.left_party_id)?;
         let right = PartyV3Service::valid_id(&input.right_party_id)?;
-        if matches!(input.action.as_str(), "register" | "refresh") {
+        if matches!(input.action.as_str(), "register" | "refresh" | "reopen") {
             PartyV3Service::valid_id(&input.left_contact_point_id)?;
             PartyV3Service::valid_id(&input.right_contact_point_id)?;
         }
