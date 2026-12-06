@@ -89,6 +89,8 @@ mod support_cases;
 #[cfg(feature = "native")]
 mod support_depth;
 #[cfg(feature = "native")]
+mod support_feedback;
+#[cfg(feature = "native")]
 mod support_reporting;
 #[cfg(feature = "native")]
 mod support_routing;
@@ -1296,6 +1298,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.support.v2.CaseDepthService/ListFeedbackSurveys",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/RecordCaseFeedbackEvidence",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseDepthService/ListCaseFeedbackEvidence",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

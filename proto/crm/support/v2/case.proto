@@ -963,7 +963,96 @@ message GetCaseDepthReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
 }
 
+
+enum FeedbackEvidenceSource {
+  FEEDBACK_EVIDENCE_SOURCE_UNSPECIFIED = 0;
+  FEEDBACK_EVIDENCE_SOURCE_CONTACT_NOTE = 1;
+  FEEDBACK_EVIDENCE_SOURCE_DOCUMENT_REFERENCE = 2;
+  FEEDBACK_EVIDENCE_SOURCE_STAFF_ATTESTATION = 3;
+}
+
+enum FeedbackEvidenceOutcome {
+  FEEDBACK_EVIDENCE_OUTCOME_UNSPECIFIED = 0;
+  FEEDBACK_EVIDENCE_OUTCOME_ANSWER = 1;
+  FEEDBACK_EVIDENCE_OUTCOME_NO_RESPONSE = 2;
+}
+
+enum FeedbackMeasurement {
+  FEEDBACK_MEASUREMENT_UNSPECIFIED = 0;
+  FEEDBACK_MEASUREMENT_CSAT = 1;
+  FEEDBACK_MEASUREMENT_NPS = 2;
+  FEEDBACK_MEASUREMENT_CES = 3;
+}
+
+message CaseFeedbackEvidence {
+  string case_id = 1;
+  string survey_id = 2;
+  string reference = 3;
+  int64 version = 4;
+  int64 case_version = 5;
+  int64 survey_version = 6;
+  FeedbackMeasurement measurement = 7;
+  FeedbackEvidenceSource source = 8;
+  FeedbackEvidenceOutcome outcome = 9;
+  optional int32 score = 10;
+  string evidence = 11;
+  string correction = 12;
+  string actor = 13;
+  google.protobuf.Timestamp occurred_at = 14;
+  string request_id = 15;
+}
+
+message RecordCaseFeedbackEvidenceRequest {
+  string case_id = 1;
+  string survey_id = 2;
+  string reference = 3;
+  int64 case_version = 4;
+  int64 survey_version = 5;
+  FeedbackEvidenceSource source = 6;
+  FeedbackEvidenceOutcome outcome = 7;
+  optional int32 score = 8;
+  string evidence = 9;
+  string correction = 10;
+  crm.core.v2.MutationPrecondition precondition = 11;
+}
+
+message RecordCaseFeedbackEvidenceResponse {
+  CaseFeedbackEvidence record = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message FeedbackMeasurementSummary {
+  FeedbackMeasurement measurement = 1;
+  uint32 attempts = 2;
+  uint32 responses = 3;
+  uint32 no_response = 4;
+  // CSAT positive percentage (4/5); NPS promoters minus detractors
+  // percentage points; CES arithmetic mean. Denominator is responses.
+  optional double metric = 5;
+}
+
+message ListCaseFeedbackEvidenceRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  bool include_history = 3;
+}
+
+message ListCaseFeedbackEvidenceResponse {
+  repeated CaseFeedbackEvidence records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+  // Page-local summary of current revisions only; omitted for history.
+  repeated FeedbackMeasurementSummary summary = 4;
+  bool complete_scope = 5;
+}
+
 service CaseDepthService {
+  rpc RecordCaseFeedbackEvidence(RecordCaseFeedbackEvidenceRequest) returns (RecordCaseFeedbackEvidenceResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseFeedbackEvidence(ListCaseFeedbackEvidenceRequest) returns (ListCaseFeedbackEvidenceResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetCaseDepthReceipt(GetCaseDepthReceiptRequest) returns (GetCaseDepthReceiptResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
