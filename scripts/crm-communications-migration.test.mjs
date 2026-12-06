@@ -15,12 +15,12 @@ const apply = (database, names) => {
 };
 
 const emailTables = [
-  "crm_email_accounts",
   "crm_email_account_grants",
+  "crm_email_accounts",
   "crm_email_drafts",
   "crm_email_mutation_receipts",
-  "crm_email_observations",
   "crm_email_observation_references",
+  "crm_email_observations",
 ];
 
 const seedPriorState = database => {
