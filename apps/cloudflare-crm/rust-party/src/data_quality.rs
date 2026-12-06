@@ -1370,16 +1370,14 @@ pub(super) async fn privacy_scope_inventory(
                 // identity and tenant before projecting only references.
                 let matches = match kind {
                     "evaluation-job" => {
-                        let value = decode_party_evaluation_job_state(state)
-                            .map_err(|e| error(e.code))?;
-                        value.job_id().as_str() == row.id
-                            && value.party_id().as_str() == party_id
+                        let value =
+                            decode_party_evaluation_job_state(state).map_err(|e| error(e.code))?;
+                        value.job_id().as_str() == row.id && value.party_id().as_str() == party_id
                     }
                     "evaluation-input" => {
                         let value = decode_party_evaluation_input_state(state)
                             .map_err(|e| error(e.code))?;
-                        value.job_id().as_str() == row.id
-                            && value.party_id().as_str() == party_id
+                        value.job_id().as_str() == row.id && value.party_id().as_str() == party_id
                     }
                     "rule-outcome" => {
                         let value = decode_rule_outcome_state(state).map_err(|e| error(e.code))?;

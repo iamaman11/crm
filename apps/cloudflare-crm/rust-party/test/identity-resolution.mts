@@ -4,7 +4,7 @@ import { IdentityResolutionService } from "../../../../packages/client/gen/crm/i
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import { collectFixturePages, decodeFixtureDetail, fixtureRpc, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcRace, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records } from "../../scripts/json-boundary.mts";
 
@@ -436,5 +436,83 @@ export async function verifyIdentityCandidateScale(
  console.log(JSON.stringify({event:"crm.native-w8-local-canonical-topology",result:"PASS",
    unrelated_active_edges:activeCount,elapsed_ms:Math.round(performance.now()-topologyStarted),
    chain:true,reversible:true,no_read_audit:true,tenant_isolation:true}));
+
+ // Prove the existing owner depth bound and the new atomic guard independently
+ // of unrelated tenant size. Use exact owner-state clones only for the 63-edge
+ // historical seed; the boundary and race are exercised through typed RPCs.
+ const depthPrefix=scalePrefix+"depth-";
+ const depthId=(n:number)=>depthPrefix+String(n).padStart(3,"0");
+ await sql("WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i<65), "+
+   "ids(id) AS (SELECT ?||printf('%03d',i) FROM seq) "+
+   "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,search_name) "+
+   "SELECT r.tenant,ids.id,json_set(r.state,'$.party_id',ids.id),r.version,ids.id||'-party-key',"+
+   "lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor,r.search_name "+
+   "FROM ids CROSS JOIN crm_party_records r WHERE r.tenant='tenant-identity-scale' AND r.id=?",
+   depthPrefix,seedSource);
+ // Each clone retains the seed's value digest because all synthetic Parties
+ // have the same display name, but pins its own survivor ID and version.
+ const seedDepthInsert="INSERT INTO crm_identity_merge_records(tenant,id,source_party,survivor_party,state,version,status,idem_key,idem_digest,request_id,actor) "+
+   "SELECT r.tenant,ids.src||'-seed',ids.src,ids.dst,"+
+   "json_set(r.state,'$.operation_id',ids.src||'-seed','$.source_party_id',ids.src,"+
+   "'$.survivor_party_id',ids.dst,'$.decision_ref',ids.src||'-seed','$.survivorship[0].provenance_party_id',ids.dst),"+
+   "r.version,r.status,ids.src||'-seed-key',lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor "+
+   "FROM ids CROSS JOIN crm_identity_merge_records r WHERE r.tenant='tenant-identity-scale' AND r.id=?";
+ await sql("WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i<62), "+
+   "ids(src,dst) AS (SELECT ?||printf('%03d',i),?||printf('%03d',i+1) FROM seq) "+
+   seedDepthInsert+" ORDER BY ids.src",depthPrefix,depthPrefix,seedMerge);
+ const historical=await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:depthId(0)});
+ assert.deepEqual(historical.body.partyPath,Array.from({length:64},(_,i)=>depthId(i)));
+ assert.equal(historical.body.mergeOperationPath.length,63);
+ const boundaryIntent=(operationId:string,sourcePartyId:string,survivorPartyId:string)=>({
+   operationId,sourcePartyId,sourcePartyVersion:1n,survivorPartyId,survivorPartyVersion:1n,
+   reason:"manual_identity_review",precondition:{idempotencyKey:operationId+"-key"}
+ });
+ const atLimit=boundaryIntent(depthPrefix+"accepted",depthId(63),depthId(64));
+ const overLimit=boundaryIntent(depthPrefix+"rejected",depthId(64),depthId(65));
+ const boundary=await fixtureRpc(dispatch,methods.mergeParty,admin,atLimit);
+ assert.equal(boundary.body.operation?.active,true);
+ const fullPath=await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:depthId(0)});
+ assert.equal(fullPath.body.canonicalPartyId,depthId(64));
+ assert.equal(fullPath.body.mergeOperationPath.length,64);
+ const boundaryAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ const rejected=await sendFixtureRpc(dispatch,methods.mergeParty,admin,overLimit,409);
+ const rejectedDetail=decodeFixtureDetail(DomainErrorDetailSchema,records(record(await rejected.json()).details));
+ assert.equal(rejectedDetail.domainCode,"IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED");
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",
+   overLimit.precondition.idempotencyKey),0);
+ // Bypass application preflight in the disposable D1 fixture to prove
+ // that the atomic trigger itself refuses an otherwise valid root insert.
+ await assert.rejects(async()=>sql("WITH ids(src,dst) AS (SELECT ?,?) "+seedDepthInsert,
+   depthId(64),depthId(65),seedMerge),/IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED/);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND source_party=?",
+   depthId(64)),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",
+   depthId(64)+"-seed-key"),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),boundaryAudit);
+ // Reset to 63 hops, then race two otherwise admissible root merges.
+ // In either commit order, the other command must lose: the survivor has
+ // redirected, or the source's incoming chain would reach 65 hops.
+ await fixtureRpc(dispatch,methods.unmergeParty,admin,{
+   operationId:atLimit.operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,
+   reason:"incorrect_merge",precondition:{expectedVersion:1n,idempotencyKey:depthPrefix+"undo"}});
+ const raceInputs=[
+   boundaryIntent(depthPrefix+"race-left",depthId(63),depthId(64)),
+   boundaryIntent(depthPrefix+"race-right",depthId(64),depthId(65))
+ ] as const;
+ const raceAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ const race=await Promise.all(raceInputs.map(input=>fixtureRpcRace(dispatch,methods.mergeParty,admin,input)));
+ assert.equal(race.filter(x=>x.status===200).length,1,"Only one competing root merge can commit");
+ assert.ok(race.every(x=>x.status===200||x.status===409||x.status===503));
+ for(const [index,input] of raceInputs.entries()){
+   const committed=race[index]?.status===200;
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND id=? AND status='active'",input.operationId),committed?1:0);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",input.precondition.idempotencyKey),committed?1:0);
+ }
+ const racedPath=await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:depthId(0)});
+ assert.ok(racedPath.body.mergeOperationPath.length===63||racedPath.body.mergeOperationPath.length===64);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),raceAudit+1);
+ console.log(JSON.stringify({event:"crm.native-w8-canonical-depth-guard",result:"PASS",
+   accepted_hops:64,rejected_hops:65,d1_trigger_rejection:true,concurrent_single_commit:true,
+   receipt_and_audit_atomic:true}));
 }
 
