@@ -32,7 +32,8 @@ const csvErrorLabels:Record<string,string>={
   IMPORT_SOURCE_SELECTION_INVALID:"Повторно выберите источник и проверьте CSV.",
   IMPORT_SOURCE_IDENTITY_CONFLICT:"Известный ID источника связан с участником, но тип или имя отличаются.",
   IMPORT_SOURCE_IDENTITY_TARGET_MISSING:"Привязанный участник CRM больше не найден.",
-  IMPORT_SOURCE_TARGET_PARTY_CONFLICT:"Целевой ID нового участника уже занят другой записью."
+  IMPORT_SOURCE_TARGET_PARTY_CONFLICT:"Целевой ID нового участника уже занят другой записью.",
+  IMPORT_SOURCE_TARGET_MAPPING_CONFLICT:"Указанный целевой ID отличается от ранее закреплённого участника. Импорт не изменяет эту связь."
 };
 
 

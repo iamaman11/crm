@@ -911,6 +911,18 @@ async fn row_exists_for_source_digest(
       &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(digest_value)])?
       .first::<ExistingRow>(None).await?.map(|row| row.present).is_some())
 }
+async fn row_exists_for_target(
+    db: &D1Database,
+    tenant: &str,
+    job_id: &str,
+    party_id: &str,
+) -> Result<bool> {
+    Ok(bind(db,
+      "SELECT 1 AS present FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND status='valid' AND json_extract(state,'$.prepared_party.party_id')=? LIMIT 1",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(party_id)])?
+      .first::<ExistingRow>(None).await?.map(|row| row.present).is_some())
+}
+
 async fn row_exists_for_id(
     db: &D1Database,
     tenant: &str,
@@ -1191,7 +1203,19 @@ pub(super) async fn validate_import_rows(
                 source_digest_value.as_deref().unwrap_or_default(),
             )
             .await?;
+            let explicit_target = job
+                .mapping()
+                .target_party_id_column()
+                .and_then(|column| columns.get(column))
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
             let candidate = if let Some(mapped_id) = mapped {
+                if explicit_target.as_ref().is_some_and(|id| id != &mapped_id) {
+                    diagnostics.push(diagnostic(
+                        "IMPORT_SOURCE_TARGET_MAPPING_CONFLICT",
+                        job.mapping().target_party_id_column().unwrap_or("party_id"),
+                    ));
+                }
                 match parties::stored_versioned(db, &actor.tenant, &mapped_id).await? {
                     Some((party, version))
                         if Some(party.kind()) == kind.map(party_kind)
@@ -1220,12 +1244,7 @@ pub(super) async fn validate_import_rows(
                     }
                 }
             } else {
-                let target_column = job
-                    .mapping()
-                    .target_party_id_column()
-                    .and_then(|column| columns.get(column))
-                    .map(|v| v.trim().to_owned());
-                let derived = if let Some(value) = target_column.filter(|v| !v.is_empty()) {
+                let derived = if let Some(value) = explicit_target {
                     value
                 } else {
                     base_row
@@ -1245,7 +1264,10 @@ pub(super) async fn validate_import_rows(
                 }
                 derived
             };
-            if !candidate.is_empty() && !seen_target_ids.insert(candidate.clone()) {
+            if !candidate.is_empty()
+                && (!seen_target_ids.insert(candidate.clone())
+                    || row_exists_for_target(db, &actor.tenant, job_id, &candidate).await?)
+            {
                 diagnostics.push(diagnostic(
                     "IMPORT_TARGET_PARTY_CONFLICT",
                     job.mapping().target_party_id_column().unwrap_or("party_id"),

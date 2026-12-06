@@ -298,6 +298,34 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(identityRows.get(5)?.status,ImportRowStatus.VALID,
     "canonical duplicate row keys must fall back to row position without aborting validation");
 
+  // A repeated explicit CRM target across validation batches is a row conflict,
+  // not a failure after the first batch has already created the Party.
+  const crossBatchBefore=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
+  const crossBatchIdentityBefore=await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a'");
+  const explicitMapping={...mapping,targetPartyIdColumn:"crm_target"};
+  const crossBatchBytes=new TextEncoder().encode([
+    "party_id,kind,display_name,crm_target",
+    ...Array.from({length:21},(_,i)=>
+      "cross-batch-ext-"+i+",person,Target fixture "+i+",cross-batch-target-"+(i===20?0:i)),
+  ].join("\r\n")+"\r\n");
+  const crossBatchArtifact=await uploadArtifact(dispatch,admin,crossBatchBytes,"durable-jobs-cross-batch-target");
+  let crossBatchJob=await createImportJob(dispatch,admin,crossBatchArtifact,sourceId,"Durable CSV Job Source",
+    "durable-import-job-cross-batch-target","durable-import-job-cross-batch-target-create",explicitMapping);
+  crossBatchJob=await validateAllRows(dispatch,admin,crossBatchJob,"durable-import-job-cross-batch-target-validate");
+  assert.equal(crossBatchJob.validRows,20);
+  assert.equal(crossBatchJob.invalidRows,1);
+  const targetConflict=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:crossBatchJob.importJobId,status:ImportRowStatus.INVALID,page:{pageSize:1}});
+  assert.equal(targetConflict.body.importRows.length,1);
+  assert.equal(targetConflict.body.pageInfo?.nextPageToken??"","");
+  assert.equal(targetConflict.body.importRows[0]?.rowPosition,21);
+  assert.ok(targetConflict.body.importRows[0]?.diagnostics.some(d=>d.code==="IMPORT_TARGET_PARTY_CONFLICT"));
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),crossBatchBefore);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a'"),crossBatchIdentityBefore);
+  await fixtureRpc(dispatch,CustomerDataOperationsService.method.cancelPartyImportJob,admin,{
+    importJobId:crossBatchJob.importJobId,expectedVersion:crossBatchJob.version,
+    precondition:{idempotencyKey:"durable-import-job-cross-batch-target-cancel"}});
+
   let job=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
     "durable-import-job-primary","durable-import-job-primary-create");
   assert.equal(job.totalRows,64);
@@ -381,6 +409,26 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),afterFirstImport,
     "same source/external ID must reuse the original Party records");
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),64);
+
+  // An explicitly different target cannot override the source-owner mapping.
+  const remapBefore=await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'");
+  const remapIdentityBefore=await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a'");
+  const primarySourceRow=sourceText.split("\r\n")[1]!;
+  const remapBytes=new TextEncoder().encode("party_id,kind,display_name,resource_version,crm_target\r\n"+
+    primarySourceRow+",unrelated-explicit-target\r\n");
+  const remapArtifact=await uploadArtifact(dispatch,admin,remapBytes,"durable-jobs-source-remap");
+  let remapJob=await createImportJob(dispatch,admin,remapArtifact,sourceId,"Durable CSV Job Source",
+    "durable-import-job-source-remap","durable-import-job-source-remap-create",explicitMapping);
+  remapJob=await validateAllRows(dispatch,admin,remapJob,"durable-import-job-source-remap-validate");
+  assert.equal(remapJob.invalidRows,1);
+  const remapRows=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:remapJob.importJobId,page:{pageSize:1}});
+  assert.ok(remapRows.body.importRows[0]?.diagnostics.some(d=>d.code==="IMPORT_SOURCE_TARGET_MAPPING_CONFLICT"));
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),remapBefore);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a'"),remapIdentityBefore);
+  await fixtureRpc(dispatch,CustomerDataOperationsService.method.cancelPartyImportJob,admin,{
+    importJobId:remapJob.importJobId,expectedVersion:remapJob.version,
+    precondition:{idempotencyKey:"durable-import-job-source-remap-cancel"}});
 
   // A changed identity under the same source/external ID is a visible conflict, not an update.
   const conflictBytes=new TextEncoder().encode(
