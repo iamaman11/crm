@@ -350,9 +350,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         expiry_seconds: input.approval_expiry_seconds,
         join_any: input.approval_join_any == 1,
     };
-    approval
-        .validate(true)
-        .map_err(|e| invalid_code(e.code))?;
+    approval.validate(true).map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(
         ActorId::try_new(input.assignee_email.clone())
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?,
@@ -1009,7 +1007,9 @@ pub(super) async fn execute_interaction(
                 } else {
                     ""
                 }),
-                scheduling_error.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+                scheduling_error
+                    .map(JsValue::from_str)
+                    .unwrap_or(JsValue::NULL),
                 JsValue::from_str(&principal.identity),
                 JsValue::from_str(tenant),
                 JsValue::from_str(rule_id.as_str()),
