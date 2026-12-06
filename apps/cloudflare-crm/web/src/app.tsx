@@ -53,7 +53,7 @@ function App() {
     route.kind==="account"?<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
     route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
     route.kind==="deal"?<SalesScreen focusedDealId={route.dealId}/>:
-    route.kind==="search"?<SearchScreen query={route.query}/>:
+    route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:
     route.kind==="not-found"?<><PageHeader title="Страница не найдена"/><a href="#accounts">К списку клиентов</a></>:
     route.screen==="parties"?<PartyScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="contacts"?<ContactScreen key={route.partyId+"/"+(route.contactPointId??"")}
@@ -71,7 +71,7 @@ function App() {
     route.screen==="catalog"?<CatalogScreen/>:
     route.screen==="orders"?<OrdersScreen key={route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""}/>:
     route.screen==="contracts"?<ContractsScreen key={route.accountId+"/"+(route.contractId??"")} initialAccountId={route.accountId} initialContractId={route.contractId??""}/>:
-    route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")} initialAccountId={route.accountId} initialSource={route.documentSource}/>:
+    route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")+"/"+(route.documentSelection?.documentId??"")+"/"+String(route.documentSelection?.version??"")} initialAccountId={route.accountId} initialSource={route.documentSource} initialDocument={route.documentSelection}/>:
     route.screen==="leads"?<LeadScreen/>:
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}
@@ -83,7 +83,7 @@ function App() {
     route.screen==="enrichment"?<EnrichmentScreen/>:route.screen==="data"?<DataScreen/>:
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
-    route.screen==="knowledge"?<KnowledgeScreen/>:
+    route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>

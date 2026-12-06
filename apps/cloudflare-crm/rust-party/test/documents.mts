@@ -176,6 +176,26 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const filtered=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{accountId,numberQuery:issued.number.toLowerCase(),newestFirst:true,issuedFromUnixMillis:issued.issuedAtUnixMillis,issuedUntilUnixMillis:issued.issuedAtUnixMillis+1n,page:{pageSize:1}});
   assert.equal(filtered.body.documents.length,1);
   assert.equal(filtered.body.documents[0]?.documentId,winner.documentId);
+  // Discovery uses the document owner, not a filtered browser page or a mirror.
+  const discoveryAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const discoveryReceipts=await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=?","tenant-a");
+  const discoveryPages=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{discoveryQuery:marker.toLowerCase(),page:{pageSize:1,pageToken}});
+    return {items:body.documents,nextPageToken:body.pageInfo?.nextPageToken};
+  });
+  assert.ok(discoveryPages.length>1);
+  assert.deepEqual(discoveryPages.map(d=>d.documentId),discoveryPages.map(d=>d.documentId).sort());
+  assert.equal(new Set(discoveryPages.map(d=>d.documentId)).size,discoveryPages.length);
+  assert.ok(discoveryPages.some(d=>d.documentId===abandonedId&&d.status===DocumentStatus.CANCELLED&&d.version===2n));
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,admin,{discoveryQuery:marker.toLowerCase(),page:{pageSize:25}})).body.documents,discoveryPages);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{discoveryQuery:abandonedId,status:DocumentStatus.CANCELLED})).body.documents.map(d=>d.documentId),[abandonedId]);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{discoveryQuery:issued.number})).body.documents.map(d=>d.documentId),[winner.documentId]);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{numberQuery:abandonedId})).body.documents.length,0);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,tenantB,{discoveryQuery:marker})).body.documents.length,0);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{discoveryQuery:"я".repeat(201)})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{discoveryQuery:"bad\nquery"})).status,400);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),discoveryAudit);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=?","tenant-a"),discoveryReceipts);
 
   const addendumTemplates=await fixtureRpc(dispatch,rpc.listDocumentTemplates,viewer,{kind:DocumentKind.CONTRACT_ADDENDUM,latestOnly:true,page:{pageSize:10}});
   const addendumTemplate=addendumTemplates.body.templates[0];assert.ok(addendumTemplate);
@@ -285,6 +305,36 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body.sha256,oldProposalFile.sha256);
   const actId=issuedIds[3];assert.ok(actId);
   await browserAcceptance(f,order,winner.documentId,template.title,actId);
+  const discoveryBrowser=await chromium.launch({headless:true});
+  try{
+    const mobile=await discoveryBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
+    try{
+      const page=await mobile.newPage();
+      await page.goto(f.base+"/#search?"+new URLSearchParams({query:abandonedId}));
+      const region=page.getByRole("region",{name:"Найденные документы"});
+      const hit=region.getByRole("link",{name:marker,exact:true});
+      await hit.waitFor();
+      assert.ok((await region.innerText()).includes("Отменён"));
+      assert.equal(await region.getByText("Synthetic customer address",{exact:true}).count(),0);
+      await page.getByLabel("Источник поиска",{exact:true}).selectOption("documents");
+      await hit.waitFor();
+      assert.equal(await page.getByRole("region",{name:"Найденные статьи"}).count(),0);
+      await hit.click();
+      await page.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).waitFor();
+      await page.reload();await page.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).waitFor();
+      await page.goBack();await hit.waitFor();
+      const previous="#documents?"+new URLSearchParams({documentId:abandonedId,version:"1"});
+      await page.goto(f.base+"/"+previous);
+      await page.getByText("Текущий статус: Отменён · версия 2",{exact:true}).waitFor();
+      await page.getByText("Черновик · версия 1 · Историческая версия",{exact:true}).waitFor();
+      const other=await discoveryBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":tenantB}});
+      try{
+        const denied=await other.newPage();await denied.goto(f.base+"/"+previous);
+        await denied.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+        assert.equal(await denied.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).count(),0);
+      }finally{await other.close();}
+    }finally{await mobile.close();}
+  }finally{await discoveryBrowser.close();}
   const numbers=await sql("SELECT sequence,number FROM crm_document_events WHERE tenant=? AND action='issue' ORDER BY sequence","tenant-a");
   assert.equal(new Set(numbers.map(n=>n.number)).size,numbers.length);
   assert.deepEqual(numbers.map(n=>n.sequence),numbers.map((_,i)=>i+1));

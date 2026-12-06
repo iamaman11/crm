@@ -806,6 +806,7 @@ pub(super) struct Filter<'a> {
     pub status: Option<Status>,
     pub source: &'a str,
     pub number_query: &'a str,
+    pub discovery_query: &'a str,
     pub issued_from: Option<i64>,
     pub issued_until: Option<i64>,
     pub newest_first: bool,
@@ -828,6 +829,9 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
     page_size(f.size)?;
     if f.number_query.len() > 80 || f.number_query.chars().any(char::is_control) {
         return Err(invalid("DOCUMENT_NUMBER_QUERY_INVALID"));
+    }
+    if f.discovery_query.chars().count() > 200 || f.discovery_query.chars().any(char::is_control) {
+        return Err(invalid("DOCUMENT_DISCOVERY_QUERY_INVALID"));
     }
     if f.issued_from.is_some_and(|v| v <= 0)
         || f.issued_until.is_some_and(|v| v <= 0)
@@ -864,11 +868,12 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
         " AND (?='' OR replaces_id=?) AND (?='0' OR status<>'cancelled')",
         " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0)",
+        " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0 OR instr(lower(document_id),lower(?))>0 OR instr(lower(json_extract(state,'$.template.title')),lower(?))>0)",
         " AND (CAST(? AS INTEGER)=0 OR issue_ms>=CAST(? AS INTEGER)) AND (CAST(? AS INTEGER)=0 OR (issue_ms>0 AND issue_ms<CAST(? AS INTEGER)))",
         " ORDER BY CASE WHEN ?='1' THEN issue_ms ELSE 0 END DESC, document_id LIMIT CAST(? AS INTEGER)"),
         &[text(tenant),text(sort),text(cursor_id),text(sort),number(cursor_date),number(cursor_date),text(cursor_id),
         text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
-        text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
+        text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
         number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
         .map_err(|_| storage())?.all().await.map_err(|_| storage())?.results::<Row>().map_err(|_| storage())?;
     rows.into_iter().map(|r| decode(&r.state)).collect()

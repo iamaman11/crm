@@ -11,7 +11,7 @@ import {DocumentSourcePicker} from "./DocumentSourcePicker";
 import {DocumentTemplatePreview} from "./DocumentTemplatePreview";
 import {DocumentPdfExport} from "./DocumentPdfExport";
 import {accountHref} from "./routes";
-import type {CommercialSourceKind} from "./routes";
+import type {CommercialSourceKind,DocumentSelection} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 const kinds=[Kind.PROPOSAL,Kind.ORDER,Kind.CONTRACT,Kind.PAYMENT_REQUEST,Kind.FULFILLMENT_ACT,Kind.CONTRACT_ADDENDUM] as const;
@@ -32,7 +32,7 @@ function templateDraft(t:DocumentTemplate){
     address:t.issuer?.address??"",registration:t.issuer?.registration??"",payment:t.issuer?.paymentDetails??"",intro:t.introduction,footer:t.footer,archived:t.archived,compactLayout:t.compactLayout,logoPngBase64:t.logoPngBase64,accentColor:t.accentColor};
 }
 
-export function DocumentsScreen({initialAccountId="",initialSource}:{initialAccountId?:string;initialSource?:{kind:CommercialSourceKind;id:string}|undefined}){
+export function DocumentsScreen({initialAccountId="",initialSource,initialDocument}:{initialAccountId?:string;initialSource?:{kind:CommercialSourceKind;id:string}|undefined;initialDocument?:DocumentSelection|undefined}){
   const membership=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const admin=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
   const [account,setAccount]=useState(initialAccountId);
@@ -83,6 +83,23 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
   const [cancelReason,setCancelReason]=useState("");
   const [exportTarget,setExportTarget]=useState<{id:string;version:bigint}>();
   const [fileLink,setFileLink]=useState<{url:string;name:string}>();
+  const focusedDocumentId=initialDocument?.documentId??"",focusedVersion=initialDocument?.version;
+  const focused=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!focusedDocumentId||focusedVersion===undefined)return undefined;
+    const current=(await api.documents.getDocument({documentId:focusedDocumentId},{signal})).document;
+    if(!current)return null;
+    const historical=current.version===focusedVersion?undefined:
+      (await api.documents.getDocument({documentId:focusedDocumentId,version:focusedVersion},{signal})).document;
+    if(current.version!==focusedVersion&&!historical)return null;
+    return {current,historical};
+  },[focusedDocumentId,focusedVersion]));
+  useEffect(()=>{
+    if(!focused.data)return;
+    const {current,historical}=focused.data;
+    setSelected(current);setHistorical(historical);
+    setEditNote(current.note);setEditAddress(current.buyer?.address??"");setEditRegistration(current.buyer?.registration??"");
+    setEditTemplate(current.template);setEditSourceVersion(current.source?.sourceVersion);
+  },[focused.data]);
   const source=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!sourceLookup)return undefined;
     if(sourceKind==="quote"){
@@ -294,8 +311,10 @@ export function DocumentsScreen({initialAccountId="",initialSource}:{initialAcco
       </Card>)}
       <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
+    {initialDocument&&<><QueryNotice query={focused}/>{focused.data===null&&!focused.busy&&!focused.error&&<p role="status">Версия документа недоступна.</p>}</>}
     {display&&<Card title={"Карточка документа "+(display.number??display.documentId)}>
       <p>{statusNames[display.status]} · версия {display.version.toString()} · {historical?"Историческая версия":"Текущая версия"}</p>
+      {historical&&selected&&<p role="status">Текущий статус: {statusNames[selected.status]} · версия {String(selected.version)}</p>}
       <p>Шаблон: {display.template?.title} / редакция {display.template?.revision.toString()} · Клиент: <a href={accountHref(display.source?.accountId??"")}>{display.buyer?.name}</a></p>
       <p>Поставщик: {display.template?.issuer?.name} · {display.template?.issuer?.address} · {display.template?.issuer?.registration}</p>
       <p>Реквизиты поставщика: {display.template?.issuer?.paymentDetails}</p>

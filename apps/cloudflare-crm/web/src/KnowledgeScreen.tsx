@@ -1,8 +1,9 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,TextField} from "@ultimate-crm/ui";
 import {api,newId,timestamp,dateText} from "./api";
 import {MemberRole,ArticleRevisionStatus as Status} from "@ultimate-crm/client/cloudflare";
 import type {ArticleRevision} from "@ultimate-crm/client/cloudflare";
+import type {KnowledgeSelection} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 const statuses:Partial<Record<Status,string>>={
@@ -11,7 +12,7 @@ const statuses:Partial<Record<Status,string>>={
 };
 const identity=(r:ArticleRevision)=>({articleId:r.articleId,locale:r.locale,revisionId:r.revisionId});
 const marker=(r:{articleId:string;locale:string;revisionId:string})=>[r.articleId,r.locale,r.revisionId].join("/");
-export function KnowledgeScreen() {
+export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSelection|undefined}={}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const [locale,setLocale]=useState("");
@@ -22,6 +23,16 @@ export function KnowledgeScreen() {
   const [cursor,setCursor]=useState("");
   const [article,setArticle]=useState("");
   const [selected,setSelected]=useState<ArticleRevision>();
+  const focusedArticleId=initialRevision?.articleId??"",focusedLocale=initialRevision?.locale??"",focusedRevisionId=initialRevision?.revisionId??"";
+  const focused=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!focusedArticleId)return undefined;
+    // Current-publication read applies expiry/retirement to admin as well.
+    const revision=(await api.knowledge.getArticleRevision({articleId:focusedArticleId,locale:focusedLocale},{signal})).revision;
+    return revision?.revisionId===focusedRevisionId?revision:null;
+  },[focusedArticleId,focusedLocale,focusedRevisionId]));
+  useEffect(()=>{
+    if(focused.data)setSelected(focused.data);
+  },[focused.data]);
   const [editing,setEditing]=useState<"new"|"edit"|undefined>();
   const [newArticle,setNewArticle]=useState<string>(newId);
   const [newRevision,setNewRevision]=useState(newId);
@@ -67,6 +78,7 @@ export function KnowledgeScreen() {
   const author=selected?.authorIdentity===me.data?.email;
   return <>
     <PageHeader title="База знаний" description="Статьи, локализации и проверенные публикации." actions={admin?<Button disabled={busy} onClick={()=>startNew()}>Новая статья</Button>:undefined}/>
+    {initialRevision&&<><QueryNotice query={focused}/>{focused.data===null&&!focused.busy&&!focused.error&&<p role="status">Найденная публикация изменилась. Повторите поиск.</p>}</>}
     <FormGrid>
       <TextField label="Локаль" value={locale} onChange={e=>{setLocale(e.target.value);setCursor("");}}/>
       <TextField label="Категория" value={category} onChange={e=>{setCategory(e.target.value);setCursor("");}}/>
