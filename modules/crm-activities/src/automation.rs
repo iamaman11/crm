@@ -4,7 +4,7 @@
 //! No UI/client rule interpreter, generic JSON workflow or second Task owner.
 use crate::domain::{Task, TaskOwner, TaskPriority, TaskStatus};
 use crate::interactions::Interaction;
-use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
+use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -298,7 +298,9 @@ impl ConditionPredicate {
                     Field::CurrentAssigneeId => case_queue
                         .or(task_owner)
                         .and_then(|f| f.current_assignee),
-                    Field::PreviousTeamId => case_queue.or(task_owner).and_then(|f| f.previous_team),
+                    Field::PreviousTeamId => {
+                        case_queue.or(task_owner).and_then(|f| f.previous_team)
+                    }
                     Field::CurrentTeamId => case_queue.or(task_owner).and_then(|f| f.current_team),
                     Field::SourceVersion
                     | Field::PreviousHealthScore
