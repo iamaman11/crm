@@ -15,6 +15,16 @@ enum CatalogLifecycle {
   CATALOG_LIFECYCLE_INACTIVE = 2;
   CATALOG_LIFECYCLE_RETIRED = 3;
 }
+// Costs are governed inputs, in the unit of the containing item version.
+message CatalogCost {
+  crm.core.v2.ExactMoney unit_amount = 1;
+  string source_reference = 2;
+  google.protobuf.Timestamp effective_from = 3;
+  google.protobuf.Timestamp effective_to = 4;
+}
+message CatalogCostSchedule {
+  repeated CatalogCost costs = 1;
+}
 message CatalogItem {
   string item_id = 1;
   string version_id = 2;
@@ -30,6 +40,7 @@ message CatalogItem {
   google.protobuf.Timestamp created_at = 12;
   google.protobuf.Timestamp published_at = 13;
   crm.contracts.v2.CommercialServiceTerms service_terms = 14;
+  CatalogCostSchedule cost_schedule = 15;
 }
 message CreateCatalogItemRequest {
   string item_id = 1;
@@ -44,6 +55,7 @@ message CreateCatalogItemRequest {
   CatalogLifecycle lifecycle = 10;
   crm.core.v2.MutationPrecondition precondition = 11;
   crm.contracts.v2.CommercialServiceTerms service_terms = 12;
+  CatalogCostSchedule cost_schedule = 13;
 }
 message CreateCatalogItemResponse {
   CatalogItem item = 1;
@@ -62,6 +74,7 @@ message UpdateCatalogItemRequest {
   CatalogLifecycle lifecycle = 10;
   crm.core.v2.MutationPrecondition precondition = 11;
   crm.contracts.v2.CommercialServiceTerms service_terms = 12;
+  CatalogCostSchedule cost_schedule = 13;
 }
 message UpdateCatalogItemResponse {
   CatalogItem item = 1;
@@ -104,12 +117,14 @@ message PriceBook {
   string name = 4;
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp published_at = 6;
+  optional uint32 minimum_margin_bps = 7;
 }
 message CreatePriceBookRequest {
   string price_book_id = 1;
   string version_id = 2;
   string name = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  optional uint32 minimum_margin_bps = 5;
 }
 message CreatePriceBookResponse {
   PriceBook price_book = 1;
@@ -120,6 +135,7 @@ message CreatePriceBookVersionRequest {
   string version_id = 2;
   string name = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  optional uint32 minimum_margin_bps = 5;
 }
 message CreatePriceBookVersionResponse {
   PriceBook price_book = 1;

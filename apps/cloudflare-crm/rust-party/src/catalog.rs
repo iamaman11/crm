@@ -61,6 +61,8 @@ pub(crate) struct ItemDraft {
     pub(crate) lifecycle: CatalogLifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) service_terms: Option<crm_catalog::service_terms::ServiceTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cost_schedule: Option<crm_catalog::CatalogCostSchedule>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,6 +70,8 @@ pub(crate) struct ItemDraft {
 pub(crate) struct BookDraft {
     pub(crate) version_id: String,
     pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) minimum_margin_bps: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +98,7 @@ struct ItemVersionRow {
     created_at_unix_nanos: String,
     published_at_unix_nanos: Option<String>,
     service_terms: Option<String>,
+    cost_schedule: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +109,7 @@ struct BookVersionRow {
     name: String,
     created_at_unix_nanos: String,
     published_at_unix_nanos: Option<String>,
+    minimum_margin_bps: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +370,13 @@ fn item_from_row(row: ItemVersionRow) -> worker::Result<CatalogItemVersion> {
                     .map_err(|error| worker::Error::RustError(error.to_string()))
             })
             .transpose()?,
+        cost_schedule: row
+            .cost_schedule
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map_err(|_| worker::Error::RustError("CATALOG_COST_CORRUPT".into()))
+            })
+            .transpose()?,
     };
     item.validate_persisted()
         .map_err(|error| worker::Error::RustError(error.code))?;
@@ -390,6 +403,7 @@ fn book_from_row(row: BookVersionRow) -> worker::Result<PriceBookVersion> {
         name: row.name,
         created_at_unix_nanos: created,
         published_at_unix_nanos: published,
+        minimum_margin_bps: row.minimum_margin_bps,
     };
     book.validate_persisted()
         .map_err(|error| worker::Error::RustError(error.code))?;
@@ -822,7 +836,7 @@ pub(crate) async fn get_item_version(
 ) -> worker::Result<Option<CatalogItemVersion>> {
     bind(
         db,
-        "SELECT item_id,version_id,version_number,kind,sku,name,description,category,family,unit,lifecycle,CAST(created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN published_at_unix_nanos IS NULL THEN NULL ELSE CAST(published_at_unix_nanos AS TEXT) END published_at_unix_nanos,service_terms FROM crm_catalog_item_versions WHERE tenant=? AND item_id=? AND version_id=?",
+        "SELECT item_id,version_id,version_number,kind,sku,name,description,category,family,unit,lifecycle,CAST(created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN published_at_unix_nanos IS NULL THEN NULL ELSE CAST(published_at_unix_nanos AS TEXT) END published_at_unix_nanos,service_terms,cost_schedule FROM crm_catalog_item_versions WHERE tenant=? AND item_id=? AND version_id=?",
         &[JsValue::from_str(tenant),JsValue::from_str(item_id),JsValue::from_str(version_id)],
     )?
     .first::<ItemVersionRow>(None)
@@ -871,7 +885,7 @@ pub(crate) async fn list_items(
     search: &str,
 ) -> worker::Result<(Vec<CatalogItemVersion>, Option<String>)> {
     let mut query = String::from(
-        "SELECT v.item_id,v.version_id,v.version_number,v.kind,v.sku,v.name,v.description,v.category,v.family,v.unit,v.lifecycle,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos,v.service_terms FROM crm_catalog_item_records r JOIN crm_catalog_item_versions v ON v.tenant=r.tenant AND v.item_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?",
+        "SELECT v.item_id,v.version_id,v.version_number,v.kind,v.sku,v.name,v.description,v.category,v.family,v.unit,v.lifecycle,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos,v.service_terms,v.cost_schedule FROM crm_catalog_item_records r JOIN crm_catalog_item_versions v ON v.tenant=r.tenant AND v.item_id=r.id AND v.version_id=r.current_version_id WHERE r.tenant=? AND r.id>?",
     );
     let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if let Some(value) = kind {
@@ -931,9 +945,12 @@ pub(crate) async fn create_item(
         &item.unit,
         item.lifecycle,
     );
-    let digest = match &item.service_terms {
-        None => hash_input("create_item", &item.item_id, &intent),
-        Some(terms) => hash_input("create_item", &item.item_id, &(intent, terms)),
+    let digest = match (&item.service_terms, &item.cost_schedule) {
+        (None, None) => hash_input("create_item", &item.item_id, &intent),
+        (Some(terms), None) => hash_input("create_item", &item.item_id, &(intent, terms)),
+        (terms, Some(schedule)) => {
+            hash_input("create_item", &item.item_id, &(intent, terms, schedule))
+        }
     }
     .map_err(storage_failure)?;
     if let Some(receipt) = prior(db, &actor.tenant, key)
@@ -942,6 +959,8 @@ pub(crate) async fn create_item(
     {
         return replay(receipt, &digest, &item.item_id);
     }
+    item.validate_persisted()
+        .map_err(|error| rejected(error.code, error.category))?;
     if let Some(terms) = &item.service_terms {
         crate::support_sla::validate_service_terms(db, &actor.tenant, terms).await?;
     }
@@ -1034,6 +1053,20 @@ pub(crate) async fn update_item(
         now_nanos(),
     )
     .map_err(|error| rejected(error.code, error.category))?;
+    item.cost_schedule = match draft.cost_schedule {
+        Some(schedule) => Some(schedule),
+        None => {
+            let previous = get_item_version(db, &actor.tenant, item_id, &identity.current_version_id)
+                .await
+                .map_err(storage_failure)?
+                .ok_or_else(|| rejected("CATALOG_ITEM_VERSION_NOT_FOUND", ErrorCategory::NotFound))?;
+            if previous.unit == item.unit {
+                previous.cost_schedule
+            } else {
+                None
+            }
+        }
+    };
     // Omission by older clients preserves the previous version's defaults.
     // Explicit all-inherit terms remove the previous standard commitments.
     item.service_terms = match draft.service_terms {
@@ -1046,6 +1079,8 @@ pub(crate) async fn update_item(
                 .service_terms
         }
     };
+    item.validate_persisted()
+        .map_err(|error| rejected(error.code, error.category))?;
     if let Some(terms) = &item.service_terms {
         crate::support_sla::validate_service_terms(db, &actor.tenant, terms).await?;
     }
@@ -1184,7 +1219,7 @@ pub(crate) async fn get_book_version(
 ) -> worker::Result<Option<PriceBookVersion>> {
     bind(
         db,
-        "SELECT price_book_id,version_id,version_number,name,CAST(created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN published_at_unix_nanos IS NULL THEN NULL ELSE CAST(published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_price_book_versions WHERE tenant=? AND price_book_id=? AND version_id=?",
+        "SELECT price_book_id,version_id,version_number,name,CAST(created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN published_at_unix_nanos IS NULL THEN NULL ELSE CAST(published_at_unix_nanos AS TEXT) END published_at_unix_nanos,minimum_margin_bps FROM crm_catalog_price_book_versions WHERE tenant=? AND price_book_id=? AND version_id=?",
         &[JsValue::from_str(tenant),JsValue::from_str(book_id),JsValue::from_str(version_id)],
     )?
     .first::<BookVersionRow>(None)
@@ -1217,7 +1252,7 @@ pub(crate) async fn list_books(
     search: &str,
 ) -> worker::Result<(Vec<PriceBookVersion>, Option<String>)> {
     let mut query = String::from(
-        "SELECT v.price_book_id,v.version_id,v.version_number,v.name,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos FROM crm_catalog_price_book_versions v WHERE v.tenant=? AND v.version_id>?",
+        "SELECT v.price_book_id,v.version_id,v.version_number,v.name,CAST(v.created_at_unix_nanos AS TEXT) created_at_unix_nanos,CASE WHEN v.published_at_unix_nanos IS NULL THEN NULL ELSE CAST(v.published_at_unix_nanos AS TEXT) END published_at_unix_nanos,v.minimum_margin_bps FROM crm_catalog_price_book_versions v WHERE v.tenant=? AND v.version_id>?",
     );
     let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if !search.is_empty() {
@@ -1255,14 +1290,19 @@ pub(crate) async fn create_book(
         return Err(invalid("IDEMPOTENCY_KEY_REQUIRED"));
     }
     let intent = (&book.version_id, &book.name);
-    let digest =
-        hash_input("create_price_book", &book.price_book_id, &intent).map_err(storage_failure)?;
+    let digest = match book.minimum_margin_bps {
+        None => hash_input("create_price_book", &book.price_book_id, &intent),
+        Some(threshold) => hash_input("create_price_book", &book.price_book_id, &(intent, threshold)),
+    }
+    .map_err(storage_failure)?;
     if let Some(receipt) = prior(db, &actor.tenant, key)
         .await
         .map_err(storage_failure)?
     {
         return replay(receipt, &digest, &book.price_book_id);
     }
+    book.validate_persisted()
+        .map_err(|error| rejected(error.code, error.category))?;
     let state = encode(&book).map_err(storage_failure)?;
     let write=bind(
         db,
@@ -1345,7 +1385,7 @@ pub(crate) async fn create_book_version(
         .current_version_number
         .checked_add(1)
         .ok_or_else(|| invalid("CATALOG_PRICE_BOOK_VERSION_OVERFLOW"))?;
-    let book = PriceBookVersion::new(
+    let mut book = PriceBookVersion::new(
         book_id.to_owned(),
         draft.version_id,
         version_number,
@@ -1353,6 +1393,16 @@ pub(crate) async fn create_book_version(
         now_nanos(),
     )
     .map_err(|error| rejected(error.code, error.category))?;
+    book.minimum_margin_bps = match draft.minimum_margin_bps {
+        Some(threshold) => Some(threshold),
+        None => get_book_version(db, &actor.tenant, book_id, &identity.current_version_id)
+            .await
+            .map_err(storage_failure)?
+            .ok_or_else(|| rejected("CATALOG_PRICE_BOOK_VERSION_NOT_FOUND", ErrorCategory::NotFound))?
+            .minimum_margin_bps,
+    };
+    book.validate_persisted()
+        .map_err(|error| rejected(error.code, error.category))?;
     let state = encode(&book).map_err(storage_failure)?;
     let write=bind(
         db,
