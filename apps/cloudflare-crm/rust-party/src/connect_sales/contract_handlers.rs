@@ -139,6 +139,7 @@ fn contract_wire(value: &Contract, at: i64) -> std::result::Result<wire::Contrac
                 version: r.version,
                 terms: Some(terms_wire(&r.terms)).into(),
                 reason: r.reason.clone(),
+                renewed_from_revision: r.renewed_from_revision,
                 ..Default::default()
             })
             .collect(),
@@ -547,8 +548,18 @@ impl wire::ContractService for ContractsV2Service {
     ) -> ServiceResult<wire::AmendContractResponse> {
         let input = req.to_owned_message();
         let terms = terms_input(input.terms.as_option())?;
-        let (contract, receipt) = self
-            .mutate(
+        let (contract, receipt) = if let Some(previous) = input.renew_from_revision {
+            self.mutate(
+                &input.contract_id,
+                input.precondition.as_option(),
+                "amend",
+                &(&terms, &input.reason, previous),
+                |v, e| v.renew(e, previous, terms.clone(), &input.reason, now_nanos()),
+                "AmendContract",
+            )
+            .await?
+        } else {
+            self.mutate(
                 &input.contract_id,
                 input.precondition.as_option(),
                 "amend",
@@ -556,7 +567,8 @@ impl wire::ContractService for ContractsV2Service {
                 |v, e| v.amend(e, terms.clone(), &input.reason, now_nanos()),
                 "AmendContract",
             )
-            .await?;
+            .await?
+        };
         RpcResponse::ok(wire::AmendContractResponse {
             contract: Some(contract).into(),
             receipt: Some(receipt).into(),

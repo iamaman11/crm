@@ -94,6 +94,8 @@ message ContractRevision {
   int64 version = 1;
   ContractTerms terms = 2;
   string reason = 3;
+  // Present only for an explicitly recorded contiguous renewal.
+  optional int64 renewed_from_revision = 4;
 }
 message ContractSourceLine {
   string catalog_item_id = 1;
@@ -170,6 +172,8 @@ message AmendContractRequest {
   ContractTerms terms = 2;
   string reason = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Explicit renewal of this exact previous terms revision, not a payment or signature claim.
+  optional int64 renew_from_revision = 5;
 }
 message AmendContractResponse {
   Contract contract = 1;

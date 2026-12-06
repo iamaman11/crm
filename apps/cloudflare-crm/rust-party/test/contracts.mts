@@ -30,7 +30,7 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   const cancelled=orders.find(order=>order.status===OrderStatus.CANCELLED&&order.accountId===accountId);
   assert.ok(source&&browserSource&&cancelled,"existing accepted Orders fixture is required");
   const contractId="contract-"+randomUUID();
-  const start=Date.now()+60_000,end=start+86_400_000,amendAt=start+3_600_000,stop=start+7_200_000;
+  const start=Date.now()+60_000,end=start+86_400_000,amendAt=start+3_600_000,renewEnd=end+86_400_000,stop=end+7_200_000;
   const terms={effectiveFrom:ts(start),expiresAt:ts(end),terms:"Initial terms",obligations:["Delivery"],renewalReference:"renewal-1"};
   const input={contractId,orderId:source.orderId,orderVersion:source.version,accountId,terms,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createContract,viewer,input)).status,403);
@@ -75,9 +75,29 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal(after.body.contract?.revisions[0]?.terms?.terms,"Initial terms");
   assert.equal(after.body.contract?.revisions[1]?.terms?.terms,winner.terms.terms);
   const addendum=await verifyDocumentAddendum(f,contractId);
-  const terminate={contractId,effectiveAt:ts(stop),reason:"Contract ending",precondition:pre(3n)};
+  const renewal={contractId,renewFromRevision:3n,terms:{...winner.terms,effectiveFrom:ts(end),expiresAt:ts(renewEnd),renewalReference:"recorded-renewal-2"},reason:"Explicit next contract period",precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,viewer,renewal)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,tenantB,renewal)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,renewFromRevision:1n})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,terms:{...renewal.terms,effectiveFrom:ts(end-1)}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,terms:{...renewal.terms,renewalReference:" "}})).status,400);
+  const renewed=await fixtureRpc(dispatch,rpc.amendContract,admin,renewal);
+  assert.equal(renewed.body.contract?.version,4n);
+  assert.equal(renewed.body.contract?.revisions.at(-1)?.renewedFromRevision,3n);
+  assert.deepEqual(renewed.body.contract?.source,after.body.contract?.source);
+  const oldPeriod=(await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(end-1)})).body.contract;
+  const nextPeriod=(await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(end)})).body.contract;
+  assert.equal(oldPeriod?.effectiveRevision,3n);
+  assert.equal(nextPeriod?.effectiveRevision,4n);
+  assert.equal(nextPeriod?.effectiveState,ContractState.ACTIVE);
+  assert.deepEqual(nextPeriod?.revisions.slice(0,2),after.body.contract?.revisions);
+  const renewalReplay=await fixtureRpc(dispatch,rpc.amendContract,admin,renewal);
+  assert.equal(renewalReplay.body.receipt?.replayed,true);
+  assert.equal(renewalReplay.body.receipt?.originalRequestId,renewed.body.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,renewFromRevision:undefined})).status,409);
+  const terminate={contractId,effectiveAt:ts(stop),reason:"Contract ending",precondition:pre(4n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,viewer,terminate)).status,403);
-  assert.equal((await fixtureRpc(dispatch,rpc.terminateContract,admin,terminate)).body.contract?.version,4n);
+  assert.equal((await fixtureRpc(dispatch,rpc.terminateContract,admin,terminate)).body.contract?.version,5n);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop-1)})).body.contract?.effectiveState,ContractState.ACTIVE);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop)})).body.contract?.effectiveState,ContractState.TERMINATED);
   assert.equal((await fixtureRpc(dispatch,DocumentService.method.downloadDocument,viewer,{documentId:addendum.documentId,version:addendum.version})).body.sha256,addendum.sha256);
@@ -85,17 +105,18 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal(replay.body.receipt?.replayed,true);
   assert.equal(replay.body.contract?.version,3n,"replay must return own snapshot, not mutable latest");
   const evidence=await fixtureRpc(dispatch,rpc.getContract,admin,{contractId,receiptIdempotencyKey:winner.precondition.idempotencyKey});
-  assert.equal(evidence.body.contract?.version,4n);
+  assert.equal(evidence.body.contract?.version,5n);
   assert.equal(evidence.body.confirmedMutation?.resourceVersion,3n);
   const history=await collectFixturePages(async pageToken=>{
     const {body}=await fixtureRpc(dispatch,rpc.listContractHistory,viewer,{contractId,page:{pageSize:1,pageToken}});
     return {items:body.events,nextPageToken:body.pageInfo?.nextPageToken};
   });
-  assert.deepEqual(history.map(e=>e.contract?.version),[1n,2n,3n,4n]);
-  assert.deepEqual(history.map(e=>e.action),["create","execute","amend","terminate"]);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contract_events WHERE tenant=? AND contract_id=?","tenant-a",contractId),[{n:4}]);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId),[{n:4}]);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",contractId),[{n:4}]);
+  assert.deepEqual(history.map(e=>e.contract?.version),[1n,2n,3n,4n,5n]);
+  assert.deepEqual(history.map(e=>e.action),["create","execute","amend","amend","terminate"]);
+  assert.equal(history[3]?.contract?.revisions.at(-1)?.renewedFromRevision,3n);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contract_events WHERE tenant=? AND contract_id=?","tenant-a",contractId),[{n:5}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId),[{n:5}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",contractId),[{n:5}]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   await assert.rejects(sql("UPDATE crm_contract_events SET action='create' WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   await assert.rejects(sql("DELETE FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId));
@@ -103,7 +124,7 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   const documentProof=await verifyDocuments(f,subscriptionContractId,browserSource,proposalQuoteId);
   await verifySubscriptions(f,subscriptionContractId);
   await verifyDocumentSourceChange(f,documentProof);
-  console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:4,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true}));
+  console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:5,explicit_renewal:true,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true}));
   return contractId;
 }
 
@@ -162,6 +183,7 @@ async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint){
       await page.getByText(/manual-browser-evidence/).waitFor();
       assert.equal(await page.getByRole("button",{name:"Создать договор",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Сохранить поправку",exact:true}).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Записать продление",exact:true}).count(),0);
       assert.equal(await page.getByRole("button",{name:"Расторгнуть договор",exact:true}).count(),0);
     }finally{await viewer.close();}
   }finally{await browser.close();}
