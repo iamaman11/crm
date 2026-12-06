@@ -276,7 +276,6 @@ message ListCaseEventsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-
 enum ReportObservationState {
   REPORT_OBSERVATION_STATE_UNSPECIFIED = 0;
   REPORT_OBSERVATION_STATE_RECORDED = 1;
@@ -962,7 +961,6 @@ message GetCaseDepthReceiptRequest {
 message GetCaseDepthReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
 }
-
 
 enum FeedbackEvidenceSource {
   FEEDBACK_EVIDENCE_SOURCE_UNSPECIFIED = 0;

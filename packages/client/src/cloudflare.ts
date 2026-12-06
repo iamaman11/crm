@@ -66,7 +66,7 @@ export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceF
 export type { Quote, QuoteChargeInput, QuoteChargeSnapshot, QuoteConfigurationSnapshot, QuoteConfigurationOptionSnapshot, QuoteLineRevisionChange } from "../gen/crm/sales/v2/quote_pb";
 export { QuoteStatus, QuoteChargeKind, QuoteChargeSourceKind } from "../gen/crm/sales/v2/quote_pb";
 export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, ConfigurationOption, ConfigurationOptionGroup, ConfigurationBundle, ConfigurationRule, ConfigurationSnapshot, ConfigurationValidation, ConfigurationConflict, CreateCatalogConfigurationRequest, CreateCatalogConfigurationResponse, PublishCatalogConfigurationRequest, PublishCatalogConfigurationResponse, GetCatalogConfigurationRequest, GetCatalogConfigurationResponse, ListCatalogConfigurationsRequest, ListCatalogConfigurationsResponse, ValidateCatalogConfigurationRequest, ValidateCatalogConfigurationResponse } from "../gen/crm/catalog/v2/catalog_pb";
-export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback } from "../gen/crm/support/v2/case_pb";
+export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback, CaseFeedbackEvidence, ReportMilestone, ReportClock, ReportMilestoneSummary, ReportClockSummary, FeedbackMeasurementSummary } from "../gen/crm/support/v2/case_pb";
 export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb";
 export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb";
 export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan, RenewalCommercialPeriod, CommercialRenewalOutcome } from "../gen/crm/customer_success/v2/customer_success_pb";
@@ -104,7 +104,7 @@ export {
 export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
-export { CasePriority, CaseStatus, CommercialTermsSource } from "../gen/crm/support/v2/case_pb";
+export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb";
 export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb";
 export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb";
