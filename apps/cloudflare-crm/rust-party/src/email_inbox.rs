@@ -314,6 +314,7 @@ pub async fn list_accounts(
     search: &str,
     token: &str,
     limit: u32,
+    account: Option<&EmailAccountId>,
 ) -> Result<Page<AccountView>> {
     validate_page(token, limit)?;
     if search.chars().count() > 120 {
@@ -329,6 +330,7 @@ pub async fn list_accounts(
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2) AS can_read,\
          EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2 AND x.can_reply=1) AS can_reply \
          FROM crm_email_accounts a WHERE a.tenant=?1 AND a.account_id>?3 \
+         AND (?7 IS NULL OR a.account_id=?7) \
          AND (instr(lower(a.address),lower(?4))>0 OR instr(lower(a.account_id),lower(?4))>0) \
          AND ((?5=1 AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?2 AND active=1 AND role='admin')) \
          OR EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=a.tenant AND x.account_id=a.account_id AND x.identity=?2)) \
@@ -340,6 +342,7 @@ pub async fn list_accounts(
             j(search.trim()),
             JsValue::from_f64(if manage { 1.0 } else { 0.0 }),
             JsValue::from_f64(f64::from(limit + 1)),
+            account.map_or(JsValue::NULL, |value| j(value.as_str())),
         ],
     )
     .map_err(|_| Error::Storage)?

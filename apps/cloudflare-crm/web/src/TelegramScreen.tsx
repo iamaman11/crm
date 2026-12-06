@@ -9,10 +9,11 @@ import {api,dateText} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
-import {telegramHref} from "./routes";
+import {emailHref,telegramHref,type EmailSelection} from "./routes";
 import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
+import {EmailScreen} from "./EmailScreen";
 
 const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.QUEUED]:"В очереди",
@@ -271,7 +272,18 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId,partyId=""}:{initialConversationId:string;partyId?:string}){
+export function TelegramScreen({initialConversationId,partyId="",emailSelection}:{
+  initialConversationId:string;partyId?:string;emailSelection?:EmailSelection|undefined;
+}){
+  if(emailSelection)return <>
+    <PageHeader title="Email" description="Локальные записи и черновики" actions={
+      <Button variant="secondary" onClick={()=>navigateTo(telegramHref({}))}>Telegram</Button>
+    }/>
+    <EmailScreen selection={emailSelection}/>
+  </>;
+  return <TelegramChannel initialConversationId={initialConversationId} partyId={partyId}/>;
+}
+function TelegramChannel({initialConversationId,partyId}:{initialConversationId:string;partyId:string}){
   const [settings,setSettings]=useState(false);
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
@@ -287,7 +299,10 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
   },{signal}),[accountId,search,cursor,partyId,mine]));
   useForegroundRefresh(!settings&&!cursor,conversations.reload);
   return <>
-    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>}/>
+    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
+      {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
+      <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
+    </>}/>
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
       <Card title="Диалоги">
         {partyId&&<p>Клиент: <PartyName partyId={partyId}/>{" · "}<a href={telegramHref({})}>Все диалоги</a></p>}

@@ -1678,6 +1678,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, telegram_wire::ListEmailAccountsRequest>,
     ) -> ServiceResult<telegram_wire::ListEmailAccountsResponse> {
+        let account = req.account_id.map(email_id).transpose()?;
         let page = crate::email_inbox::list_accounts(
             &self.env,
             &self.actor,
@@ -1685,6 +1686,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             req.search,
             req.page.page_token,
             inbox_page_size(req.page.page_size)?,
+            account.as_ref(),
         )
         .await
         .map_err(email_error)?;

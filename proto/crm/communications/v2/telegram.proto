@@ -624,6 +624,7 @@ message ListEmailAccountsRequest {
   bool manage = 1;
   string search = 2;
   crm.core.v2.PageRequest page = 3;
+  optional string account_id = 4;
 }
 
 message ListEmailAccountsResponse {

@@ -15,7 +15,7 @@ export const sectionLabels={
   tasks:"Задачи",
   automation:"Автоматизация",
   team:"Команда",
-  telegram:"Telegram",
+  telegram:"Telegram / Email",
   consents:"Коммуникации",
   review:"Качество и совпадения",
   privacy:"Запросы о данных",
@@ -34,6 +34,7 @@ export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
 export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
 export type SearchSource=typeof searchSources[number];
+export type EmailSelection={accountId:string;draftId:string;manage:boolean};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
 export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
@@ -48,7 +49,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -237,6 +238,17 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       ...(id&&kind?{documentSource:{id,kind}}:{})};
   }
   if(path==="telegram"){
+    const channels=params.getAll("channel");
+    if(channels.length){
+      const ids=params.getAll("accountId"),drafts=params.getAll("draftId"),settings=params.getAll("manage");
+      const accountId=ids[0]??"",draftId=drafts[0]??"",manage=settings[0]==="1";
+      if(channels.length!==1||channels[0]!=="email"||
+        [...params.keys()].some(key=>!["channel","accountId","draftId","manage"].includes(key))||
+        ids.length>1||drafts.length>1||settings.length>1||settings.some(value=>value!=="1")||
+        (ids.length>0&&!validTeamId(accountId))||(drafts.length>0&&(!accountId||!validTeamId(draftId)||manage)))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"telegram",partyId:"",accountId:"",emailSelection:{accountId,draftId,manage}};
+    }
     const ids=params.getAll("conversationId"),id=ids[0]??"";
     const parties=params.getAll("partyId"),partyId=parties[0]??"";
     if([...params.keys()].some(key=>key!=="conversationId"&&key!=="partyId")||ids.length>1||parties.length>1||
@@ -475,6 +487,14 @@ export function telegramHref({conversationId,partyId}:{conversationId?:string;pa
   if(conversationId)params.set("conversationId",conversationId);
   if(partyId)params.set("partyId",partyId);
   return "#telegram"+(params.size?"?"+params.toString():"");
+}
+
+export function emailHref({accountId="",draftId="",manage=false}:Partial<EmailSelection>={}):string {
+  const params=new URLSearchParams({channel:"email"});
+  if(accountId)params.set("accountId",accountId);
+  if(draftId)params.set("draftId",draftId);
+  if(manage)params.set("manage","1");
+  return "#telegram?"+params.toString();
 }
 
 /** Account-scoped owner registers and exact source drill-down. */

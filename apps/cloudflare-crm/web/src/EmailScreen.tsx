@@ -1,0 +1,251 @@
+import {useCallback,useEffect,useState} from "react";
+import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
+import {EmailAccountMode,EmailDraftState,EmailGrantPermission,MemberRole,
+  type EmailAccount,type EmailDraft} from "@ultimate-crm/client/cloudflare";
+import {api,dateText,newId} from "./api";
+import {allMembers,humanMember} from "./memberCatalog";
+import {allOwners,ownerLabel,ownerWire} from "./ownerCatalog";
+import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
+import {navigateTo} from "./navigation";
+import {emailHref,type EmailSelection} from "./routes";
+import styles from "./TelegramScreen.module.css";
+
+type Refresh=()=>Promise<unknown>;
+
+async function lookupEmailReceipt({resourceId,key}:{resourceId:string;key:string},signal:AbortSignal){
+  const result=await api.emailInbox.getEmailMutationReceipt({receiptIdempotencyKey:key},{signal});
+  return result.resourceId===resourceId?result.confirmedMutation:undefined;
+}
+
+function AccountEditor({refresh}:{refresh:Refresh}){
+  const members=useQuery(useCallback(allMembers,[]));
+  const [id,setId]=useState(newId);
+  const [owner,setOwner]=useState("");
+  const [address,setAddress]=useState("");
+  const [mode,setMode]=useState<EmailAccountMode>(EmailAccountMode.SHARED);
+  const mutation=useMutation({storageKey:"crm.email.account.pending.v1",readOnlyRecovery:true,lookup:lookupEmailReceipt,refresh});
+  const disabled=mutation.busy||mutation.pending;
+  return <Card title="Добавить локальный Email-аккаунт">
+    <p>Адрес не подтверждает владение почтовым ящиком. Подключение провайдера недоступно.</p>
+    <QueryNotice query={members}/>
+    <form className={styles.settingsForm} onSubmit={event=>{
+      event.preventDefault();if(!owner||!address.trim()||disabled)return;
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.createEmailAccount>[0])=>api.emailInbox.createEmailAccount(input),{
+        accountId:id,ownerIdentity:owner,address:address.trim(),mode,precondition:{idempotencyKey:mutation.key}
+      },id),async()=>{setId(newId());setOwner("");setAddress("");await refresh();});
+    }}>
+      <label>Почтовый адрес<input type="email" required maxLength={254} value={address} disabled={disabled}
+        onChange={event=>{setAddress(event.target.value);mutation.changed();}}/></label>
+      <label>Владелец Email<select required value={owner} disabled={disabled||members.busy||!!members.error}
+        onChange={event=>{setOwner(event.target.value);mutation.changed();}}>
+        <option value="">Выберите сотрудника</option>
+        {members.data?.filter(item=>item.active&&humanMember(item.email)).map(item=><option key={item.email}>{item.email}</option>)}
+      </select></label>
+      <label>Режим Email<select value={mode} disabled={disabled} onChange={event=>{
+        setMode(event.target.value===String(EmailAccountMode.PERSONAL)?EmailAccountMode.PERSONAL:EmailAccountMode.SHARED);mutation.changed();
+      }}>
+        <option value={EmailAccountMode.SHARED}>Общий</option>
+        <option value={EmailAccountMode.PERSONAL}>Персональный</option>
+      </select></label>
+      <Button type="submit" disabled={disabled||!owner||!address.trim()}>Создать Email-аккаунт</Button>
+    </form>
+    <MutationNotice state={mutation}/>
+  </Card>;
+}
+
+function GrantCatalog({account,refresh}:{account:EmailAccount;refresh:Refresh}){
+  const accountId=account.accountId;
+  const [cursor,setCursor]=useState("");
+  const [id,setId]=useState(newId);
+  const [subject,setSubject]=useState("");
+  const [permission,setPermission]=useState<EmailGrantPermission>(EmailGrantPermission.READ);
+  const owners=useQuery(useCallback(allOwners,[]));
+  const grants=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailGrants({
+    accountId,page:{pageSize:50,pageToken:cursor}
+  },{signal}),[accountId,cursor]));
+  const reload=async()=>{await Promise.all([grants.reload(),refresh()]);};
+  const mutation=useMutation({storageKey:"crm.email.grants.pending.v1:"+accountId,readOnlyRecovery:true,lookup:lookupEmailReceipt,refresh:reload});
+  const disabled=mutation.busy||mutation.pending||grants.stale;
+  return <Card title="Разрешения Email">
+    {account.mode===EmailAccountMode.PERSONAL?<p>Персональный аккаунт доступен только владельцу.</p>:<>
+      <QueryNotice query={owners}/>
+      <form className={styles.settingsForm} onSubmit={event=>{
+        event.preventDefault();const selected=ownerWire(subject);if(!selected||disabled)return;
+        void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.createEmailGrant>[0])=>api.emailInbox.createEmailGrant(input),{
+          accountId,grantId:id,subject:selected,permission,precondition:{idempotencyKey:mutation.key}
+        },id),async()=>{setId(newId());setSubject("");await reload();});
+      }}>
+        <label>Получатель права Email<select required value={subject} disabled={disabled}
+          onChange={event=>{setSubject(event.target.value);mutation.changed();}}>
+          <option value="">Выберите сотрудника или команду</option>
+          {owners.data?.choices.filter(item=>item.eligible).map(item=><option key={item.value} value={item.value}>{item.label}</option>)}
+        </select></label>
+        <label>Право Email<select value={permission} disabled={disabled} onChange={event=>{
+          setPermission(event.target.value===String(EmailGrantPermission.REPLY)?EmailGrantPermission.REPLY:EmailGrantPermission.READ);mutation.changed();
+        }}>
+          <option value={EmailGrantPermission.READ}>Читать</option>
+          <option value={EmailGrantPermission.REPLY}>Читать и создавать черновики</option>
+        </select></label>
+        <Button type="submit" disabled={disabled||!subject}>Выдать право Email</Button>
+      </form>
+    </>}
+    <QueryNotice query={grants}/>
+    <ul className={styles.grants}>{grants.data?.grants.map(item=><li key={item.grantId}>
+      <span>{ownerLabel(item.subject,owners.data?.choices??[])} · {item.permission===EmailGrantPermission.REPLY?
+        "Читать и создавать черновики":"Читать"} · {item.revoked?"Отозвано":"Действует"}</span>
+      {!item.revoked&&<Button variant="secondary" disabled={disabled} onClick={()=>void mutation.runIntent(
+        ()=>prepareMutation((input:Parameters<typeof api.emailInbox.revokeEmailGrant>[0])=>api.emailInbox.revokeEmailGrant(input),{
+          accountId,grantId:item.grantId,precondition:{idempotencyKey:mutation.key,expectedVersion:item.version}
+        },item.grantId),reload)}>Отозвать право Email</Button>}
+    </li>)}</ul>
+    <Paging next={grants.data?.pageInfo?.nextPageToken??""} busy={grants.busy}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(grants.data?.pageInfo?.nextPageToken??"")}/>
+    <MutationNotice state={mutation}/>
+  </Card>;
+}
+
+function DraftComposer({account,parent,refresh}:{account:EmailAccount;parent:EmailDraft|undefined;refresh:Refresh}){
+  const accountId=account.accountId;
+  const [id,setId]=useState(newId);
+  const [recipient,setRecipient]=useState(parent?.recipient??"");
+  const [subject,setSubject]=useState(parent?.subject??"");
+  const [body,setBody]=useState("");
+  const mutation=useMutation({storageKey:"crm.email.draft.pending.v1:"+accountId,readOnlyRecovery:true,
+    lookup:lookupEmailReceipt,refresh});
+  const disabled=mutation.pending||mutation.busy||!account.canReply;
+  const subjectBytes=new TextEncoder().encode(subject).length,bodyBytes=new TextEncoder().encode(body).length;
+  return <Card title={parent?"Продолжить локальную цепочку":"Новый черновик Email"}>
+    <p>Сохранение не отправляет письмо. Внешний транспорт недоступен.</p>
+    <form className={styles.composer+" "+styles.settingsForm} onSubmit={event=>{
+      event.preventDefault();
+      if(disabled||!recipient.trim()||(!subject.trim()&&!body.trim())||subjectBytes>998||bodyBytes>65_536)return;
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.createEmailDraft>[0])=>api.emailInbox.createEmailDraft(input),{
+        accountId,draftId:id,recipient:recipient.trim(),subject,body,
+        ...(parent?{parentDraftId:parent.draftId}:{}),precondition:{idempotencyKey:mutation.key}
+      },id),async()=>{const savedId=id;setId(newId());setBody("");await refresh();navigateTo(emailHref({accountId,draftId:savedId}));});
+    }}>
+      <label>Кому<input type="email" maxLength={254} required value={recipient} disabled={disabled}
+        onChange={event=>{setRecipient(event.target.value);mutation.changed();}}/></label>
+      <label>Тема<input maxLength={998} value={subject} disabled={disabled}
+        onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>
+      <label>Текст письма<textarea rows={5} value={body} disabled={disabled}
+        onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
+      <small>{bodyBytes}/65536 байт · Только локальное хранение</small>
+      <Button type="submit" disabled={disabled||!recipient.trim()||(!subject.trim()&&!body.trim())||subjectBytes>998||bodyBytes>65_536}>Сохранить черновик</Button>
+    </form>
+    <MutationNotice state={mutation}/>
+  </Card>;
+}
+
+function DraftInbox({account,draftId,refresh}:{account:EmailAccount;draftId:string;refresh:Refresh}){
+  const accountId=account.accountId;
+  const [cursor,setCursor]=useState("");
+  const [thread,setThread]=useState("");
+  const [parent,setParent]=useState<EmailDraft>();
+  const drafts=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailDrafts({
+    accountId,...(thread?{threadId:thread}:{}),page:{pageSize:50,pageToken:cursor}
+  },{signal}),[accountId,thread,cursor]));
+  const detail=useQuery(useCallback((signal:AbortSignal)=>draftId?
+    api.emailInbox.getEmailDraft({accountId,draftId},{signal}):Promise.resolve(undefined),
+  [accountId,draftId]));
+  const reload=async()=>{await Promise.all([drafts.reload(),detail.reload(),refresh()]);};
+  const selected=detail.error||detail.busy?undefined:detail.data?.draft;
+  return <>
+    <Card title="Локальные черновики">
+      <div className={styles.heading}>
+        <Button variant="secondary" disabled={drafts.busy||detail.busy} onClick={()=>void reload().catch(()=>{})}>Обновить черновики</Button>
+        {thread&&<Button variant="secondary" onClick={()=>{setThread("");setCursor("");}}>Все цепочки</Button>}
+      </div>
+      <QueryNotice query={drafts}/>
+      <ul className={styles.dialogs}>{!drafts.error&&!drafts.busy&&drafts.data?.drafts.map(item=><li key={item.draftId}>
+        <button type="button" aria-current={draftId===item.draftId?"page":undefined} onClick={()=>{
+          setParent(undefined);navigateTo(emailHref({accountId,draftId:item.draftId}));
+        }}>
+          <strong>{item.subject||"(без темы)"}</strong>
+          <small>{item.recipient} · {dateText(item.createdAt)} · Не отправлено</small>
+        </button>
+      </li>)}</ul>
+      {!drafts.busy&&!drafts.error&&drafts.data?.drafts.length===0&&<p>Черновиков пока нет.</p>}
+      <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy}
+        onFirst={()=>setCursor("")} onNext={()=>setCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
+    </Card>
+    {draftId&&<Card title="Содержимое черновика">
+      <QueryNotice query={detail}/>
+      {selected&&<>
+        <p><strong>{selected.subject||"(без темы)"}</strong></p>
+        <p>Кому: {selected.recipient}</p>
+        <p>Автор CRM: {selected.authorIdentity} · {dateText(selected.createdAt)}</p>
+        <p role="status">{selected.state===EmailDraftState.LOCAL_ONLY?"Локальный черновик — не отправлено":"Неизвестный статус"}</p>
+        <div className={styles.bubble}><p>{detail.data?.body}</p></div>
+        <div className={styles.heading}>
+          <Button variant="secondary" onClick={()=>{setThread(selected.threadId);setCursor("");}}>Показать цепочку</Button>
+          {account.canReply&&<Button variant="secondary" onClick={()=>setParent(selected)}>Продолжить цепочку</Button>}
+        </div>
+      </>}
+    </Card>}
+    {account.canReply&&<>{parent&&<Button variant="secondary" onClick={()=>setParent(undefined)}>Новый отдельный черновик</Button>}
+      <DraftComposer key={parent?.draftId??"new"} account={account} parent={parent} refresh={reload}/>
+    </>}
+    {!account.canReply&&<p>Доступ только для чтения.</p>}
+  </>;
+}
+
+export function EmailScreen({selection}:{selection:EmailSelection}){
+  const {accountId,draftId,manage}=selection;
+  const [cursor,setCursor]=useState("");
+  const [searchDraft,setSearchDraft]=useState("");
+  const [search,setSearch]=useState("");
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const admin=me.data?.role===MemberRole.ADMIN&&me.data.active&&!me.stale&&!me.error;
+  const allowed=!manage||admin;
+  const accounts=useQuery(useCallback((signal:AbortSignal)=>allowed?
+    api.emailInbox.listEmailAccounts({manage,search,page:{pageSize:50,pageToken:cursor}},{signal}):Promise.resolve(undefined),
+  [allowed,manage,search,cursor]));
+  const selected=useQuery(useCallback((signal:AbortSignal)=>allowed&&accountId?
+    api.emailInbox.listEmailAccounts({manage,accountId,page:{pageSize:1}},{signal}):Promise.resolve(undefined),
+  [allowed,manage,accountId]));
+  const account=selected.error||selected.busy?undefined:selected.data?.accounts[0];
+  const refresh=useCallback(async()=>{await Promise.all([accounts.reload(),selected.reload()]);},[accounts.reload,selected.reload]);
+  useEffect(()=>{
+    const refreshVisible=()=>{if(document.visibilityState==="visible")void refresh().catch(()=>{});};
+    document.addEventListener("visibilitychange",refreshVisible);
+    return ()=>document.removeEventListener("visibilitychange",refreshVisible);
+  },[refresh]);
+  return <>
+    <FeedbackPanel tone="warning" title="Почтовый транспорт недоступен">
+      Здесь сохраняются локальные черновики. Приём, отправка и доставка писем не подтверждаются.
+    </FeedbackPanel>
+    <QueryNotice query={me}/>
+    {admin&&<Button variant="secondary" onClick={()=>{setCursor("");navigateTo(emailHref({manage:!manage}));}}>
+      {manage?"К черновикам":"Настройки Email"}
+    </Button>}
+    {manage&&!allowed&&!me.busy&&<FeedbackPanel tone="danger" title="Настройки доступны только администратору"/>}
+    {manage&&allowed&&<AccountEditor refresh={refresh}/>}
+    {allowed&&<div className={styles.layout}>
+      <Card title={manage?"Настроенные Email-аккаунты":"Доступные Email-аккаунты"}>
+        <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(searchDraft.trim());setCursor("");}}>
+          <input aria-label="Поиск Email-аккаунтов" maxLength={120} value={searchDraft} onChange={event=>setSearchDraft(event.target.value)}/>
+          <Button type="submit" variant="secondary">Найти</Button>
+        </form>
+        <QueryNotice query={accounts}/>
+        <ul className={styles.dialogs}>{!accounts.error&&accounts.data?.accounts.map(item=><li key={item.accountId}>
+          <button type="button" aria-current={accountId===item.accountId?"page":undefined}
+            onClick={()=>navigateTo(emailHref({accountId:item.accountId,manage}))}>
+            <strong>{item.address}</strong>
+            <small>{item.mode===EmailAccountMode.PERSONAL?"Персональный":"Общий"} · Транспорт недоступен</small>
+          </button>
+        </li>)}</ul>
+        {!accounts.busy&&!accounts.error&&accounts.data?.accounts.length===0&&<p>Нет доступных аккаунтов.</p>}
+        <Paging next={accounts.data?.pageInfo?.nextPageToken??""} busy={accounts.busy}
+          onFirst={()=>setCursor("")} onNext={()=>setCursor(accounts.data?.pageInfo?.nextPageToken??"")}/>
+      </Card>
+      <div>
+        <QueryNotice query={selected}/>
+        {!accountId&&<FeedbackPanel tone="warning" title="Выберите Email-аккаунт"/>}
+        {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
+        {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={refresh}/>}
+        {account&&!manage&&account.canRead&&<DraftInbox key={account.accountId} account={account} draftId={draftId} refresh={refresh}/>}
+      </div>
+    </div>}
+  </>;
+}
