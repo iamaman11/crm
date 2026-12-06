@@ -179,6 +179,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.GetEmailDraft
+    - id: communications.email.list-threads
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailThreads
     - id: communications.email.list-observations
       version: 1.0.0
       binding:

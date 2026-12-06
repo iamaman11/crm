@@ -777,6 +777,22 @@ struct ObservationRow {
     key_version: u32,
 }
 
+#[derive(Deserialize)]
+struct EmailThreadRow {
+    thread_key: String,
+    thread_state: String,
+    message_count: String,
+    message_key: String,
+    source_key: String,
+    direction: String,
+    occurred_at: String,
+    observed_at: String,
+    reference_keys: String,
+    ciphertext: Vec<u8>,
+    nonce: Vec<u8>,
+    key_version: u32,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ObservationPayload {
     pub message_id: String,
@@ -822,6 +838,13 @@ pub struct ObservationView {
     pub attachments: Option<Vec<ObservationAttachmentView>>,
     pub thread_state: Option<ObservationThreadState>,
     pub root_message_id: Option<String>,
+}
+
+pub struct EmailThreadSummaryView {
+    pub thread_id: String,
+    pub state: ObservationThreadState,
+    pub message_count: u64,
+    pub latest: ObservationView,
 }
 
 const OBSERVATION_COLUMNS: &str = "o.message_key,o.source_key,o.direction,CAST(o.occurred_at AS TEXT) AS occurred_at,CAST(o.observed_at AS TEXT) AS observed_at,o.reference_keys,o.ciphertext,o.nonce,o.key_version";
@@ -1086,6 +1109,147 @@ async fn resolve_page_threads(
         set_thread_resolution(item, &resolution);
     }
     Ok(())
+}
+
+/// List one row per exact RFC thread, not one row per message page. The query
+/// resolves roots from indexed mailbox-scoped reference edges and keeps
+/// pending/ambiguous messages isolated under their own opaque thread IDs.
+pub async fn list_threads(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    token: &str,
+    limit: u32,
+) -> Result<Page<EmailThreadSummaryView>> {
+    if !(1..=100).contains(&limit) || token.len() > 160 {
+        return Err(Error::Invalid);
+    }
+    let (time, key) = if token.is_empty() {
+        (JsValue::NULL, JsValue::NULL)
+    } else {
+        let (time, key) = token.split_once(':').ok_or(Error::Invalid)?;
+        if !valid_observation_key(key)
+            || time
+                .parse::<i64>()
+                .ok()
+                .is_none_or(|value| value < 0 || value.to_string() != time)
+        {
+            return Err(Error::Invalid);
+        }
+        (j(time), j(key))
+    };
+    let db = human_db(env, actor)?;
+    draft_access(&db, actor, account, false).await?;
+    let sql = format!(
+        "WITH RECURSIVE ancestors(start_key,key) AS (\
+         SELECT o.message_key,o.message_key FROM crm_email_observations o \
+           WHERE o.tenant=?1 AND o.account_id=?2 UNION \
+         SELECT a.start_key,r.referenced_message_key FROM ancestors a \
+           JOIN crm_email_observation_references r ON r.tenant=?1 AND r.account_id=?2 AND r.message_key=a.key), \
+         classified AS (\
+           SELECT a.start_key,\
+             SUM(CASE WHEN o.message_key IS NULL THEN 1 ELSE 0 END) AS missing_count,\
+             COUNT(DISTINCT CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(\
+               SELECT 1 FROM crm_email_observation_references parent \
+               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key\
+             ) THEN a.key END) AS root_count,\
+             MIN(CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(\
+               SELECT 1 FROM crm_email_observation_references parent \
+               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key\
+             ) THEN a.key END) AS root_key\
+           FROM ancestors a LEFT JOIN crm_email_observations o \
+             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key \
+           GROUP BY a.start_key), \
+         members AS (\
+           SELECT start_key AS message_key,\
+             CASE WHEN root_count=1 AND missing_count=0 THEN root_key ELSE start_key END AS thread_key,\
+             CASE WHEN root_count>1 THEN 'ambiguous' \
+               WHEN missing_count>0 THEN 'pending_reference' \
+               WHEN root_count=1 THEN CASE WHEN root_key=start_key THEN 'root' ELSE 'resolved' END \
+               ELSE 'ambiguous' END AS thread_state \
+           FROM classified), \
+         ranked AS (\
+           SELECT m.thread_key,m.thread_state,o.message_key,o.occurred_at,\
+             ROW_NUMBER() OVER(PARTITION BY m.thread_key ORDER BY o.occurred_at DESC,o.message_key DESC) AS position,\
+             COUNT(*) OVER(PARTITION BY m.thread_key) AS message_count \
+           FROM members m JOIN crm_email_observations o \
+             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=m.message_key \
+           WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
+             WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?3)) \
+         SELECT {OBSERVATION_COLUMNS},r.thread_key AS thread_key,r.thread_state AS thread_state,\
+           CAST(r.message_count AS TEXT) AS message_count \
+         FROM ranked r JOIN crm_email_observations o \
+           ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=r.message_key \
+         WHERE r.position=1 AND (?4 IS NULL OR r.occurred_at<CAST(?4 AS INTEGER) \
+           OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.thread_key<?5)) \
+         ORDER BY r.occurred_at DESC,r.thread_key DESC LIMIT ?6"
+    );
+    let mut rows = bind(
+        &db,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            j(&actor.identity),
+            time,
+            key,
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .all()
+    .await
+    .map_err(|_| Error::Storage)?
+    .results::<EmailThreadRow>()
+    .map_err(|_| Error::Storage)?;
+    let next_page_token = if rows.len() > limit as usize {
+        rows.truncate(limit as usize);
+        rows.last()
+            .map(|row| format!("{}:{}", row.occurred_at, row.thread_key))
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !valid_observation_key(&row.thread_key) {
+            return Err(Error::Storage);
+        }
+        let state = match row.thread_state.as_str() {
+            "root" => ObservationThreadState::Root,
+            "resolved" => ObservationThreadState::Resolved,
+            "pending_reference" => ObservationThreadState::PendingReference,
+            "ambiguous" => ObservationThreadState::Ambiguous,
+            _ => return Err(Error::Storage),
+        };
+        let message_count = row.message_count.parse::<u64>().map_err(|_| Error::Storage)?;
+        if message_count == 0 {
+            return Err(Error::Storage);
+        }
+        let observation = ObservationRow {
+            message_key: row.message_key,
+            source_key: row.source_key,
+            direction: row.direction,
+            occurred_at: row.occurred_at,
+            observed_at: row.observed_at,
+            reference_keys: row.reference_keys,
+            ciphertext: row.ciphertext,
+            nonce: row.nonce,
+            key_version: row.key_version,
+        };
+        let mut latest = decode_observation(env, actor, account, observation).await?;
+        latest.thread_state = Some(state);
+        items.push(EmailThreadSummaryView {
+            thread_id: row.thread_key,
+            state,
+            message_count,
+            latest,
+        });
+    }
+    draft_access(&db, actor, account, false).await?;
+    Ok(Page {
+        items,
+        next_page_token,
+    })
 }
 
 pub async fn list_observations(

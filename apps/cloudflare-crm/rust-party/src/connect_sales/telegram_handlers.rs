@@ -1615,6 +1615,26 @@ fn email_draft(
     })
 }
 
+fn email_thread_state_wire(
+    state: Option<crate::email_inbox::ObservationThreadState>,
+) -> telegram_wire::EmailThreadState {
+    match state {
+        Some(crate::email_inbox::ObservationThreadState::Root) => {
+            telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_ROOT
+        }
+        Some(crate::email_inbox::ObservationThreadState::Resolved) => {
+            telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_RESOLVED
+        }
+        Some(crate::email_inbox::ObservationThreadState::PendingReference) => {
+            telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_PENDING_REFERENCE
+        }
+        Some(crate::email_inbox::ObservationThreadState::Ambiguous) => {
+            telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_AMBIGUOUS
+        }
+        None => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_UNSPECIFIED,
+    }
+}
+
 fn email_observation(
     item: &crate::email_inbox::ObservationView,
     account: &crm_communications::EmailAccountId,
@@ -1636,21 +1656,7 @@ fn email_observation(
         occurred_at: Some(required(timestamp_nanos(&item.occurred_at))?).into(),
         observed_at: Some(required(timestamp_nanos(&item.observed_at))?).into(),
         root_message_id: item.root_message_id.clone(),
-        thread_state: match item.thread_state {
-            Some(crate::email_inbox::ObservationThreadState::Root) => {
-                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_ROOT.into()
-            }
-            Some(crate::email_inbox::ObservationThreadState::Resolved) => {
-                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_RESOLVED.into()
-            }
-            Some(crate::email_inbox::ObservationThreadState::PendingReference) => {
-                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_PENDING_REFERENCE.into()
-            }
-            Some(crate::email_inbox::ObservationThreadState::Ambiguous) => {
-                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_AMBIGUOUS.into()
-            }
-            None => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_UNSPECIFIED.into(),
-        },
+        thread_state: email_thread_state_wire(item.thread_state).into(),
         ..Default::default()
     })
 }
@@ -1727,6 +1733,47 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
                 .iter()
                 .map(|item| email_observation(item, &account))
                 .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_email_threads(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListEmailThreadsRequest>,
+    ) -> ServiceResult<telegram_wire::ListEmailThreadsResponse> {
+        let account = email_id(req.account_id)?;
+        let limit = inbox_page_size(req.page.page_size)?;
+        let page = crate::email_inbox::list_threads(
+            &self.env,
+            &self.actor,
+            &account,
+            req.page.page_token,
+            limit,
+        )
+        .await
+        .map_err(email_error)?;
+        let threads = page
+            .items
+            .iter()
+            .map(|item| {
+                Ok(telegram_wire::EmailThreadSummary {
+                    thread_id: item.thread_id.clone(),
+                    state: email_thread_state_wire(Some(item.state)).into(),
+                    message_count: item.message_count,
+                    latest_observation: Some(email_observation(&item.latest, &account)?).into(),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        RpcResponse::ok(telegram_wire::ListEmailThreadsResponse {
+            threads,
             page_info: Some(core_v2::PageInfo {
                 next_page_token: page.next_page_token.unwrap_or_default(),
                 ..Default::default()

@@ -813,6 +813,24 @@ message EmailObservation {
   EmailThreadState thread_state = 11;
 }
 
+message ListEmailThreadsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message EmailThreadSummary {
+  // Mailbox-scoped keyed thread identity; never a provider identifier.
+  string thread_id = 1;
+  EmailThreadState state = 2;
+  uint64 message_count = 3;
+  EmailObservation latest_observation = 4;
+}
+
+message ListEmailThreadsResponse {
+  repeated EmailThreadSummary threads = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 message ListEmailObservationsRequest {
   string account_id = 1;
   crm.core.v2.PageRequest page = 2;
@@ -864,6 +882,9 @@ message GetEmailObservationResponse {
 }
 
 service EmailInboxService {
+  rpc ListEmailThreads(ListEmailThreadsRequest) returns (ListEmailThreadsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc ListEmailObservations(ListEmailObservationsRequest) returns (ListEmailObservationsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
