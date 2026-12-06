@@ -136,7 +136,12 @@ pub(super) async fn inventory(
                         "AND (?3 IS NULL OR c.conversation_id>?3) ",
                         "ORDER BY c.conversation_id LIMIT ?4"
                     ),
-                    &[JsValue::from_str(tenant), JsValue::from_str(party), cursor, JsValue::from_f64(limit)],
+                    &[
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
                 )
                 .await?,
             );
@@ -156,7 +161,12 @@ pub(super) async fn inventory(
                         "FROM crm_email_drafts d WHERE d.tenant=?1 AND d.party_id=?2 ",
                         "AND (?3 IS NULL OR d.draft_id>?3) ORDER BY d.draft_id LIMIT ?4"
                     ),
-                    &[JsValue::from_str(tenant), JsValue::from_str(party), cursor, JsValue::from_f64(limit)],
+                    &[
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
                 )
                 .await?,
             );
@@ -179,7 +189,12 @@ pub(super) async fn inventory(
                         "AND d.party_id=?2) AND (?3 IS NULL OR o.message_key>?3) ",
                         "ORDER BY o.message_key LIMIT ?4"
                     ),
-                    &[JsValue::from_str(tenant), JsValue::from_str(party), cursor, JsValue::from_f64(limit)],
+                    &[
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
                 )
                 .await?,
             );
