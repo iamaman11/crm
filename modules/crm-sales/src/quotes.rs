@@ -804,6 +804,13 @@ mod tests {
                 Some("25.00"),
             ),
             (
+                4,
+                Some(2),
+                Some(2500),
+                MarginAssessment::Compliant,
+                Some("50.00"),
+            ),
+            (
                 3,
                 Some(2),
                 Some(3334),
@@ -850,6 +857,19 @@ mod tests {
             );
             calculation.verify().unwrap();
         }
+    }
+
+    #[test]
+    fn cost_quantity_overflow_is_rejected() {
+        let mut pin = price("USD", 2);
+        pin.quantity_micros = 2_000_000;
+        pin.resolved_total_minor = "4".into();
+        assert!(
+            QuoteCalculation::calculate(policy(), vec![(pin, 0)])
+                .unwrap()
+                .with_economics(margin_rule(Some(0)), vec![Some(cost(i64::MAX))])
+                .is_err()
+        );
     }
 
     #[test]

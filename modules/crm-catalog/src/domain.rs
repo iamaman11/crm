@@ -852,6 +852,10 @@ mod tests {
         assert_eq!(value.resolve_cost("USD", 20), Some(&zero));
         assert_eq!(value.resolve_cost("USD", 40), Some(&next));
         assert!(value.resolve_cost("EUR", 40).is_none());
+        value.cost_schedule = Some(CatalogCostSchedule {
+            costs: vec![zero.clone()],
+        });
+        assert!(value.resolve_cost("USD", 40).is_none());
         let mut negative = zero;
         negative.unit_amount_minor_units = -1;
         assert!(negative.validate().is_err());
