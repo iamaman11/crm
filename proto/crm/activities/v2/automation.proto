@@ -12,6 +12,8 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_INTERACTION_CREATED = 1;
   AUTOMATION_TRIGGER_TASK_OVERDUE = 2;
   AUTOMATION_TRIGGER_DEAL_CREATED = 3;
+  // Original Sales immutable lifecycle event after creation.
+  AUTOMATION_TRIGGER_DEAL_CHANGED = 4;
 }
 
 // A bounded, immutable approval policy for Deal-created follow-up.
@@ -74,6 +76,11 @@ enum AutomationConditionField {
   AUTOMATION_CONDITION_FIELD_ACCOUNT_ID = 1;
   AUTOMATION_CONDITION_FIELD_DEAL_ID = 2;
   AUTOMATION_CONDITION_FIELD_SOURCE_VERSION = 3;
+  AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION = 4;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID = 5;
+  AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID = 6;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_STATUS = 7;
+  AUTOMATION_CONDITION_FIELD_CURRENT_STATUS = 8;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
@@ -263,6 +270,10 @@ message AutomationRun {
   repeated AutomationStepEvent step_history = 28;
   string wait_calendar_id = 29;
   int64 wait_calendar_version = 30;
+  // For a changed Deal, source_id identifies the exact owner event while
+  // source_record_id is the original Deal. source_version is its event revision.
+  string source_record_id = 31;
+  string source_deal_action = 32;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;
@@ -315,6 +326,8 @@ message DecideAutomationApprovalRequest {
   AutomationApprovalDecision decision = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
   string delegate_email = 7;
+  // Unspecified retains the legacy Deal-created approval lookup.
+  AutomationTrigger source_type = 8;
 }
 message AutomationApprovalDecisionEvidence {
   int32 slot = 1;

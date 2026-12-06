@@ -13,6 +13,7 @@ pub enum AutomationTrigger {
     InteractionCreated,
     TaskOverdue,
     DealCreated,
+    DealChanged,
 }
 
 impl AutomationTrigger {
@@ -21,6 +22,7 @@ impl AutomationTrigger {
             Self::InteractionCreated => "interaction_created",
             Self::TaskOverdue => "task_overdue",
             Self::DealCreated => "deal_created",
+            Self::DealChanged => "deal_changed",
         }
     }
 }
@@ -33,6 +35,11 @@ pub enum ConditionField {
     AccountId,
     DealId,
     SourceVersion,
+    DealEventAction,
+    PreviousStageId,
+    CurrentStageId,
+    PreviousStatus,
+    CurrentStatus,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -93,16 +100,41 @@ impl ConditionOutcome {
     }
 }
 
+/// Facts from one immutable original Sales lifecycle event, never from the
+/// current mutable Deal record.
+#[derive(Clone, Copy, Debug)]
+pub struct DealChangeFacts<'a> {
+    pub action: &'a str,
+    pub previous_stage_id: Option<&'a str>,
+    pub stage_id: &'a str,
+    pub previous_status: Option<&'a str>,
+    pub status: &'a str,
+}
+
 impl ConditionPredicate {
     fn validate(&self) -> Result<(), SdkError> {
         use ConditionField as Field;
         use ConditionOperator as Op;
         let compatible = match (self.field, self.operator) {
-            (Field::AccountId | Field::DealId, Op::Equal | Op::NotEqual) => {
+            (
+                Field::AccountId | Field::DealId | Field::PreviousStageId | Field::CurrentStageId,
+                Op::Equal | Op::NotEqual,
+            ) => {
                 self.integer_operand.is_none()
                     && self.text_operand.as_ref().is_some_and(|value| {
                         value.trim() == value && RecordId::try_new(value.clone()).is_ok()
                     })
+            }
+            (Field::DealEventAction, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("updated" | "moved" | "closed" | "reopened")
+                    )
+            }
+            (Field::PreviousStatus | Field::CurrentStatus, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
             }
             (Field::DealId, Op::IsMissing | Op::IsPresent) => {
                 self.text_operand.is_none() && self.integer_operand.is_none()
@@ -119,17 +151,28 @@ impl ConditionPredicate {
         }
     }
 
-    fn evaluate(&self, account_id: &str, deal_id: Option<&str>, version: i64) -> ConditionOutcome {
+    fn evaluate(
+        &self,
+        account_id: &str,
+        deal_id: Option<&str>,
+        version: i64,
+        change: Option<DealChangeFacts<'_>>,
+    ) -> ConditionOutcome {
         use ConditionField as Field;
         use ConditionOperator as Op;
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
-            (Field::AccountId | Field::DealId, operator) => {
-                let fact = if self.field == Field::AccountId {
-                    Some(account_id)
-                } else {
-                    deal_id
+            (field, operator) if field != Field::SourceVersion => {
+                let fact = match field {
+                    Field::AccountId => Some(account_id),
+                    Field::DealId => deal_id,
+                    Field::DealEventAction => change.map(|f| f.action),
+                    Field::PreviousStageId => change.and_then(|f| f.previous_stage_id),
+                    Field::CurrentStageId => change.map(|f| f.stage_id),
+                    Field::PreviousStatus => change.and_then(|f| f.previous_status),
+                    Field::CurrentStatus => change.map(|f| f.status),
+                    Field::SourceVersion => None,
                 };
                 fact.zip(self.text_operand.as_deref())
                     .and_then(|(actual, expected)| match operator {
@@ -147,6 +190,7 @@ impl ConditionPredicate {
                     _ => None,
                 })
             }
+            _ => None,
         };
         let outcome = match result {
             Some(true) => ConditionOutcome::Matched,
@@ -184,13 +228,19 @@ impl RuleConditions {
         Ok(())
     }
 
-    fn evaluate(&self, account: &str, deal: Option<&str>, version: i64) -> ConditionOutcome {
+    fn evaluate(
+        &self,
+        account: &str,
+        deal: Option<&str>,
+        version: i64,
+        change: Option<DealChangeFacts<'_>>,
+    ) -> ConditionOutcome {
         let mut unknown = false;
         for group in &self.any_of {
             let mut group_unknown = false;
             let mut group_false = false;
             for predicate in &group.all_of {
-                match predicate.evaluate(account, deal, version) {
+                match predicate.evaluate(account, deal, version, change) {
                     ConditionOutcome::Matched => {}
                     ConditionOutcome::False => {
                         group_false = true;
@@ -240,6 +290,12 @@ pub enum AutomationSource<'a> {
         account_id: &'a str,
         source_version: i64,
     },
+    DealChanged {
+        deal_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: DealChangeFacts<'a>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -279,6 +335,16 @@ impl AutomationRule {
         }
         if let Some(conditions) = &self.conditions {
             conditions.validate()?;
+            if self.trigger != AutomationTrigger::DealChanged
+                && conditions.any_of.iter().flat_map(|group| &group.all_of).any(|p| {
+                    !matches!(
+                        p.field,
+                        ConditionField::AccountId | ConditionField::DealId | ConditionField::SourceVersion
+                    )
+                })
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CONDITION_SOURCE_INVALID"));
+            }
         }
         Ok(())
     }
@@ -298,7 +364,7 @@ impl AutomationRule {
         if !self.enabled {
             return Ok(None);
         }
-        let (kind, source_id, source_version, account_id, deal_id) = match source {
+        let (kind, source_id, source_version, account_id, deal_id, change) = match source {
             AutomationSource::InteractionCreated(interaction) => {
                 if self.trigger != AutomationTrigger::InteractionCreated {
                     return Ok(None);
@@ -310,6 +376,7 @@ impl AutomationRule {
                     interaction.version,
                     interaction.account_id.clone(),
                     interaction.deal_id.clone(),
+                    None,
                 )
             }
             AutomationSource::DealCreated {
@@ -330,6 +397,32 @@ impl AutomationRule {
                     source_version,
                     account_id.to_owned(),
                     Some(deal_id.to_owned()),
+                    None,
+                )
+            }
+            AutomationSource::DealChanged {
+                deal_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::DealChanged || source_version < 2 {
+                    return Ok(None);
+                }
+                if !matches!(facts.action, "updated" | "moved" | "closed" | "reopened") {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"));
+                }
+                RecordId::try_new(deal_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::DealChanged,
+                    deal_id,
+                    source_version,
+                    account_id.to_owned(),
+                    Some(deal_id.to_owned()),
+                    Some(facts),
                 )
             }
             AutomationSource::TaskOverdue {
@@ -359,15 +452,30 @@ impl AutomationRule {
                     task.version(),
                     account.resource_id.clone(),
                     deal_id,
+                    None,
                 )
             }
         };
         // Length-delimited serialization prevents ambiguous concatenated IDs.
         // A published rule version is part of source identity: each revision
         // can consume a source once, while retries of that exact revision stay idempotent.
-        let identity =
-            serde_json::to_vec(&(self.rule_id.as_str(), self.version, kind.code(), source_id))
+        // A Deal may change repeatedly within one rule revision. Use the
+        // immutable owner event composite (Deal id, Deal version), not rowid.
+        // Old created/manual/timer source IDs and their hashes remain exact.
+        let source_id = if kind == AutomationTrigger::DealChanged {
+            let event = serde_json::to_vec(&(source_id, source_version))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+            format!("deal-event-{:x}", Sha256::digest(event))
+        } else {
+            source_id.to_owned()
+        };
+        let identity = serde_json::to_vec(&(
+            self.rule_id.as_str(),
+            self.version,
+            kind.code(),
+            source_id.as_str(),
+        ))
+        .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
         let digest = format!("{:x}", Sha256::digest(identity));
         let due_at_unix_nanos = self
             .due_after_seconds
@@ -382,13 +490,13 @@ impl AutomationRule {
             .conditions
             .as_ref()
             .map_or(ConditionOutcome::Matched, |conditions| {
-                conditions.evaluate(&account_id, deal_id.as_deref(), source_version)
+                conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
             });
         Ok(Some(PlannedAutomationTask {
             task_id: RecordId::try_new(format!("automation-{digest}"))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?,
             idempotency_key: format!("automation-{digest}"),
-            source_id: source_id.to_owned(),
+            source_id,
             source_version,
             account_id,
             deal_id,
@@ -669,18 +777,18 @@ mod tests {
         };
         assert!(conditions.validate().is_ok());
         assert_eq!(
-            conditions.evaluate("account-1", None, 1),
+            conditions.evaluate("account-1", None, 1, None),
             ConditionOutcome::Unknown
         );
         assert_eq!(
-            conditions.evaluate("account-2", None, 1),
+            conditions.evaluate("account-2", None, 1, None),
             ConditionOutcome::False
         );
         conditions.any_of.push(ConditionGroup {
             all_of: vec![account, version],
         });
         assert_eq!(
-            conditions.evaluate("account-1", None, 2),
+            conditions.evaluate("account-1", None, 2, None),
             ConditionOutcome::Matched
         );
         let invalid = ConditionPredicate {
@@ -688,6 +796,62 @@ mod tests {
             ..missing_deal
         };
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn deal_change_uses_frozen_transition_and_distinct_event_identity() {
+        let mut rule = rule(AutomationTrigger::DealChanged);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![
+                    ConditionPredicate {
+                        field: ConditionField::PreviousStageId,
+                        operator: ConditionOperator::Equal,
+                        text_operand: Some("lead".into()),
+                        integer_operand: None,
+                        negate: false,
+                    },
+                    ConditionPredicate {
+                        field: ConditionField::CurrentStageId,
+                        operator: ConditionOperator::Equal,
+                        text_operand: Some("qualified".into()),
+                        integer_operand: None,
+                        negate: false,
+                    },
+                ],
+            }],
+        });
+        let plan = |source_version, previous_stage_id, stage_id| {
+            rule.plan(
+                AutomationSource::DealChanged {
+                    deal_id: "deal-1",
+                    account_id: "account-1",
+                    source_version,
+                    facts: DealChangeFacts {
+                        action: "moved",
+                        previous_stage_id,
+                        stage_id,
+                        previous_status: Some("open"),
+                        status: "open",
+                    },
+                },
+                100,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = plan(2, Some("lead"), "qualified");
+        assert_eq!(first.condition_outcome, ConditionOutcome::Matched);
+        assert_eq!(first, plan(2, Some("lead"), "qualified"));
+        assert_ne!(first.task_id, plan(4, Some("lead"), "qualified").task_id);
+        assert_eq!(
+            plan(3, Some("qualified"), "lead").condition_outcome,
+            ConditionOutcome::False
+        );
+        assert_eq!(
+            plan(5, None, "qualified").condition_outcome,
+            ConditionOutcome::Unknown
+        );
     }
 
     #[test]

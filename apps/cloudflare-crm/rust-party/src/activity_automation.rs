@@ -6,7 +6,8 @@ use super::d1_write::{self, Confirmation};
 use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
-    AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome, RuleConditions,
+    AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome, DealChangeFacts,
+    RuleConditions,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority};
@@ -148,6 +149,8 @@ pub(super) struct RunRow {
     pub source_event_id: String,
     pub source_type: String,
     pub source_id: String,
+    pub source_deal_id: String,
+    pub source_deal_action: String,
     pub source_version: i64,
     pub interaction_id: String,
     pub source_stale: i64,
@@ -298,6 +301,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
     let trigger = match input.trigger.as_str() {
         "interaction_created" => AutomationTrigger::InteractionCreated,
         "deal_created" => AutomationTrigger::DealCreated,
+        "deal_changed" => AutomationTrigger::DealChanged,
         "task_overdue" => AutomationTrigger::TaskOverdue,
         _ => return Err(invalid("ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED")),
     };
@@ -329,7 +333,10 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         join_any: input.approval_join_any == 1,
     };
     approval
-        .validate(trigger == AutomationTrigger::DealCreated)
+        .validate(matches!(
+            trigger,
+            AutomationTrigger::DealCreated | AutomationTrigger::DealChanged
+        ))
         .map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(
         ActorId::try_new(input.assignee_email.clone())
@@ -418,7 +425,7 @@ pub(super) async fn get(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
@@ -496,14 +503,20 @@ pub(super) async fn put(
         }
     }
     let insert = expected.is_none();
+    let is_deal_changed = input.trigger == "deal_changed";
+    let stored_trigger = if is_deal_changed {
+        "deal_created"
+    } else {
+        &input.trigger
+    };
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
-            "(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,",
+            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,published_at_unix_nanos,published_after_deal_event_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),?,?,?,?)",
@@ -512,7 +525,7 @@ pub(super) async fn put(
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,enabled=?,task_subject=?,assignee_email=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -526,7 +539,8 @@ pub(super) async fn put(
         vec![
             JsValue::from_str(tenant),
             JsValue::from_str(&input.rule_id),
-            JsValue::from_str(&input.trigger),
+            JsValue::from_str(stored_trigger),
+            JsValue::from_f64(if is_deal_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
@@ -551,7 +565,8 @@ pub(super) async fn put(
         ]
     } else {
         vec![
-            JsValue::from_str(&input.trigger),
+            JsValue::from_str(stored_trigger),
+            JsValue::from_f64(if is_deal_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
@@ -611,7 +626,7 @@ pub(super) async fn list_rules(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
@@ -653,7 +668,9 @@ async fn source(
 // A receipt candidate takes precedence over revoked authority; only the
 // original Task owner may validate its digest and reconcile the actual commit.
 const RUN_SELECT: &str = concat!(
-    "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,a.source_type,a.source_id,",
+    "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,",
+    "CASE WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
+    "a.source_id,a.source_deal_id,a.source_deal_action,",
     "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -1303,6 +1320,11 @@ struct ScheduledDealSource {
     source_id: String,
     source_version: i64,
     account_id: String,
+    action: String,
+    previous_stage_id: Option<String>,
+    stage_id: String,
+    previous_status: Option<String>,
+    status: String,
 }
 #[derive(Deserialize)]
 struct ScheduledTaskSource {
@@ -1316,6 +1338,8 @@ struct ScheduledTaskSource {
 pub(super) struct ScheduledSource<'a> {
     source_type: &'a str,
     source_id: &'a str,
+    source_deal_id: &'a str,
+    source_deal_action: &'a str,
     source_version: i64,
     checked_at_unix_nanos: i64,
     condition_outcome: ConditionOutcome,
@@ -1413,12 +1437,19 @@ async fn claim_scheduled_run(
     let ScheduledSource {
         source_type,
         source_id,
+        source_deal_id,
+        source_deal_action,
         source_version,
         checked_at_unix_nanos: now,
         condition_outcome,
     } = source;
     let tenant = principal.tenant();
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
+    let stored_source_type = if source_type == "deal_changed" {
+        "deal_created"
+    } else {
+        source_type
+    };
     let (wait_until, scheduling_error) =
         scheduled_wait(db, tenant, rule, now, condition_outcome).await?;
     let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
@@ -1444,18 +1475,21 @@ async fn claim_scheduled_run(
         concat!(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
-            "source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
+            "source_deal_id,source_deal_action,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
             "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code)",
-            " SELECT ?,r.id,r.version,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?",
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?",
             " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.id=?",
-            " AND r.version=? AND r.trigger_kind=? AND r.enabled=1 ON CONFLICT DO NOTHING"
+            " AND r.version=? AND (CASE WHEN r.is_deal_changed=1 THEN 'deal_changed' ELSE r.trigger_kind END)=?",
+            " AND r.enabled=1 ON CONFLICT DO NOTHING"
         ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(&event_id),
-            JsValue::from_str(source_type),
+            JsValue::from_str(stored_source_type),
             JsValue::from_str(source_id),
             JsValue::from_f64(source_version as f64),
+            JsValue::from_str(source_deal_id),
+            JsValue::from_str(source_deal_action),
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(&input.id),
             JsValue::from_str(&snapshot),
@@ -1493,7 +1527,11 @@ async fn claim_scheduled_run(
         };
     }
     let row = row.ok_or_else(storage)?;
-    if row.source_type != source_type || row.source_id != source_id {
+    if row.source_type != source_type
+        || row.source_id != source_id
+        || row.source_deal_id != source_deal_id
+        || row.source_deal_action != source_deal_action
+    {
         return Err(ConnectError::unavailable(
             "AUTOMATION_SCHEDULED_SOURCE_IDENTITY_MISMATCH",
         ));
@@ -1670,22 +1708,25 @@ async fn dispatch_tenant(
         }
     }
 
-    // Deal lifecycle events are immutable and transactionally coupled to the
-    // original Deal create. The rule publication boundary prevents backfill.
+    // Deal lifecycle events are immutable and transactionally coupled to
+    // original Deal mutations. The rule publication boundary prevents backfill.
     let deals = bind(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.deal_id AS source_id,e.deal_version AS source_version,d.account_id",
+            " e.deal_id AS source_id,e.deal_version AS source_version,d.account_id,",
+            " e.action,e.previous_stage_id,e.stage_id,e.previous_status,e.status",
             " FROM crm_activity_automation_rules r",
             " JOIN crm_sales_deal_events e ON e.tenant=r.tenant",
             " JOIN crm_sales_deal_records d ON d.tenant=e.tenant AND d.id=e.deal_id",
             " WHERE r.tenant=? AND r.trigger_kind='deal_created' AND r.enabled=1",
-            " AND e.action='created' AND e.rowid>r.published_after_deal_event_rowid",
+            " AND ((r.is_deal_changed=0 AND e.action='created') OR (r.is_deal_changed=1 AND e.action<>'created'))",
+            " AND e.rowid>r.published_after_deal_event_rowid",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
-            "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.source_type='deal_created'",
-            "   AND a.source_id=e.deal_id AND a.rule_version=r.version)",
-            " ORDER BY e.rowid LIMIT ?"
+            "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.source_type='deal_created' AND a.rule_version=r.version",
+            "   AND ((r.is_deal_changed=0 AND a.source_deal_id='' AND a.source_id=e.deal_id)",
+            "     OR (r.is_deal_changed=1 AND a.source_deal_id=e.deal_id AND a.source_version=e.deal_version)))",
+            " ORDER BY e.rowid,r.id LIMIT ?"
         ),
         &[
             JsValue::from_str(tenant),
@@ -1702,22 +1743,34 @@ async fn dispatch_tenant(
         let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
             continue;
         };
-        if rule.version != candidate.rule_version
-            || rule.trigger != "deal_created"
-            || rule.enabled != 1
-        {
+        let changed = candidate.action != "created";
+        let trigger = if changed { "deal_changed" } else { "deal_created" };
+        if rule.version != candidate.rule_version || rule.trigger != trigger || rule.enabled != 1 {
             continue;
         }
         let domain = check(&wire_input(&rule), rule.version)?;
-        let plan = domain
-            .plan(
-                AutomationSource::DealCreated {
-                    deal_id: &candidate.source_id,
-                    account_id: &candidate.account_id,
-                    source_version: candidate.source_version,
+        let source = if changed {
+            AutomationSource::DealChanged {
+                deal_id: &candidate.source_id,
+                account_id: &candidate.account_id,
+                source_version: candidate.source_version,
+                facts: DealChangeFacts {
+                    action: &candidate.action,
+                    previous_stage_id: candidate.previous_stage_id.as_deref(),
+                    stage_id: &candidate.stage_id,
+                    previous_status: candidate.previous_status.as_deref(),
+                    status: &candidate.status,
                 },
-                now,
-            )
+            }
+        } else {
+            AutomationSource::DealCreated {
+                deal_id: &candidate.source_id,
+                account_id: &candidate.account_id,
+                source_version: candidate.source_version,
+            }
+        };
+        let plan = domain
+            .plan(source, now)
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"))?;
         let Some(plan) = plan else {
             continue;
@@ -1743,8 +1796,10 @@ async fn dispatch_tenant(
             principal,
             &rule,
             ScheduledSource {
-                source_type: "deal_created",
-                source_id: &candidate.source_id,
+                source_type: trigger,
+                source_id: &plan.source_id,
+                source_deal_id: if changed { &candidate.source_id } else { "" },
+                source_deal_action: if changed { &candidate.action } else { "" },
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
@@ -1854,6 +1909,8 @@ async fn dispatch_tenant(
             ScheduledSource {
                 source_type: "task_overdue",
                 source_id: &candidate.source_id,
+                source_deal_id: "",
+                source_deal_action: "",
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
@@ -2136,6 +2193,7 @@ pub(super) async fn cancel(
 pub(super) struct ApprovalDecisionInput<'a> {
     pub rule_id: &'a str,
     pub rule_version: i64,
+    pub source_type: &'a str,
     pub source_id: &'a str,
     pub task_id: &'a str,
     pub decision: &'a str,
@@ -2219,7 +2277,7 @@ pub(super) async fn decide_approval(
         db,
         principal,
         input.rule_id,
-        "deal_created",
+        input.source_type,
         input.source_id,
         input.rule_version,
     )
@@ -2421,7 +2479,7 @@ pub(super) async fn get_run(
     rule_id(rule)?;
     if !matches!(
         source_type,
-        "interaction_created" | "deal_created" | "task_overdue"
+        "interaction_created" | "deal_created" | "deal_changed" | "task_overdue"
     ) {
         return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_TYPE_INVALID"));
     }
@@ -2438,7 +2496,7 @@ pub(super) async fn get_run(
     }
     let Some(event) = bind(
         db,
-        "SELECT source_event_id AS event_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type=? AND source_id=? AND (?=0 OR rule_version=?) ORDER BY rule_version DESC LIMIT 1",
+        "SELECT source_event_id AS event_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND (CASE WHEN source_deal_id<>'' THEN 'deal_changed' ELSE source_type END)=? AND source_id=? AND (?=0 OR rule_version=?) ORDER BY rule_version DESC LIMIT 1",
         &[JsValue::from_str(tenant), JsValue::from_str(rule),
           JsValue::from_str(source_type), JsValue::from_str(source_id),
           JsValue::from_f64(expected_version as f64),JsValue::from_f64(expected_version as f64)],

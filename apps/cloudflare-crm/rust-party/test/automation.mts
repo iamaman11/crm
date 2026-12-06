@@ -837,6 +837,77 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
  }
 
+ // Original immutable Sales lifecycle events, with old/new field operands.
+ // Every owner revision is a separate source even for the same Deal.
+ {
+   const suffix=randomUUID(),ruleId="w8-change-rule-"+suffix,dealId="w8-change-deal-"+suffix;
+   const person="w8-change-person-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-change-"+label+"-"+suffix,
+     ...(expectedVersion===undefined?{}:{expectedVersion})});
+   const sales=DealService.method;
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const pipelineId="w8-change-pipeline-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,sales.createPipeline,admin,{
+     pipelineId,name:"W8 changes",stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:1000},
+       {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000}],precondition:key("pipeline")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,sales.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),stage:{pipelineId,stageId:"lead",ordinal:1},
+     precondition:key("deal")
+   })).status,200);
+   const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",assigneeEmail:person,dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"moved"},
+       {field:5,operator:1,textOperand:"lead"},{field:6,operator:1,textOperand:"qualified"}]}]},
+     precondition:key("rule")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...put,trigger:3,precondition:key("invalid-source")
+   })).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...put,conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"invented"}]}]},precondition:key("invalid-action")
+   })).status,400);
+   const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+   assert.equal(published.status,200,formatRpcFailure(published));assert.equal(published.body.rule?.trigger,4);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const list=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:25}})).body.runs;
+   await tick();assert.deepEqual(await list(),[],"creation before publication must not be consumed");
+   const move=async(stageId:string,version:bigint,label:string)=>{
+     const input={dealId,targetStage:{pipelineId,stageId},targetStatus:1,precondition:key(label,version)};
+     const saved=await fixtureRpc(dispatch,sales.advanceStage,admin,input);
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     assert.equal((await fixtureRpc(dispatch,sales.advanceStage,admin,input)).body.receipt?.replayed,true);
+   };
+   await move("qualified",1n,"first");
+   // A later original update is already committed before Cron reads the
+   // first event. Its mutable current state must not replace the first facts.
+   assert.equal((await fixtureRpc(dispatch,sales.updateDeal,admin,{
+     dealId,name:{operation:{case:"set",value:"Changed name after move"}},precondition:key("edit",2n)
+   })).status,200);
+   await tick();await tick();
+   const runs=await list();
+   assert.equal(runs.length,2);
+   const first=runs.find(run=>run.sourceVersion===2n),edit=runs.find(run=>run.sourceVersion===3n);
+   assert.ok(first&&edit);
+   assert.equal(first.status,2);assert.equal(first.sourceType,4);assert.equal(first.sourceRecordId,dealId);
+   assert.equal(first.sourceDealAction,"moved");
+   assert.equal(edit.disposition,13);assert.equal(edit.attemptCount,0n);
+   assert.notEqual(first.sourceEventId,edit.sourceEventId);assert.notEqual(first.sourceId,edit.sourceId);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId,sourceType:4,sourceId:first.sourceId,expectedRuleVersion:1n
+   })).body.run?.taskId,first.taskId);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{
+     ruleId,sourceType:4,sourceId:first.sourceId,expectedRuleVersion:1n
+   })).status,404);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",first.taskId))[0]?.n,1);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",edit.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:key("disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-deal-lifecycle",result:"PASS",original_events:true,
+     old_new_fields:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
+ }
+
  // A native wait is independent of approval and persists across rule revisions.
  {
    const suffix=randomUUID(),person="w8-wait-"+suffix+"@example.test";

@@ -32,6 +32,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             ) => "deal_created",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            ) => "deal_changed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -122,12 +125,21 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 ));
             }
         };
+        use auto_wire::AutomationTrigger as Trigger;
+        let source_type = match input.source_type {
+            buffa::EnumValue::Known(
+                Trigger::AUTOMATION_TRIGGER_UNSPECIFIED | Trigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            ) => "deal_created",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_DEAL_CHANGED) => "deal_changed",
+            _ => return Err(ConnectError::invalid_argument("AUTOMATION_APPROVAL_SOURCE_INVALID")),
+        };
         let saved = automation::decide_approval(
             &self.d1()?,
             &self.actor,
             automation::ApprovalDecisionInput {
                 rule_id: &input.rule_id,
                 rule_version: input.rule_version,
+                source_type,
                 source_id: &input.source_id,
                 task_id: &input.expected_task_id,
                 decision,
@@ -420,6 +432,21 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION) => {
                         ConditionField::SourceVersion
                     }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION) => {
+                        ConditionField::DealEventAction
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID) => {
+                        ConditionField::PreviousStageId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID) => {
+                        ConditionField::CurrentStageId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STATUS) => {
+                        ConditionField::PreviousStatus
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS) => {
+                        ConditionField::CurrentStatus
+                    }
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -486,6 +513,21 @@ impl AutomationV2Service {
                                     ConditionField::SourceVersion => {
                                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION
                                     }
+                                    ConditionField::DealEventAction => {
+                                        Field::AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION
+                                    }
+                                    ConditionField::PreviousStageId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID
+                                    }
+                                    ConditionField::CurrentStageId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID
+                                    }
+                                    ConditionField::PreviousStatus => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STATUS
+                                    }
+                                    ConditionField::CurrentStatus => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS
+                                    }
                                 }
                                 .into(),
                                 operator: match predicate.operator {
@@ -548,6 +590,9 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             ) => "deal_created",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            ) => "deal_changed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -649,6 +694,7 @@ impl AutomationV2Service {
             }
             "task_overdue" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
             "deal_created" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -779,6 +825,7 @@ impl AutomationV2Service {
             }
             "task_overdue" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
             "deal_created" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -792,6 +839,12 @@ impl AutomationV2Service {
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
+            source_record_id: if row.source_deal_id.is_empty() {
+                row.source_id.clone()
+            } else {
+                row.source_deal_id.clone()
+            },
+            source_deal_action: row.source_deal_action.clone(),
             source_version: row.source_version,
             last_error_code: row.last_error_code.clone().unwrap_or_default(),
             task_id: row.task_id.clone(),

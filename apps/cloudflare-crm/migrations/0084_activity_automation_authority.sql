@@ -3,6 +3,41 @@
 -- Existing immutable snapshots/receipts are preserved. For legacy current
 -- versions the migration establishes an explicit membership baseline, not a
 -- reconstructed historical membership version. Missing authority fails closed.
+-- Extend the accepted constrained Deal source without rebuilding its
+-- historical run ledger or rewriting any previous migration. The existing
+-- deal_created storage tag is a compatibility sentinel; the canonical kind
+-- is projected from the immutable change marker and exact owner event.
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN is_deal_changed INTEGER NOT NULL DEFAULT 0
+ CHECK(is_deal_changed IN (0,1) AND (is_deal_changed=0 OR trigger_kind='deal_created'));
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN source_deal_id TEXT NOT NULL DEFAULT ''
+ CHECK(source_deal_id='' OR (source_type='deal_created' AND source_version>1 AND length(source_deal_id)<=180));
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN source_deal_action TEXT NOT NULL DEFAULT ''
+ CHECK((source_deal_id='' AND source_deal_action='') OR
+ (source_deal_id<>'' AND source_deal_action IN ('updated','moved','closed','reopened')));
+CREATE UNIQUE INDEX crm_automation_changed_deal_event
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_deal_id,source_version)
+ WHERE source_deal_id<>'';
+CREATE TRIGGER crm_activity_automation_changed_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_deal_id IS NOT OLD.source_deal_id OR NEW.source_deal_action IS NOT OLD.source_deal_action
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+DROP TRIGGER crm_activity_automation_deal_source_guard;
+CREATE TRIGGER crm_activity_automation_deal_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='deal_created'
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_sales_deal_events e
+  WHERE e.tenant=a.tenant AND e.deal_id=COALESCE(NULLIF(a.source_deal_id,''),a.source_id)
+   AND e.deal_version=a.source_version AND e.action=COALESCE(NULLIF(a.source_deal_action,''),'created')
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_DEAL_SOURCE_MISSING'); END;
+
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN conditions_json TEXT NOT NULL DEFAULT ''
  CHECK(conditions_json='' OR json_valid(conditions_json));
@@ -73,7 +108,7 @@ AFTER INSERT ON crm_activity_automation_rules
 BEGIN
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',NEW.trigger_kind,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
@@ -85,7 +120,7 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',NEW.trigger_kind,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
@@ -105,7 +140,7 @@ BEGIN
  THEN RAISE(ABORT,'AUTOMATION_RULE_VERSION_GAP') END;
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',NEW.trigger_kind,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
@@ -117,7 +152,7 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',NEW.trigger_kind,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,

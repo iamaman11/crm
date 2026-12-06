@@ -83,6 +83,7 @@ function triggerLabel(trigger:AutomationTrigger) {
   switch(trigger) {
     case AutomationTrigger.INTERACTION_CREATED: return "Взаимодействие создано";
     case AutomationTrigger.DEAL_CREATED: return "Сделка создана";
+    case AutomationTrigger.DEAL_CHANGED: return "Сделка изменена";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
     default: return "Неизвестный источник";
   }
@@ -120,7 +121,7 @@ function parseRunResource(resourceId:string) {
   let expectedRuleVersion:bigint;
   try { expectedRuleVersion=BigInt(version); } catch { throw Error("Некорректная версия запуска"); }
   const supportedTypes:number[]=[AutomationTrigger.INTERACTION_CREATED,
-    AutomationTrigger.DEAL_CREATED,AutomationTrigger.TASK_OVERDUE];
+    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.TASK_OVERDUE];
   if(!ruleId||!sourceId||expectedRuleVersion<1n||!supportedTypes.includes(parsedType))
     throw Error("Некорректный исходный запуск");
   return {ruleId,sourceType:parsedType as AutomationTrigger,sourceId,expectedRuleVersion};
@@ -260,7 +261,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
   const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="")=>{
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
-      ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,
+      ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,sourceType:run.sourceType,
       expectedTaskId:run.taskId,decision,delegateEmail,precondition:{idempotencyKey:approvalMutation.key}
     },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)),async()=>{await runs.reload();});
   };
@@ -328,7 +329,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию"));
             return;
           }
-          const gated=trigger===AutomationTrigger.DEAL_CREATED&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
+          const gated=(trigger===AutomationTrigger.DEAL_CREATED||trigger===AutomationTrigger.DEAL_CHANGED)&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
             expiry<=wait||expiry>2_592_000||!firstApprover||
@@ -371,11 +372,12 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             Деактивация правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
-              if(next!==AutomationTrigger.DEAL_CREATED)resetApproval();
+              if(next!==AutomationTrigger.DEAL_CREATED&&next!==AutomationTrigger.DEAL_CHANGED)resetApproval();
               if(next===AutomationTrigger.INTERACTION_CREATED)setWaitCalendar(undefined);
               ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
+            <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
           </SelectField>
           <TextField label="Название новой задачи" value={subject} required
@@ -430,6 +432,13 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                     <option value={Field.ACCOUNT_ID}>ID клиента</option>
                     <option value={Field.DEAL_ID}>ID сделки</option>
                     <option value={Field.SOURCE_VERSION}>Версия источника</option>
+                    {trigger===AutomationTrigger.DEAL_CHANGED&&<>
+                      <option value={Field.DEAL_EVENT_ACTION}>Вид изменения (updated / moved / closed / reopened)</option>
+                      <option value={Field.PREVIOUS_STAGE_ID}>Предыдущий этап</option>
+                      <option value={Field.CURRENT_STAGE_ID}>Новый этап</option>
+                      <option value={Field.PREVIOUS_STATUS}>Предыдущий статус (open / won / lost)</option>
+                      <option value={Field.CURRENT_STATUS}>Новый статус (open / won / lost)</option>
+                    </>}
                   </SelectField>
                   <SelectField label="Сравнение" value={String(predicate.operator)} onChange={event=>
                     update({operator:Number(event.target.value) as Op,value:""})}>
@@ -452,8 +461,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               setConditions(old=>[...old,[newPredicate()]]);ruleMutation.changed();
             }}>Добавить группу ИЛИ</Button>
           </fieldset>
-          {trigger===AutomationTrigger.DEAL_CREATED&&<fieldset>
-            <legend>Согласование новой сделки</legend>
+          {(trigger===AutomationTrigger.DEAL_CREATED||trigger===AutomationTrigger.DEAL_CHANGED)&&<fieldset>
+            <legend>Согласование события сделки</legend>
             <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
@@ -522,6 +531,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={state.title}>
         <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
         <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
+        {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
