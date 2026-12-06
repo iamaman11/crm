@@ -320,7 +320,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       assert.equal(await region.getByText("Synthetic customer address",{exact:true}).count(),0);
       await page.getByLabel("Источник поиска",{exact:true}).selectOption("documents");
       await hit.waitFor();
-      assert.equal(await page.getByRole("region",{name:"Найденные статьи"}).count(),0);
+      await page.getByRole("region",{name:"Найденные статьи"}).waitFor({state:"hidden"});
       await hit.click();
       await page.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).waitFor();
       await page.reload();await page.getByRole("heading",{name:"Карточка документа "+abandonedId,exact:true}).waitFor();

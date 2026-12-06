@@ -120,7 +120,7 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
   const all=await collectFixturePages(async pageToken=>{
     const {body}=await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle,page:{pageSize:15,pageToken}});
     return {items:body.revisions,nextPageToken:body.pageInfo?.nextPageToken};
-  });
+  },15);
   assert.deepEqual(all.map(r=>r.revisionId),expectedIds);
   assert.deepEqual((await fixtureRpc(dispatch,m.searchArticles,admin,{query:discoveryTitle,page:{pageSize:15}})).body,first);
   assert.equal((await fixtureRpc(dispatch,m.searchArticles,tenantB,{query:discoveryTitle})).body.revisions.length,0);
@@ -188,6 +188,7 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
       await discovery.getByLabel("Поиск по CRM",{exact:true}).fill(discoveryTitle);
       await discovery.getByRole("button",{name:"Найти",exact:true}).click();
       await region.getByRole("link",{name:"Следующая страница статей"}).click();
+      await region.getByRole("link",{name:"В начало результатов статей"}).waitFor();
       await region.getByRole("link",{name:discoveryTitle,exact:true}).waitFor();
       assert.equal(await region.getByRole("link",{name:discoveryTitle,exact:true}).count(),1);
       const href=await region.getByRole("link",{name:discoveryTitle,exact:true}).getAttribute("href");assert.ok(href);
