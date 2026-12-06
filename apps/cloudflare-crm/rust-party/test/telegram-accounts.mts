@@ -334,6 +334,26 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(String(threadById.get(observationHash("message",sameSubjectMessageId))?.messageCount),"1");
   assert.equal(String(threadById.get(observationHash("message",parentMessageId))?.messageCount),"2");
 
+  // A reachable cycle is ambiguous even when it also references a real root.
+  // The list SQL and the original owner graph must agree on isolation.
+  const cycleFirstId="<cycle-first-"+randomUUID()+"@example.test>";
+  const cycleSecondId="<cycle-second-"+randomUUID()+"@example.test>";
+  const cycleFirst=await seedObservation(cycleFirstId,[cycleSecondId,parentMessageId],"500");
+  const cycleSecond=await seedObservation(cycleSecondId,[cycleFirstId],"600");
+  const cyclicThreads=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+    accountId:emailId,page:{pageSize:10},
+  });
+  assert.equal(cyclicThreads.body.threads.length,5);
+  for(const observationId of [cycleFirst,cycleSecond]){
+    const summary=cyclicThreads.body.threads.find(thread=>thread.threadId===observationId);
+    assert.equal(summary?.state,4);
+    assert.equal(summary?.messageCount,1n);
+    const detail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId});
+    assert.equal(detail.body.threadState,4);
+    assert.deepEqual(detail.body.threadMessages.map(item=>item.observation?.observationId),[observationId]);
+  }
+  assert.equal(cyclicThreads.body.threads.find(thread=>thread.threadId===parentObservation)?.messageCount,2n);
+
   // A local reply preserves the original observed message, never transport success.
   const observedReplyInput = {
     accountId:emailId,draftId:randomUUID(),parentObservationId:childObservation,
@@ -394,6 +414,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(revokedDraftRead.status, 403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,emailReaderJwt,{accountId:emailId,observationId:childObservation})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,emailReaderJwt,searchObservation)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailThreads,emailReaderJwt,{accountId:emailId})).status,403);
   const emailAudit = await sql("SELECT action FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?) ORDER BY action", emailId, emailGrantId);
   assert.deepEqual(emailAudit.map(row => row.action), [
     "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",

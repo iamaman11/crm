@@ -1141,48 +1141,54 @@ pub async fn list_threads(
     let db = human_db(env, actor)?;
     draft_access(&db, actor, account, false).await?;
     let sql = format!(
-        "WITH RECURSIVE ancestors(start_key,key) AS (\
-         SELECT o.message_key,o.message_key FROM crm_email_observations o \
-           WHERE o.tenant=?1 AND o.account_id=?2 UNION \
-         SELECT a.start_key,r.referenced_message_key FROM ancestors a \
-           JOIN crm_email_observation_references r ON r.tenant=?1 AND r.account_id=?2 AND r.message_key=a.key), \
-         classified AS (\
-           SELECT a.start_key,\
-             SUM(CASE WHEN o.message_key IS NULL THEN 1 ELSE 0 END) AS missing_count,\
-             COUNT(DISTINCT CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(\
-               SELECT 1 FROM crm_email_observation_references parent \
-               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key\
-             ) THEN a.key END) AS root_count,\
-             MIN(CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(\
-               SELECT 1 FROM crm_email_observation_references parent \
-               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key\
-             ) THEN a.key END) AS root_key\
-           FROM ancestors a LEFT JOIN crm_email_observations o \
-             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key \
-           GROUP BY a.start_key), \
-         members AS (\
-           SELECT start_key AS message_key,\
-             CASE WHEN root_count=1 AND missing_count=0 THEN root_key ELSE start_key END AS thread_key,\
-             CASE WHEN root_count>1 THEN 'ambiguous' \
-               WHEN missing_count>0 THEN 'pending_reference' \
-               WHEN root_count=1 THEN CASE WHEN root_key=start_key THEN 'root' ELSE 'resolved' END \
-               ELSE 'ambiguous' END AS thread_state \
-           FROM classified), \
-         ranked AS (\
-           SELECT m.thread_key,m.thread_state,o.message_key,o.occurred_at,\
-             ROW_NUMBER() OVER(PARTITION BY m.thread_key ORDER BY o.occurred_at DESC,o.message_key DESC) AS position,\
-             COUNT(*) OVER(PARTITION BY m.thread_key) AS message_count \
-           FROM members m JOIN crm_email_observations o \
-             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=m.message_key \
-           WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
-             WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?3)) \
-         SELECT {OBSERVATION_COLUMNS},r.thread_key AS thread_key,r.thread_state AS thread_state,\
-           CAST(r.message_count AS TEXT) AS message_count \
-         FROM ranked r JOIN crm_email_observations o \
-           ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=r.message_key \
-         WHERE r.position=1 AND (?4 IS NULL OR r.occurred_at<CAST(?4 AS INTEGER) \
-           OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.thread_key<?5)) \
-         ORDER BY r.occurred_at DESC,r.thread_key DESC LIMIT ?6"
+        r#"WITH RECURSIVE ancestors(start_key,key) AS (
+         SELECT o.message_key,o.message_key FROM crm_email_observations o 
+           WHERE o.tenant=?1 AND o.account_id=?2 UNION 
+         SELECT a.start_key,r.referenced_message_key FROM ancestors a 
+           JOIN crm_email_observation_references r ON r.tenant=?1 AND r.account_id=?2 AND r.message_key=a.key), 
+         classified AS (
+           SELECT a.start_key,
+             SUM(CASE WHEN o.message_key IS NULL THEN 1 ELSE 0 END) AS missing_count,
+             MAX(CASE WHEN EXISTS(
+               SELECT 1 FROM crm_email_observation_references edge
+               JOIN ancestors path ON path.start_key=edge.referenced_message_key
+                 AND path.key=edge.message_key
+               WHERE edge.tenant=?1 AND edge.account_id=?2 AND edge.message_key=a.key
+             ) THEN 1 ELSE 0 END) AS has_cycle,
+             COUNT(DISTINCT CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(
+               SELECT 1 FROM crm_email_observation_references parent 
+               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key
+             ) THEN a.key END) AS root_count,
+             MIN(CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(
+               SELECT 1 FROM crm_email_observation_references parent 
+               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key
+             ) THEN a.key END) AS root_key
+           FROM ancestors a LEFT JOIN crm_email_observations o 
+             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key 
+           GROUP BY a.start_key), 
+         members AS (
+           SELECT start_key AS message_key,
+             CASE WHEN has_cycle=0 AND root_count=1 AND missing_count=0 THEN root_key ELSE start_key END AS thread_key,
+             CASE WHEN has_cycle=1 OR root_count>1 THEN 'ambiguous' 
+               WHEN missing_count>0 THEN 'pending_reference' 
+               WHEN root_count=1 THEN CASE WHEN root_key=start_key THEN 'root' ELSE 'resolved' END 
+               ELSE 'ambiguous' END AS thread_state 
+           FROM classified), 
+         ranked AS (
+           SELECT m.thread_key,m.thread_state,o.message_key,o.occurred_at,
+             ROW_NUMBER() OVER(PARTITION BY m.thread_key ORDER BY o.occurred_at DESC,o.message_key DESC) AS position,
+             COUNT(*) OVER(PARTITION BY m.thread_key) AS message_count 
+           FROM members m JOIN crm_email_observations o 
+             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=m.message_key 
+           WHERE EXISTS(SELECT 1 FROM crm_email_account_access x 
+             WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?3)) 
+         SELECT {OBSERVATION_COLUMNS},r.thread_key AS thread_key,r.thread_state AS thread_state,
+           CAST(r.message_count AS TEXT) AS message_count 
+         FROM ranked r JOIN crm_email_observations o 
+           ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=r.message_key 
+         WHERE r.position=1 AND (?4 IS NULL OR r.occurred_at<CAST(?4 AS INTEGER) 
+           OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.thread_key<?5)) 
+         ORDER BY r.occurred_at DESC,r.thread_key DESC LIMIT ?6"#
     );
     let mut rows = bind(
         &db,
@@ -1196,12 +1202,21 @@ pub async fn list_threads(
             JsValue::from_f64(f64::from(limit + 1)),
         ],
     )
-    .map_err(|_| Error::Storage)?
+    .map_err(|_| {
+        worker::console_log!("COMMUNICATIONS_EMAIL_THREAD_LIST_FAILURE phase=bind");
+        Error::Storage
+    })?
     .all()
     .await
-    .map_err(|_| Error::Storage)?
+    .map_err(|_| {
+        worker::console_log!("COMMUNICATIONS_EMAIL_THREAD_LIST_FAILURE phase=query");
+        Error::Storage
+    })?
     .results::<EmailThreadRow>()
-    .map_err(|_| Error::Storage)?;
+    .map_err(|_| {
+        worker::console_log!("COMMUNICATIONS_EMAIL_THREAD_LIST_FAILURE phase=decode_row");
+        Error::Storage
+    })?;
     let next_page_token = if rows.len() > limit as usize {
         rows.truncate(limit as usize);
         rows.last()
