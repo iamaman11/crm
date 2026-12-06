@@ -859,7 +859,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",assigneeEmail:person,dueAfterSeconds:0n,
      conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"moved"},
-       {field:5,operator:1,textOperand:"lead"},{field:6,operator:1,textOperand:"qualified"}]}]},
+       {field:5,operator:1,textOperand:"lead"},{field:6,operator:1,textOperand:"qualified"}]},
+       {allOf:[{field:4,operator:1,textOperand:"closed"},{field:7,operator:1,textOperand:"open"},
+         {field:8,operator:1,textOperand:"lost"}]},
+       {allOf:[{field:4,operator:1,textOperand:"reopened"},{field:7,operator:1,textOperand:"lost"},
+         {field:8,operator:1,textOperand:"open"}]}]},
      precondition:key("rule")};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
      ...put,trigger:3,precondition:key("invalid-source")
@@ -884,11 +888,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,sales.updateDeal,admin,{
      dealId,name:{operation:{case:"set",value:"Changed name after move"}},precondition:key("edit",2n)
    })).status,200);
+   const closeInput={dealId,outcome:3,reasonCode:"w8.cancelled",precondition:key("close",3n)};
+   assert.equal((await fixtureRpc(dispatch,sales.closeDeal,admin,closeInput)).status,200);
+   assert.equal((await fixtureRpc(dispatch,sales.closeDeal,admin,closeInput)).body.receipt?.replayed,true);
+   const reopenInput={dealId,reasonCode:"w8.revisit",precondition:key("reopen",4n)};
+   assert.equal((await fixtureRpc(dispatch,sales.reopenDeal,admin,reopenInput)).status,200);
+   assert.equal((await fixtureRpc(dispatch,sales.reopenDeal,admin,reopenInput)).body.receipt?.replayed,true);
    await tick();await tick();
    const runs=await list();
-   assert.equal(runs.length,2);
+   assert.equal(runs.length,4);
    const first=runs.find(run=>run.sourceVersion===2n),edit=runs.find(run=>run.sourceVersion===3n);
-   assert.ok(first&&edit);
+   const closed=runs.find(run=>run.sourceVersion===4n),reopened=runs.find(run=>run.sourceVersion===5n);
+   assert.ok(first&&edit&&closed&&reopened);
+   assert.equal(closed.sourceDealAction,"closed");assert.equal(closed.status,2);
+   assert.equal(reopened.sourceDealAction,"reopened");assert.equal(reopened.status,2);
+   assert.equal(new Set(runs.map(run=>run.sourceEventId)).size,4);
+   assert.equal(new Set(runs.map(run=>run.taskId)).size,4);
+   for(const run of [closed,reopened]){
+     assert.equal(run.sourceRecordId,dealId);assert.equal(run.attemptCount,1n);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,1);
+   }
    assert.equal(first.status,2);assert.equal(first.sourceType,4);assert.equal(first.sourceRecordId,dealId);
    assert.equal(first.sourceDealAction,"moved");
    assert.equal(edit.disposition,13);assert.equal(edit.attemptCount,0n);
@@ -905,7 +924,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...put,enabled:false,precondition:key("disable",1n)
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-deal-lifecycle",result:"PASS",original_events:true,
-     old_new_fields:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
+     old_new_fields:true,closed_reopened_status:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
  }
 
  // A native wait is independent of approval and persists across rule revisions.
