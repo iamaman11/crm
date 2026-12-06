@@ -152,7 +152,7 @@ message CreateEnrichmentDraftRequest {
   crm.core.v2.MutationPrecondition precondition = 2;
 }
 message CancelEnrichmentDraftRequest {
-  string request_id = 1;
+  string enrichment_request_id = 1;
   crm.core.v2.MutationPrecondition precondition = 2;
 }
 message CreateEnrichmentDraftResponse {
@@ -164,7 +164,7 @@ message CancelEnrichmentDraftResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 message GetEnrichmentDraftRequest {
-  string request_id = 1;
+  string enrichment_request_id = 1;
   optional string receipt_idempotency_key = 2;
 }
 message GetEnrichmentDraftResponse {

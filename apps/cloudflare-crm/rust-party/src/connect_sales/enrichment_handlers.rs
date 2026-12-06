@@ -202,12 +202,12 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         req: ServiceRequest<'_, enrichment_wire::CancelEnrichmentDraftRequest>,
     ) -> ServiceResult<enrichment_wire::CancelEnrichmentDraftResponse> {
         let input = req.to_owned_message();
-        Self::id(&input.request_id)?;
+        Self::id(&input.enrichment_request_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let saved = owner::cancel_request_draft(
             &self.d1()?,
             &self.actor,
-            &input.request_id,
+            &input.enrichment_request_id,
             expected.expect("validated version"),
             &key,
             &self.request_id,
@@ -237,20 +237,20 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 .await
                 .map_err(|_| ConnectError::unavailable("ENRICHMENT_RECEIPT_READ_FAILED"))?
                 .filter(|saved| {
-                    input.request_id.is_empty()
-                        || saved.value.request_id().as_str() == input.request_id
+                    input.enrichment_request_id.is_empty()
+                        || saved.value.request_id().as_str() == input.enrichment_request_id
                 })
         } else {
             None
         };
-        let draft = if input.request_id.is_empty() {
+        let draft = if input.enrichment_request_id.is_empty() {
             let saved = saved
                 .as_ref()
                 .ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
             Self::draft_wire(&saved.value, saved.version)?
         } else {
-            Self::id(&input.request_id)?;
-            let row = owner::stored_request(&db, tenant, &input.request_id)
+            Self::id(&input.enrichment_request_id)?;
+            let row = owner::stored_request(&db, tenant, &input.enrichment_request_id)
                 .await
                 .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
                 .ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;

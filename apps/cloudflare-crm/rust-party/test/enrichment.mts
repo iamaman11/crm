@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { EnrichmentConfigurationService, RawPayloadPolicy } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -296,7 +298,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    tenant_isolation:true,read_only:true,policy_approved:false,provider_execution:false}));
  const draftParty="enrichment-local-draft-party";
  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
-   partyId:draftParty,kind:PartyKind.ORGANIZATION,displayName:"Local draft fixture",
+   partyId:draftParty,kind:PartyKind.PERSON,displayName:"Local draft fixture",
    precondition:{idempotencyKey:"enrichment-local-draft-party"}
  });
  const draftInput={target:{...previewInput,partyId:draftParty,expectedPartyVersion:1n},
@@ -313,18 +315,72 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(draft.draft.policyApproved,false);
  assert.equal((await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body.receipt?.replayed,true);
  const id=draft.draft.requestId;
- assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{requestId:id})).body.draft?.requestId,id);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:id})).body.draft?.requestId,id);
  assert.equal((await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:draftParty,page:{pageSize:1}})).body.drafts.length,1);
- await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{requestId:id},404);
- const cancel={requestId:id,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-local-draft-cancel"}};
+ await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{enrichmentRequestId:id},404);
+ const cancel={enrichmentRequestId:id,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-local-draft-cancel"}};
  await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,viewer,cancel,403);
  const cancelled=(await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel)).body;
  assert.equal(cancelled.draft?.status,"cancelled");
  assert.equal(cancelled.draft?.version,2n);
  assert.equal((await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body.draft?.status,"created");
- assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{requestId:id})).body.draft?.status,"cancelled");
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:id})).body.draft?.status,"cancelled");
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant='tenant-a'"),2);
+ // Subject scope includes the current version of both active and cancelled
+ // drafts, not the shared provider configuration or unrelated Party drafts.
+ const activeDraft=(await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,{
+   ...draftInput,precondition:{idempotencyKey:"enrichment-local-draft-active"}
+ })).body.draft;
+ assert.ok(activeDraft);
+ const foreignParty="enrichment-other-draft-party";
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:foreignParty,kind:PartyKind.PERSON,displayName:"Other draft fixture",
+   precondition:{idempotencyKey:"enrichment-other-draft-party"}
+ });
+ const foreignDraft=(await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,{
+   target:{...draftInput.target,partyId:foreignParty},
+   precondition:{idempotencyKey:"enrichment-other-draft-create"}
+ })).body.draft;
+ assert.ok(foreignDraft);
+ const contact=ContactPointService.method;
+ const ownEmail="enrichment-draft-own-contact";
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+   contactPointId:ownEmail,partyId:draftParty,kind:1,value:"native-a@example.test",preferred:false,
+   precondition:{idempotencyKey:"enrichment-draft-own-contact"}
+ });
+ await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+   contactPointId:ownEmail,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-draft-own-proof"}
+ });
+ const privacy=PrivacyCaseService.method;
+ const caseId="enrichment-draft-privacy-case";
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId,kind:2,precondition:{idempotencyKey:"enrichment-draft-privacy-create"}
+ });
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-draft-privacy-submit"}
+ });
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId,partyId:draftParty,contactPointId:ownEmail,
+   precondition:{expectedVersion:2n,idempotencyKey:"enrichment-draft-privacy-verify"}
+ });
+ const beforeScopeAudit=await count("SELECT COUNT(*) AS n FROM crm_audit");
+ const scope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+ const contribution=scope.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment");
+ assert.equal(contribution?.partial,true);
+ assert.equal(contribution?.resourceCount,2);
+ assert.equal(scope.complete,false);
+ const inventory=scope.resources.filter(r=>r.ownerModuleId==="crm.customer-enrichment");
+ assert.deepEqual(inventory.map(r=>[r.resourceId,r.resourceVersion]).sort(),
+   [[id,2n],[activeDraft.requestId,1n]].sort());
+ assert.ok(inventory.every(r=>r.resourceType==="customer_enrichment.request"&&
+   r.retentionPolicyId==="crm.customer_enrichment.provenance"&&r.evidenceClass==="retain_minimized_evidence"));
+ assert.ok(!scope.resources.some(r=>r.resourceId===foreignDraft.requestId));
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body,scope);
+ await sendFixtureRpc(dispatch,privacy.previewOwnPrivacyScope,tenantB,{caseId},404);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),beforeScopeAudit);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-scope",result:"PASS",
+   active_and_cancelled:true,exact_versions:true,other_subject_excluded:true,partial:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-draft",result:"PASS",
    original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,policy_unassessed:true}));
  console.log(JSON.stringify({event:"crm.native-enrichment-v2",result:"PASS",

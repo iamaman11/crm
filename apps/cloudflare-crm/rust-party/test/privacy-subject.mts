@@ -179,12 +179,13 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(preview.body.canonicalPartyId,pagingPersonId);
  assert.equal(preview.body.registryDigest?.length,32);
  assert.deepEqual(preview.body.owners.map(o=>o.ownerModuleId),
-   ["crm.communications","crm.consents","crm.contact-points","crm.customer-accounts","crm.customer-data-operations","crm.data-quality","crm.identity-resolution","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
- assert.equal(preview.body.owners.length,9);
- assert.deepEqual(preview.body.owners.filter(o=>o.partial).map(o=>o.ownerModuleId),["crm.customer-data-operations"]);
+   ["crm.communications","crm.consents","crm.contact-points","crm.customer-accounts","crm.customer-data-operations","crm.customer-enrichment","crm.data-quality","crm.identity-resolution","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
+ assert.equal(preview.body.owners.length,10);
+ assert.deepEqual(preview.body.owners.filter(o=>o.partial).map(o=>o.ownerModuleId),["crm.customer-data-operations","crm.customer-enrichment"]);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.communications")?.resourceCount,0,
    "A verified subject with no linked Telegram identity has an empty Communications inventory");
- assert.deepEqual(preview.body.missingOwnerModuleIds,["crm.customer-enrichment"]);
+ assert.deepEqual(preview.body.missingOwnerModuleIds,[]);
+ assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment")?.resourceCount,0);
  assert.ok(!preview.body.missingOwnerModuleIds.includes("crm.consents"));
  assert.ok(preview.body.owners.every(o=>o.pageCount>=1));
  const scopedConsents=preview.body.resources.filter(x=>x.ownerModuleId==="crm.consents");
@@ -304,7 +305,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
-   scope_complete:false,covered_owners:8,partial_owners:1,missing_owners:1,
+   scope_complete:false,covered_owners:8,partial_owners:2,missing_owners:0,
    quality_inventory_matches_d1:true,
    inactive_account:true,retained_unmerged_lineage:true,counterparty_excluded:true,
    versioned_owner_registry:true,owner_digests:true,tenant_isolation:true,

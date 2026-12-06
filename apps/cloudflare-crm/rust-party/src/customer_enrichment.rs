@@ -809,3 +809,101 @@ pub(super) async fn list_request_drafts(
     };
     Ok((rows, next))
 }
+
+// Exact subject-linked reference inventory. Drafts are not exports, and
+// the eventual provider/suggestion/review lifecycle is not yet covered.
+pub(super) async fn privacy_scope_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(
+    Vec<crm_customer_privacy::ScopeResource>,
+    crm_customer_privacy::ContributionCompletenessProof,
+)> {
+    use crm_customer_enrichment::{
+        ENRICHMENT_REQUEST_RECORD_TYPE, LIFECYCLE_STATE_RETENTION_POLICY_ID,
+    };
+    use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    #[derive(Deserialize)]
+    struct InventoryRow {
+        id: String,
+        version: String,
+        state: String,
+        status: String,
+    }
+
+    let invalid = || worker::Error::RustError("ENRICHMENT_PRIVACY_SCOPE_INVALID".into());
+    let retention =
+        RetentionPolicyId::try_new(LIFECYCLE_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let mut resources = Vec::new();
+    let mut after = String::new();
+    let mut pages = 0u32;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT id,CAST(version AS TEXT) AS version,state,status FROM crm_enrichment_requests
+             WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<InventoryRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let value = decode_enrichment_request_state(row.state.as_bytes())
+                .map_err(|error| worker::Error::RustError(error.code))?;
+            let version = row.version.parse::<u64>().map_err(|_| invalid())?;
+            if row.id <= after
+                || value.request_id().as_str() != row.id
+                || value.tenant_id().as_str() != tenant
+                || value.target().resource_id != party_id
+                || value.policy_evidence().legal_basis_code != "not_assessed"
+                || !matches!(
+                    (value.status(), row.status.as_str(), version),
+                    (EnrichmentRequestStatus::Created, "created", 1)
+                        | (EnrichmentRequestStatus::Cancelled, "cancelled", 2)
+                )
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    ENRICHMENT_REQUEST_RECORD_TYPE,
+                    RecordId::try_new(row.id.clone()).map_err(|_| invalid())?,
+                    version,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after = row.id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let digest: [u8; 32] = Sha256::digest(
+        serde_json::to_vec(&(
+            "enrichment-draft-scope-v1",
+            tenant,
+            party_id,
+            after,
+            pages,
+            count,
+        ))
+        .map_err(|_| invalid())?,
+    )
+    .into();
+    let proof = ContributionCompletenessProof::new(false, pages, count, count, digest)
+        .map_err(|_| invalid())?;
+    Ok((resources, proof))
+}

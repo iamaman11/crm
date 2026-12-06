@@ -18,7 +18,7 @@ export function EnrichmentScreen() {
   const draftMutation=useMutation({
     storageKey:"crm.enrichment.draft.pending.v1",
     lookup:async(marker,signal)=>{
-      const result=await api.enrichment.getEnrichmentDraft({requestId:"",receiptIdempotencyKey:marker.key},{signal});
+      const result=await api.enrichment.getEnrichmentDraft({enrichmentRequestId:"",receiptIdempotencyKey:marker.key},{signal});
       return result.draft&&(result.draft.partyId===marker.resourceId||result.draft.requestId===marker.resourceId)?result.confirmedMutation:undefined;
     },
     refresh:drafts.reload
@@ -104,7 +104,7 @@ export function EnrichmentScreen() {
         <p>{d.requestId} · {d.mappingVersionId}</p>
         {d.status==="created"&&<Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
           onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{
-            requestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
+            enrichmentRequestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
           },d.requestId),drafts.reload);}}>Отменить черновик</Button>}
       </div>)}
       <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy} onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
