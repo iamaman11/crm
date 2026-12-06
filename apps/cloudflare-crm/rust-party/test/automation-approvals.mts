@@ -264,9 +264,9 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
       occurredAt:{seconds:1700000000n,nanos:0},precondition:key(label+"-source")
     })).status,200);
     const input={ruleId:manualRule,interactionId:sourceId,expectedRuleVersion:1n,precondition:key(label+"-run")};
-    const saved=await fixtureRpc(dispatch,methods.runInteractionAutomation,token,input);
-    assert.equal(saved.status,200,JSON.stringify(saved.body));
-    const run=saved.body.run;assert.ok(run?.approvalGate);
+    const saved=await fixtureRpcRace(dispatch,methods.runInteractionAutomation,token,input);
+    assert.equal(saved.status,200,JSON.stringify(saved.errorBody));
+    const run=saved.body?.run;assert.ok(run?.approvalGate);
     assert.equal(run.approvalGate.status,Gate.WAITING_APPROVAL);
     assert.equal(run.attemptCount,0n);assert.ok(run.waitUntilUnixMillis>0n);
     assert.equal(await count(run.taskId),0);
