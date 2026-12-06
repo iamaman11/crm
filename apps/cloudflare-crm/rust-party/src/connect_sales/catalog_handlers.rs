@@ -292,7 +292,9 @@ fn configuration_validation_wire(
     }
 }
 
-fn promotion_wire(value: &crm_catalog::PromotionReference) -> proto::crm::contracts::v2::PromotionReference {
+fn promotion_wire(
+    value: &crm_catalog::PromotionReference,
+) -> proto::crm::contracts::v2::PromotionReference {
     proto::crm::contracts::v2::PromotionReference {
         source_reference: value.source_reference.clone(),
         source_version: value.source_version,

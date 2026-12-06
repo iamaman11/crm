@@ -471,7 +471,10 @@ impl PriceEntry {
         })
     }
 
-    pub fn with_promotion(mut self, promotion: Option<PromotionReference>) -> Result<Self, SdkError> {
+    pub fn with_promotion(
+        mut self,
+        promotion: Option<PromotionReference>,
+    ) -> Result<Self, SdkError> {
         if let Some(value) = &promotion {
             required_text(
                 &value.source_reference,
