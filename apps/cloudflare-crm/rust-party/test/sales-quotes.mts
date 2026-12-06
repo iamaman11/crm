@@ -348,7 +348,23 @@ export async function verifySalesQuotes(f:Fixture) {
   const denied=await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:staleAcceptanceId,reason:"Margin below approved threshold",precondition:pre(5n)});
   assert.equal(denied.body.quote?.status,QuoteStatus.REJECTED);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
-  return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:approvalRaceId,cancellationQuoteId,browserQuoteId};
+
+  // The downstream Documents/Contracts fixture must use a current, independently
+  // approved quote. Keep the stale approved fixture above for the rejection tests;
+  // never weaken acceptance freshness merely to satisfy a downstream test.
+  const downstreamQuoteId="quote-downstream-approved-"+randomUUID();
+  const downstreamCreated=await fixtureRpc(dispatch,rpc.createQuote,admin,{
+    quoteId:downstreamQuoteId,dealId,draft:newDraft,precondition:key()
+  });
+  assert.equal(downstreamCreated.body.quote?.calculation?.economics?.assessment,MarginAssessment.BELOW_THRESHOLD);
+  assert.equal(downstreamCreated.body.quote?.calculation?.reviewRequired,true);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:downstreamQuoteId,precondition:pre(1n)});
+  const downstreamApproved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{
+    quoteId:downstreamQuoteId,precondition:pre(2n)
+  });
+  assert.equal(downstreamApproved.body.quote?.status,QuoteStatus.APPROVED);
+  assert.equal(downstreamApproved.body.quote?.calculation?.economics?.assessment,MarginAssessment.BELOW_THRESHOLD);
+  return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:downstreamQuoteId,cancellationQuoteId,browserQuoteId};
 }
 
 async function verifyBrowser(f:Fixture,quoteId:string) {
