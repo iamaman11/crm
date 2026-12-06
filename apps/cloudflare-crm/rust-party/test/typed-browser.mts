@@ -15,6 +15,7 @@ import {captureBrowserRpcEvidence} from "./rpc-browser-evidence.mts";
 import {browserFirstId,matchesRpcPath,reportBrowserFailure,withBrowserCleanup} from "./browser-boundaries.mts";
 import {browserRecovery} from "./browser-recovery.mts";
 import {verifyBrowserMobile} from "./browser-mobile.mts";
+import {verifyBrowserEmail} from "./browser-email.mts";
 import {verifyBrowserAutomation} from "./browser-automation.mts";
 import {verifyBrowserServiceCases,verifyBrowserServiceCasesViewer} from "./service-cases.mts";
 import {verifyBrowserServiceSla,verifyBrowserServiceSlaViewer} from "./service-sla.mts";
@@ -3816,6 +3817,15 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
 
    }
 
+   if(features.includes("native-ci")){
+     const emailViewer=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC"});
+     const emailForeign=await browser.newContext({extraHTTPHeaders:tenantBHeaders,timezoneId:"UTC"});
+     watch(emailViewer);watch(emailForeign);
+     try{
+       await verifyBrowserEmail({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,sql,adminIdentity,runId,navigate,reloadDocument,assertMutation,checkpoint});
+     }finally{await emailViewer.close();await emailForeign.close();}
+   }
    await verifyBrowserMobile({page,directory,newPipelineId,navigate,reloadDocument,checkpoint});
 
    const automationScenario={page,sql,tenantA,dealId,laterCall,runId,navigate,adminIdentity,nativeCi:features.includes("native-ci"),

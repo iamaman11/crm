@@ -88,6 +88,9 @@ CREATE TRIGGER crm_email_receipt_no_delete BEFORE DELETE ON crm_email_mutation_r
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_RECEIPT_IMMUTABLE'); END;
 
 CREATE TRIGGER crm_email_account_insert_guard BEFORE INSERT ON crm_email_accounts BEGIN
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM crm_email_mutation_receipts r
+  WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;
  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_users u
   WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity AND u.active=1
   AND u.role='admin' AND u.email NOT LIKE 'service:%')
@@ -102,6 +105,9 @@ CREATE TRIGGER crm_email_account_no_delete BEFORE DELETE ON crm_email_accounts
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_ACCOUNT_IMMUTABLE'); END;
 
 CREATE TRIGGER crm_email_grant_insert_guard BEFORE INSERT ON crm_email_account_grants BEGIN
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM crm_email_mutation_receipts r
+  WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;
  SELECT CASE WHEN NEW.status<>'active' OR NEW.created_by<>NEW.actor_identity
  OR NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
   AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
@@ -114,6 +120,9 @@ CREATE TRIGGER crm_email_grant_insert_guard BEFORE INSERT ON crm_email_account_g
  THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_GRANT_INVALID') END;
 END;
 CREATE TRIGGER crm_email_grant_update_guard BEFORE UPDATE ON crm_email_account_grants BEGIN
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM crm_email_mutation_receipts r
+  WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;
  SELECT CASE WHEN OLD.status<>'active' OR NEW.status<>'revoked'
  OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
  OR NEW.tenant<>OLD.tenant OR NEW.grant_id<>OLD.grant_id OR NEW.account_id<>OLD.account_id
@@ -184,6 +193,9 @@ CREATE TABLE crm_email_drafts (
 CREATE INDEX crm_email_draft_timeline ON crm_email_drafts(tenant,account_id,created_at DESC,draft_id DESC);
 CREATE INDEX crm_email_draft_thread ON crm_email_drafts(tenant,account_id,thread_id,created_at DESC,draft_id DESC);
 CREATE TRIGGER crm_email_draft_insert_guard BEFORE INSERT ON crm_email_drafts BEGIN
+ SELECT CASE WHEN EXISTS (SELECT 1 FROM crm_email_mutation_receipts r
+  WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;
  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_email_account_access x
   WHERE x.tenant=NEW.tenant AND x.account_id=NEW.account_id AND x.identity=NEW.actor_identity AND x.can_reply=1)
  OR (NEW.parent_draft_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM crm_email_drafts p
@@ -203,4 +215,26 @@ CREATE TRIGGER crm_email_draft_insert_receipt AFTER INSERT ON crm_email_drafts B
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.draft.create',
    NEW.draft_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+-- Receipts describe an exact committed resource transition, not arbitrary evidence.
+CREATE TRIGGER crm_email_receipt_insert_guard BEFORE INSERT ON crm_email_mutation_receipts BEGIN
+ SELECT CASE WHEN NOT (
+  (NEW.operation='account.create' AND EXISTS (SELECT 1 FROM crm_email_accounts a
+    WHERE a.tenant=NEW.tenant AND a.account_id=NEW.account_id AND a.account_id=NEW.resource_id
+      AND a.version=NEW.resource_version AND a.actor_identity=NEW.actor_identity
+      AND a.idempotency_key=NEW.idempotency_key AND a.payload_digest=NEW.payload_digest
+      AND a.request_id=NEW.original_request_id))
+  OR (NEW.operation IN ('grant.create','grant.revoke') AND EXISTS (SELECT 1 FROM crm_email_account_grants g
+    WHERE g.tenant=NEW.tenant AND g.account_id=NEW.account_id AND g.grant_id=NEW.resource_id
+      AND g.version=NEW.resource_version AND g.actor_identity=NEW.actor_identity
+      AND g.idempotency_key=NEW.idempotency_key AND g.payload_digest=NEW.payload_digest
+      AND g.request_id=NEW.original_request_id
+      AND ((NEW.operation='grant.create' AND g.status='active') OR (NEW.operation='grant.revoke' AND g.status='revoked'))))
+  OR (NEW.operation='draft.create' AND EXISTS (SELECT 1 FROM crm_email_drafts d
+    WHERE d.tenant=NEW.tenant AND d.account_id=NEW.account_id AND d.draft_id=NEW.resource_id
+      AND d.version=NEW.resource_version AND d.actor_identity=NEW.actor_identity
+      AND d.idempotency_key=NEW.idempotency_key AND d.payload_digest=NEW.payload_digest
+      AND d.request_id=NEW.original_request_id))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_RECEIPT_RESOURCE_MISMATCH') END;
 END;
