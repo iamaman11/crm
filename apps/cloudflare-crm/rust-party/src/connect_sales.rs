@@ -1581,6 +1581,8 @@ impl SalesV2Service {
             allow_skip,
             allow_regression,
             require_skip_reason: rules.require_skip_reason,
+            target_duration_seconds: rules.target_duration_seconds,
+            sla_duration_seconds: rules.sla_duration_seconds,
         })
     }
 
@@ -1646,6 +1648,8 @@ impl SalesV2Service {
                             }
                             .into(),
                             require_skip_reason: rules.require_skip_reason,
+                            target_duration_seconds: rules.target_duration_seconds,
+                            sla_duration_seconds: rules.sla_duration_seconds,
                             ..Default::default()
                         })
                         .into(),

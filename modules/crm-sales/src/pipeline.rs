@@ -101,6 +101,69 @@ pub struct StageRules {
     pub allow_regression: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_skip_reason: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_duration_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sla_duration_seconds: Option<u32>,
+}
+
+/// Derived read evidence, not a second mutable timer. The entry instant is
+/// supplied by the existing immutable Sales lifecycle event stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageTiming {
+    pub elapsed_seconds: Option<u64>,
+    pub target_due_at: Option<i64>,
+    pub sla_due_at: Option<i64>,
+    pub target_exceeded: bool,
+    pub sla_breached: bool,
+}
+
+impl StageRules {
+    fn validate_timing(&self) -> Result<(), SdkError> {
+        if self.target_duration_seconds == Some(0)
+            || self.sla_duration_seconds == Some(0)
+            || matches!(
+                (self.target_duration_seconds, self.sla_duration_seconds),
+                (Some(target), Some(sla)) if target > sla
+            )
+        {
+            return Err(invalid("SALES_STAGE_DURATION_INVALID"));
+        }
+        Ok(())
+    }
+
+    pub fn timing(&self, entered: Option<i64>, as_of: i64) -> Result<StageTiming, SdkError> {
+        self.validate_timing()?;
+        let mut result = StageTiming {
+            elapsed_seconds: None,
+            target_due_at: None,
+            sla_due_at: None,
+            target_exceeded: false,
+            sla_breached: false,
+        };
+        let Some(entered) = entered else {
+            return Ok(result);
+        };
+        let elapsed = as_of
+            .checked_sub(entered)
+            .filter(|elapsed| *elapsed >= 0)
+            .ok_or_else(|| invalid("SALES_STAGE_CLOCK_INVALID"))?;
+        let deadline = |duration: Option<u32>| {
+            duration
+                .map(|seconds| {
+                    entered
+                        .checked_add(i64::from(seconds) * 1_000_000_000)
+                        .ok_or_else(|| invalid("SALES_STAGE_DEADLINE_OVERFLOW"))
+                })
+                .transpose()
+        };
+        result.elapsed_seconds = Some((elapsed / 1_000_000_000) as u64);
+        result.target_due_at = deadline(self.target_duration_seconds)?;
+        result.sla_due_at = deadline(self.sla_duration_seconds)?;
+        result.target_exceeded = result.target_due_at.is_some_and(|due| as_of > due);
+        result.sla_breached = result.sla_due_at.is_some_and(|due| as_of > due);
+        Ok(result)
+    }
 }
 
 impl PipelineStage {
@@ -254,6 +317,9 @@ impl SalesPipeline {
                 }
                 if stage.probability_basis_points > 10_000 {
                     return Err(invalid("SALES_PIPELINE_PROBABILITY_INVALID"));
+                }
+                if let Some(rules) = &stage.rules {
+                    rules.validate_timing()?;
                 }
                 Ok(PipelineStage {
                     stage_id: stage.stage_id,
@@ -413,6 +479,8 @@ mod tests {
             allow_skip: Some(false),
             allow_regression: None,
             require_skip_reason: None,
+            target_duration_seconds: None,
+            sla_duration_seconds: None,
         });
         stages[1].archived = true;
         stages.push(PipelineStageInput {
@@ -454,6 +522,8 @@ mod tests {
             allow_skip: Some(true),
             allow_regression: None,
             require_skip_reason: Some(true),
+            target_duration_seconds: None,
+            sla_duration_seconds: None,
         });
         stages[1].rules = Some(StageRules {
             entry: None,
@@ -461,6 +531,8 @@ mod tests {
             allow_skip: None,
             allow_regression: Some(true),
             require_skip_reason: None,
+            target_duration_seconds: None,
+            sla_duration_seconds: None,
         });
         stages.push(PipelineStageInput {
             stage_id: "proposal".into(),
@@ -504,6 +576,42 @@ mod tests {
                 .check_transition_reason(initial, proposal, Some(&reason))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn stage_deadlines_use_original_entry_and_exact_utc_elapsed_time() {
+        let mut stages = draft();
+        let rules = StageRules {
+            entry: None,
+            exit: None,
+            allow_skip: None,
+            allow_regression: None,
+            require_skip_reason: None,
+            target_duration_seconds: Some(60),
+            sla_duration_seconds: Some(120),
+        };
+        let entered = 1_000_000_000;
+        let equal = rules.timing(Some(entered), 61_000_000_000).unwrap();
+        assert_eq!(equal.elapsed_seconds, Some(60));
+        assert_eq!(equal.target_due_at, Some(61_000_000_000));
+        assert_eq!(equal.sla_due_at, Some(121_000_000_000));
+        assert!(!equal.target_exceeded);
+        let late = rules.timing(Some(entered), 121_000_000_001).unwrap();
+        assert!(late.target_exceeded && late.sla_breached);
+        let unknown = rules.timing(None, 121_000_000_001).unwrap();
+        assert_eq!(unknown.elapsed_seconds, None);
+        assert_eq!(unknown.sla_due_at, None);
+        assert!(!unknown.sla_breached);
+        assert!(rules.timing(Some(entered), 0).is_err());
+        assert!(rules.timing(Some(i64::MAX - 1), i64::MAX).is_err());
+        stages[0].rules = Some(rules.clone());
+        let pipeline = SalesPipeline::create("timed".into(), "Timed".into(), stages.clone()).unwrap();
+        assert_eq!(
+            SalesPipeline::decode(pipeline.encode().unwrap().as_bytes()).unwrap(),
+            pipeline
+        );
+        stages[0].rules.as_mut().unwrap().sla_duration_seconds = Some(30);
+        assert!(SalesPipeline::create("bad".into(), "Bad".into(), stages).is_err());
     }
 
     #[test]

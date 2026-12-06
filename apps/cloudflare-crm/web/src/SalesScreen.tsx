@@ -22,7 +22,7 @@ import {RoutingExplanation} from "./SalesRouting";
 
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
 type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
-type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean};
+type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean;targetSeconds:string;slaSeconds:string};
 const emptyStageCriteria=():StageCriteriaDraft=>({requireAmount:false,requirePrimaryContact:false,requireExpectedCloseDate:false,adminOnly:false});
 const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>=[
   {key:"requireAmount",label:"Сумма сделки"},
@@ -31,7 +31,7 @@ const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>
   {key:"adminOnly",label:"Только администратор"}
 ];
 const newStageDraft=(name:string,probability:string):StageDraft=>({
-  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true,allowRegression:false,requireSkipReason:false
+  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true,allowRegression:false,requireSkipReason:false,targetSeconds:"",slaSeconds:""
 });
 function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraft{
   return value?{
@@ -39,13 +39,22 @@ function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraf
     requireExpectedCloseDate:value.requireExpectedCloseDate,adminOnly:value.adminOnly
   }:emptyStageCriteria();
 }
+function optionalDuration(value:string):number|undefined{
+  if(!value.trim())return undefined;
+  const seconds=Number(value);
+  if(!Number.isInteger(seconds)||seconds<=0||seconds>4294967295)throw Error("Укажите положительное целое число секунд");
+  return seconds;
+}
 function stageRulesWire(stage:StageDraft){
+  const target=optionalDuration(stage.targetSeconds),sla=optionalDuration(stage.slaSeconds);
+  if(target!==undefined&&sla!==undefined&&target>sla)throw Error("Целевое время не может превышать SLA");
   const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
   const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
-  return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason?{
+  return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason||target!==undefined||sla!==undefined?{
     ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE}:{}),
     ...(stage.allowRegression?{backwardMode:PipelineStageBackwardMode.WITH_REASON}:{}),
-    ...(stage.requireSkipReason?{requireSkipReason:true}:{})
+    ...(stage.requireSkipReason?{requireSkipReason:true}:{}),
+    ...(target!==undefined?{targetDurationSeconds:target}:{}),...(sla!==undefined?{slaDurationSeconds:sla}:{})
   }:undefined;
 }
 // A no-op cursor reset must retain referential identity so useQuery does not
@@ -59,7 +68,9 @@ function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
     exit:readStageCriteria(stage.rules?.exit),
     allowSkip:stage.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE,
     allowRegression:stage.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON,
-    requireSkipReason:stage.rules?.requireSkipReason??false
+    requireSkipReason:stage.rules?.requireSkipReason??false,
+    targetSeconds:stage.rules?.targetDurationSeconds?.toString()??"",
+    slaSeconds:stage.rules?.slaDurationSeconds?.toString()??""
   }))??[
     newStageDraft("Первичный контакт","10"),
     newStageDraft("Квалификация","40")
@@ -853,6 +864,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             onChange={e=>changeStage(index,{allowRegression:e.target.checked})}/> Разрешать возврат к предыдущему этапу</label>
           <label><input type="checkbox" checked={stage.requireSkipReason}
             onChange={e=>changeStage(index,{requireSkipReason:e.target.checked})}/> Требовать причину при пропуске этапа</label>
+          <TextField label={"Целевое время этапа "+(index+1)+" (сек.)"} type="number" value={stage.targetSeconds}
+            onChange={event=>changeStage(index,{targetSeconds:event.target.value})}/>
+          <TextField label={"SLA этапа "+(index+1)+" (сек.)"} type="number" value={stage.slaSeconds}
+            onChange={event=>changeStage(index,{slaSeconds:event.target.value})}/>
+          <p>Пустое поле — срок не установлен. 3600 секунд = час, 86400 = сутки.</p>
           <Button type="button" variant="secondary" disabled={index===0}
             onClick={()=>shiftStage(index,-1)}>Выше</Button>{" "}
           <Button type="button" variant="secondary" disabled={index===stageEdits.length-1}

@@ -17,8 +17,8 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const sales=DealService.method;
   const pipelineId="wave8-stage-rules";
   const stages=[
-    {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE,exit:{requireAmount:true}}},
-    {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000,rules:{entry:{requireExpectedCloseDate:true}}},
+    {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE,exit:{requireAmount:true},targetDurationSeconds:3600,slaDurationSeconds:7200}},
+    {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000,rules:{entry:{requireExpectedCloseDate:true},targetDurationSeconds:1800,slaDurationSeconds:3600}},
     {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true},backwardMode:PipelineStageBackwardMode.WITH_REASON}}
   ];
   const created=await fixtureRpc(dispatch,sales.createPipeline,admin,{
@@ -41,6 +41,14 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     ...base,dealId,stage:stage("initial",1),precondition:{idempotencyKey:"w8d-stage-deal-create"}
   });
   assert.equal(deal.status,200,formatRpcFailure(deal));
+  const firstTiming=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.stageTiming;
+  assert.equal(firstTiming?.catalogVersion,1n);
+  assert.equal(firstTiming?.targetDurationSeconds,3600);
+  assert.equal(firstTiming?.slaDurationSeconds,7200);
+  assert.ok(firstTiming?.enteredAt&&firstTiming.targetDueAt&&firstTiming.slaDueAt);
+  assert.equal(firstTiming.targetDueAt.seconds-firstTiming.enteredAt.seconds,3600n);
+  assert.equal(firstTiming.slaDueAt.seconds-firstTiming.enteredAt.seconds,7200n);
+  assert.equal(firstTiming.slaBreached,false);
   const move=(targetStage:ReturnType<typeof stage>,expectedVersion:bigint,key:string)=>({
     dealId,targetStage,targetStatus:1,precondition:{expectedVersion,idempotencyKey:key}
   });
@@ -54,6 +62,8 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     precondition:{expectedVersion:1n,idempotencyKey:"w8d-stage-add-amount"}
   });
   assert.equal(updated.status,200,formatRpcFailure(updated));
+  assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.stageTiming?.enteredAt,firstTiming.enteredAt);
+  assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.stageTiming?.slaDueAt,firstTiming.slaDueAt);
   assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,
     move(stage("qualified",2),2n,"w8d-stage-entry-denied"))).status,409);
   assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,
@@ -73,6 +83,11 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const actual=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.deal;
   assert.equal(actual?.version,4n);
   assert.equal(actual?.stage?.stageId,"qualified");
+  const nextTiming=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.stageTiming;
+  assert.equal(nextTiming?.targetDurationSeconds,1800);
+  assert.ok(nextTiming?.enteredAt&&nextTiming.slaDueAt);
+  assert.equal(nextTiming.slaDueAt.seconds-nextTiming.enteredAt.seconds,3600n);
+  assert.deepEqual(nextTiming.enteredAt,applied.body.deal?.updatedAt);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_deal_receipts WHERE tenant=? AND key IN ('w8d-stage-exit-denied','w8d-stage-entry-denied','w8d-stage-skip-denied','w8d-stage-close-denied','w8d-stage-direct-denied')","tenant-a"))[0]?.n,0);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=?","tenant-a",dealId))[0]?.n,1);
   const delegated=await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{
@@ -188,5 +203,5 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     precondition:{expectedVersion:2n,idempotencyKey:"w8d-stage-source-archive"}
   });
   assert.equal(archived.status,200,formatRpcFailure(archived));
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true}));
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true}));
 }

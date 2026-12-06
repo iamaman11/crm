@@ -224,7 +224,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
     const contact=deal.primaryContactId?
       (await api.contactPoints.getContactPoint({contactPointId:deal.primaryContactId},{signal})).contactPoint:
       undefined;
-    return {deal,contact,capabilities:response.capabilities,teamDistribution:response.teamDistribution};
+    return {deal,contact,capabilities:response.capabilities,teamDistribution:response.teamDistribution,stageTiming:response.stageTiming};
   },[dealId]));
   const deal:Deal|undefined=details.data?.deal;
   const capabilities=details.data?.capabilities;
@@ -248,6 +248,14 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
         <a href={contactHref(details.data.contact.contactPointId,details.data.contact.partyId)}>
           {details.data.contact.displayValue}</a>:"Не выбран"}</p>
       <p>Воронка: {pipeline?.name??deal.stage?.pipelineId??"—"} · этап: {deal.stage?.stageId?stageLabel(pipeline,deal.stage.stageId):"—"}</p>
+      {details.data?.stageTiming&&<section aria-label="Сроки текущего этапа">
+        <h4>Сроки текущего этапа</h4>
+        <p>Версия воронки: {details.data.stageTiming.catalogVersion.toString()} · на {dateText(details.data.stageTiming.evaluatedAt)}</p>
+        <p>Вход в этап: {details.data.stageTiming.enteredAt?dateText(details.data.stageTiming.enteredAt):"История не подтверждена"}</p>
+        {details.data.stageTiming.elapsedSeconds!==undefined&&<p>Время на этапе: {details.data.stageTiming.elapsedSeconds.toString()} сек.</p>}
+        {details.data.stageTiming.targetDurationSeconds!==undefined&&<p>Целевое время: {details.data.stageTiming.targetDurationSeconds} сек. · {details.data.stageTiming.targetDueAt?dateText(details.data.stageTiming.targetDueAt):"Срок неизвестен"}{details.data.stageTiming.targetExceeded?" · превышено":""}</p>}
+        {details.data.stageTiming.slaDurationSeconds!==undefined&&<p>SLA: {details.data.stageTiming.slaDurationSeconds} сек. · {details.data.stageTiming.slaDueAt?dateText(details.data.stageTiming.slaDueAt):"Срок неизвестен"}{details.data.stageTiming.slaBreached?" · нарушен":""}</p>}
+      </section>}
       <p>Сумма: {moneyText(deal.amount,currencies)} · вероятность: {percent(deal.probabilityBasisPoints)}%</p>
       {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
       <p>Ожидаемое закрытие: {inputDate(deal.expectedCloseDate) || "Не назначено"}</p>

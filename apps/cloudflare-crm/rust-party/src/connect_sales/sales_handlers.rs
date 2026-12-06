@@ -4025,7 +4025,39 @@ impl sale_wire::DealService for SalesV2Service {
             }
             _ => None,
         };
+        let timing = sales_deals::stage_timing(&db, &self.tenant, &deal)
+            .await
+            .map_err(|_| {
+                diagnostics::read_failure(
+                    &self.request_id,
+                    diagnostics::Phase::SalesDealRead,
+                    diagnostics::ReadFailureReason::InternalReadError,
+                );
+                ConnectError::unavailable("SALES_STAGE_TIMING_READ_FAILED")
+            })?;
+        let timing = timing.map(|timing| sale_wire::DealStageTiming {
+            catalog_version: timing.catalog_version,
+            target_duration_seconds: timing.target_duration_seconds,
+            sla_duration_seconds: timing.sla_duration_seconds,
+            entered_at: timing.entered_at.map(ContactPointV2Service::timestamp).into(),
+            evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
+            elapsed_seconds: timing.value.elapsed_seconds,
+            target_due_at: timing
+                .value
+                .target_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            sla_due_at: timing
+                .value
+                .sla_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            target_exceeded: timing.value.target_exceeded,
+            sla_breached: timing.value.sla_breached,
+            ..Default::default()
+        });
         RpcResponse::ok(sale_wire::GetDealResponse {
+            stage_timing: timing.into(),
             deal: Some(Self::convert(&deal)?).into(),
             team_distribution: distribution.map(member_handlers::distribution_wire).into(),
             confirmed_mutation: confirmed_mutation.into(),

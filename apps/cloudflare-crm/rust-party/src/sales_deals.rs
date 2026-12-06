@@ -209,6 +209,76 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .map(|row| decode(&row.state))
     .transpose()
 }
+pub(super) struct DealTiming {
+    pub catalog_version: i64,
+    pub target_duration_seconds: Option<u32>,
+    pub sla_duration_seconds: Option<u32>,
+    pub entered_at: Option<i64>,
+    pub evaluated_at: i64,
+    pub value: crm_sales::StageTiming,
+}
+
+#[derive(Deserialize)]
+struct DealTimingRow {
+    pipeline_state: String,
+    entered_at: Option<String>,
+    evaluated_at: String,
+}
+
+/// One statement captures current catalog, exact Deal version and original
+/// stage entry. Ordinary edits/reopening do not create a new entry instant.
+pub(super) async fn stage_timing(
+    db: &D1Database,
+    tenant: &str,
+    deal: &Deal,
+) -> Result<Option<DealTiming>> {
+    if deal.status() != DealStatus::Open {
+        return Ok(None);
+    }
+    let sql = "SELECT p.state AS pipeline_state,         (SELECT CAST(e.occurred_at_unix_nanos AS TEXT) FROM crm_sales_deal_events e          WHERE e.tenant=d.tenant AND e.deal_id=d.id AND e.action IN ('created','moved')          ORDER BY e.deal_version DESC LIMIT 1) AS entered_at,         CAST(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000 AS TEXT) AS evaluated_at         FROM crm_sales_deal_records d JOIN crm_sales_pipeline_records p           ON p.tenant=d.tenant AND p.id=json_extract(d.state,'$.stage.pipeline_id')         WHERE d.tenant=? AND d.id=? AND d.version=CAST(? AS INTEGER)";
+    let row = bind(
+        db,
+        sql,
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(deal.deal_id().as_str()),
+            JsValue::from_str(&deal.version().to_string()),
+        ],
+    )?
+    .first::<DealTimingRow>(None)
+    .await?
+    .ok_or_else(|| worker::Error::RustError("SALES_STAGE_TIMING_SNAPSHOT_CHANGED".into()))?;
+    let pipeline = crm_sales::SalesPipeline::decode(row.pipeline_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let stage = pipeline
+        .stage(deal.stage().stage_id().as_str())
+        .ok_or_else(|| worker::Error::RustError("SALES_STAGE_TIMING_STAGE_MISSING".into()))?;
+    let Some(rules) = &stage.rules else {
+        return Ok(None);
+    };
+    if rules.target_duration_seconds.is_none() && rules.sla_duration_seconds.is_none() {
+        return Ok(None);
+    }
+    let parse = |value: &str| {
+        value
+            .parse::<i64>()
+            .map_err(|_| worker::Error::RustError("SALES_STAGE_TIMING_CLOCK_INVALID".into()))
+    };
+    let entered_at = row.entered_at.as_deref().map(parse).transpose()?;
+    let evaluated_at = parse(&row.evaluated_at)?;
+    let value = rules
+        .timing(entered_at, evaluated_at)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    Ok(Some(DealTiming {
+        catalog_version: pipeline.version,
+        target_duration_seconds: rules.target_duration_seconds,
+        sla_duration_seconds: rules.sla_duration_seconds,
+        entered_at,
+        evaluated_at,
+        value,
+    }))
+}
+
 async fn account_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,

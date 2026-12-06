@@ -286,6 +286,22 @@ message GetDealResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   DealCapabilities capabilities = 3;
   crm.core.v2.TeamDistributionOptions team_distribution = 4;
+  DealStageTiming stage_timing = 5;
+}
+
+// Read-only timing for an open Deal under the current versioned stage policy.
+// Unknown historical entry produces absent elapsed time and deadlines.
+message DealStageTiming {
+  int64 catalog_version = 1;
+  optional uint32 target_duration_seconds = 2;
+  optional uint32 sla_duration_seconds = 3;
+  google.protobuf.Timestamp entered_at = 4;
+  google.protobuf.Timestamp evaluated_at = 5;
+  optional uint64 elapsed_seconds = 6;
+  google.protobuf.Timestamp target_due_at = 7;
+  google.protobuf.Timestamp sla_due_at = 8;
+  bool target_exceeded = 9;
+  bool sla_breached = 10;
 }
 
 message ListDealsRequest {
@@ -340,6 +356,8 @@ message PipelineStageRules {
   PipelineStageForwardMode forward_mode = 3;
   PipelineStageBackwardMode backward_mode = 4;
   optional bool require_skip_reason = 5;
+  optional uint32 target_duration_seconds = 6;
+  optional uint32 sla_duration_seconds = 7;
 }
 
 // User-managed tenant pipeline. Stage rank is assigned only by the Rust owner.
