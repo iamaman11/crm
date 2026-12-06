@@ -227,17 +227,23 @@ pub(crate) async fn mutate(
     let now = crate::now_nanos();
     let contribution = match &command {
         Command::Register(input) => Some(input.contribution),
-        Command::Decide { outcome: PartnerDecision::Accept, .. } => {
-            current.as_ref().map(|value| value.input.contribution)
-        }
-        Command::Decide { outcome: PartnerDecision::Reject, .. } => None,
+        Command::Decide {
+            outcome: PartnerDecision::Accept,
+            ..
+        } => current.as_ref().map(|value| value.input.contribution),
+        Command::Decide {
+            outcome: PartnerDecision::Reject,
+            ..
+        } => None,
     };
     let program = if let Some(contribution) = contribution {
         Some(
             programs::eligible(ctx.db, ctx.tenant, partner, contribution, now)
                 .await
                 .map_err(read_failed)?
-                .ok_or_else(|| rejected("SALES_PARTNER_PROGRAM_INELIGIBLE", ErrorCategory::Conflict))?,
+                .ok_or_else(|| {
+                    rejected("SALES_PARTNER_PROGRAM_INELIGIBLE", ErrorCategory::Conflict)
+                })?,
         )
     } else {
         None

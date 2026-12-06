@@ -54,7 +54,10 @@ async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
 
 fn replay(receipt: Receipt, digest: &str) -> WriteResult<SavedProgram> {
     if receipt.digest != digest {
-        return Err(rejected("SALES_PARTNER_PROGRAM_IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+        return Err(rejected(
+            "SALES_PARTNER_PROGRAM_IDEMPOTENCY_CONFLICT",
+            ErrorCategory::Conflict,
+        ));
     }
     Ok(SavedProgram {
         value: serde_json::from_str(&receipt.state)
@@ -71,7 +74,10 @@ pub(crate) async fn record(
     terms: PartnerProgramTerms,
 ) -> WriteResult<SavedProgram> {
     if !ctx.admin {
-        return Err(rejected("SALES_PARTNER_PROGRAM_DENIED", ErrorCategory::Authorization));
+        return Err(rejected(
+            "SALES_PARTNER_PROGRAM_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
     let bytes = serde_json::to_vec(&(ctx.actor, account_id, expected, &terms))
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
@@ -84,17 +90,31 @@ pub(crate) async fn record(
         .map_err(read_failed)?
         .ok_or_else(|| rejected("SALES_PARTNER_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound))?;
     if terms.active && account.status != crm_customer_accounts::AccountStatus::Active {
-        return Err(rejected("SALES_PARTNER_ACCOUNT_INACTIVE", ErrorCategory::Conflict));
+        return Err(rejected(
+            "SALES_PARTNER_ACCOUNT_INACTIVE",
+            ErrorCategory::Conflict,
+        ));
     }
     let value = PartnerProgram::record(
-        account_id.to_owned(), account.version, expected, terms, ctx.actor.to_owned(), crate::now_nanos(),
-    ).map_err(|error| MutationFailure::Rejected(Box::new(error)))?;
-    let state = serde_json::to_string(&value).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+        account_id.to_owned(),
+        account.version,
+        expected,
+        terms,
+        ctx.actor.to_owned(),
+        crate::now_nanos(),
+    )
+    .map_err(|error| MutationFailure::Rejected(Box::new(error)))?;
+    let state =
+        serde_json::to_string(&value).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let write = bind(ctx.db,
         "INSERT INTO crm_sales_partner_program_events(tenant,account_id,version,state,actor,request_id,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_partner_program_events WHERE tenant=? AND account_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_partner_program_events WHERE tenant=? AND idempotency_key=?) AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))",
         &[text(ctx.tenant),text(account_id),number(value.version),text(&state),text(ctx.actor),text(ctx.request_id),text(ctx.key),text(&digest),text(ctx.tenant),text(account_id),number(expected),text(ctx.tenant),text(ctx.key),text(ctx.tenant),text(account_id),number(account.version)]).map_err(read_failed)?.run().await;
     match d1_write::confirm(write, prior(ctx), PROGRAM_CONFLICT, PROGRAM_UNCONFIRMED).await? {
-        Confirmation::Applied => Ok(SavedProgram { value, replayed: false, original_request_id: None }),
+        Confirmation::Applied => Ok(SavedProgram {
+            value,
+            replayed: false,
+            original_request_id: None,
+        }),
         Confirmation::Replayed(receipt) => replay(receipt, &digest),
     }
 }

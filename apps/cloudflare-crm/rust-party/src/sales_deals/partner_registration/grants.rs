@@ -125,14 +125,20 @@ pub(crate) async fn permits(
         expires_at: grant.scope.expires_at,
     };
     let program = programs::eligible(
-        ctx.db, ctx.tenant, &input.partner_account_id, input.contribution, crate::now_nanos(),
+        ctx.db,
+        ctx.tenant,
+        &input.partner_account_id,
+        input.contribution,
+        crate::now_nanos(),
     )
     .await?;
-    Ok(program.is_some_and(|value| Some(value.version) == grant.program_version)
-        && deal.status() == crm_sales::DealStatus::Open
-        && deal.version() == deal_version
-        && account.status == crm_customer_accounts::AccountStatus::Active
-        && grant.permits(reference, &scope, ctx.tenant, crate::now_nanos()))
+    Ok(
+        program.is_some_and(|value| Some(value.version) == grant.program_version)
+            && deal.status() == crm_sales::DealStatus::Open
+            && deal.version() == deal_version
+            && account.status == crm_customer_accounts::AccountStatus::Active
+            && grant.permits(reference, &scope, ctx.tenant, crate::now_nanos()),
+    )
 }
 
 pub(crate) async fn mutate(
@@ -201,13 +207,20 @@ pub(crate) async fn mutate(
                 expires_at,
             };
             let program = programs::eligible(
-                ctx.db, ctx.tenant, &scope.partner_account_id, scope.contribution, now,
+                ctx.db,
+                ctx.tenant,
+                &scope.partner_account_id,
+                scope.contribution,
+                now,
             )
             .await
             .map_err(read_failed)?
             .ok_or_else(|| rejected("SALES_PARTNER_PROGRAM_INELIGIBLE", ErrorCategory::Conflict))?;
             if scope.expires_at > program.terms.certified_until {
-                return Err(rejected("SALES_PARTNER_GRANT_CERTIFICATION_EXPIRY", ErrorCategory::Conflict));
+                return Err(rejected(
+                    "SALES_PARTNER_GRANT_CERTIFICATION_EXPIRY",
+                    ErrorCategory::Conflict,
+                ));
             }
             let mut grant = PartnerGrant::issue(grant_id, ctx.tenant, scope, ctx.actor, now)
                 .map_err(|e| MutationFailure::Rejected(Box::new(e)))?;
