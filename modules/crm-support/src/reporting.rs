@@ -395,6 +395,58 @@ mod tests {
     }
 
     #[test]
+    fn actual_sla_snapshot_preserves_breach_and_paused_time() {
+        use crate::sla::{BusinessCalendar, SlaPolicy, WorkingWindow};
+        let policy = SlaPolicy {
+            id: "p".into(),
+            version: 1,
+            queue_id: "q".into(),
+            priority: Priority::Normal,
+            first_response_seconds: 1800,
+            resolution_seconds: 3600,
+            calendar: BusinessCalendar {
+                id: "c".into(),
+                version: 1,
+                active: true,
+                timezone: "Europe/Warsaw".into(),
+                weekly: std::array::from_fn(|_| {
+                    vec![WorkingWindow {
+                        start_minute: 0,
+                        end_minute: 1440,
+                    }]
+                }),
+                exceptions: Default::default(),
+            },
+            contractual_only: false,
+        };
+        // Across the Warsaw spring DST transition, elapsed real time is one
+        // hour, not two local wall-clock hours.
+        let start = 1_774_744_200;
+        let mut snapshot = SlaSnapshot::start(policy, start).unwrap();
+        snapshot.respond(start + 3600).unwrap();
+        assert_eq!(
+            completed_sla(&snapshot, &snapshot.first_response, start + 3600),
+            Some(CompletedSla {
+                business_seconds: 3600,
+                breached: true,
+            })
+        );
+        snapshot.resolution.pause(&snapshot.policy.calendar, start + 3600).unwrap();
+        let state = observe_clock(&snapshot, &snapshot.resolution, start + 7200);
+        assert_eq!(state.state, ClockState::Paused);
+        assert_eq!(state.breached, Some(false));
+        snapshot.resolution.resume(&snapshot.policy.calendar, start + 7200).unwrap();
+        snapshot.resolution.complete(&snapshot.policy.calendar, start + 7201).unwrap();
+        assert_eq!(
+            completed_sla(&snapshot, &snapshot.resolution, start + 7201),
+            Some(CompletedSla {
+                business_seconds: 3601,
+                breached: true,
+            })
+        );
+    }
+
+    #[test]
     fn empty_means_unknown_not_zero() {
         let report = Summary::default();
         assert_eq!(report.age_mean_seconds(), None);

@@ -420,7 +420,9 @@ fn feedback_measurement(kind: SurveyKind) -> wire::FeedbackMeasurement {
     }
 }
 
-fn feedback_evidence_wire(row: crate::support_feedback::Evidence) -> Checked<wire::CaseFeedbackEvidence> {
+fn feedback_evidence_wire(
+    row: crate::support_feedback::Evidence,
+) -> Checked<wire::CaseFeedbackEvidence> {
     use wire::{FeedbackEvidenceOutcome as Outcome, FeedbackEvidenceSource as Source};
     let measurement = feedback_measurement(survey_kind(&row.kind)?);
     let source = match row.source.as_str() {
@@ -454,7 +456,9 @@ fn feedback_evidence_wire(row: crate::support_feedback::Evidence) -> Checked<wir
     })
 }
 
-pub(super) fn feedback_summary(summary: crm_support::feedback::Summary) -> Vec<wire::FeedbackMeasurementSummary> {
+fn feedback_summary(
+    summary: crm_support::feedback::Summary,
+) -> Vec<wire::FeedbackMeasurementSummary> {
     [
         (SurveyKind::Csat, summary.csat),
         (SurveyKind::Nps, summary.nps),

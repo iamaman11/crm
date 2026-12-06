@@ -377,9 +377,7 @@ fn report_milestone_summary(
     }
 }
 
-fn report_clock_summary(
-    value: crm_support::reporting::ClockSummary,
-) -> wire::ReportClockSummary {
+fn report_clock_summary(value: crm_support::reporting::ClockSummary) -> wire::ReportClockSummary {
     wire::ReportClockSummary {
         unknown: value.unknown,
         running: value.running,

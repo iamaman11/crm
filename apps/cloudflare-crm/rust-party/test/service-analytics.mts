@@ -30,7 +30,7 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   await fixtureRpc(dispatch,c.reopenCase,admin,{caseId:reopened,reopenReason:"Reopened",precondition:pre(3n)});
   await fixtureRpc(dispatch,s.pauseCaseSla,admin,{caseId:paused,expectedCaseVersion:1n,reason:"Waiting",precondition:pre(1n)});
   const physical=await sql("SELECT id,created_at,status FROM crm_support_cases WHERE tenant=? AND party_id=? ORDER BY id",tenant,partyId);
-  const from=BigInt(Math.min(...physical.map(row=>Number(row.created_at))));
+  const from=BigInt(Math.min(...physical.map(row=>Number(row.created_at))))-1n;
   const maxEvent=Number((await sql("SELECT MAX(e.occurred_at) n FROM crm_support_case_events e JOIN crm_support_cases c ON e.tenant=c.tenant AND e.case_id=c.id WHERE c.tenant=? AND c.party_id=?",tenant,partyId))[0]?.n);
   // Half-open upper boundary must be in the past; wait only within this local test.
   while(Math.floor(Date.now()/1000)<=maxEvent)await new Promise(resolve=>setTimeout(resolve,25));
@@ -74,6 +74,20 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   }
   const filtered=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,queueId:queueB})).body;
   assert.deepEqual(filtered.cases.map(r=>r.caseId),[unknown]);
+  // A deliberately tiny SLA exercises a persisted breach against a 24h Warsaw calendar.
+  await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{policyId:randomUUID(),active:true,queueId:queueB,priority:CasePriority.URGENT,calendarId,calendarVersion:1n,firstResponseSeconds:1n,resolutionSeconds:1n,precondition:pre()});
+  const overdue=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{caseId:overdue,partyId,queueId:queueB,subject:"Analytics breach",priority:CasePriority.URGENT,precondition:pre()});
+  const createdAt=Number((await sql("SELECT created_at FROM crm_support_cases WHERE tenant=? AND id=?",tenant,overdue))[0]?.created_at);
+  while(Math.floor(Date.now()/1000)<=createdAt+1)await new Promise(resolve=>setTimeout(resolve,25));
+  await fixtureRpc(dispatch,c.resolveCase,admin,{caseId:overdue,resolutionReason:"Breach fixture",precondition:pre(1n)});
+  const resolvedAt=Number((await sql("SELECT occurred_at FROM crm_support_case_events WHERE tenant=? AND case_id=? AND kind='resolve'",tenant,overdue))[0]?.occurred_at);
+  while(Math.floor(Date.now()/1000)<=resolvedAt)await new Promise(resolve=>setTimeout(resolve,25));
+  const breachReport=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,queueId:queueB,priority:CasePriority.URGENT,toUnixSeconds:BigInt(resolvedAt+1)})).body;
+  assert.equal(breachReport.summary?.firstResolution?.samples,1);
+  assert.equal(breachReport.summary?.firstResolution?.slaBreached,1);
+  assert.equal(breachReport.cases[0]?.firstResolution?.businessSeconds,BigInt(resolvedAt-createdAt));
+  assert.equal(breachReport.cases[0]?.resolutionClock?.breached,true);
   // Populate beyond the UI page size, then prove keyset membership against D1.
   for(let i=0;i<27;i++)await create(queueB);
   const expected=(await sql("SELECT id FROM crm_support_cases WHERE tenant=? AND party_id=? ORDER BY id",tenant,partyId)).map(r=>r.id);
@@ -157,9 +171,11 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
   await expect(panel.getByText(/Browser response received/).first()).toBeVisible();
   await expect(panel.getByText(/CSAT.*100.0.*ответов 1 из 1/)).toBeVisible();
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_evidence_versions WHERE tenant=? AND case_id=? AND reference='browser-evidence'",tenantA,caseId))[0]?.n,2);
+  const viewport=page.viewportSize();
   await page.setViewportSize({width:390,height:844});
   await expect(panel).toBeVisible();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"Service analytics mobile overflow");
+  if(viewport)await page.setViewportSize(viewport);
   checkpoint("service-analytics-report-drilldown-feedback-correction-reload-mobile");
 }
 export async function verifyBrowserServiceAnalyticsViewer(page:Page,base:string,caseId:string){

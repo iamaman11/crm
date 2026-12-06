@@ -51,7 +51,9 @@ impl DepthRecord for Evidence {
             text(&self.kind),
             text(&self.source),
             text(&self.outcome),
-            self.score.map(|v| number(i64::from(v))).unwrap_or(JsValue::NULL),
+            self.score
+                .map(|v| number(i64::from(v)))
+                .unwrap_or(JsValue::NULL),
             text(&self.evidence),
             text(&self.correction),
         ]
