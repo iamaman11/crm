@@ -156,12 +156,7 @@ pub(super) async fn inventory(
                         "FROM crm_email_drafts d WHERE d.tenant=?1 AND d.party_id=?2 ",
                         "AND (?3 IS NULL OR d.draft_id>?3) ORDER BY d.draft_id LIMIT ?4"
                     ),
-                    &[
-                        j(tenant),
-                        j(party),
-                        cursor,
-                        JsValue::from_f64(limit),
-                    ],
+                    &[j(tenant), j(party), cursor, JsValue::from_f64(limit)],
                 )
                 .await?,
             );
