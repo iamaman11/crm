@@ -153,16 +153,15 @@ pub(crate) async fn mutate(
             ErrorCategory::Authorization,
         ));
     }
-    if let Some((input, reference)) = grant {
-        if !grants::permits(ctx, deal_id, deal_version, input, reference)
+    if let Some((input, reference)) = grant
+        && !grants::permits(ctx, deal_id, deal_version, input, reference)
             .await
             .map_err(read_failed)?
-        {
-            return Err(rejected(
-                "SALES_PARTNER_GRANT_DENIED",
-                ErrorCategory::Authorization,
-            ));
-        }
+    {
+        return Err(rejected(
+            "SALES_PARTNER_GRANT_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
     let bytes = serde_json::to_vec(&(
         ctx.actor,
