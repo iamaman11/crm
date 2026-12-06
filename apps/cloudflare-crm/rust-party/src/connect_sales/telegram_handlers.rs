@@ -1359,3 +1359,290 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
         })
     }
 }
+
+fn email_error(error: crate::email_inbox::Error) -> ConnectError {
+    use crate::email_inbox::Error as E;
+    match error {
+        E::Forbidden => ConnectError::permission_denied("COMMUNICATIONS_EMAIL_NOT_AUTHORIZED"),
+        E::Invalid => ConnectError::invalid_argument("COMMUNICATIONS_EMAIL_INPUT_INVALID"),
+        E::Conflict => ConnectError::invalid_argument("COMMUNICATIONS_EMAIL_VERSION_CONFLICT"),
+        E::Unconfirmed | E::Storage => {
+            ConnectError::unavailable("COMMUNICATIONS_EMAIL_OPERATION_UNAVAILABLE")
+        }
+    }
+}
+
+fn email_id(value: &str) -> std::result::Result<crm_communications::EmailAccountId, ConnectError> {
+    crm_communications::EmailAccountId::try_new(value)
+        .map_err(|_| email_error(crate::email_inbox::Error::Invalid))
+}
+
+impl EmailInboxV2Service {
+    fn email_op<'a>(&'a self, key: &'a str) -> crate::email_inbox::Mutation<'a> {
+        crate::email_inbox::Mutation {
+            actor: &self.actor,
+            key,
+            request_id: &self.request_id,
+        }
+    }
+
+    fn email_receipt(
+        &self,
+        saved: &crate::email_inbox::StoredReceipt,
+    ) -> std::result::Result<core_v2::MutationReceipt, ConnectError> {
+        Ok(core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            resource_version: saved.version().map_err(email_error)?,
+            replayed: saved.original_request_id != self.request_id,
+            original_request_id: Some(saved.original_request_id.clone()),
+            ..Default::default()
+        })
+    }
+}
+
+fn email_account(
+    row: crate::email_inbox::AccountView,
+) -> std::result::Result<telegram_wire::EmailAccount, ConnectError> {
+    use telegram_wire::EmailAccountMode as M;
+    let mode = match row.mode.as_str() {
+        "personal" => M::EMAIL_ACCOUNT_MODE_PERSONAL,
+        "shared" => M::EMAIL_ACCOUNT_MODE_SHARED,
+        _ => return Err(email_error(crate::email_inbox::Error::Storage)),
+    };
+    Ok(telegram_wire::EmailAccount {
+        account_id: row.account_id,
+        owner_identity: row.owner_identity,
+        address: row.address,
+        mode: mode.into(),
+        transport: telegram_wire::EmailTransportAvailability::EMAIL_TRANSPORT_AVAILABILITY_UNAVAILABLE
+            .into(),
+        can_read: row.can_read == 1,
+        can_reply: row.can_reply == 1,
+        version: 1,
+        ..Default::default()
+    })
+}
+
+fn email_grant(
+    row: crate::email_inbox::GrantView,
+) -> std::result::Result<telegram_wire::EmailAccountGrant, ConnectError> {
+    use core_v2::actor_or_team_owner::Owner;
+    use telegram_wire::EmailGrantPermission as P;
+    let subject = match row.subject_kind.as_str() {
+        "employee" => Owner::AssigneeIdentity(row.subject_id),
+        "team" => Owner::TeamId(row.subject_id),
+        _ => return Err(email_error(crate::email_inbox::Error::Storage)),
+    };
+    let permission = match row.permission.as_str() {
+        "read" => P::EMAIL_GRANT_PERMISSION_READ,
+        "reply" => P::EMAIL_GRANT_PERMISSION_REPLY,
+        _ => return Err(email_error(crate::email_inbox::Error::Storage)),
+    };
+    Ok(telegram_wire::EmailAccountGrant {
+        grant_id: row.grant_id,
+        account_id: row.account_id,
+        subject: Some(core_v2::ActorOrTeamOwner {
+            owner: Some(subject),
+            ..Default::default()
+        })
+        .into(),
+        permission: permission.into(),
+        revoked: row.status == "revoked",
+        version: i64::from(row.version),
+        ..Default::default()
+    })
+}
+
+impl telegram_wire::EmailInboxService for EmailInboxV2Service {
+    #[worker::send]
+    async fn create_email_account(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::CreateEmailAccountRequest>,
+    ) -> ServiceResult<telegram_wire::CreateEmailAccountResponse> {
+        use crm_communications::EmailAddress;
+        use telegram_wire::EmailAccountMode as M;
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let mode = if input.mode == M::EMAIL_ACCOUNT_MODE_PERSONAL {
+            AccountMode::Personal
+        } else if input.mode == M::EMAIL_ACCOUNT_MODE_SHARED {
+            AccountMode::Shared
+        } else {
+            return Err(email_error(crate::email_inbox::Error::Invalid));
+        };
+        let saved = crate::email_inbox::create_account(
+            &self.env,
+            &self.email_op(&key),
+            crate::email_inbox::CreateAccount {
+                id: email_id(&input.account_id)?,
+                owner: ActorIdentity::try_new(input.owner_identity)
+                    .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
+                address: EmailAddress::try_new(&input.address)
+                    .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
+                mode,
+            },
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::CreateEmailAccountResponse {
+            account_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn create_email_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::CreateEmailGrantRequest>,
+    ) -> ServiceResult<telegram_wire::CreateEmailGrantResponse> {
+        use telegram_wire::EmailGrantPermission as P;
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let subject = grant_subject(input.subject.as_option())
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let permission = if input.permission == P::EMAIL_GRANT_PERMISSION_READ {
+            GrantPermission::Read
+        } else if input.permission == P::EMAIL_GRANT_PERMISSION_REPLY {
+            GrantPermission::Reply
+        } else {
+            return Err(email_error(crate::email_inbox::Error::Invalid));
+        };
+        let saved = crate::email_inbox::create_grant(
+            &self.env,
+            &self.email_op(&key),
+            crate::email_inbox::CreateGrant {
+                id: GrantId::try_new(input.grant_id)
+                    .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?,
+                account: email_id(&input.account_id)?,
+                subject,
+                permission,
+            },
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::CreateEmailGrantResponse {
+            grant_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn revoke_email_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::RevokeEmailGrantRequest>,
+    ) -> ServiceResult<telegram_wire::RevokeEmailGrantResponse> {
+        let input = req.to_owned_message();
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let id = GrantId::try_new(input.grant_id)
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let saved = crate::email_inbox::revoke_grant(
+            &self.env,
+            &self.email_op(&key),
+            &email_id(&input.account_id)?,
+            &id,
+            version.unwrap_or_default(),
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::RevokeEmailGrantResponse {
+            grant_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_email_accounts(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListEmailAccountsRequest>,
+    ) -> ServiceResult<telegram_wire::ListEmailAccountsResponse> {
+        let page = crate::email_inbox::list_accounts(
+            &self.env,
+            &self.actor,
+            req.manage,
+            req.search,
+            req.page.page_token,
+            inbox_page_size(req.page.page_size)?,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::ListEmailAccountsResponse {
+            accounts: page
+                .items
+                .into_iter()
+                .map(email_account)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_email_grants(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListEmailGrantsRequest>,
+    ) -> ServiceResult<telegram_wire::ListEmailGrantsResponse> {
+        let page = crate::email_inbox::list_grants(
+            &self.env,
+            &self.actor,
+            &email_id(req.account_id)?,
+            req.page.page_token,
+            inbox_page_size(req.page.page_size)?,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::ListEmailGrantsResponse {
+            grants: page
+                .items
+                .into_iter()
+                .map(email_grant)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_email_mutation_receipt(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetEmailMutationReceiptRequest>,
+    ) -> ServiceResult<telegram_wire::GetEmailMutationReceiptResponse> {
+        let saved = crate::email_inbox::recover(
+            &self.env,
+            &self.actor,
+            req.receipt_idempotency_key,
+        )
+        .await
+        .map_err(email_error)?;
+        let Some(saved) = saved else {
+            return RpcResponse::ok(telegram_wire::GetEmailMutationReceiptResponse::default());
+        };
+        RpcResponse::ok(telegram_wire::GetEmailMutationReceiptResponse {
+            resource_id: saved.resource_id.clone(),
+            confirmed_mutation: Some(core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: saved.version().map_err(email_error)?,
+                original_request_id: saved.original_request_id,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+}

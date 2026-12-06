@@ -97,6 +97,8 @@ mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
 #[cfg(feature = "native")]
+mod email_inbox;
+#[cfg(feature = "native")]
 pub mod telegram_accounts;
 #[cfg(feature = "native")]
 mod telegram_inbox;
@@ -2548,6 +2550,42 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.communications.v2.TelegramAccountService/ListAccessibleAccounts",
         RpcPolicy {
             permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/CreateEmailAccount",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/CreateEmailGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/RevokeEmailGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailAccounts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/GetEmailMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
         },
     ),
     (

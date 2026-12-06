@@ -542,3 +542,131 @@ service TelegramInboxService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
+
+// Email is a local account registry until a real authorized transport is
+// available. An address configured here is not a verified provider identity.
+enum EmailAccountMode {
+  EMAIL_ACCOUNT_MODE_UNSPECIFIED = 0;
+  EMAIL_ACCOUNT_MODE_PERSONAL = 1;
+  EMAIL_ACCOUNT_MODE_SHARED = 2;
+}
+
+enum EmailTransportAvailability {
+  EMAIL_TRANSPORT_AVAILABILITY_UNSPECIFIED = 0;
+  EMAIL_TRANSPORT_AVAILABILITY_UNAVAILABLE = 1;
+}
+
+enum EmailGrantPermission {
+  EMAIL_GRANT_PERMISSION_UNSPECIFIED = 0;
+  EMAIL_GRANT_PERMISSION_READ = 1;
+  EMAIL_GRANT_PERMISSION_REPLY = 2;
+}
+
+message EmailAccount {
+  string account_id = 1;
+  string owner_identity = 2;
+  string address = 3;
+  EmailAccountMode mode = 4;
+  EmailTransportAvailability transport = 5;
+  bool can_read = 6;
+  bool can_reply = 7;
+  int64 version = 8;
+}
+
+message EmailAccountGrant {
+  string grant_id = 1;
+  string account_id = 2;
+  crm.core.v2.ActorOrTeamOwner subject = 3;
+  EmailGrantPermission permission = 4;
+  bool revoked = 5;
+  int64 version = 6;
+}
+
+message CreateEmailAccountRequest {
+  string account_id = 1;
+  string owner_identity = 2;
+  string address = 3;
+  EmailAccountMode mode = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message CreateEmailAccountResponse {
+  string account_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message CreateEmailGrantRequest {
+  string grant_id = 1;
+  string account_id = 2;
+  crm.core.v2.ActorOrTeamOwner subject = 3;
+  EmailGrantPermission permission = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message CreateEmailGrantResponse {
+  string grant_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RevokeEmailGrantRequest {
+  string account_id = 1;
+  string grant_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message RevokeEmailGrantResponse {
+  string grant_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListEmailAccountsRequest {
+  // Admin-only settings inventory; does not grant access to messages.
+  bool manage = 1;
+  string search = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+
+message ListEmailAccountsResponse {
+  repeated EmailAccount accounts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ListEmailGrantsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListEmailGrantsResponse {
+  repeated EmailAccountGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetEmailMutationReceiptRequest {
+  string receipt_idempotency_key = 1;
+}
+
+message GetEmailMutationReceiptResponse {
+  string resource_id = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+service EmailInboxService {
+  rpc CreateEmailAccount(CreateEmailAccountRequest) returns (CreateEmailAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CreateEmailGrant(CreateEmailGrantRequest) returns (CreateEmailGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeEmailGrant(RevokeEmailGrantRequest) returns (RevokeEmailGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListEmailAccounts(ListEmailAccountsRequest) returns (ListEmailAccountsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEmailGrants(ListEmailGrantsRequest) returns (ListEmailGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetEmailMutationReceipt(GetEmailMutationReceiptRequest) returns (GetEmailMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

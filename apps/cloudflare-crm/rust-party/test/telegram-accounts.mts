@@ -3,6 +3,10 @@ import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from 
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {
+  EmailAccountMode,
+  EmailGrantPermission,
+  EmailInboxService,
+  EmailTransportAvailability,
   TelegramAccountMode,
   TelegramAccountPermission,
   TelegramAccountService,
@@ -37,6 +41,80 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     ownerEmail, "tenant-a", "viewer",
   );
   const owner = jwt(ownerEmail);
+  // Local Email has no provider transport or verified sender identity.
+  const emailRpc = EmailInboxService.method;
+  const emailId = "email-account-" + randomUUID();
+  const emailAddress = "Inbox+" + randomUUID() + "@EXAMPLE.TEST";
+  const emailKey = randomUUID();
+  const emailInput = {
+    accountId: emailId, ownerIdentity: ownerEmail, address: emailAddress,
+    mode: EmailAccountMode.SHARED, precondition: { idempotencyKey: emailKey },
+  };
+  const emailCreate = await fixtureRpc(dispatch, emailRpc.createEmailAccount, admin, emailInput);
+  assert.equal(emailCreate.status, 200);
+  receipt(emailCreate.body.receipt, emailCreate, 1n);
+  const emailReplay = await fixtureRpc(dispatch, emailRpc.createEmailAccount, admin, emailInput);
+  assert.equal(emailReplay.body.receipt?.replayed, true);
+  assert.equal(emailReplay.body.receipt?.originalRequestId, emailCreate.body.receipt?.requestId);
+  const emailConflict = await fixtureRpcError(dispatch, emailRpc.createEmailAccount, admin, {
+    ...emailInput, address: "different@example.test",
+  });
+  assert.equal(emailConflict.status, 400);
+  const emailEvidence = await fixtureRpc(dispatch, emailRpc.getEmailMutationReceipt, admin, {
+    receiptIdempotencyKey: emailKey,
+  });
+  assert.equal(emailEvidence.body.resourceId, emailId);
+  assert.equal(emailEvidence.body.confirmedMutation?.originalRequestId, emailCreate.body.receipt?.requestId);
+  const emailPage = { page: { pageSize: 1, pageToken: "" }, search: emailId };
+  const emailOwnerList = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, owner, emailPage);
+  assert.equal(emailOwnerList.body.accounts.length, 1);
+  assert.equal(emailOwnerList.body.accounts[0]?.transport, EmailTransportAvailability.UNAVAILABLE);
+  assert.equal(emailOwnerList.body.accounts[0]?.address, emailAddress.replace("EXAMPLE.TEST", "example.test"));
+  assert.equal(emailOwnerList.body.accounts[0]?.canReply, true);
+  const adminEmailList = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, admin, { ...emailPage, manage: true });
+  assert.equal(adminEmailList.body.accounts[0]?.canRead, false, "admin metadata is not message access");
+  const noEmailRead = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, viewer, emailPage);
+  assert.equal(noEmailRead.body.accounts.length, 0);
+  const foreignEmailRead = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, tenantB, emailPage);
+  assert.equal(foreignEmailRead.body.accounts.length, 0);
+  const viewerManage = await fixtureRpcError(dispatch, emailRpc.listEmailAccounts, viewer, { ...emailPage, manage: true });
+  assert.equal(viewerManage.status, 403);
+  const emailReader = "email-reader-" + randomUUID() + "@example.test";
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)", emailReader, "tenant-a", "viewer");
+  const emailReaderJwt = jwt(emailReader);
+  const emailGrantId = "email-grant-" + randomUUID();
+  const grantInput = {
+    grantId: emailGrantId, accountId: emailId,
+    subject: { owner: { case: "assigneeIdentity" as const, value: emailReader } },
+    permission: EmailGrantPermission.READ, precondition: { idempotencyKey: randomUUID() },
+  };
+  const emailGrant = await fixtureRpc(dispatch, emailRpc.createEmailGrant, admin, grantInput);
+  receipt(emailGrant.body.receipt, emailGrant, 1n);
+  const emailGrantList = await fixtureRpc(dispatch, emailRpc.listEmailGrants, admin, { accountId: emailId });
+  assert.equal(emailGrantList.body.grants[0]?.grantId, emailGrantId);
+  const readerList = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, emailReaderJwt, emailPage);
+  assert.equal(readerList.body.accounts[0]?.canRead, true);
+  assert.equal(readerList.body.accounts[0]?.canReply, false);
+  const revokeEmailInput = {
+    accountId: emailId, grantId: emailGrantId,
+    precondition: { idempotencyKey: randomUUID(), expectedVersion: 1n },
+  };
+  const emailRevoke = await fixtureRpc(dispatch, emailRpc.revokeEmailGrant, admin, revokeEmailInput);
+  receipt(emailRevoke.body.receipt, emailRevoke, 2n);
+  const emailRevokeReplay = await fixtureRpc(dispatch, emailRpc.revokeEmailGrant, admin, revokeEmailInput);
+  assert.equal(emailRevokeReplay.body.receipt?.replayed, true);
+  const staleRevoke = await fixtureRpcError(dispatch, emailRpc.revokeEmailGrant, admin, {
+    ...revokeEmailInput, precondition: { ...revokeEmailInput.precondition, idempotencyKey: randomUUID() },
+  });
+  assert.equal(staleRevoke.status, 400);
+  const revokedEmailRead = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, emailReaderJwt, emailPage);
+  assert.equal(revokedEmailRead.body.accounts.length, 0);
+  const emailAudit = await sql("SELECT action FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?) ORDER BY action", emailId, emailGrantId);
+  assert.deepEqual(emailAudit.map(row => row.action), [
+    "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",
+  ]);
+  const emailReceipts = await sql("SELECT count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND account_id=?", emailId);
+  assert.equal(Number(emailReceipts[0]?.n), 3);
   const accountId = "telegram-account-" + randomUUID();
   const activeAccountId = "telegram-account-" + randomUUID();
   const create = async (id: string, expectedId: bigint) => {

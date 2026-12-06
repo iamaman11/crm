@@ -15,7 +15,7 @@ import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb";
 import { DocumentService } from "../gen/crm/documents/v2/document_pb";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb";
-import { TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb";
+import { EmailInboxService, TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb";
 
@@ -84,6 +84,8 @@ export type {
   TelegramAccount, TelegramAccountGrant, TelegramConversation, TelegramMessage,
   TelegramOutboxItem, TelegramConversationEntry,
 } from "../gen/crm/communications/v2/telegram_pb";
+export type { EmailAccount, EmailAccountGrant } from "../gen/crm/communications/v2/telegram_pb";
+export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission } from "../gen/crm/communications/v2/telegram_pb";
 export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb";
 
 export { AccountStatus } from "../gen/crm/accounts/v2/account_pb";
@@ -138,6 +140,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     consents: createClient(ConsentAuthorizationService, transport),
     telegramAccounts: createClient(TelegramAccountService, transport),
     telegramInbox: createClient(TelegramInboxService, transport),
+    emailInbox: createClient(EmailInboxService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     privacy: createClient(PrivacyCaseService, transport),

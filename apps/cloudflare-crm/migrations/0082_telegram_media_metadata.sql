@@ -1,3 +1,157 @@
 -- Provider-observed content type only. No file bytes or download/scan authority.
 ALTER TABLE crm_telegram_messages ADD COLUMN media_kind TEXT
   CHECK(media_kind IS NULL OR (media_kind IN ('photo','document','unsupported') AND state<>'tombstoned'));
+
+-- Local Email account registry. This is not a provider identity proof:
+-- no transport credentials, verified sender or external send state exist here.
+CREATE TABLE crm_email_accounts (
+  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+  account_id TEXT NOT NULL CHECK(length(account_id) BETWEEN 1 AND 128),
+  owner_identity TEXT NOT NULL CHECK(length(owner_identity)>0 AND owner_identity NOT LIKE 'service:%'),
+  address TEXT NOT NULL CHECK(length(address) BETWEEN 3 AND 254),
+  mode TEXT NOT NULL CHECK(mode IN ('personal','shared')),
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version=1),
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  actor_identity TEXT NOT NULL CHECK(actor_identity NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(request_id)>0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
+  PRIMARY KEY(tenant,account_id),
+  UNIQUE(tenant,address)
+);
+
+CREATE TABLE crm_email_account_grants (
+  tenant TEXT NOT NULL,
+  grant_id TEXT NOT NULL CHECK(length(grant_id) BETWEEN 1 AND 128),
+  account_id TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK(subject_kind IN ('employee','team')),
+  subject_id TEXT NOT NULL CHECK(length(subject_id)>0),
+  permission TEXT NOT NULL CHECK(permission IN ('read','reply')),
+  status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+  version INTEGER NOT NULL CHECK((status='active' AND version=1) OR (status='revoked' AND version=2)),
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  updated_at INTEGER NOT NULL CHECK(updated_at>=created_at),
+  created_by TEXT NOT NULL CHECK(created_by NOT LIKE 'service:%'),
+  actor_identity TEXT NOT NULL CHECK(actor_identity NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(request_id)>0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
+  PRIMARY KEY(tenant,grant_id),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id)
+);
+
+CREATE UNIQUE INDEX crm_email_grant_active
+ ON crm_email_account_grants(tenant,account_id,subject_kind,subject_id,permission)
+ WHERE status='active';
+CREATE INDEX crm_email_grant_account ON crm_email_account_grants(tenant,account_id,grant_id);
+CREATE INDEX crm_email_grant_subject ON crm_email_account_grants(tenant,subject_kind,subject_id,status,account_id);
+
+-- Only live enrolled human identities can read or author a local draft.
+-- An administrator's role alone does not grant message access.
+CREATE VIEW crm_email_account_access AS
+ SELECT a.tenant,a.account_id,u.email AS identity,1 AS can_reply
+ FROM crm_email_accounts a JOIN crm_users u
+ ON u.tenant_id=a.tenant AND u.email=a.owner_identity
+ WHERE u.active=1 AND u.email NOT LIKE 'service:%'
+ UNION ALL
+ SELECT g.tenant,g.account_id,u.email,CASE WHEN g.permission='reply' THEN 1 ELSE 0 END
+ FROM crm_email_account_grants g JOIN crm_email_accounts a
+ ON a.tenant=g.tenant AND a.account_id=g.account_id AND a.mode='shared'
+ JOIN crm_users u ON u.tenant_id=g.tenant AND u.email=g.subject_id
+ WHERE g.status='active' AND g.subject_kind='employee' AND u.active=1 AND u.email NOT LIKE 'service:%'
+ UNION ALL
+ SELECT g.tenant,g.account_id,u.email,CASE WHEN g.permission='reply' THEN 1 ELSE 0 END
+ FROM crm_email_account_grants g JOIN crm_email_accounts a
+ ON a.tenant=g.tenant AND a.account_id=g.account_id AND a.mode='shared'
+ JOIN crm_access_teams tm ON tm.tenant=g.tenant AND tm.id=g.subject_id
+ JOIN json_each(tm.state,'$.member_emails') m
+ JOIN crm_users u ON u.tenant_id=g.tenant AND u.email=m.value
+ WHERE g.status='active' AND g.subject_kind='team'
+ AND json_extract(tm.state,'$.active')=1 AND u.active=1 AND u.email NOT LIKE 'service:%';
+
+CREATE TABLE crm_email_mutation_receipts (
+  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+  idempotency_key TEXT NOT NULL,
+  operation TEXT NOT NULL CHECK(operation IN ('account.create','grant.create','grant.revoke')),
+  account_id TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  resource_version INTEGER NOT NULL CHECK(resource_version>0),
+  actor_identity TEXT NOT NULL,
+  payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
+  original_request_id TEXT NOT NULL,
+  PRIMARY KEY(tenant,idempotency_key),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id)
+);
+CREATE TRIGGER crm_email_receipt_no_update BEFORE UPDATE ON crm_email_mutation_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_receipt_no_delete BEFORE DELETE ON crm_email_mutation_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_RECEIPT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_email_account_insert_guard BEFORE INSERT ON crm_email_accounts BEGIN
+ SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM crm_users u
+  WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity AND u.active=1
+  AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS (SELECT 1 FROM crm_users u
+  WHERE u.tenant_id=NEW.tenant AND u.email=NEW.owner_identity AND u.active=1
+  AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_ACCOUNT_ACTOR_INVALID') END;
+END;
+CREATE TRIGGER crm_email_account_no_update BEFORE UPDATE ON crm_email_accounts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_ACCOUNT_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_account_no_delete BEFORE DELETE ON crm_email_accounts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_ACCOUNT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_email_grant_insert_guard BEFORE INSERT ON crm_email_account_grants BEGIN
+ SELECT CASE WHEN NEW.status<>'active' OR NEW.created_by<>NEW.actor_identity
+ OR NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+  AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS (SELECT 1 FROM crm_email_accounts a WHERE a.tenant=NEW.tenant
+  AND a.account_id=NEW.account_id AND a.mode='shared')
+ OR (NEW.subject_kind='employee' AND NOT EXISTS (SELECT 1 FROM crm_users u
+  WHERE u.tenant_id=NEW.tenant AND u.email=NEW.subject_id AND u.active=1 AND u.email NOT LIKE 'service:%'))
+ OR (NEW.subject_kind='team' AND NOT EXISTS (SELECT 1 FROM crm_access_teams tm
+  WHERE tm.tenant=NEW.tenant AND tm.id=NEW.subject_id AND json_extract(tm.state,'$.active')=1))
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_GRANT_INVALID') END;
+END;
+CREATE TRIGGER crm_email_grant_update_guard BEFORE UPDATE ON crm_email_account_grants BEGIN
+ SELECT CASE WHEN OLD.status<>'active' OR NEW.status<>'revoked'
+ OR NEW.version<>OLD.version+1 OR NEW.updated_at<=OLD.updated_at
+ OR NEW.tenant<>OLD.tenant OR NEW.grant_id<>OLD.grant_id OR NEW.account_id<>OLD.account_id
+ OR NEW.subject_kind<>OLD.subject_kind OR NEW.subject_id<>OLD.subject_id
+ OR NEW.permission<>OLD.permission OR NEW.created_at<>OLD.created_at OR NEW.created_by<>OLD.created_by
+ OR NOT EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+  AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_GRANT_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_email_grant_no_delete BEFORE DELETE ON crm_email_account_grants
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_GRANT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_email_account_insert_receipt AFTER INSERT ON crm_email_accounts BEGIN
+ INSERT INTO crm_email_mutation_receipts(tenant,idempotency_key,operation,account_id,resource_id,
+   resource_version,actor_identity,payload_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idempotency_key,'account.create',NEW.account_id,NEW.account_id,
+   NEW.version,NEW.actor_identity,NEW.payload_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.account.create',
+   NEW.account_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_email_grant_insert_receipt AFTER INSERT ON crm_email_account_grants BEGIN
+ INSERT INTO crm_email_mutation_receipts(tenant,idempotency_key,operation,account_id,resource_id,
+   resource_version,actor_identity,payload_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idempotency_key,'grant.create',NEW.account_id,NEW.grant_id,
+   NEW.version,NEW.actor_identity,NEW.payload_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.grant.create',
+   NEW.grant_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_email_grant_revoke_receipt AFTER UPDATE ON crm_email_account_grants BEGIN
+ INSERT INTO crm_email_mutation_receipts(tenant,idempotency_key,operation,account_id,resource_id,
+   resource_version,actor_identity,payload_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idempotency_key,'grant.revoke',NEW.account_id,NEW.grant_id,
+   NEW.version,NEW.actor_identity,NEW.payload_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.grant.revoke',
+   NEW.grant_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;

@@ -129,6 +129,36 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.ListMessages
+    - id: communications.email.create-account
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.CreateEmailAccount
+    - id: communications.email.create-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.CreateEmailGrant
+    - id: communications.email.revoke-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.RevokeEmailGrant
+    - id: communications.email.list-accounts
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailAccounts
+    - id: communications.email.list-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailGrants
+    - id: communications.email.get-mutation-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.GetEmailMutationReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -138,6 +168,8 @@ provides:
     - communications.telegram_outbox
     - communications.telegram_reply_permit
     - communications.telegram_sync_state
+    - communications.email_account
+    - communications.email_account_grant
   ui_extensions: []
 consumes:
   capabilities: []
@@ -151,6 +183,8 @@ storage:
     - communications.telegram_outbox
     - communications.telegram_reply_permit
     - communications.telegram_sync_state
+    - communications.email_account
+    - communications.email_account_grant
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -174,3 +208,5 @@ lifecycle:
     - communications.telegram_outbox
     - communications.telegram_reply_permit
     - communications.telegram_sync_state
+    - communications.email_account
+    - communications.email_account_grant
