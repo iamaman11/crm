@@ -41,7 +41,9 @@ ALTER TABLE crm_activity_automation_runs
 -- assignment change from the mutable Case or read audit as an event queue.
 CREATE VIEW crm_activity_automation_case_assignment_events AS
  SELECT e.tenant,e.rowid AS event_rowid,e.case_id,e.version,
-        json_extract(cur.state,'$.account_id') AS account_id
+        json_extract(cur.state,'$.account_id') AS account_id,
+        json_extract(prev.state,'$.queue_id') AS previous_assignment,
+        json_extract(cur.state,'$.queue_id') AS current_assignment
  FROM crm_support_case_events e
  JOIN crm_support_receipts cur ON cur.tenant=e.tenant
   AND cur.resource_kind='case' AND cur.resource_id=e.case_id
@@ -134,7 +136,9 @@ CREATE VIEW crm_activity_automation_task_assignment_events AS
  SELECT cur.tenant,cur.rowid AS event_rowid,
         json_extract(cur.state,'$.task_id') AS task_id,
         json_extract(cur.state,'$.version') AS version,
-        json_extract(a.value,'$.resource_id') AS account_id
+        json_extract(a.value,'$.resource_id') AS account_id,
+        json_extract(prev.state,'$.owner.kind') AS previous_assignment,
+        json_extract(cur.state,'$.owner.kind') AS current_assignment
  FROM crm_activity_task_receipts cur
  JOIN crm_activity_task_receipts prev ON prev.tenant=cur.tenant
   AND json_valid(prev.state)

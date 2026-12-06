@@ -6,8 +6,8 @@ use super::d1_write::{self, Confirmation};
 use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
-    AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome, DealChangeFacts,
-    HealthChangeFacts, RuleConditions,
+    AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome,
+    DealChangeFacts, HealthChangeFacts, RuleConditions,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority};
@@ -1414,6 +1414,8 @@ struct ScheduledAssignmentSource {
     source_id: String,
     source_version: i64,
     account_id: String,
+    previous_assignment: Option<String>,
+    current_assignment: Option<String>,
 }
 #[derive(Deserialize)]
 struct ScheduledHealthSource {
@@ -1975,7 +1977,8 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.case_id AS source_id,e.version AS source_version,e.account_id",
+            " e.case_id AS source_id,e.version AS source_version,e.account_id,",
+            " e.previous_assignment,e.current_assignment",
             " FROM crm_activity_automation_rules r",
             " JOIN crm_activity_automation_case_assignment_events e ON e.tenant=r.tenant",
             " WHERE r.tenant=? AND r.is_case_assignment_changed=1 AND r.enabled=1",
@@ -2013,6 +2016,10 @@ async fn dispatch_tenant(
                     case_id: &candidate.source_id,
                     account_id: &candidate.account_id,
                     source_version: candidate.source_version,
+                    facts: AssignmentChangeFacts {
+                        previous: candidate.previous_assignment.as_deref(),
+                        current: candidate.current_assignment.as_deref(),
+                    },
                 },
                 now,
             )
@@ -2085,7 +2092,8 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.task_id AS source_id,e.version AS source_version,e.account_id",
+            " e.task_id AS source_id,e.version AS source_version,e.account_id,",
+            " e.previous_assignment,e.current_assignment",
             " FROM crm_activity_automation_rules r",
             " JOIN crm_activity_automation_task_assignment_events e ON e.tenant=r.tenant",
             " WHERE r.tenant=? AND r.is_task_assignment_changed=1 AND r.enabled=1",
@@ -2123,6 +2131,10 @@ async fn dispatch_tenant(
                     task_id: &candidate.source_id,
                     account_id: &candidate.account_id,
                     source_version: candidate.source_version,
+                    facts: AssignmentChangeFacts {
+                        previous: candidate.previous_assignment.as_deref(),
+                        current: candidate.current_assignment.as_deref(),
+                    },
                 },
                 now,
             )

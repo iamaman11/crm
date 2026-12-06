@@ -490,6 +490,18 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE,
                     ) => ConditionField::CurrentHealthScore,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID) => {
+                        ConditionField::PreviousQueueId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID) => {
+                        ConditionField::CurrentQueueId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND) => {
+                        ConditionField::PreviousOwnerKind
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND) => {
+                        ConditionField::CurrentOwnerKind
+                    }
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -582,6 +594,18 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::CurrentHealthScore => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE
+                                    }
+                                    ConditionField::PreviousQueueId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID
+                                    }
+                                    ConditionField::CurrentQueueId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID
+                                    }
+                                    ConditionField::PreviousOwnerKind => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND
+                                    }
+                                    ConditionField::CurrentOwnerKind => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND
                                     }
                                 }
                                 .into(),

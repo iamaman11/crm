@@ -492,6 +492,14 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                       <option value={Field.PREVIOUS_STATUS}>Предыдущий статус (open / won / lost)</option>
                       <option value={Field.CURRENT_STATUS}>Новый статус (open / won / lost)</option>
                     </>}
+                    {trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<>
+                      <option value={Field.PREVIOUS_QUEUE_ID}>Предыдущая очередь обращения</option>
+                      <option value={Field.CURRENT_QUEUE_ID}>Новая очередь обращения</option>
+                    </>}
+                    {trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<>
+                      <option value={Field.PREVIOUS_OWNER_KIND}>Предыдущий тип владельца (actor / team)</option>
+                      <option value={Field.CURRENT_OWNER_KIND}>Новый тип владельца (actor / team)</option>
+                    </>}
                     {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<>
                       <option value={Field.PREVIOUS_HEALTH_BAND}>Предыдущая категория (healthy / watch / at_risk)</option>
                       <option value={Field.CURRENT_HEALTH_BAND}>Новая категория (healthy / watch / at_risk)</option>

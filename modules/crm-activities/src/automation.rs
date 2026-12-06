@@ -50,6 +50,10 @@ pub enum ConditionField {
     CurrentHealthBand,
     PreviousHealthScore,
     CurrentHealthScore,
+    PreviousQueueId,
+    CurrentQueueId,
+    PreviousOwnerKind,
+    CurrentOwnerKind,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -133,6 +137,14 @@ pub struct HealthChangeFacts<'a> {
 enum SourceChangeFacts<'a> {
     Deal(DealChangeFacts<'a>),
     Health(HealthChangeFacts<'a>),
+    CaseQueue(AssignmentChangeFacts<'a>),
+    TaskOwner(AssignmentChangeFacts<'a>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AssignmentChangeFacts<'a> {
+    pub previous: Option<&'a str>,
+    pub current: Option<&'a str>,
 }
 
 impl ConditionPredicate {
@@ -141,7 +153,12 @@ impl ConditionPredicate {
         use ConditionOperator as Op;
         let compatible = match (self.field, self.operator) {
             (
-                Field::AccountId | Field::DealId | Field::PreviousStageId | Field::CurrentStageId,
+                Field::AccountId
+                | Field::DealId
+                | Field::PreviousStageId
+                | Field::CurrentStageId
+                | Field::PreviousQueueId
+                | Field::CurrentQueueId,
                 Op::Equal | Op::NotEqual,
             ) => {
                 self.integer_operand.is_none()
@@ -159,6 +176,10 @@ impl ConditionPredicate {
             (Field::PreviousStatus | Field::CurrentStatus, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
                     && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
+            }
+            (Field::PreviousOwnerKind | Field::CurrentOwnerKind, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(self.text_operand.as_deref(), Some("actor" | "team"))
             }
             (Field::PreviousHealthBand | Field::CurrentHealthBand, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
@@ -208,6 +229,14 @@ impl ConditionPredicate {
             Some(SourceChangeFacts::Health(facts)) => Some(facts),
             _ => None,
         };
+        let case_queue = match change {
+            Some(SourceChangeFacts::CaseQueue(facts)) => Some(facts),
+            _ => None,
+        };
+        let task_owner = match change {
+            Some(SourceChangeFacts::TaskOwner(facts)) => Some(facts),
+            _ => None,
+        };
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
@@ -243,6 +272,10 @@ impl ConditionPredicate {
                     Field::CurrentStatus => deal_change.map(|f| f.status),
                     Field::PreviousHealthBand => health_change.map(|f| f.previous_band),
                     Field::CurrentHealthBand => health_change.map(|f| f.current_band),
+                    Field::PreviousQueueId => case_queue.and_then(|f| f.previous),
+                    Field::CurrentQueueId => case_queue.and_then(|f| f.current),
+                    Field::PreviousOwnerKind => task_owner.and_then(|f| f.previous),
+                    Field::CurrentOwnerKind => task_owner.and_then(|f| f.current),
                     Field::SourceVersion
                     | Field::PreviousHealthScore
                     | Field::CurrentHealthScore => None,
@@ -363,6 +396,7 @@ pub enum AutomationSource<'a> {
         case_id: &'a str,
         account_id: &'a str,
         source_version: i64,
+        facts: AssignmentChangeFacts<'a>,
     },
     HealthThresholdCrossed {
         snapshot_id: &'a str,
@@ -374,6 +408,7 @@ pub enum AutomationSource<'a> {
         task_id: &'a str,
         account_id: &'a str,
         source_version: i64,
+        facts: AssignmentChangeFacts<'a>,
     },
 }
 
@@ -432,6 +467,12 @@ impl AutomationRule {
                         | Field::PreviousHealthScore
                         | Field::CurrentHealthScore => {
                             self.trigger != AutomationTrigger::HealthThresholdCrossed
+                        }
+                        Field::PreviousQueueId | Field::CurrentQueueId => {
+                            self.trigger != AutomationTrigger::CaseAssignmentChanged
+                        }
+                        Field::PreviousOwnerKind | Field::CurrentOwnerKind => {
+                            self.trigger != AutomationTrigger::TaskAssignmentChanged
                         }
                     }
                 })
@@ -522,6 +563,7 @@ impl AutomationRule {
                 case_id,
                 account_id,
                 source_version,
+                facts,
             } => {
                 if self.trigger != AutomationTrigger::CaseAssignmentChanged || source_version < 2 {
                     return Ok(None);
@@ -536,7 +578,7 @@ impl AutomationRule {
                     source_version,
                     account_id.to_owned(),
                     None,
-                    None,
+                    Some(SourceChangeFacts::CaseQueue(facts)),
                 )
             }
             AutomationSource::HealthThresholdCrossed {
@@ -575,6 +617,7 @@ impl AutomationRule {
                 task_id,
                 account_id,
                 source_version,
+                facts,
             } => {
                 if self.trigger != AutomationTrigger::TaskAssignmentChanged || source_version < 2 {
                     return Ok(None);
@@ -589,7 +632,7 @@ impl AutomationRule {
                     source_version,
                     account_id.to_owned(),
                     None,
-                    None,
+                    Some(SourceChangeFacts::TaskOwner(facts)),
                 )
             }
             AutomationSource::TaskOverdue {
@@ -1068,6 +1111,10 @@ mod tests {
                     task_id: "task-1",
                     account_id: "account-1",
                     source_version,
+                    facts: AssignmentChangeFacts {
+                        previous: Some("actor"),
+                        current: Some("team"),
+                    },
                 },
                 100,
             )
@@ -1090,6 +1137,10 @@ mod tests {
                     case_id: "case-1",
                     account_id: "account-1",
                     source_version,
+                    facts: AssignmentChangeFacts {
+                        previous: Some("queue-1"),
+                        current: Some("queue-2"),
+                    },
                 },
                 100,
             )
@@ -1102,6 +1153,40 @@ mod tests {
         assert_eq!(first.account_id, "account-1");
         assert_eq!(first.deal_id, None);
         assert!(first.source_id.starts_with("case-assignment-event-"));
+    }
+
+    #[test]
+    fn queue_transition_requires_known_original_facts() {
+        let mut rule = rule(AutomationTrigger::CaseAssignmentChanged);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![ConditionPredicate {
+                    field: ConditionField::PreviousQueueId,
+                    operator: ConditionOperator::Equal,
+                    text_operand: Some("queue-1".into()),
+                    integer_operand: None,
+                    negate: true,
+                }],
+            }],
+        });
+        let plan = rule
+            .plan(
+                AutomationSource::CaseAssignmentChanged {
+                    case_id: "case-1",
+                    account_id: "account-1",
+                    source_version: 2,
+                    facts: AssignmentChangeFacts {
+                        previous: None,
+                        current: Some("queue-2"),
+                    },
+                },
+                100,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.condition_outcome, ConditionOutcome::Unknown);
+        rule.trigger = AutomationTrigger::TaskAssignmentChanged;
+        assert!(rule.validate().is_err());
     }
 
     #[test]
