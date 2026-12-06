@@ -124,7 +124,8 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         <p>Заказ: {visible.source.orderId} / v{visible.source.orderVersion.toString()} · Quote: {visible.source.quoteId} / редакция {visible.source.quoteRevision.toString()}</p>
         <p>Итого: {sourceMoney(visible.source,visible.source.netMinor)} · сборы: {sourceMoney(visible.source,visible.source.chargesMinor)}</p>
         {visible.source.lines.map((line,index)=><p key={line.catalogItemVersionId+":"+index.toString()}>
-          {line.itemName} · {line.quantity} · {sourceMoney(visible.source,line.netMinor)} · Catalog {line.catalogItemVersionId} / Price book {line.priceBookVersionId}
+          {line.itemName} · {line.quantity} · {sourceMoney(visible.source,line.netMinor)} · Catalog {line.catalogItemVersionId} / Price book {line.priceBookVersionId} / Price Entry {line.priceEntryId}
+          {line.promotion&&<> · Промоцена: {line.promotion.sourceReference} · v{line.promotion.sourceVersion.toString()}</>}
         </p>)}
       </>}
       <p>Создан: {dateText(visible.createdAt)} · Обновлён: {dateText(visible.updatedAt)}</p>

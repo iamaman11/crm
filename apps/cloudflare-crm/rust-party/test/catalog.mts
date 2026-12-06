@@ -5,7 +5,7 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest} from "../../../../packages/client/src/catalog-item-migration.ts";
+import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest} from "../../../../packages/client/src/cloudflare.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string};
 const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();

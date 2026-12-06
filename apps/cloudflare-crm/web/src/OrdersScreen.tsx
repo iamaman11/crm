@@ -160,7 +160,8 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
       <h3>Снимок состава и цен</h3>
       {selected.quoteCalculation?.lines.map((line,index)=><p key={index}>
         {line.itemName} · {line.quantity} · {orderMoney(selected.quoteCalculation,line.netAmount)}
-        · Catalog {line.catalogItemVersionId} · Price Book {line.priceBookVersionId}
+        · Catalog {line.catalogItemVersionId} · Price Book {line.priceBookVersionId} · Price Entry {line.priceEntryId}
+        {line.promotion&&<> · Промоцена: {line.promotion.sourceReference} · v{line.promotion.sourceVersion.toString()}</>}
       </p>)}
       <p>Итого: {orderMoney(selected.quoteCalculation,selected.quoteCalculation?.netAmount)}</p>
       {selected.operations.map(op=><p key={op.operationId}>

@@ -176,11 +176,6 @@ message ListPriceBooksResponse {
   // Effective write capability for the signed, active tenant actor.
   bool can_write = 3;
 }
-// Internal governed price provenance, not an external certification.
-message PromotionReference {
-  string source_reference = 1;
-  int64 source_version = 2;
-}
 message PriceEntry {
   string price_entry_id = 1;
   string price_book_id = 2;
@@ -195,7 +190,7 @@ message PriceEntry {
   optional string customer_account_id = 11;
   optional string segment_id = 12;
   optional string channel_id = 13;
-  PromotionReference promotion = 14;
+  crm.contracts.v2.PromotionReference promotion = 14;
 }
 message AddPriceEntryRequest {
   string price_entry_id = 1;
@@ -212,7 +207,7 @@ message AddPriceEntryRequest {
   optional string segment_id = 12;
   optional string channel_id = 13;
   crm.core.v2.MutationPrecondition precondition = 14;
-  PromotionReference promotion = 15;
+  crm.contracts.v2.PromotionReference promotion = 15;
 }
 message AddPriceEntryResponse {
   PriceEntry price_entry = 1;
@@ -242,7 +237,7 @@ message ResolvedPrice {
   google.protobuf.Timestamp effective_to = 10;
   string match_explanation = 11;
   string unit = 12;
-  PromotionReference promotion = 13;
+  crm.contracts.v2.PromotionReference promotion = 13;
 }
 message ResolvePriceResponse {
   ResolvedPrice price = 1;

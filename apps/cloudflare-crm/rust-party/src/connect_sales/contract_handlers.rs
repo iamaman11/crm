@@ -99,6 +99,16 @@ fn contract_wire(value: &Contract, at: i64) -> std::result::Result<wire::Contrac
                 unit_minor: minor(&p.unit_minor)?,
                 net_minor: minor(&line.net_minor)?,
                 gross_minor: minor(&p.resolved_total_minor)?,
+                price_entry_id: p.price_entry_id.clone(),
+                promotion: p
+                    .promotion
+                    .as_ref()
+                    .map(|value| wire::PromotionReference {
+                        source_reference: value.source_reference.clone(),
+                        source_version: value.source_version,
+                        ..Default::default()
+                    })
+                    .into(),
                 ..Default::default()
             })
         })

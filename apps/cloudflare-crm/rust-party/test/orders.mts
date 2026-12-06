@@ -43,6 +43,9 @@ export async function verifyOrders(f:Fixture){
   const accepted=await fixtureRpc(dispatch,QuoteService.method.getQuote,admin,{quoteId:f.acceptedQuoteId,revision:1n});
   assert.deepEqual(orderCalculation?.lines[0]?.configuration,accepted.body.quote?.calculation?.lines[0]?.configuration,
     "Order exposes the complete configuration of the accepted Quote revision");
+  assert.equal(orderCalculation?.lines[0]?.promotion?.sourceReference,"fixture-approved-campaign");
+  assert.deepEqual(orderCalculation?.lines[0]?.promotion,accepted.body.quote?.calculation?.lines[0]?.promotion);
+  assert.equal(orderCalculation?.lines[0]?.priceEntryId,accepted.body.quote?.calculation?.lines[0]?.priceEntryId);
   assert.equal(orderCalculation?.grossAmount?.minorUnits,5n);
   assert.equal(orderCalculation?.discountAmount?.minorUnits,1n);
   assert.equal(orderCalculation?.netAmount?.minorUnits,14n);

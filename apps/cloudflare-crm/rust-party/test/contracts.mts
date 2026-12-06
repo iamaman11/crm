@@ -49,6 +49,8 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal(created.body.contract?.source?.netMinor,source.quoteCalculation?.netAmount?.minorUnits);
   assert.equal(created.body.contract?.source?.currencyPrecision,source.quoteCalculation?.currencyPrecision);
   assert.equal(created.body.contract?.source?.lines[0]?.quantity,source.quoteCalculation?.lines[0]?.quantity);
+  assert.equal(created.body.contract?.source?.lines[0]?.priceEntryId,source.quoteCalculation?.lines[0]?.priceEntryId);
+  assert.deepEqual(created.body.contract?.source?.lines[0]?.promotion,source.quoteCalculation?.lines[0]?.promotion);
   assert.equal((await fixtureRpc(dispatch,rpc.createContract,admin,input)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.createContract,admin,{...input,contractId:"another-"+randomUUID(),precondition:key()})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.createContract,admin,{...input,terms:{...terms,terms:"different"}})).status,409);

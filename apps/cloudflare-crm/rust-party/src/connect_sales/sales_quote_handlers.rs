@@ -416,7 +416,7 @@ fn calculation(
                 match_explanation: p.match_explanation,
                 promotion: p
                     .promotion
-                    .map(|value| proto::crm::catalog::v2::PromotionReference {
+                    .map(|value| proto::crm::contracts::v2::PromotionReference {
                         source_reference: value.source_reference,
                         source_version: value.source_version,
                         ..Default::default()
