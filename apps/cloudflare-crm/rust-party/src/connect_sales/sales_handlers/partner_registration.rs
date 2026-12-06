@@ -53,19 +53,21 @@ pub(super) fn wire(
 }
 
 impl SalesV2Service {
-    pub(super) async fn partner_write(
+    async fn partner_write(
         &self,
         deal_id: &str,
         id: &str,
         deal_version: i64,
         pre: Option<&core_v2::MutationPrecondition>,
-        create: bool,
         command: owner::Command,
-        operation: &'static str,
     ) -> std::result::Result<(sale_wire::PartnerRegistration, core_v2::MutationReceipt), ConnectError>
     {
         Self::id(deal_id)?;
         Self::id(id)?;
+        let (create, operation) = match &command {
+            owner::Command::Register(_) => (true, "RegisterDealPartner"),
+            owner::Command::Decide { .. } => (false, "DecideDealPartner"),
+        };
         let (key, expected) = wire_precondition(pre, create)?;
         let db = self.d1()?;
         let saved = owner::mutate(
@@ -119,13 +121,11 @@ impl SalesV2Service {
                 &input.registration_id,
                 input.expected_deal_version,
                 input.precondition.as_option(),
-                true,
                 owner::Command::Register(RegistrationInput {
                     partner_account_id: input.partner_account_id,
                     contribution,
                     source_reference: input.source_reference,
                 }),
-                "RegisterDealPartner",
             )
             .await?;
         RpcResponse::ok(sale_wire::RegisterDealPartnerResponse {
@@ -158,12 +158,10 @@ impl SalesV2Service {
                 &input.registration_id,
                 input.expected_deal_version,
                 input.precondition.as_option(),
-                false,
                 owner::Command::Decide {
                     outcome,
                     reason: input.reason,
                 },
-                "DecideDealPartner",
             )
             .await?;
         RpcResponse::ok(sale_wire::DecideDealPartnerResponse {
