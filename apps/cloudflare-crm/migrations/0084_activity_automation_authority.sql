@@ -385,12 +385,13 @@ BEGIN
  COALESCE(NEW.last_error_code,''));
 END;
 
--- Cursor is scheduler continuation metadata, never a second queue or owner.
+-- The cursor is owned by the last visited tenant, not by an unclassified
+-- global CRM row. An empty table is the wrap boundary. Removing that tenant
+-- removes its cursor, and a later tick safely restarts the keyset traversal.
 CREATE TABLE crm_activity_automation_schedule_cursor (
  id INTEGER PRIMARY KEY CHECK(id=1),
- after_tenant TEXT NOT NULL
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id) ON DELETE CASCADE
 );
-INSERT INTO crm_activity_automation_schedule_cursor(id,after_tenant) VALUES(1,'');
 
 DROP TRIGGER crm_activity_automation_approval_decision_guard;
 CREATE TRIGGER crm_activity_automation_approval_decision_guard

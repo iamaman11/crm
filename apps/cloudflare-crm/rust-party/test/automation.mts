@@ -769,7 +769,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // isolated fixtures; the effect in tenant-a still uses its signed Deal/Task owners.
    const prefix="000-w8-cursor-"+suffix+"-";
    const dummyTenants=Array.from({length:51},(_,index)=>prefix+String(index).padStart(3,"0"));
-   const cursor=async()=>String((await sql("SELECT after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1"))[0]?.after_tenant);
+   const cursor=async()=>String((await sql("SELECT tenant FROM crm_activity_automation_schedule_cursor WHERE id=1"))[0]?.tenant??"");
    assert.equal(await cursor(),"","previous fixture traversal must have wrapped");
    await sql("INSERT INTO crm_tenants(id,name) VALUES "+dummyTenants.map(()=>"(?, 'W8 scheduler cursor fixture')").join(","),...dummyTenants);
    const elapsed:number[]=[];

@@ -1410,19 +1410,18 @@ pub(super) async fn dispatch_scheduled(
 ) -> Result<ScheduledSummary, ConnectError> {
     let cursor = bind(
         db,
-        "SELECT after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1",
+        "SELECT tenant AS after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1",
         &[],
     )
     .map_err(|_| storage())?
     .first::<ScheduledCursor>(None)
     .await
-    .map_err(|_| storage())?
-    .ok_or_else(storage)?;
-    let mut after = cursor.after_tenant;
+    .map_err(|_| storage())?;
+    let mut after = cursor.map(|row| row.after_tenant).unwrap_or_default();
     let mut tenants = scheduled_tenants(db, &after).await?;
     if tenants.is_empty() && !after.is_empty() {
         // CAS prevents a concurrent invocation from rewinding a newer cursor.
-        let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant='' WHERE id=1 AND after_tenant=?", &[JsValue::from_str(&after)])
+        let _ = bind(db, "DELETE FROM crm_activity_automation_schedule_cursor WHERE id=1 AND tenant=?", &[JsValue::from_str(&after)])
             .map_err(|_| storage())?
             .run()
             .await;
@@ -1441,14 +1440,30 @@ pub(super) async fn dispatch_scheduled(
             }
             Err(_) => total.failed += 1,
         }
-        let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant=? WHERE id=1 AND after_tenant=?", &[JsValue::from_str(&tenant.id), JsValue::from_str(&after)])
-            .map_err(|_| storage())?
-            .run()
-            .await;
+        // A missing row is the start of a traversal, not a fake tenant.
+        // On a concurrent cursor move, neither branch can overwrite a newer row.
+        let advance = if after.is_empty() {
+            bind(
+                db,
+                "INSERT INTO crm_activity_automation_schedule_cursor(id,tenant) SELECT 1,id FROM crm_tenants WHERE id=? ON CONFLICT(id) DO NOTHING",
+                &[JsValue::from_str(&tenant.id)],
+            )
+        } else {
+            bind(
+                db,
+                "UPDATE crm_activity_automation_schedule_cursor SET tenant=? WHERE id=1 AND tenant=? AND EXISTS(SELECT 1 FROM crm_tenants WHERE id=?)",
+                &[
+                    JsValue::from_str(&tenant.id),
+                    JsValue::from_str(&after),
+                    JsValue::from_str(&tenant.id),
+                ],
+            )
+        };
+        let _ = advance.map_err(|_| storage())?.run().await;
         after = tenant.id;
     }
     if !after.is_empty() {
-        let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant='' WHERE id=1 AND after_tenant=? AND NOT EXISTS(SELECT 1 FROM crm_tenants WHERE id>?)", &[JsValue::from_str(&after), JsValue::from_str(&after)])
+        let _ = bind(db, "DELETE FROM crm_activity_automation_schedule_cursor WHERE id=1 AND tenant=? AND NOT EXISTS(SELECT 1 FROM crm_tenants WHERE id>?)", &[JsValue::from_str(&after), JsValue::from_str(&after)])
             .map_err(|_| storage())?
             .run()
             .await;
