@@ -553,6 +553,36 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.QuoteService/IssueQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/RevokeQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/GetQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ListQuoteGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/CheckQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.QuoteService/GetQuote",
         RpcPolicy {
             permission: RpcPermission::Read,

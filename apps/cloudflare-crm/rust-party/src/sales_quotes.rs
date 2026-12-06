@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+pub(super) mod grants;
+
 const UNCONFIRMED: &str = "SALES_QUOTE_COMMIT_UNCONFIRMED";
 const FIELDS: &str = "quote_id,deal_id,version,revision,action,status,author,actor,CAST(expires_at_unix_nanos AS TEXT) expires_at,CAST(occurred_at_unix_nanos AS TEXT) occurred_at,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_digest,request_id";
 

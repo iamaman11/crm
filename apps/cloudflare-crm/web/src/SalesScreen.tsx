@@ -1,3 +1,4 @@
+import {QuoteGrantPanel} from "./QuoteGrantPanel";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
@@ -1489,6 +1490,7 @@ function QuotePanel({dealId}:{dealId:string}) {
     {q&&<div>
       <h3>Предложение {q.quoteId}</h3>
       <QuoteSnapshot quote={q}/>
+      {canWrite&&<QuoteGrantPanel key={q.quoteId} quote={q}/>}
       {actions?.revise&&<Button disabled={blocked} onClick={()=>edit("revise")}>Создать редакцию</Button>}{" "}
       {actions?.submit&&<Button disabled={blocked} onClick={()=>void transition("submit")}>Отправить на согласование</Button>}{" "}
       {actions?.approve&&<Button disabled={blocked} onClick={()=>void transition("approve")}>Согласовать</Button>}{" "}

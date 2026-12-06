@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -158,11 +158,38 @@ export async function verifySalesQuotes(f:Fixture) {
   const approved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId,precondition:pre(2n)});
   assert.equal(approved.body.quote?.status,QuoteStatus.APPROVED);
   assert.equal(approved.body.quote?.acceptance,undefined);
+  const grantId="quote-grant-"+randomUUID();
+  const grantInput={grantId,quoteId,quoteRevision:1n,quoteVersion:3n,subject:"native-viewer@example.test",
+    action:QuoteGrantAction.VIEW_QUOTE,expiresAt:ts(Date.now()+60_000),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,viewer,grantInput)).status,403);
+  const issued=await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput);
+  assert.equal(issued.body.grant?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,action:QuoteGrantAction.ACCEPT_QUOTE})).status,409);
+  const check={grantId,quoteId,expectedGrantVersion:1n,action:QuoteGrantAction.VIEW_QUOTE};
+  assert.equal((await fixtureRpc(dispatch,rpc.checkQuoteGrant,viewer,check)).body.grant?.subject,grantInput.subject);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,admin,check)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,tenantB,check)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,action:QuoteGrantAction.ACCEPT_QUOTE})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getQuoteGrant,viewer,{grantId})).status,403);
+  const grantRead=await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey});
+  assert.equal(grantRead.body.confirmedMutation?.originalRequestId,issued.body.receipt?.requestId);
+  assert.ok((await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1}})).body.grants.some(g=>g.grantId===grantId));
+  const revoked=await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId,quoteId,precondition:pre(1n)});
+  assert.equal(revoked.body.grant?.version,2n);
+  assert.ok(revoked.body.grant?.revokedAt);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,check)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,expectedGrantVersion:2n})).status,403);
+  const staleGrantId="quote-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,grantId:staleGrantId,precondition:key()});
   const acceptance={quoteId,source:"email",evidenceRef:"message-"+randomUUID(),occurredAt:ts(Date.now()),precondition:pre(3n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,occurredAt:ts(Date.now()-60000)})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,evidenceRef:""})).status,400);
   const accepted=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance);
   assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,grantId:staleGrantId})).status,403);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_grant_events g JOIN crm_audit a ON a.tenant_id=g.tenant AND a.subject_id=g.grant_id AND a.request_id=g.request_id WHERE g.tenant=? AND g.grant_id=?","tenant-a",grantId))[0]?.n,2);
+  console.log(JSON.stringify({event:"crm.native.quote-grants",result:"PASS",exact_scope:true,subject:true,revocation:true,stale_quote:true,replay:true,tenant:true}));
   assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
   assert.equal((await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance)).body.receipt?.replayed,true);
   // Two concurrent requests from the independent reviewer race to approve the same submitted version. Exactly one
