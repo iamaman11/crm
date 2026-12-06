@@ -1,3 +1,4 @@
+import {DealPartnerGrants} from "./DealPartnerGrants";
 import {useCallback,useState} from "react";
 import {Button,SelectField,TextField} from "@ultimate-crm/ui";
 import {DealStatus,PartnerContribution,PartnerDecision} from "@ultimate-crm/client/cloudflare";
@@ -59,6 +60,7 @@ export function DealPartners({deal,canManage}:{deal:Deal;canManage:boolean}){
       <TextField label="Ссылка на источник регистрации" value={reference} onChange={event=>{setReference(event.target.value);mutation.changed();}} required/>
       <Button type="submit" disabled={busy||!partner||partner===deal.accountId||!reference.trim()}>Зарегистрировать партнёра</Button>
     </form>}
+    <DealPartnerGrants deal={deal} canManage={canManage} refreshRegistrations={list.reload}/>
     <MutationNotice state={mutation}/>
   </section>;
 }

@@ -88,6 +88,7 @@ impl GroupRow {
     }
 }
 
+mod partner_grants;
 mod partner_registration;
 
 mod sales_export;
@@ -1566,6 +1567,42 @@ pub(super) fn deal_create_input(
 }
 
 impl sale_wire::DealService for SalesV2Service {
+    #[worker::send]
+    async fn issue_deal_partner_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::IssueDealPartnerGrantRequest>,
+    ) -> ServiceResult<sale_wire::IssueDealPartnerGrantResponse> {
+        self.issue_partner_grant(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn revoke_deal_partner_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::RevokeDealPartnerGrantRequest>,
+    ) -> ServiceResult<sale_wire::RevokeDealPartnerGrantResponse> {
+        self.revoke_partner_grant(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_deal_partner_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetDealPartnerGrantRequest>,
+    ) -> ServiceResult<sale_wire::GetDealPartnerGrantResponse> {
+        self.get_partner_grant(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_deal_partner_grants(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListDealPartnerGrantsRequest>,
+    ) -> ServiceResult<sale_wire::ListDealPartnerGrantsResponse> {
+        self.list_partner_grant(req.to_owned_message()).await
+    }
+
     #[worker::send]
     async fn register_deal_partner(
         &self,

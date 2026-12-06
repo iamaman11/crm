@@ -431,6 +431,26 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.ListDealPartners
+    - id: sales.partner_grant.issue
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.IssueDealPartnerGrant
+    - id: sales.partner_grant.revoke
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.RevokeDealPartnerGrant
+    - id: sales.partner_grant.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetDealPartnerGrant
+    - id: sales.partner_grant.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.ListDealPartnerGrants
   events:
     - id: sales.deal.created
       version: 1.0.0
@@ -453,6 +473,7 @@ provides:
     - sales.quote
     - sales.quote_grant
     - sales.partner_registration
+    - sales.partner_grant
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
@@ -494,6 +515,7 @@ storage:
     - sales.quote
     - sales.quote_grant
     - sales.partner_registration
+    - sales.partner_grant
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
@@ -521,6 +543,7 @@ lifecycle:
     - sales.quote
     - sales.quote_grant
     - sales.partner_registration
+    - sales.partner_grant
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule

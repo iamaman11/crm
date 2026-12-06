@@ -191,3 +191,81 @@ CREATE TRIGGER crm_sales_partner_registration_audit AFTER INSERT ON crm_sales_pa
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.partner_registration.'||NEW.action,NEW.registration_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
+
+-- Sales-owned scoped grants. Every granted registration revalidates the
+-- current grant head, signed principal enrollment, deal and partner versions
+-- in the same SQLite transaction as the original registration event.
+CREATE TABLE crm_sales_partner_grant_events (
+  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+  grant_id TEXT NOT NULL,
+  deal_id TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK(version IN (1,2)),
+  action TEXT NOT NULL CHECK(action IN ('issue','revoke')),
+  state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state)='object'),
+  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  digest TEXT NOT NULL CHECK(length(digest)=64),
+  PRIMARY KEY(tenant,grant_id,version),
+  UNIQUE(tenant,idempotency_key),
+  FOREIGN KEY(tenant,deal_id) REFERENCES crm_sales_deal_records(tenant,id)
+);
+CREATE INDEX crm_sales_partner_grant_list ON crm_sales_partner_grant_events(tenant,deal_id,grant_id,version);
+CREATE TRIGGER crm_sales_partner_grant_guard BEFORE INSERT ON crm_sales_partner_grant_events BEGIN
+  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_sales_partner_grant_events WHERE tenant=NEW.tenant AND grant_id=NEW.grant_id),1)
+    OR json_extract(NEW.state,'$.tenant') IS NOT NEW.tenant
+    OR json_extract(NEW.state,'$.grant_id') IS NOT NEW.grant_id
+    OR json_extract(NEW.state,'$.scope.deal_id') IS NOT NEW.deal_id
+    OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+    THEN RAISE(ABORT,'SALES_PARTNER_GRANT_VERSION_CONFLICT') END;
+  SELECT CASE WHEN NEW.version=1 AND (
+    NEW.action<>'issue'
+    OR json_extract(NEW.state,'$.issued_by') IS NOT NEW.actor
+    OR json_type(NEW.state,'$.issued_at') IS NOT 'integer'
+    OR json_type(NEW.state,'$.scope.expires_at') IS NOT 'integer'
+    OR json_extract(NEW.state,'$.scope.expires_at')<=json_extract(NEW.state,'$.issued_at')
+    OR json_extract(NEW.state,'$.revoked_at') IS NOT NULL
+    OR json_extract(NEW.state,'$.revoked_by') IS NOT NULL
+    OR COALESCE(json_extract(NEW.state,'$.scope.contribution'),'') NOT IN ('source','influence')
+    OR NOT EXISTS(SELECT 1 FROM crm_sales_deal_records d WHERE d.tenant=NEW.tenant AND d.id=NEW.deal_id
+       AND d.version=json_extract(NEW.state,'$.scope.deal_version') AND json_extract(d.state,'$.status')='open')
+    OR NOT EXISTS(SELECT 1 FROM crm_account_records a WHERE a.tenant=NEW.tenant AND a.id=json_extract(NEW.state,'$.scope.partner_account_id')
+       AND a.version=json_extract(NEW.state,'$.scope.partner_account_version') AND json_extract(a.state,'$.status')='active')
+    OR NOT EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=NEW.tenant AND m.email=json_extract(NEW.state,'$.scope.subject')
+       AND m.active=1 AND m.email NOT LIKE 'service:%' AND m.version=json_extract(NEW.state,'$.scope.member_version'))
+  ) THEN RAISE(ABORT,'SALES_PARTNER_GRANT_AUTHORITY_CHANGED') END;
+  SELECT CASE WHEN NEW.version=2 AND (NEW.action<>'revoke'
+    OR json_extract(NEW.state,'$.revoked_by') IS NOT NEW.actor
+    OR json_type(NEW.state,'$.revoked_at') IS NOT 'integer'
+    OR NOT EXISTS(SELECT 1 FROM crm_sales_partner_grant_events p WHERE p.tenant=NEW.tenant AND p.grant_id=NEW.grant_id AND p.version=1
+      AND json_extract(NEW.state,'$.revoked_at')>=json_extract(p.state,'$.issued_at')
+      AND json_remove(p.state,'$.version','$.revoked_at','$.revoked_by')=json_remove(NEW.state,'$.version','$.revoked_at','$.revoked_by')))
+    THEN RAISE(ABORT,'SALES_PARTNER_GRANT_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_sales_partner_grant_immutable_update BEFORE UPDATE ON crm_sales_partner_grant_events BEGIN
+  SELECT RAISE(ABORT,'SALES_PARTNER_GRANT_IMMUTABLE');
+END;
+CREATE TRIGGER crm_sales_partner_grant_immutable_delete BEFORE DELETE ON crm_sales_partner_grant_events BEGIN
+  SELECT RAISE(ABORT,'SALES_PARTNER_GRANT_IMMUTABLE');
+END;
+CREATE TRIGGER crm_sales_partner_grant_audit AFTER INSERT ON crm_sales_partner_grant_events BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.partner_grant.'||NEW.action,NEW.grant_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_sales_partner_grant_use_guard BEFORE INSERT ON crm_sales_partner_registration_events
+WHEN NEW.action='register' AND json_type(NEW.state,'$.input.grant') IS NOT NULL BEGIN
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_partner_grant_events g
+    JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=NEW.actor AND m.active=1
+    WHERE g.tenant=NEW.tenant AND g.deal_id=NEW.deal_id
+      AND g.grant_id=json_extract(NEW.state,'$.input.grant.grant_id')
+      AND g.version=json_extract(NEW.state,'$.input.grant.version')
+      AND g.action='issue' AND g.version=(SELECT MAX(version) FROM crm_sales_partner_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id)
+      AND json_extract(g.state,'$.scope.deal_version')=json_extract(NEW.state,'$.deal_version')
+      AND json_extract(g.state,'$.scope.partner_account_id')=NEW.partner_account_id
+      AND json_extract(g.state,'$.scope.partner_account_version')=json_extract(NEW.state,'$.partner_account_version')
+      AND json_extract(g.state,'$.scope.contribution')=json_extract(NEW.state,'$.input.contribution')
+      AND json_extract(g.state,'$.scope.subject')=NEW.actor
+      AND json_extract(g.state,'$.scope.member_version')=m.version
+      AND json_extract(g.state,'$.scope.expires_at')>CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+  ) THEN RAISE(ABORT,'SALES_PARTNER_GRANT_DENIED') END;
+END;

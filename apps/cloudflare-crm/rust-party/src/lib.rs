@@ -2119,9 +2119,33 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
-        "/crm.sales.v2.DealService/RegisterDealPartner",
+        "/crm.sales.v2.DealService/IssueDealPartnerGrant",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/RevokeDealPartnerGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetDealPartnerGrant",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ListDealPartnerGrants",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/RegisterDealPartner",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
         },
     ),
     (

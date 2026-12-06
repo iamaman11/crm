@@ -23,6 +23,8 @@ pub struct RegistrationInput {
     pub partner_account_id: String,
     pub contribution: PartnerContribution,
     pub source_reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<GrantReference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,5 +143,111 @@ impl PartnerRegistration {
             decision: Some(decision),
             ..self.clone()
         })
+    }
+}
+
+// The grant authorizes only registration, not a decision or a staff role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantReference {
+    pub grant_id: String,
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartnerGrantScope {
+    pub deal_id: String,
+    pub deal_version: i64,
+    pub partner_account_id: String,
+    pub partner_account_version: i64,
+    pub contribution: PartnerContribution,
+    pub subject: String,
+    pub member_version: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartnerGrant {
+    pub grant_id: String,
+    pub tenant: String,
+    pub scope: PartnerGrantScope,
+    pub version: i64,
+    pub issued_by: String,
+    pub issued_at: i64,
+    pub revoked_by: Option<String>,
+    pub revoked_at: Option<i64>,
+}
+
+impl PartnerGrant {
+    pub fn issue(
+        grant_id: &str,
+        tenant: &str,
+        scope: PartnerGrantScope,
+        issuer: &str,
+        now: i64,
+    ) -> Result<Self, SdkError> {
+        if RecordId::try_new(grant_id.to_owned()).is_err()
+            || grant_id.contains('/')
+            || !valid(grant_id, 180)
+            || !valid(tenant, 180)
+            || !valid(issuer, 254)
+            || !valid(&scope.subject, 254)
+            || !scope.subject.contains('@')
+            || scope.subject.starts_with("service:")
+            || scope.member_version < 1
+            || scope.deal_version < 1
+            || scope.partner_account_version < 1
+            || now <= 0
+            || scope.expires_at <= now
+        {
+            return Err(invalid("SALES_PARTNER_GRANT_INVALID"));
+        }
+        Ok(Self {
+            grant_id: grant_id.to_owned(),
+            tenant: tenant.to_owned(),
+            scope,
+            version: 1,
+            issued_by: issuer.to_owned(),
+            issued_at: now,
+            revoked_by: None,
+            revoked_at: None,
+        })
+    }
+
+    pub fn revoke(&self, expected: i64, actor: &str, now: i64) -> Result<Self, SdkError> {
+        if expected != self.version || self.revoked_at.is_some() {
+            return Err(conflict("SALES_PARTNER_GRANT_VERSION_CONFLICT"));
+        }
+        if !valid(actor, 254) || now < self.issued_at {
+            return Err(invalid("SALES_PARTNER_GRANT_INVALID"));
+        }
+        Ok(Self {
+            version: self
+                .version
+                .checked_add(1)
+                .ok_or_else(|| conflict("SALES_PARTNER_GRANT_VERSION_CONFLICT"))?,
+            revoked_by: Some(actor.to_owned()),
+            revoked_at: Some(now),
+            ..self.clone()
+        })
+    }
+
+    pub fn permits(
+        &self,
+        reference: &GrantReference,
+        scope: &PartnerGrantScope,
+        tenant: &str,
+        now: i64,
+    ) -> bool {
+        self.grant_id == reference.grant_id
+            && self.version == reference.version
+            && self.tenant == tenant
+            && self.scope == *scope
+            && self.revoked_at.is_none()
+            && self.revoked_by.is_none()
+            && now >= self.issued_at
+            && now < self.scope.expires_at
     }
 }

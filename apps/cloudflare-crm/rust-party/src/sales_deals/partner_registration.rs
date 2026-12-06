@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+pub(crate) mod grants;
+
 const CONFLICT: &str = "SALES_PARTNER_REGISTRATION_CONFLICT";
 const UNCONFIRMED: &str = "SALES_PARTNER_REGISTRATION_COMMIT_UNCONFIRMED";
 
@@ -141,11 +143,23 @@ pub(crate) async fn mutate(
     deal_version: i64,
     command: Command,
 ) -> WriteResult<Saved> {
-    if !ctx.admin {
+    let grant = match &command {
+        Command::Register(input) => input.grant.as_ref().map(|reference| (input, reference)),
+        Command::Decide { .. } => None,
+    };
+    if !ctx.admin && grant.is_none() {
         return Err(rejected(
             "SALES_PARTNER_MUTATION_DENIED",
             ErrorCategory::Authorization,
         ));
+    }
+    if let Some((input, reference)) = grant {
+        if !grants::permits(ctx, deal_id, deal_version, input, reference)
+            .await
+            .map_err(read_failed)?
+        {
+            return Err(rejected("SALES_PARTNER_GRANT_DENIED", ErrorCategory::Authorization));
+        }
     }
     let bytes = serde_json::to_vec(&(
         ctx.actor,

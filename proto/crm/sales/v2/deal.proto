@@ -1426,6 +1426,7 @@ message PartnerRegistration {
   google.protobuf.Timestamp decided_at = 14;
   optional int64 decision_deal_version = 15;
   optional int64 decision_partner_account_version = 16;
+  PartnerGrantReference grant = 17;
 }
 message RegisterDealPartnerRequest {
   string registration_id = 1;
@@ -1435,6 +1436,7 @@ message RegisterDealPartnerRequest {
   PartnerContribution contribution = 5;
   string source_reference = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
+  PartnerGrantReference grant = 8;
 }
 message RegisterDealPartnerResponse {
   PartnerRegistration registration = 1;
@@ -1468,7 +1470,79 @@ message ListDealPartnersResponse {
   repeated PartnerRegistration registrations = 1;
   crm.core.v2.PageInfo page_info = 2;
 }
+// Exact registration authority for an enrolled human and one deal/partner scope.
+message PartnerGrantReference {
+  string grant_id = 1;
+  int64 version = 2;
+}
+message PartnerRegistrationGrant {
+  string grant_id = 1;
+  string deal_id = 2;
+  int64 deal_version = 3;
+  string partner_account_id = 4;
+  int64 partner_account_version = 5;
+  PartnerContribution contribution = 6;
+  string subject = 7;
+  int64 member_version = 8;
+  google.protobuf.Timestamp expires_at = 9;
+  int64 version = 10;
+  string issued_by = 11;
+  google.protobuf.Timestamp issued_at = 12;
+  optional string revoked_by = 13;
+  google.protobuf.Timestamp revoked_at = 14;
+}
+message IssueDealPartnerGrantRequest {
+  string grant_id = 1;
+  string deal_id = 2;
+  int64 deal_version = 3;
+  string partner_account_id = 4;
+  PartnerContribution contribution = 5;
+  string subject = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message IssueDealPartnerGrantResponse {
+  PartnerRegistrationGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RevokeDealPartnerGrantRequest {
+  string grant_id = 1;
+  string deal_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RevokeDealPartnerGrantResponse {
+  PartnerRegistrationGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDealPartnerGrantRequest {
+  string grant_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetDealPartnerGrantResponse {
+  PartnerRegistrationGrant grant = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDealPartnerGrantsRequest {
+  string deal_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListDealPartnerGrantsResponse {
+  repeated PartnerRegistrationGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
 service DealService {
+  rpc IssueDealPartnerGrant(IssueDealPartnerGrantRequest) returns (IssueDealPartnerGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeDealPartnerGrant(RevokeDealPartnerGrantRequest) returns (RevokeDealPartnerGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDealPartnerGrant(GetDealPartnerGrantRequest) returns (GetDealPartnerGrantResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDealPartnerGrants(ListDealPartnerGrantsRequest) returns (ListDealPartnerGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc RegisterDealPartner(RegisterDealPartnerRequest) returns (RegisterDealPartnerResponse) {
     option idempotency_level = IDEMPOTENT;
   }
