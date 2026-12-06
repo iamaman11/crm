@@ -875,8 +875,8 @@ async fn decode_observation(
                 "message",
                 reference,
             )
-                .await
-                .map_err(|_| Error::Storage)?,
+            .await
+            .map_err(|_| Error::Storage)?,
         );
     }
     if persisted != expected {
