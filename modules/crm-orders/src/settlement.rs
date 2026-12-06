@@ -84,9 +84,27 @@ pub enum SettlementMatch {
     CurrencyMismatch,
 }
 
+/// Direction of the operator-recorded external evidence, not execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettlementDirection {
+    #[default]
+    Receipt,
+    Refund,
+}
+
+impl SettlementDirection {
+    fn is_receipt(&self) -> bool {
+        *self == Self::Receipt
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettlementFact {
+    // Older persisted incoming evidence and its command digest remain unchanged.
+    #[serde(default, skip_serializing_if = "SettlementDirection::is_receipt")]
+    pub direction: SettlementDirection,
     pub amount_minor: i64,
     pub currency_code: String,
     pub occurred_at_unix_nanos: i64,
@@ -145,7 +163,10 @@ pub struct Settlement {
     pub order_total_minor: i64,
     pub currency_code: String,
     pub currency_precision: u32,
+    // Gross incoming evidence remains independent from outgoing refund evidence.
     pub recorded_minor: i64,
+    #[serde(default)]
+    pub refunded_minor: i64,
     pub match_state: SettlementMatch,
     // Each persisted receipt carries a constant-size projection. History is
     // loaded separately from immutable events, never embedded in the receipt.
@@ -176,6 +197,7 @@ impl Settlement {
             currency_code: calculation.currency_code.clone(),
             currency_precision: calculation.currency_precision,
             recorded_minor: 0,
+            refunded_minor: 0,
             match_state: SettlementMatch::Unknown,
             active_count: 0,
             currency_mismatch_count: 0,
@@ -183,6 +205,12 @@ impl Settlement {
             events: Vec::new(),
             next_history_before_version: None,
         })
+    }
+
+    /// Net operator-recorded evidence, not a balance or verified money movement.
+    pub fn net_recorded_minor(&self) -> i64 {
+        // Both components are nonnegative i64 values.
+        self.recorded_minor - self.refunded_minor
     }
 
     pub fn apply(
@@ -222,7 +250,9 @@ impl Settlement {
             (_, Some(e), _) if e.action == SettlementAction::Void => {
                 return Err(conflict("ORDERS_SETTLEMENT_REFERENCE_VOID"));
             }
-            (SettlementAction::Correct, Some(e), Some(fact)) if fact != &e.fact => {
+            (SettlementAction::Correct, Some(e), Some(fact))
+                if fact != &e.fact && fact.direction == e.fact.direction =>
+            {
                 fact.validate(now)?;
                 fact.clone()
             }
@@ -251,12 +281,17 @@ impl Settlement {
         // Remove the previous active contribution and apply the new one.
         // Work is constant per command regardless of the history length.
         let mut recorded_minor = self.recorded_minor;
+        let mut refunded_minor = self.refunded_minor;
         let mut active_count = self.active_count;
         let mut currency_mismatch_count = self.currency_mismatch_count;
         if let Some(old) = previous.filter(|old| old.action != SettlementAction::Void) {
             active_count -= 1;
             if old.fact.currency_code == self.currency_code {
-                recorded_minor = recorded_minor
+                let amount = match old.fact.direction {
+                    SettlementDirection::Receipt => &mut recorded_minor,
+                    SettlementDirection::Refund => &mut refunded_minor,
+                };
+                *amount = amount
                     .checked_sub(old.fact.amount_minor)
                     .ok_or_else(|| invalid("ORDERS_SETTLEMENT_AMOUNT_OVERFLOW"))?;
             } else {
@@ -266,7 +301,11 @@ impl Settlement {
         if event.action != SettlementAction::Void {
             active_count += 1;
             if event.fact.currency_code == self.currency_code {
-                recorded_minor = recorded_minor
+                let amount = match event.fact.direction {
+                    SettlementDirection::Receipt => &mut recorded_minor,
+                    SettlementDirection::Refund => &mut refunded_minor,
+                };
+                *amount = amount
                     .checked_add(event.fact.amount_minor)
                     .ok_or_else(|| invalid("ORDERS_SETTLEMENT_AMOUNT_OVERFLOW"))?;
             } else {
@@ -274,6 +313,7 @@ impl Settlement {
             }
         }
         if recorded_minor < 0
+            || refunded_minor < 0
             || active_count < 0
             || currency_mismatch_count < 0
             || currency_mismatch_count > active_count
@@ -285,7 +325,7 @@ impl Settlement {
         } else if active_count == 0 {
             SettlementMatch::Unknown
         } else {
-            match recorded_minor.cmp(&self.order_total_minor) {
+            match (recorded_minor - refunded_minor).cmp(&self.order_total_minor) {
                 std::cmp::Ordering::Less => SettlementMatch::Under,
                 std::cmp::Ordering::Equal => SettlementMatch::Matched,
                 std::cmp::Ordering::Greater => SettlementMatch::Over,
@@ -293,6 +333,7 @@ impl Settlement {
         };
         self.version = version;
         self.recorded_minor = recorded_minor;
+        self.refunded_minor = refunded_minor;
         self.match_state = match_state;
         self.active_count = active_count;
         self.currency_mismatch_count = currency_mismatch_count;
@@ -314,6 +355,7 @@ mod tests {
             currency_code: "USD".into(),
             currency_precision: 2,
             recorded_minor: 0,
+            refunded_minor: 0,
             match_state: SettlementMatch::Unknown,
             active_count: 0,
             currency_mismatch_count: 0,
@@ -329,6 +371,7 @@ mod tests {
             source: SettlementSource::BankStatement,
             source_reference: reference.into(),
             fact: Some(SettlementFact {
+                direction: SettlementDirection::Receipt,
                 amount_minor: amount,
                 currency_code: currency.into(),
                 occurred_at_unix_nanos: 10,
@@ -446,6 +489,55 @@ mod tests {
         assert_eq!(state.match_state, SettlementMatch::Unknown);
         assert_eq!(state.recorded_minor, 0);
         assert_eq!(state.events.len(), 251);
+    }
+
+    #[test]
+    fn refund_evidence_is_separate_and_net_is_exact() {
+        let mut state = state();
+        let receipt = command("incoming", 100, "USD");
+        apply(&mut state, &receipt).unwrap();
+        let mut refund = command("refund", 30, "USD");
+        refund.fact.as_mut().unwrap().direction = SettlementDirection::Refund;
+        apply(&mut state, &refund).unwrap();
+        assert_eq!(state.recorded_minor, 100);
+        assert_eq!(state.refunded_minor, 30);
+        assert_eq!(state.net_recorded_minor(), 70);
+        assert_eq!(state.match_state, SettlementMatch::Under);
+
+        refund.action = SettlementAction::Correct;
+        refund.fact.as_mut().unwrap().amount_minor = 20;
+        apply(&mut state, &refund).unwrap();
+        assert_eq!(state.net_recorded_minor(), 80);
+        let before = state.clone();
+        refund.fact.as_mut().unwrap().direction = SettlementDirection::Receipt;
+        assert!(apply(&mut state, &refund).is_err());
+        assert_eq!(state, before);
+
+        refund.fact.as_mut().unwrap().direction = SettlementDirection::Refund;
+        refund.fact.as_mut().unwrap().currency_code = "EUR".into();
+        apply(&mut state, &refund).unwrap();
+        assert_eq!(state.match_state, SettlementMatch::CurrencyMismatch);
+        assert_eq!(state.refunded_minor, 0);
+        refund.action = SettlementAction::Void;
+        refund.fact = None;
+        apply(&mut state, &refund).unwrap();
+        assert_eq!(state.net_recorded_minor(), 100);
+        assert_eq!(state.match_state, SettlementMatch::Matched);
+    }
+
+    #[test]
+    fn refund_only_evidence_can_be_negative_without_inventing_receipts() {
+        let mut state = state();
+        let mut refund = command("refund", i64::MAX, "USD");
+        refund.fact.as_mut().unwrap().direction = SettlementDirection::Refund;
+        apply(&mut state, &refund).unwrap();
+        assert_eq!(state.recorded_minor, 0);
+        assert_eq!(state.net_recorded_minor(), -i64::MAX);
+        assert_eq!(state.match_state, SettlementMatch::Under);
+        let before = state.clone();
+        refund.source_reference = "another".into();
+        assert!(apply(&mut state, &refund).is_err());
+        assert_eq!(state, before);
     }
 
     #[test]

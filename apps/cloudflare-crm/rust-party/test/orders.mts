@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementMatch,OrderSettlementSource} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementDirection,OrderSettlementMatch,OrderSettlementSource} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {QuoteService} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -298,6 +298,41 @@ async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
   assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:5,status:"fulfilled"}]);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_receipts WHERE tenant=? AND order_id=?","tenant-a",orderId))[0]?.n,5);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,7);
+  const beforeRefund=await read();
+  assert.ok(beforeRefund);
+  const gross=beforeRefund.recordedAmount?.minorUnits;
+  assert.ok(gross!==undefined);
+  const refund={...first,sourceReference:"bank/refund/"+randomUUID(),
+    fact:{...first.fact,direction:OrderSettlementDirection.REFUND,amount:{minorUnits:2n,currencyCode:"USD"}},
+    precondition:pre(beforeRefund.version)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,viewer,refund)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,tenantB,refund)).status,404);
+  const refunded=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,refund);
+  assert.equal(refunded.body.settlement?.recordedAmount?.minorUnits,gross);
+  assert.equal(refunded.body.settlement?.refundedAmount?.minorUnits,2n);
+  assert.equal(refunded.body.settlement?.netRecordedAmount?.minorUnits,gross-2n);
+  assert.equal(refunded.body.settlement?.events.at(-1)?.fact?.direction,OrderSettlementDirection.REFUND);
+  assert.equal((await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,refund)).body.receipt?.replayed,true);
+  const refundVersion=beforeRefund.version+1n;
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{
+    ...refund,action:OrderSettlementAction.CORRECT,
+    fact:{...refund.fact,direction:OrderSettlementDirection.RECEIPT},precondition:pre(refundVersion)
+  })).status,400);
+  const correctedRefund=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...refund,action:OrderSettlementAction.CORRECT,
+    fact:{...refund.fact,amount:{minorUnits:3n,currencyCode:"USD"}},precondition:pre(refundVersion)
+  });
+  assert.equal(correctedRefund.body.settlement?.refundedAmount?.minorUnits,3n);
+  assert.equal(correctedRefund.body.settlement?.netRecordedAmount?.minorUnits,gross-3n);
+  const voidRefund=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...review,sourceReference:refund.sourceReference,action:OrderSettlementAction.VOID,precondition:pre(refundVersion+1n)
+  });
+  assert.equal(voidRefund.body.settlement?.refundedAmount?.minorUnits,0n);
+  assert.equal(voidRefund.body.settlement?.netRecordedAmount?.minorUnits,gross);
+  assert.equal((await read())?.netRecordedAmount?.minorUnits,gross);
+  assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:5,status:"fulfilled"}]);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,10);
+  console.log(JSON.stringify({event:"crm.native.order-refund-evidence",result:"PASS",exact_money:true,role_tenant:true,replay:true,immutable_direction:true,correction_void:true,no_payment_claim:true}));
   await assert.rejects(sql("UPDATE crm_order_settlement_events SET state='{}' WHERE tenant=? AND order_id=?","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_settlement_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);

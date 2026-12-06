@@ -192,10 +192,16 @@ enum OrderSettlementMatch {
   ORDER_SETTLEMENT_MATCH_OVER = 4;
   ORDER_SETTLEMENT_MATCH_CURRENCY_MISMATCH = 5;
 }
+enum OrderSettlementDirection {
+  ORDER_SETTLEMENT_DIRECTION_UNSPECIFIED = 0;
+  ORDER_SETTLEMENT_DIRECTION_RECEIPT = 1;
+  ORDER_SETTLEMENT_DIRECTION_REFUND = 2;
+}
 message OrderSettlementFact {
   crm.core.v2.ExactMoney amount = 1;
   google.protobuf.Timestamp occurred_at = 2;
   string evidence_reference = 3;
+  OrderSettlementDirection direction = 4;
 }
 message OrderSettlementEvent {
   int64 version = 1;
@@ -223,6 +229,9 @@ message OrderSettlement {
   repeated OrderSettlementEvent events = 8;
   // Pass to GetOrderSettlement to read strictly older events.
   optional int64 next_history_before_version = 9;
+  // Operator evidence only; recorded_amount is gross incoming evidence.
+  crm.core.v2.ExactMoney refunded_amount = 10;
+  crm.core.v2.ExactMoney net_recorded_amount = 11;
 }
 message GetOrderSettlementRequest {
   string order_id = 1;

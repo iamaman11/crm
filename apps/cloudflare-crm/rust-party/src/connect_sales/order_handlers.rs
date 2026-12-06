@@ -3,8 +3,8 @@ use super::sales_quote_handlers::configuration_wire;
 use super::*;
 use crate::{accounts, diagnostics, now_nanos, orders as owner, sales_quotes};
 use crm_orders::settlement::{
-    Settlement, SettlementAction, SettlementCommand, SettlementFact, SettlementMatch,
-    SettlementSource,
+    Settlement, SettlementAction, SettlementCommand, SettlementDirection, SettlementFact,
+    SettlementMatch, SettlementSource,
 };
 use crm_orders::{OperationKind, OperationOutcome, OperationStatus, Order, OrderStatus};
 use crm_sales::quotes::{
@@ -367,6 +367,15 @@ fn settlement_wire(value: &Settlement) -> wire::OrderSettlement {
                 amount: Some(amount(event.fact.amount_minor, &event.fact.currency_code)).into(),
                 occurred_at: Some(instant(event.fact.occurred_at_unix_nanos)).into(),
                 evidence_reference: event.fact.evidence_reference.clone(),
+                direction: match event.fact.direction {
+                    SettlementDirection::Receipt => {
+                        wire::OrderSettlementDirection::ORDER_SETTLEMENT_DIRECTION_RECEIPT
+                    }
+                    SettlementDirection::Refund => {
+                        wire::OrderSettlementDirection::ORDER_SETTLEMENT_DIRECTION_REFUND
+                    }
+                }
+                .into(),
                 ..Default::default()
             })
             .into(),
@@ -384,6 +393,8 @@ fn settlement_wire(value: &Settlement) -> wire::OrderSettlement {
         order_total: Some(amount(value.order_total_minor, &value.currency_code)).into(),
         currency_precision: value.currency_precision,
         recorded_amount: Some(amount(value.recorded_minor, &value.currency_code)).into(),
+        refunded_amount: Some(amount(value.refunded_minor, &value.currency_code)).into(),
+        net_recorded_amount: Some(amount(value.net_recorded_minor(), &value.currency_code)).into(),
         match_state: match value.match_state {
             SettlementMatch::Unknown => Match::ORDER_SETTLEMENT_MATCH_UNKNOWN,
             SettlementMatch::Under => Match::ORDER_SETTLEMENT_MATCH_UNDER,
@@ -515,7 +526,22 @@ impl wire::OrderService for OrdersV2Service {
                 let amount = fact.amount.as_option().ok_or_else(|| {
                     ConnectError::invalid_argument("ORDERS_SETTLEMENT_AMOUNT_REQUIRED")
                 })?;
+                let direction = match fact.direction {
+                    buffa::EnumValue::Known(
+                        wire::OrderSettlementDirection::ORDER_SETTLEMENT_DIRECTION_UNSPECIFIED
+                        | wire::OrderSettlementDirection::ORDER_SETTLEMENT_DIRECTION_RECEIPT,
+                    ) => SettlementDirection::Receipt,
+                    buffa::EnumValue::Known(
+                        wire::OrderSettlementDirection::ORDER_SETTLEMENT_DIRECTION_REFUND,
+                    ) => SettlementDirection::Refund,
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "ORDERS_SETTLEMENT_DIRECTION_INVALID",
+                        ));
+                    }
+                };
                 Ok::<_, ConnectError>(SettlementFact {
+                    direction,
                     amount_minor: amount.minor_units,
                     currency_code: amount.currency_code.clone(),
                     occurred_at_unix_nanos: required_time(fact.occurred_at.as_option())?,
