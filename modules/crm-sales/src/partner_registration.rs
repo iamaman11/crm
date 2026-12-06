@@ -92,7 +92,9 @@ impl PartnerRegistration {
             || !valid(actor, 254)
             || now <= 0
             || partner_account_version <= 0
-            || deal.account().is_some_and(|account| account.resource_id == input.partner_account_id)
+            || deal
+                .account()
+                .is_some_and(|account| account.resource_id == input.partner_account_id)
         {
             return Err(invalid("SALES_PARTNER_REGISTRATION_INVALID"));
         }
@@ -112,12 +114,7 @@ impl PartnerRegistration {
         })
     }
 
-    pub fn decide(
-        &self,
-        expected: i64,
-        deal: &Deal,
-        decision: Decision,
-    ) -> Result<Self, SdkError> {
+    pub fn decide(&self, expected: i64, deal: &Deal, decision: Decision) -> Result<Self, SdkError> {
         if self.version != expected
             || self.decision.is_some()
             || deal.deal_id().as_str() != self.deal_id
@@ -130,14 +127,17 @@ impl PartnerRegistration {
             || !valid(&decision.actor, 254)
             || decision.at_unix_nanos < self.registered_at
             || decision.partner_account_version <= 0
-            || deal.account().is_some_and(|account| account.resource_id == self.input.partner_account_id)
+            || deal
+                .account()
+                .is_some_and(|account| account.resource_id == self.input.partner_account_id)
         {
             return Err(invalid("SALES_PARTNER_DECISION_INVALID"));
         }
         Ok(Self {
-            version: self.version.checked_add(1).ok_or_else(|| {
-                conflict("SALES_PARTNER_REGISTRATION_VERSION_CONFLICT")
-            })?,
+            version: self
+                .version
+                .checked_add(1)
+                .ok_or_else(|| conflict("SALES_PARTNER_REGISTRATION_VERSION_CONFLICT"))?,
             decision: Some(decision),
             ..self.clone()
         })
