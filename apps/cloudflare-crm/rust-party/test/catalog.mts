@@ -58,6 +58,16 @@ async function verifyCatalogBrowser(input:{
    assert.equal(migrationItems[0]?.sku,input.sku);
    const bookCard=page.getByRole("button",{name:new RegExp(input.bookVersionId)});
    await bookCard.click();
+   const bookExport=page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/GetPriceBook")&&response.request().method()==="POST");
+   await page.getByRole("button",{name:"Экспорт прайс-листа",exact:true}).click();
+   const exportedBook=await bookExport;
+   assert.equal(exportedBook.status(),200);
+   assert.equal(exportedBook.headers()["x-crm-source-sha"],input.sourceSha);
+   const bookField=page.getByLabel("Профиль переноса прайс-листа",{exact:true});
+   await page.waitForFunction(()=>Array.from(document.querySelectorAll("textarea")).some(value=>value.value.includes('"priceEntries"')));
+   const exportedPrices=parsePriceBookProfile(await bookField.inputValue());
+   assert.equal(exportedPrices.priceBook?.versionId,input.bookVersionId);
+   assert.equal(exportedPrices.priceEntries.length,5);
    await page.getByRole("button",{name:"Создать и опубликовать версию",exact:true}).waitFor({state:"visible",timeout:30000});
    await page.getByRole("button",{name:"Создать новую версию",exact:true}).waitFor({state:"visible",timeout:30000});
    await page.getByRole("button",{name:"Опубликовать выбранную версию",exact:true}).waitFor({state:"visible",timeout:30000});
@@ -109,7 +119,7 @@ async function verifyCatalogBrowser(input:{
    await viewerBookCard.click();
    for(const label of [
     "Создать и опубликовать","Создать и опубликовать версию","Опубликовать черновую версию",
-    "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену","Экспорт выбранной версии","Импорт черновиков"
+    "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену","Экспорт выбранной версии","Импорт черновиков","Экспорт прайс-листа","Импорт прайс-листа в черновик","Экспорт конфигурации","Импорт конфигураций в черновики"
    ]){
     assert.equal(await viewerPage.getByRole("button",{name:label,exact:true}).count(),0,
      "Viewer must not see the catalog write action: "+label);
@@ -437,9 +447,39 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const targetPrice={...serviceEntry,priceEntryId:"entry-transfer-"+randomUUID(),priceBookId:targetBook.priceBookId,priceBookVersionId:targetBook.versionId};
  const targetProfile=parsePriceBookProfile(exportPriceBookProfile(targetBook,[targetPrice]));
  const commands=await priceBookImportRequests(targetProfile);
+ // Browser performs the first durable import; the native RPC verifies the
+ // same exact receipt without creating another Book or Price Entry.
+ const browser=await chromium.launch({headless:true});
+ try {
+  const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"});
+  try {
+   const page=await context.newPage();
+   await page.goto(base+"/#catalog");
+   const itemProfileField=page.getByLabel("Профиль переноса каталога",{exact:true});
+   await itemProfileField.waitFor();
+   await itemProfileField.fill(profile);
+   const itemReplay=page.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/CreateCatalogItem")&&r.request().method()==="POST");
+   await page.getByRole("button",{name:"Импорт черновиков",exact:true}).click();
+   const itemResponse=await itemReplay;
+   assert.equal(itemResponse.status(),200);
+   assert.equal(itemResponse.headers()["x-crm-source-sha"],sourceSha);
+   await page.getByText(target.sku+" · повтор квитанции",{exact:false}).waitFor();
+   await page.getByLabel("Профиль переноса прайс-листа",{exact:true}).fill(exportPriceBookProfile(targetBook,[targetPrice]));
+   const bookWrite=page.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/CreatePriceBook")&&r.request().method()==="POST");
+   const entryWrite=page.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/AddPriceEntry")&&r.request().method()==="POST");
+   await page.getByRole("button",{name:"Импорт прайс-листа в черновик",exact:true}).click();
+   for(const response of await Promise.all([bookWrite,entryWrite])){
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()["x-crm-source-sha"],sourceSha);
+   }
+   await page.getByText(targetPrice.priceEntryId+" · цена добавлена",{exact:false}).waitFor();
+  } finally {await context.close();}
+ } finally {await browser.close();}
  const importedBook=(await fixtureRpc(dispatch,rpc.createPriceBook,admin,commands.book)).body;
+ assert.equal(importedBook.receipt?.replayed,true);
  assert.equal(importedBook.priceBook?.publishedAt,undefined);
  const importedEntry=(await fixtureRpc(dispatch,rpc.addPriceEntry,admin,commands.entries[0]!)).body;
+ assert.equal(importedEntry.receipt?.replayed,true);
  assert.deepEqual(importedEntry.priceEntry,targetPrice);
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,commands.book)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,rpc.addPriceEntry,admin,commands.entries[0]!)).body.receipt?.replayed,true);

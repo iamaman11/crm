@@ -351,7 +351,8 @@ export function CatalogScreen() {
         try{
           const result=await api.catalog.addPriceEntry(request);
           if(!result.priceEntry||!result.receipt)throw Error("Нет подтверждения записи цены.");
-          setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+(result.receipt.replayed?"повтор квитанции":"цена добавлена")+" · "+(result.receipt.originalRequestId??result.receipt.requestId)]);
+          const receipt=result.receipt;
+          setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+(receipt.replayed?"повтор квитанции":"цена добавлена")+" · "+(receipt.originalRequestId??receipt.requestId)]);
         }catch(cause){setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+errorText(cause)]);}
       }
       await refresh();
@@ -386,7 +387,8 @@ export function CatalogScreen() {
             throw Error("Требуется исходная опубликованная версия товара с той же категорией и семейством.");
           const result=await api.catalog.createCatalogConfiguration(request);
           if(!result.configuration||!result.receipt)throw Error("Нет подтверждения записи конфигурации.");
-          setMigrationResults(previous=>[...previous,request.configurationId+" · "+(result.receipt?.replayed?"повтор квитанции":"создан черновик")+" · "+(result.receipt?.originalRequestId??result.receipt?.requestId)]);
+          const receipt=result.receipt;
+          setMigrationResults(previous=>[...previous,request.configurationId+" · "+(receipt.replayed?"повтор квитанции":"создан черновик")+" · "+(receipt.originalRequestId??receipt.requestId)]);
         }catch(cause){setMigrationResults(previous=>[...previous,request.configurationId+" · "+errorText(cause)]);}
       }
       if(selectedItem){

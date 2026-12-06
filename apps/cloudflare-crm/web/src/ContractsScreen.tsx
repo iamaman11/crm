@@ -174,7 +174,7 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
           if(!previous?.terms?.expiresAt)throw Error("Нет точной предыдущей редакции");
           return prepareMutation(api.contracts.amendContract,{
             contractId:selected.contractId,renewFromRevision:previous.version,
-            terms:{...previous.terms,effectiveFrom:previous.terms.expiresAt,expiresAt:timestamp(renewalEnd),renewalReference:renewalBasis.trim()},
+            terms:{effectiveFrom:previous.terms.expiresAt,expiresAt:timestamp(renewalEnd),terms:previous.terms.terms,obligations:previous.terms.obligations,serviceTerms:previous.terms.serviceTerms,renewalReference:renewalBasis.trim()},
             reason:renewalReason.trim(),precondition:pre()
           },selected.contractId);
         },async()=>{await refresh(selected.contractId);setRenewalEnd("");setRenewalBasis("");setRenewalReason("");})}>Записать продление</Button>
