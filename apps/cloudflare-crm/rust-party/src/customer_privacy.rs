@@ -524,7 +524,7 @@ pub(super) async fn preview_own_scope(
             .filter(|value| *value > 0)
             .ok_or_else(|| worker::Error::RustError("PRIVACY_SCOPE_VERSION_INVALID".into()))
     };
-    let party_resources = vec![
+    let mut party_resources = vec![
         ScopeResource::new(
             "crm.parties.party",
             id_as_record(id)?,
@@ -535,6 +535,11 @@ pub(super) async fn preview_own_scope(
         )
         .map_err(as_scope_error)?,
     ];
+    let (source_resources, source_pages) = parties::privacy_source_inventory(db, tenant, id).await?;
+    party_resources.extend(source_resources);
+    let party_pages = source_pages
+        .checked_add(1)
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_SCOPE_PAGE_OVERFLOW".into()))?;
     let mut contact_resources = Vec::with_capacity(contacts.len());
     for point in &contacts {
         contact_resources.push(
@@ -748,7 +753,7 @@ pub(super) async fn preview_own_scope(
             continue;
         }
         let resources = match owner {
-            "crm.parties" => Some((party_resources.clone(), 1)),
+            "crm.parties" => Some((party_resources.clone(), party_pages)),
             "crm.contact-points" => Some((contact_resources.clone(), contact_pages)),
             "crm.consents" => Some((consent_resources.clone(), consent_pages)),
             "crm.party-relationships" => Some((relationship_resources.clone(), relationship_pages)),

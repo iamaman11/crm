@@ -204,3 +204,9 @@ CREATE INDEX crm_identity_privacy_submitted_party_lookup
 CREATE INDEX crm_identity_privacy_canonical_party_lookup
  ON crm_privacy_case_records(tenant,json_extract(state,'$.subject_binding.canonical_party_id'));
 
+
+-- Subject-filtered keyset scans for Party source provenance references.
+CREATE INDEX crm_party_source_identity_privacy
+ ON crm_party_source_identities(tenant,party_id,source_id,external_id_sha256);
+CREATE INDEX crm_party_source_observation_privacy
+ ON crm_party_source_field_observations(tenant,party_id,operation_key,field_path);

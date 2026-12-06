@@ -1053,3 +1053,166 @@ pub(super) async fn source_field_observations(
     .await?
     .results::<SourceFieldObservationSummary>()
 }
+
+#[derive(Deserialize)]
+struct PrivacySourceBindingRow {
+    source_id: String,
+    external_id_sha256: String,
+    party_version: i64,
+}
+
+#[derive(Deserialize)]
+struct PrivacySourceObservationRow {
+    operation_key: String,
+    source_id: String,
+    external_id_sha256: String,
+    party_version: i64,
+    field_path: String,
+    binding_matches: i64,
+    receipt_matches: i64,
+}
+
+/// Original Party source evidence is subject data even when only digests
+/// are retained. The preview emits stable opaque reference IDs, never
+/// source digests, receipt keys or raw values. These IDs are read-only
+/// references, not an implemented owner action/deletion capability.
+pub(super) async fn privacy_source_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32)> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    let invalid = || worker::Error::RustError("PARTY_PRIVACY_SOURCE_EVIDENCE_INVALID".into());
+    let retention = RetentionPolicyId::try_new(crm_parties::PARTY_STATE_RETENTION_POLICY_ID)
+        .map_err(|_| invalid())?;
+    let reference = |parts: &[&str]| -> Result<RecordId> {
+        let bytes = serde_json::to_vec(parts).map_err(|_| invalid())?;
+        let id = format!("source-evidence-{:x}", Sha256::digest(bytes));
+        RecordId::try_new(id).map_err(|_| invalid())
+    };
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    let mut after_source = String::new();
+    let mut after_external = String::new();
+    loop {
+        let rows = bind(
+            db,
+            "SELECT source_id,external_id_sha256,party_version
+             FROM crm_party_source_identities
+             WHERE tenant=? AND party_id=?
+               AND (source_id>? OR (source_id=? AND external_id_sha256>?))
+             ORDER BY source_id,external_id_sha256 LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_source),
+                JsValue::from_str(&after_source),
+                JsValue::from_str(&after_external),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacySourceBindingRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            if (row.source_id.as_str(), row.external_id_sha256.as_str())
+                <= (after_source.as_str(), after_external.as_str())
+                || row.party_version <= 0
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.parties.source-identity",
+                    reference(&[
+                        "crm.parties.source-identity/v1",
+                        tenant,
+                        party_id,
+                        &row.source_id,
+                        &row.external_id_sha256,
+                    ])?,
+                    u64::try_from(row.party_version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_source = row.source_id;
+            after_external = row.external_id_sha256;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let mut after_key = String::new();
+    let mut after_field = String::new();
+    loop {
+        let rows = bind(
+            db,
+            "SELECT o.operation_key,o.source_id,o.external_id_sha256,o.party_version,o.field_path,
+               EXISTS(SELECT 1 FROM crm_party_source_identities b WHERE b.tenant=o.tenant
+                 AND b.source_id=o.source_id AND b.external_id_sha256=o.external_id_sha256
+                 AND b.party_id=o.party_id) AS binding_matches,
+               EXISTS(SELECT 1 FROM crm_party_import_receipts r WHERE r.tenant=o.tenant
+                 AND r.key=o.operation_key AND r.source_id=o.source_id) AS receipt_matches
+             FROM crm_party_source_field_observations o
+             WHERE o.tenant=? AND o.party_id=?
+               AND (o.operation_key>? OR (o.operation_key=? AND o.field_path>?))
+             ORDER BY o.operation_key,o.field_path LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_key),
+                JsValue::from_str(&after_key),
+                JsValue::from_str(&after_field),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacySourceObservationRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            if (row.operation_key.as_str(), row.field_path.as_str())
+                <= (after_key.as_str(), after_field.as_str())
+                || row.binding_matches != 1
+                || row.receipt_matches != 1
+                || row.party_version <= 0
+                || row.field_path != "display_name"
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.parties.source-field-observation",
+                    reference(&[
+                        "crm.parties.source-field-observation/v1",
+                        tenant,
+                        party_id,
+                        &row.operation_key,
+                        &row.field_path,
+                        &row.source_id,
+                        &row.external_id_sha256,
+                    ])?,
+                    1,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_key = row.operation_key;
+            after_field = row.field_path;
+        }
+        if terminal {
+            break;
+        }
+    }
+    Ok((resources, pages))
+}

@@ -719,6 +719,35 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(owner?.partial);
   assert.equal(owner.resourceCount,2);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
+  // Source evidence belongs to the original Parties owner, not the shared
+  // CSV artifact. Independently derive opaque references from native D1 keys.
+  const sourceBindings=await sql("SELECT party_id,source_id,external_id_sha256,party_version "+
+    "FROM crm_party_source_identities WHERE tenant=? ORDER BY party_id,source_id,external_id_sha256",tenant);
+  const sourceObservations=await sql("SELECT party_id,operation_key,source_id,external_id_sha256,field_path "+
+    "FROM crm_party_source_field_observations WHERE tenant=? ORDER BY party_id,operation_key,field_path",tenant);
+  assert.equal(sourceBindings.length,2);
+  assert.equal(sourceObservations.length,2);
+  const opaque=(parts:unknown[])=>"source-evidence-"+createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const expectedEvidence=[
+    ...sourceBindings.map(row=>({party:row.party_id,type:"crm.parties.source-identity",
+      id:opaque(["crm.parties.source-identity/v1",tenant,row.party_id,row.source_id,row.external_id_sha256]),
+      version:Number(row.party_version),evidence:"retain_minimized_evidence"})),
+    ...sourceObservations.map(row=>({party:row.party_id,type:"crm.parties.source-field-observation",
+      id:opaque(["crm.parties.source-field-observation/v1",tenant,row.party_id,row.operation_key,
+        row.field_path,row.source_id,row.external_id_sha256]),
+      version:1,evidence:"immutable_required_evidence"})),
+  ];
+  const ownEvidence=expectedEvidence.filter(row=>row.party===ownParty).map(({party,...row})=>row);
+  const key=(row:{type:string;id:string})=>row.type+":"+row.id;
+  const sortEvidence=(a:{type:string;id:string},b:{type:string;id:string})=>key(a)<key(b)?-1:key(a)>key(b)?1:0;
+  const projectedEvidence=preview.resources.filter(row=>row.ownerModuleId==="crm.parties"&&
+    row.resourceType.startsWith("crm.parties.source-"));
+  assert.deepEqual(projectedEvidence.map(row=>({type:row.resourceType,id:row.resourceId,
+    version:Number(row.resourceVersion),evidence:row.evidenceClass})).sort(sortEvidence),ownEvidence.sort(sortEvidence));
+  assert.ok(projectedEvidence.every(row=>row.retentionPolicyId==="crm.parties.business_record"));
+  assert.ok(!preview.resources.some(row=>expectedEvidence.some(e=>e.party===other.party_id&&e.id===row.resourceId)));
+  assert.ok(!preview.resources.some(row=>sourceBindings.some(b=>b.external_id_sha256===row.resourceId)||
+    sourceObservations.some(o=>o.operation_key===row.resourceId)));
   const resources=preview.resources.filter(row=>row.ownerModuleId==="crm.customer-data-operations");
   assert.deepEqual(resources.map(row=>({type:row.resourceType,id:row.resourceId,version:Number(row.resourceVersion)})),[
     {type:"crm.customer-data-operations.export-selection-item",id:ownSelection.id,version:1},
@@ -731,5 +760,6 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
   console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",
     partial_owner:true,subject_bound_import:true,subject_bound_export_selection:true,
-    mixed_artifact_excluded:true,counterparty_excluded:true,read_only_no_audit:true}));
+    mixed_artifact_excluded:true,counterparty_excluded:true,source_provenance_matches_d1:true,
+    read_only_no_audit:true}));
 }
