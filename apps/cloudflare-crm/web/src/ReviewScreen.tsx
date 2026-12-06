@@ -77,7 +77,11 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     {comparison.data.firstParty&&<a href={partyHref(comparison.data.firstParty.partyId)}>{comparison.data.firstParty.displayName}</a>}
     {" / "}
     {comparison.data.secondParty&&<a href={partyHref(comparison.data.secondParty.partyId)}>{comparison.data.secondParty.displayName}</a>}:
-    {comparison.data.samePartyId?" одна запись":" разные записи"}; {comparison.data.identityConfirmed?"личность подтверждена":"личность не подтверждена"}.
+    {comparison.data.samePartyId?" одна запись":" разные записи"}; {comparison.data.operatorConfirmed?
+      "оператор связал записи каноническим решением":"активного решения об объединении нет"}.
+    {" "}Независимая проверка личности: {comparison.data.identityConfirmed?"подтверждена":"не подтверждена"}.
+    {" "}Имя: {comparison.data.firstParty?.displayName===comparison.data.secondParty?.displayName?
+      "совпадает (не доказательство личности)":"различается"}.
   </p>;
   return <>
     <PageHeader title="Качество и совпадения" description="Проверки помогают заметить проблему. Совпадение email не подтверждает личность и не объединяет записи."/>
@@ -114,7 +118,9 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
           <option value={comparison.data.firstParty.partyId}>{comparison.data.firstParty.displayName}</option>
           <option value={comparison.data.secondParty.partyId}>{comparison.data.secondParty.displayName}</option>
         </SelectField>
-        {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.</p>}
+        {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.
+          {" "}Имя канонической записи — из выбранного участника, версия {survivor.version.toString()}.
+          {" "}Исходное имя не перезаписывается.</p>}
         <label><input type="checkbox" checked={confirmedIdentity}
           onChange={e=>{setConfirmedIdentity(e.target.checked);mergeMutation.changed();}}/>
           Я вручную проверил личность/организацию и подтверждаю, что это дубликат; совпадение email не является достаточным основанием.</label>{" "}
@@ -129,6 +135,13 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         <a href={partyHref(operation.sourcePartyId)}>Исходная запись</a>{" → "}
         <a href={partyHref(operation.survivorPartyId)}>каноническая запись</a>
         {" · "}{operation.reason}
+        {operation.survivorship.length===0?<p>Происхождение полей для прежнего решения не записано.</p>:
+          <ul>{operation.survivorship.map(field=><li key={field.fieldPath}>
+            {field.fieldPath==="display_name"?"Имя":field.fieldPath}:{" "}
+            <a href={partyHref(field.sourcePartyId)}>исходный участник</a>
+            {" · версия "}{field.sourcePartyVersion.toString()}
+            {" · "}{field.evidenceRef==="operator_selected_survivor_v1"?"выбор оператора (правило v1)":field.evidenceRef}
+          </li>)}</ul>}
         {operation.active&&<>
           <SelectField label="Причина отмены" value={unmergeReason}
             onChange={e=>{setUnmergeReason(e.target.value);unmergeMutation.changed();}}>

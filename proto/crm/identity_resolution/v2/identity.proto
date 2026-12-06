@@ -5,8 +5,7 @@ package crm.identity_resolution.v2;
 import "crm/core/v2/operation.proto";
 import "crm/parties/v3/party.proto";
 
-// Observations are NOT proof of identity; no Merge, Confirm or mutating
-// candidate-case RPC is connected in the current CRM.
+// Observations are NOT proof of identity. Governed lineage is separate.
 message SharedEmailCandidate {
   crm.parties.v3.Party first_party = 1;
   crm.parties.v3.Party second_party = 2;
@@ -34,6 +33,17 @@ message ComparePartiesResponse {
   crm.parties.v3.Party second_party = 2;
   bool same_party_id = 3;
   bool identity_confirmed = 4;
+  // Active operator-governed canonical lineage, not independent identity proof.
+  bool operator_confirmed = 5;
+}
+
+// Original source version chosen by the merge operator; absent on legacy
+// records where the field decision was not recorded. No field is copied.
+message FieldSurvivorship {
+  string field_path = 1;
+  string source_party_id = 2;
+  int64 source_party_version = 3;
+  string evidence_ref = 4;
 }
 
 /** A merge records canonical identity, NEVER deletes/reparents original owners. */
@@ -48,6 +58,7 @@ message MergeOperation {
   int64 version = 8;
   optional string unmerge_reason = 9;
   string decided_by = 10;
+  repeated FieldSurvivorship survivorship = 11;
 }
 
 message MergePartyRequest {

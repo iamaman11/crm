@@ -72,6 +72,7 @@ export async function verifyIdentityResolution(
  assert.equal(compared.body.secondParty?.partyId,id);
  assert.equal(compared.body.samePartyId,false);
  assert.equal(compared.body.identityConfirmed,false);
+ assert.equal(compared.body.operatorConfirmed,false);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),
    auditAfter,"read-only identity operations must not write audit");
  console.log(JSON.stringify({event:"crm.native-g3-identity-resolution-v2",
@@ -141,6 +142,17 @@ export async function verifyIdentityResolution(
  const merged=await fixtureRpc(dispatch, methods.mergeParty,admin,intent);
  assert.equal(merged.body.operation?.active,true);
  assert.equal(merged.body.operation?.version,1n);
+ assert.equal(merged.body.operation?.survivorship.length,1);
+ assert.equal(merged.body.operation?.survivorship[0]?.fieldPath,"display_name");
+ assert.equal(merged.body.operation?.survivorship[0]?.sourcePartyId,mergeSurvivorId);
+ assert.equal(merged.body.operation?.survivorship[0]?.sourcePartyVersion,1n);
+ assert.equal(merged.body.operation?.survivorship[0]?.evidenceRef,"operator_selected_survivor_v1");
+ const mergedComparison=await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:mergeSourceId,secondPartyId:mergeSurvivorId});
+ assert.equal(mergedComparison.body.operatorConfirmed,true);
+ assert.equal(mergedComparison.body.identityConfirmed,false);
+ assert.equal(mergedComparison.body.firstParty?.displayName,"Merge source");
+ assert.equal(mergedComparison.body.secondParty?.displayName,"Merge survivor");
  assert.equal(merged.body.receipt?.replayed,false);
  assert.equal(merged.body.receipt?.resourceVersion,1n);
  assert.equal((await fixtureRpc(dispatch, methods.mergeParty,admin,intent)).body.receipt?.replayed,true);
@@ -219,6 +231,9 @@ export async function verifyIdentityResolution(
  const undone=await fixtureRpc(dispatch, methods.unmergeParty,admin,undo);
  assert.equal(undone.body.operation?.active,false);
  assert.equal(undone.body.operation?.version,2n);
+ assert.deepEqual(undone.body.operation?.survivorship,merged.body.operation?.survivorship);
+ assert.equal((await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:mergeSourceId,secondPartyId:mergeSurvivorId})).body.operatorConfirmed,false);
  assert.equal((await fixtureRpc(dispatch, methods.unmergeParty,admin,undo)).body.receipt?.replayed,true);
  const reverted=await fixtureRpc(dispatch, methods.resolveCanonicalParty,viewer,{partyId:mergeSourceId});
  assert.equal(reverted.body.canonicalPartyId,mergeSourceId);

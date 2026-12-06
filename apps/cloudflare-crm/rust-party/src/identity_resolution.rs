@@ -1,15 +1,15 @@
-//! Read-only original crm-identity-resolution boundary. The domain crate
-//! exclusively decides observed same-email pairs; there is NO merge or identity
-//! confirmation. Connect uses these typed D1 reads.
+//! Original identity owner: email observations are not identity proof.
+//! Governed lineage preserves all original owner IDs.
 use crm_contact_points::{ContactPointKind, ContactPointStatus};
 use crm_identity_resolution::{
     ActiveMergeEdge, CanonicalPartyGraph, CanonicalPartyPair, CreateMergeOperation,
-    DecisionReference, LineageDecisionReasonCode, MergeOperation, MergeOperationId,
-    MergeOperationStatus, PartyReference, RecordedEmailContact, UnmergeMergeOperation,
+    DecisionReference, EvidenceReference, FieldPath, LineageDecisionReasonCode, MergeOperation,
+    MergeOperationId, MergeOperationStatus, PartyReference, RecordedEmailContact, SourceValueDigest,
+    SurvivorshipSelection, UnmergeMergeOperation,
     decode_merge_operation_state, discover_shared_recorded_emails, encode_merge_operation_state,
 };
 use crm_module_sdk::ActorId;
-use crm_parties::Party;
+use crm_parties::{Party, decode_party_state};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -19,12 +19,14 @@ use worker::{D1Database, Result};
 use super::{access, bind, contact_points, now_nanos, parties};
 
 #[derive(Deserialize)]
-struct ContactRow {
-    state: String,
+struct CandidateRow {
+    first_state: String,
+    second_state: String,
+    first_party_state: Option<String>,
+    second_party_state: Option<String>,
 }
 
 pub(super) enum CandidateError {
-    ScanLimit,
     SourceChanged,
 }
 pub(super) struct Candidate {
@@ -35,53 +37,109 @@ pub(super) struct Candidate {
     pub(super) both_verified: bool,
 }
 
-/// The canonical candidate computation is performed ONCE by the original
-/// crm-identity-resolution domain. No ContactPoint claim becomes proof.
+fn observed_contact(state: &str, now: i64) -> Result<Option<RecordedEmailContact>> {
+    let point = contact_points::decode(state)?;
+    if point.kind() != ContactPointKind::Email
+        || point.status() != ContactPointStatus::Active
+        || !point.is_valid_at(now)
+    {
+        return Ok(None);
+    }
+    let party = PartyReference::try_new(point.party_ref().as_str())
+        .map_err(|e| worker::Error::RustError(e.code))?;
+    Ok(Some(RecordedEmailContact {
+        party,
+        contact_id: point.contact_point_id().as_str().to_owned(),
+        normalized_email: point.normalized_value().to_owned(),
+        verified: point.verification().is_verified(),
+    }))
+}
+
+/// Keyset page of indexed potential witnesses, not a tenant-wide contact scan.
+/// Prefer both verified contacts, then stable email/contact order. The original
+/// identity owner validates each decoded observation; no email is identity proof.
 pub(super) async fn candidates_typed(
     db: &D1Database,
     tenant: &str,
+    after: (&str, &str),
+    size: usize,
 ) -> Result<std::result::Result<Vec<Candidate>, CandidateError>> {
-    // Refuse a silently truncated scan instead of inventing complete coverage.
+    let now = now_nanos();
+    let now_text = now.to_string();
     let rows = bind(
         db,
-        "SELECT state FROM crm_contact_point_records WHERE tenant = ? ORDER BY id LIMIT 301",
-        &[JsValue::from_str(tenant)],
+        "WITH witnesses AS (
+          SELECT a.state AS first_state,b.state AS second_state,
+            a.party_id AS first_party,b.party_id AS second_party,
+            row_number() OVER (PARTITION BY a.party_id,b.party_id ORDER BY
+              CASE WHEN json_extract(a.state,'$.verification.state')='verified'
+                 AND json_extract(b.state,'$.verification.state')='verified' THEN 0 ELSE 1 END,
+              json_extract(a.state,'$.normalized_value'),a.id,b.id) AS witness_rank
+          FROM crm_contact_point_records a JOIN crm_contact_point_records b
+            ON b.tenant=a.tenant AND a.party_id<b.party_id
+            AND json_extract(a.state,'$.normalized_value')=json_extract(b.state,'$.normalized_value')
+          WHERE a.tenant=? AND (a.party_id,b.party_id)>(?,?)
+            AND json_extract(a.state,'$.kind')='email' AND json_extract(a.state,'$.status')='active'
+            AND json_extract(b.state,'$.kind')='email' AND json_extract(b.state,'$.status')='active'
+            AND (json_extract(a.state,'$.valid_from_unix_nanos') IS NULL OR
+                 json_extract(a.state,'$.valid_from_unix_nanos')<=CAST(? AS INTEGER))
+            AND (json_extract(a.state,'$.valid_until_unix_nanos') IS NULL OR
+                 json_extract(a.state,'$.valid_until_unix_nanos')>CAST(? AS INTEGER))
+            AND (json_extract(b.state,'$.valid_from_unix_nanos') IS NULL OR
+                 json_extract(b.state,'$.valid_from_unix_nanos')<=CAST(? AS INTEGER))
+            AND (json_extract(b.state,'$.valid_until_unix_nanos') IS NULL OR
+                 json_extract(b.state,'$.valid_until_unix_nanos')>CAST(? AS INTEGER))
+        ), page AS (
+          SELECT first_state,second_state,first_party,second_party
+          FROM witnesses WHERE witness_rank=1 ORDER BY first_party,second_party LIMIT ?
+        )
+        SELECT page.first_state,page.second_state,p.state AS first_party_state,
+          q.state AS second_party_state FROM page
+          LEFT JOIN crm_party_records p ON p.tenant=? AND p.id=page.first_party
+          LEFT JOIN crm_party_records q ON q.tenant=p.tenant AND q.id=page.second_party
+          ORDER BY page.first_party,page.second_party",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(after.0),
+            JsValue::from_str(after.1),
+            JsValue::from_str(&now_text),
+            JsValue::from_str(&now_text),
+            JsValue::from_str(&now_text),
+            JsValue::from_str(&now_text),
+            JsValue::from_f64((size + 1) as f64),
+            JsValue::from_str(tenant),
+        ],
     )?
     .all()
     .await?
-    .results::<ContactRow>()?;
-    if rows.len() > 300 {
-        return Ok(Err(CandidateError::ScanLimit));
-    }
-    let now = now_nanos();
-    let mut contacts = Vec::new();
+    .results::<CandidateRow>()?;
+    let mut found = Vec::with_capacity(rows.len());
     for row in rows {
-        let point = contact_points::decode(&row.state)?;
-        if point.kind() != ContactPointKind::Email
-            || point.status() != ContactPointStatus::Active
-            || !point.is_valid_at(now)
-        {
-            continue;
-        }
-        let party = PartyReference::try_new(point.party_ref().as_str())
+        let Some(first_contact) = observed_contact(&row.first_state, now)? else {
+            return Ok(Err(CandidateError::SourceChanged));
+        };
+        let Some(second_contact) = observed_contact(&row.second_state, now)? else {
+            return Ok(Err(CandidateError::SourceChanged));
+        };
+        let mut observations = discover_shared_recorded_emails(&[first_contact, second_contact])
             .map_err(|e| worker::Error::RustError(e.code))?;
-        contacts.push(RecordedEmailContact {
-            party,
-            contact_id: point.contact_point_id().as_str().to_owned(),
-            normalized_email: point.normalized_value().to_owned(),
-            verified: point.verification().is_verified(),
-        });
-    }
-    let observations =
-        discover_shared_recorded_emails(&contacts).map_err(|e| worker::Error::RustError(e.code))?;
-    let mut found = Vec::with_capacity(observations.len());
-    for item in observations {
-        let Some(first) = parties::stored(db, tenant, item.pair.left().as_str()).await? else {
+        let Some(item) = observations.pop() else {
             return Ok(Err(CandidateError::SourceChanged));
         };
-        let Some(second) = parties::stored(db, tenant, item.pair.right().as_str()).await? else {
+        let (Some(first_state), Some(second_state)) =
+            (row.first_party_state, row.second_party_state)
+        else {
             return Ok(Err(CandidateError::SourceChanged));
         };
+        let first = decode_party_state(first_state.as_bytes())
+            .map_err(|e| worker::Error::RustError(e.code))?;
+        let second = decode_party_state(second_state.as_bytes())
+            .map_err(|e| worker::Error::RustError(e.code))?;
+        if first.party_id().as_str() != item.pair.left().as_str()
+            || second.party_id().as_str() != item.pair.right().as_str()
+        {
+            return Ok(Err(CandidateError::SourceChanged));
+        }
         found.push(Candidate {
             first,
             second,
@@ -96,10 +154,11 @@ pub(super) async fn candidates_typed(
 pub(super) struct PartyComparison {
     pub(super) first: Party,
     pub(super) second: Party,
+    pub(super) operator_confirmed: bool,
 }
 
-/// Caller must first build canonical pair using the original domain; this
-/// reader always returns selected-first order, never claims identity.
+/// Returns selected-first order and active governed lineage, not independent
+/// identity verification.
 pub(super) async fn compare_typed(
     db: &D1Database,
     tenant: &str,
@@ -117,7 +176,18 @@ pub(super) async fn compare_typed(
     } else {
         (right, left)
     };
-    Ok(Some(PartyComparison { first, second }))
+    let graph = canonical_graph(db, tenant).await?;
+    let left = graph
+        .resolve(pair.left())
+        .map_err(|e| worker::Error::RustError(e.code))?;
+    let right = graph
+        .resolve(pair.right())
+        .map_err(|e| worker::Error::RustError(e.code))?;
+    Ok(Some(PartyComparison {
+        first,
+        second,
+        operator_confirmed: left.canonical_party_ref() == right.canonical_party_ref(),
+    }))
 }
 
 /** The original merge-lineage owner never deletes/rewires business records.
@@ -298,6 +368,21 @@ pub(super) async fn create_merge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
+    // Preserve the original value decision and source version; never copy
+    // or overwrite a Party field. Old decisions remain explicitly unknown.
+    let survivorship = (|| {
+        SurvivorshipSelection::try_new(
+            FieldPath::try_new("display_name")?,
+            PartyReference::try_new(survivor_party_id.clone())?,
+            survivor_version,
+            SourceValueDigest::sha256(survivor.display_name().as_bytes()),
+            EvidenceReference::try_new("operator_selected_survivor_v1")?,
+        )
+    })();
+    let selection = match survivorship {
+        Ok(value) => value,
+        Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
+    };
     let command = CreateMergeOperation {
         operation_id: match MergeOperationId::try_new(operation_id.clone()) {
             Ok(x) => x,
@@ -330,7 +415,7 @@ pub(super) async fn create_merge_typed(
             Ok(x) => x,
             Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
         },
-        survivorship: Vec::new(), // No field is copied or overwritten.
+        survivorship: vec![selection], // No field is copied or overwritten.
         occurred_at_unix_nanos: now_nanos(),
     };
     let operation = match MergeOperation::create(command) {

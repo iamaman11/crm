@@ -25,6 +25,17 @@ impl IdentityV2Service {
                 .unmerge_decision()
                 .map(|d| d.reason().as_str().to_owned()),
             decided_by: operation.decided_by().as_str().to_owned(),
+            survivorship: operation
+                .survivorship()
+                .iter()
+                .map(|selection| identity_wire::FieldSurvivorship {
+                    field_path: selection.field_path().as_str().to_owned(),
+                    source_party_id: selection.provenance_party_ref().as_str().to_owned(),
+                    source_party_version: selection.provenance_party_version(),
+                    evidence_ref: selection.evidence_ref().as_str().to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -54,40 +65,39 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
-        // Numeric offset is an opaque cursor over the bounded, deterministic
-        // canonical pair order. Never LIMIT raw contacts before domain filtering.
         let after = &req.page.page_token;
-        let offset = if after.is_empty() {
-            0
+        let (first, second) = if after.is_empty() {
+            (String::new(), String::new())
         } else {
-            let parsed = after
-                .parse::<usize>()
+            let (first, second): (String, String) = serde_json::from_str(after)
                 .map_err(|_| ConnectError::invalid_argument("invalid page_token"))?;
-            if parsed == 0 || parsed.to_string() != *after {
+            PartyV3Service::valid_id(&first)?;
+            PartyV3Service::valid_id(&second)?;
+            if first >= second {
                 return Err(ConnectError::invalid_argument("invalid page_token"));
             }
-            parsed
+            (first, second)
         };
         let db = self
             .env
             .d1("DB")
             .map_err(|_| ConnectError::internal("D1 unavailable"))?;
-        let candidates = match identity_resolution::candidates_typed(&db, &self.actor.tenant)
-            .await
-            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        let candidates = match identity_resolution::candidates_typed(
+            &db,
+            &self.actor.tenant,
+            (&first, &second),
+            size as usize,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
         {
             Ok(items) => items,
-            Err(identity_resolution::CandidateError::ScanLimit) => {
-                return Err(ConnectError::unavailable(
-                    "IDENTITY_RESOLUTION_SCAN_LIMIT_REACHED",
-                ));
-            }
             Err(identity_resolution::CandidateError::SourceChanged) => {
                 return Err(ConnectError::aborted("IDENTITY_RESOLUTION_SOURCE_CHANGED"));
             }
         };
         let mut items = Vec::new();
-        for candidate in candidates.iter().skip(offset).take(size as usize) {
+        for candidate in candidates.iter().take(size as usize) {
             items.push(identity_wire::SharedEmailCandidate {
                 first_party: Some(PartyV3Service::convert(&candidate.first)?).into(),
                 second_party: Some(PartyV3Service::convert(&candidate.second)?).into(),
@@ -97,8 +107,13 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 ..Default::default()
             });
         }
-        let next = if offset.saturating_add(size as usize) < candidates.len() {
-            (offset + size as usize).to_string()
+        let next = if candidates.len() > size as usize {
+            let last = &candidates[size as usize - 1];
+            serde_json::to_string(&(
+                last.first.party_id().as_str(),
+                last.second.party_id().as_str(),
+            ))
+            .map_err(|_| ConnectError::internal("candidate cursor unavailable"))?
         } else {
             String::new()
         };
@@ -141,6 +156,7 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             second_party: Some(PartyV3Service::convert(&comparison.second)?).into(),
             same_party_id: false,
             identity_confirmed: false,
+            operator_confirmed: comparison.operator_confirmed,
             ..Default::default()
         })
     }
