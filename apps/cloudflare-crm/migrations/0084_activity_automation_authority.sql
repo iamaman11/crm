@@ -32,6 +32,30 @@ ALTER TABLE crm_activity_automation_rules
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN published_after_task_receipt_rowid INTEGER NOT NULL DEFAULT 0
  CHECK(published_after_task_receipt_rowid>=0);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_account_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_interval_seconds INTEGER NOT NULL DEFAULT 0
+ CHECK(schedule_interval_seconds BETWEEN 0 AND 31536000);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_start_millis INTEGER NOT NULL DEFAULT 0
+ CHECK(schedule_start_millis BETWEEN 0 AND 8000000000000 AND
+ ((schedule_start_millis=0 AND schedule_account_id='' AND schedule_interval_seconds=0) OR
+ (schedule_start_millis>0 AND schedule_account_id<>'' AND trigger_kind='deal_created'
+ AND is_deal_changed=0 AND is_case_assignment_changed=0 AND is_health_threshold_crossed=0 AND is_task_assignment_changed=0)));
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN source_schedule_millis INTEGER NOT NULL DEFAULT 0
+ CHECK(source_schedule_millis>=0 AND (source_schedule_millis=0 OR
+ (source_type='deal_created' AND source_version=source_schedule_millis AND source_id='schedule-'||source_schedule_millis)));
+
+CREATE UNIQUE INDEX crm_automation_schedule_occurrence
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_schedule_millis)
+ WHERE source_schedule_millis>0;
+CREATE TRIGGER crm_activity_automation_schedule_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_schedule_millis IS NOT OLD.source_schedule_millis
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
 ALTER TABLE crm_activity_automation_runs
  ADD COLUMN source_case_id TEXT NOT NULL DEFAULT ''
  CHECK(source_case_id='' OR (source_type='deal_created' AND source_version>1 AND length(source_case_id)<=180));
@@ -190,7 +214,7 @@ BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='deal_created'
- AND a.source_case_id='' AND a.source_health_id='' AND a.source_task_assignment_id='' AND NOT EXISTS(
+ AND a.source_case_id='' AND a.source_health_id='' AND a.source_task_assignment_id='' AND a.source_schedule_millis=0 AND NOT EXISTS(
   SELECT 1 FROM crm_sales_deal_events e
   WHERE e.tenant=a.tenant AND e.deal_id=COALESCE(NULLIF(a.source_deal_id,''),a.source_id)
    AND e.deal_version=a.source_version AND e.action=COALESCE(NULLIF(a.source_deal_action,''),'created')
@@ -338,10 +362,11 @@ AFTER INSERT ON crm_activity_automation_rules
 BEGIN
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -353,10 +378,11 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -376,10 +402,11 @@ BEGIN
  THEN RAISE(ABORT,'AUTOMATION_RULE_VERSION_GAP') END;
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -391,10 +418,11 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -817,3 +845,26 @@ BEGIN
  VALUES(NEW.tenant,NEW.run_seq,0,CASE NEW.decision WHEN 'approve' THEN 'approval_granted' ELSE 'approval_rejected' END,
  NEW.request_id,NEW.decided_at_unix_millis);
 END;
+
+-- A timer is not a Deal event: verify its exact anchored occurrence against the
+-- immutable publication and original explicit Account before any Task insert.
+CREATE VIEW crm_activity_automation_schedule_authority AS
+ SELECT a.tenant,a.seq AS run_seq,a.task_id,json_extract(v.state,'$.schedule_account_id') AS account_id
+ FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.source_schedule_millis>0 AND json_extract(v.state,'$.trigger')='schedule_due'
+ AND a.source_schedule_millis>=json_extract(v.state,'$.schedule_start_millis')
+ AND a.source_schedule_millis*1000000>=json_extract(v.state,'$.published_at_unix_nanos')
+ AND a.source_schedule_millis*1000000<=a.source_checked_at_unix_nanos
+ AND (a.source_schedule_millis=json_extract(v.state,'$.schedule_start_millis') OR
+ (json_extract(v.state,'$.schedule_interval_seconds')>0 AND
+ (a.source_schedule_millis-json_extract(v.state,'$.schedule_start_millis'))%
+ (json_extract(v.state,'$.schedule_interval_seconds')*1000)=0));
+
+CREATE TRIGGER crm_activity_automation_schedule_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_schedule_millis>0
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_schedule_authority v
+  WHERE v.tenant=a.tenant AND v.run_seq=a.seq AND v.account_id=NEW.account_id))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SCHEDULE_SOURCE_INVALID'); END;

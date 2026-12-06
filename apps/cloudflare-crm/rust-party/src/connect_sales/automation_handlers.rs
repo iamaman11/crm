@@ -45,6 +45,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
             ) => "task_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            ) => "schedule_due",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -93,6 +96,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             retry_delay_seconds: input.retry_delay_seconds,
             wait_calendar_id: input.wait_calendar_id,
             wait_calendar_version: input.wait_calendar_version,
+            schedule_account_id: input.schedule_account_id,
+            schedule_start_millis: input.schedule_start_millis,
+            schedule_interval_seconds: input.schedule_interval_seconds,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -154,6 +160,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_INTERACTION_CREATED) => {
                 "interaction_created"
             }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_SCHEDULE_DUE) => "schedule_due",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "AUTOMATION_APPROVAL_SOURCE_INVALID",
@@ -710,6 +717,9 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
             ) => "task_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            ) => "schedule_due",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -821,6 +831,7 @@ impl AutomationV2Service {
             "task_assignment_changed" => {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
             }
+            "schedule_due" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -841,6 +852,9 @@ impl AutomationV2Service {
             retry_delay_seconds: row.retry_delay_seconds,
             wait_calendar_id: row.wait_calendar_id.clone(),
             wait_calendar_version: row.wait_calendar_version,
+            schedule_account_id: row.schedule_account_id.clone(),
+            schedule_start_millis: row.schedule_start_millis,
+            schedule_interval_seconds: row.schedule_interval_seconds,
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
@@ -961,6 +975,7 @@ impl AutomationV2Service {
             "task_assignment_changed" => {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
             }
+            "schedule_due" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",

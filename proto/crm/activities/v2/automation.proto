@@ -20,6 +20,8 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED = 6;
   // Original Task owner reassignment between adjacent committed versions.
   AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED = 7;
+  // Distinct UTC occurrence of a published one-off or fixed-interval schedule.
+  AUTOMATION_TRIGGER_SCHEDULE_DUE = 8;
 }
 
 // A bounded, immutable approval policy for Deal-created follow-up.
@@ -144,6 +146,10 @@ message AutomationRule {
   // Support BusinessCalendar revision and count its business seconds.
   string wait_calendar_id = 13;
   int64 wait_calendar_version = 14;
+  string schedule_account_id = 15;
+  int64 schedule_start_millis = 16;
+  // Zero: once; positive: elapsed UTC seconds, anchored to start.
+  int64 schedule_interval_seconds = 17;
 }
 
 message PutAutomationRuleRequest {
@@ -166,6 +172,10 @@ message PutAutomationRuleRequest {
   // Support BusinessCalendar revision and count its business seconds.
   string wait_calendar_id = 13;
   int64 wait_calendar_version = 14;
+  string schedule_account_id = 15;
+  int64 schedule_start_millis = 16;
+  // Zero: once; positive: elapsed UTC seconds, anchored to start.
+  int64 schedule_interval_seconds = 17;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;

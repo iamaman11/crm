@@ -1291,6 +1291,53 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      old_new_fields:true,closed_reopened_status:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
  }
 
+ // A distinct native schedule consumes UTC occurrences, not Deal events.
+ {
+   const suffix=randomUUID(),ruleId="w8-schedule-"+suffix;
+   const key=(label:string)=>({idempotencyKey:"w8-schedule-"+label+"-"+suffix});
+   const start=Date.now()+120_000;
+   const put={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+     taskSubject:"W8 schedule "+suffix,assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+     scheduleAccountId:accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:60n,
+     precondition:key("publish")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,put)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...put,scheduleAccountId:"missing-account",precondition:key("missing")
+   })).status,400);
+   const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+   assert.equal(published.status,200,formatRpcFailure(published));
+   assert.equal(published.body.rule?.scheduleStartMillis,BigInt(start));
+   const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,precondition:key("once")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
+   const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   const rows=(id:string)=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",id);
+   await tick(start-1);assert.deepEqual(await rows(ruleId),[]);assert.deepEqual(await rows(once.ruleId),[]);
+   await tick(start);await tick(start);
+   assert.deepEqual((await rows(ruleId)).map(row=>row.source_schedule_millis),[start]);
+   assert.deepEqual((await rows(once.ruleId)).map(row=>row.source_schedule_millis),[start]);
+   await reloadAutomationWorker();
+   await tick(start+180_000);await tick(start+180_000);await tick(start+180_000);await tick(start+180_000);
+   const runs=await rows(ruleId);
+   assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,start+60_000,start+120_000,start+180_000]);
+   assert.equal((await rows(once.ruleId)).length,1);
+   for(const row of [...runs,...await rows(once.ruleId)]){
+     assert.equal(row.status,"committed");
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   }
+   const read={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
+   const saved=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+   assert.equal(saved.body.run?.sourceType,AutomationTrigger.SCHEDULE_DUE);
+   assert.equal(saved.body.run?.sourceVersion,BigInt(start));
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+   for(const rule of [put,once])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
+   })).status,200);
+   await tick(start+240_000);assert.equal((await rows(ruleId)).length,4);
+   console.log(JSON.stringify({event:"crm.native-w8-schedule",result:"PASS",distinct_timer_source:true,
+     before_at_due:true,one_off:true,anchored_recurrence:true,bounded_catchup:true,duplicate_tick:true,
+     native_reload:true,original_task_receipts:true,tenant_isolation:true,disable_fence:true}));
+ }
+
  // A native wait is independent of approval and persists across rule revisions.
  {
    const suffix=randomUUID(),person="w8-wait-"+suffix+"@example.test";

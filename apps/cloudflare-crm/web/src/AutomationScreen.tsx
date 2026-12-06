@@ -88,6 +88,7 @@ function triggerLabel(trigger:AutomationTrigger) {
     case AutomationTrigger.HEALTH_THRESHOLD_CROSSED: return "Пересечён порог здоровья клиента";
     case AutomationTrigger.TASK_ASSIGNMENT_CHANGED: return "Владелец задачи изменён";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
+    case AutomationTrigger.SCHEDULE_DUE: return "Расписание UTC";
     default: return "Неизвестный источник";
   }
 }
@@ -130,7 +131,7 @@ function parseRunResource(resourceId:string) {
   let expectedRuleVersion:bigint;
   try { expectedRuleVersion=BigInt(version); } catch { throw Error("Некорректная версия запуска"); }
   const supportedTypes:number[]=[AutomationTrigger.INTERACTION_CREATED,
-    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.HEALTH_THRESHOLD_CROSSED,AutomationTrigger.TASK_ASSIGNMENT_CHANGED,AutomationTrigger.TASK_OVERDUE];
+    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.HEALTH_THRESHOLD_CROSSED,AutomationTrigger.TASK_ASSIGNMENT_CHANGED,AutomationTrigger.TASK_OVERDUE,AutomationTrigger.SCHEDULE_DUE];
   if(!ruleId||!sourceId||expectedRuleVersion<1n||!supportedTypes.includes(parsedType))
     throw Error("Некорректный исходный запуск");
   return {ruleId,sourceType:parsedType as AutomationTrigger,sourceId,expectedRuleVersion};
@@ -214,6 +215,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [conditions,setConditions]=useState<ConditionDraft[][]>([]);
   const [trigger,setTrigger]=useState<AutomationTrigger>(AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
+  const [scheduleAccount,setScheduleAccount]=useState("");
+  const [scheduleStart,setScheduleStart]=useState("");
+  const [scheduleInterval,setScheduleInterval]=useState("0");
   const [runFilter,setRunFilter]=useState("");
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({}, {signal})).member,[]));
@@ -286,6 +290,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
     setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
+    setScheduleAccount("");setScheduleStart("");setScheduleInterval("0");
     setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
@@ -295,6 +300,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
+    setScheduleAccount(rule.scheduleAccountId);setScheduleStart(rule.scheduleStartMillis>0n?new Date(Number(rule.scheduleStartMillis)).toISOString():"");
+    setScheduleInterval(String(rule.scheduleIntervalSeconds));
     setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
       field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
     })))??[]);
@@ -335,6 +342,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
+        {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>Клиент: {rule.scheduleAccountId} · Первый срок UTC: {new Date(Number(rule.scheduleStartMillis)).toISOString()} · {rule.scheduleIntervalSeconds===0n?"Однократно":"Интервал "+rule.scheduleIntervalSeconds.toString()+" сек."}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
@@ -394,10 +402,19 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100."));
             return;
           }
+          const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
+          const scheduleMillis=Date.parse(scheduleStart),interval=Number(scheduleInterval);
+          if(scheduled&&(!scheduleAccount.trim()||!scheduleStart.endsWith("Z")||
+            !Number.isSafeInteger(scheduleMillis)||scheduleMillis<=0||scheduleMillis>8_000_000_000_000||
+            !Number.isSafeInteger(interval)||interval<0||interval>31_536_000)){
+            void ruleMutation.reportError(new Error("Укажите ID клиента, дату UTC с Z и интервал от 0 до 31536000 секунд."));
+            return;
+          }
           const id=editing?.ruleId??draftId;
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
+            ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval)}:{}),
             dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
@@ -424,6 +441,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
               ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
+            <option value={AutomationTrigger.SCHEDULE_DUE}>Расписание UTC</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
             <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
@@ -442,6 +460,14 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <TextField label="Срок после выполнения (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
+          {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
+            <TextField label="ID клиента для расписания" value={scheduleAccount} required
+              onChange={event=>{setScheduleAccount(event.target.value);ruleMutation.changed();}}/>
+            <TextField label="Первый срок UTC (ISO, с Z)" value={scheduleStart} required
+              onChange={event=>{setScheduleStart(event.target.value);ruleMutation.changed();}}/>
+            <TextField label="Интервал повторения (секунды, 0 — однократно)" type="number" value={scheduleInterval} required
+              onChange={event=>{setScheduleInterval(event.target.value);ruleMutation.changed();}}/>
+          </>}
           <TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
             type="number" value={executionWait} required
             onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>

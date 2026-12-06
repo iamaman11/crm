@@ -17,6 +17,7 @@ pub enum AutomationTrigger {
     CaseAssignmentChanged,
     HealthThresholdCrossed,
     TaskAssignmentChanged,
+    ScheduleDue,
 }
 
 impl AutomationTrigger {
@@ -29,6 +30,7 @@ impl AutomationTrigger {
             Self::CaseAssignmentChanged => "case_assignment_changed",
             Self::HealthThresholdCrossed => "health_threshold_crossed",
             Self::TaskAssignmentChanged => "task_assignment_changed",
+            Self::ScheduleDue => "schedule_due",
         }
     }
 }
@@ -410,6 +412,11 @@ pub struct AutomationRule {
 
 pub enum AutomationSource<'a> {
     InteractionCreated(&'a Interaction),
+    ScheduleDue {
+        occurrence_id: &'a str,
+        account_id: &'a str,
+        occurrence_millis: i64,
+    },
     TaskOverdue {
         task: &'a Task,
         generated_by_automation: bool,
@@ -675,6 +682,26 @@ impl AutomationRule {
                     account_id.to_owned(),
                     None,
                     Some(SourceChangeFacts::TaskOwner(facts)),
+                )
+            }
+            AutomationSource::ScheduleDue {
+                occurrence_id,
+                account_id,
+                occurrence_millis,
+            } => {
+                if self.trigger != AutomationTrigger::ScheduleDue
+                    || occurrence_millis <= 0
+                    || occurrence_millis > now_nanos / 1_000_000
+                {
+                    return Ok(None);
+                }
+                (
+                    AutomationTrigger::ScheduleDue,
+                    occurrence_id,
+                    occurrence_millis,
+                    account_id.to_owned(),
+                    None,
+                    None,
                 )
             }
             AutomationSource::TaskOverdue {
