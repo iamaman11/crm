@@ -373,8 +373,8 @@ message ListAccessibleAccountsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-// Read-only cross-channel index of original owner records. Email entries are
-// local unsent drafts, never provider messages or delivery evidence.
+// Read-only cross-channel index of original owner records. Email drafts and
+// stored observations are distinct; neither is evidence of delivery.
 message ChannelInboxEntry {
   string account_id = 1;
   string label = 2;
@@ -383,6 +383,7 @@ message ChannelInboxEntry {
   oneof target {
     string telegram_conversation_id = 5;
     string email_draft_id = 6;
+    string email_observation_id = 7;
   }
 }
 

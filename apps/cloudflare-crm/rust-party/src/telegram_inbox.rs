@@ -243,6 +243,20 @@ pub async fn list_channel_inbox(
                 crm_communications::EmailDraftId::try_new(id)
                     .map_err(|_| OwnerConnectionError::InvalidInput)?;
             }
+            "observation" => {
+                let (account, id) = id
+                    .rsplit_once(':')
+                    .ok_or(OwnerConnectionError::InvalidInput)?;
+                crm_communications::EmailAccountId::try_new(account)
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+                if id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
+            }
             _ => return Err(OwnerConnectionError::InvalidInput),
         }
     }
@@ -267,6 +281,13 @@ pub async fn list_channel_inbox(
            AND (?3 IS NULL OR d.party_id=?3) \
            AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(d.account_id),lower(?4))>0 \
              OR instr(lower(d.draft_id),lower(?4))>0 OR instr(lower(d.thread_id),lower(?4))>0) \
+         UNION ALL \
+         SELECT 'observation',o.message_key,o.account_id,a.address,NULL,o.occurred_at,'observation:'||o.account_id||':'||o.message_key \
+         FROM crm_email_observations o JOIN crm_email_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
+         WHERE o.tenant=?1 AND ?3 IS NULL AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+           WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?2) \
+           AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(o.account_id),lower(?4))>0 \
+             OR instr(o.message_key,lower(?4))>0) \
          ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at \
            FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
              OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
@@ -293,9 +314,16 @@ pub async fn list_channel_inbox(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let next_page_token = if items.len() > limit as usize {
         items.truncate(limit as usize);
-        items
-            .last()
-            .map(|item| format!("{}:{}:{}", item.sort_at, item.kind, item.record_id))
+        items.last().map(|item| {
+            if item.kind == "observation" {
+                format!(
+                    "{}:{}:{}:{}",
+                    item.sort_at, item.kind, item.account_id, item.record_id
+                )
+            } else {
+                format!("{}:{}:{}", item.sort_at, item.kind, item.record_id)
+            }
+        })
     } else {
         None
     };

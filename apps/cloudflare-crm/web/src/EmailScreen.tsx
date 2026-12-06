@@ -170,9 +170,8 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
   </Card>;
 }
 
-function ObservedEmail({account}:{account:EmailAccount}){
+function ObservedEmail({account,selected}:{account:EmailAccount;selected:string}){
   const [cursor,setCursor]=useState("");
-  const [selected,setSelected]=useState("");
   const accountId=account.accountId;
   const list=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailObservations({
     accountId,page:{pageSize:50,pageToken:cursor}
@@ -185,7 +184,7 @@ function ObservedEmail({account}:{account:EmailAccount}){
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>
     <ul className={styles.dialogs}>{!list.busy&&!list.error&&list.data?.observations.map(item=><li key={item.observationId}>
-      <button type="button" aria-current={selected===item.observationId?"page":undefined} onClick={()=>setSelected(item.observationId)}>
+      <button type="button" aria-current={selected===item.observationId?"page":undefined} onClick={()=>navigateTo(emailHref({accountId,observationId:item.observationId}))}>
         <strong>{item.subject||"(без темы)"}</strong><small>{item.sender} · {dateText(item.occurredAt)}</small>
       </button>
     </li>)}</ul>
@@ -261,7 +260,7 @@ function DraftInbox({account,draftId,admin}:{account:EmailAccount;draftId:string
 }
 
 export function EmailScreen({selection}:{selection:EmailSelection}){
-  const {accountId,draftId,manage}=selection;
+  const {accountId,draftId,manage,observationId=""}=selection;
   const [cursor,setCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
   const [search,setSearch]=useState("");
@@ -315,7 +314,7 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
         {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={accounts.reload}/>}
         {account&&!manage&&account.canRead&&<div key={account.accountId}>
-          <ObservedEmail account={account}/>
+          <ObservedEmail account={account} selected={observationId}/>
           <DraftInbox account={account} draftId={draftId} admin={!!admin}/>
         </div>}
       </div>

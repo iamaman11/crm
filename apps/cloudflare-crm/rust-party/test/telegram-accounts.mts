@@ -546,6 +546,12 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   } while (channelToken);
   assert.ok(channelRows.some(row=>row.target.case==="telegramConversationId"&&row.target.value===conversationId));
   assert.ok(channelRows.some(row=>row.target.case==="emailDraftId"&&row.target.value===linkInput.draftId));
+  assert.ok(channelRows.some(row=>row.target.case==="emailObservationId"&&row.target.value===childObservation));
+  assert.ok(channelRows.some(row=>row.target.case==="emailObservationId"&&row.target.value===parentObservation));
+  const observationSearch=await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{search:childObservation});
+  assert.equal(observationSearch.body.entries.length,1);
+  assert.equal(observationSearch.body.entries[0]?.target.case,"emailObservationId");
+  assert.equal(observationSearch.body.entries[0]?.target.value,childObservation);
   assert.equal(new Set(channelRows.map(row=>row.target.case+":"+String(row.target.value))).size,channelRows.length);
   const channelParty = await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{partyId:linkedPartyId});
   assert.deepEqual(channelParty.body.entries.map(row=>row.target.value),[linkInput.draftId]);

@@ -1191,6 +1191,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                 let target = match row.kind.as_str() {
                     "telegram" => Target::TelegramConversationId(row.record_id),
                     "email" => Target::EmailDraftId(row.record_id),
+                    "observation" => Target::EmailObservationId(row.record_id),
                     _ => return Err(invalid_inbox_record()),
                 };
                 Ok(telegram_wire::ChannelInboxEntry {

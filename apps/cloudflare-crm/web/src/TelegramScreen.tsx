@@ -296,7 +296,7 @@ function ChannelIndex({partyId}:{partyId:string}){
     search,...(partyId?{partyId}:{}),page:{pageSize:50,pageToken:cursor}
   },{signal}),[search,partyId,cursor]));
   return <Card title="Общий Inbox">
-    <p>Диалоги Telegram и локальные черновики Email. Поиск по идентификаторам, имени Telegram и адресу почтового аккаунта, без раскрытия содержимого.</p>
+    <p>Диалоги Telegram, наблюдения и локальные черновики Email. Поиск по идентификаторам, имени Telegram и адресу почтового аккаунта, без раскрытия содержимого.</p>
     {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setCursor("");}}>
       <input aria-label="Поиск по каналам" value={input} maxLength={120} onChange={event=>setInput(event.target.value)}/>
@@ -304,12 +304,12 @@ function ChannelIndex({partyId}:{partyId:string}){
     </form>
     <QueryNotice query={query}/>
     <ul className={styles.dialogs}>{!query.error&&!query.busy&&query.data?.entries.map(item=>{
-      if(item.target.case!=="telegramConversationId"&&item.target.case!=="emailDraftId")return null;
-      const telegram=item.target.case==="telegramConversationId";
+      if(item.target.case!=="telegramConversationId"&&item.target.case!=="emailDraftId"&&item.target.case!=="emailObservationId")return null;
+      const telegram=item.target.case==="telegramConversationId",observed=item.target.case==="emailObservationId";
       const href=telegram?telegramHref({conversationId:item.target.value,...(partyId?{partyId}:{})}):
-        emailHref({accountId:item.accountId,draftId:item.target.value});
-      return <li key={item.target.case+":"+item.target.value}><a href={href}>
-        <strong>{item.label}</strong>{" · "}{telegram?"Telegram":"Email — локальный черновик, не отправлено"}{" · "}{dateText(item.sortAt)}
+        emailHref({accountId:item.accountId,...(observed?{observationId:item.target.value}:{draftId:item.target.value})});
+      return <li key={item.target.case+":"+item.accountId+":"+item.target.value}><a href={href}>
+        <strong>{item.label}</strong>{" · "}{telegram?"Telegram":observed?"Email — сохранённое наблюдение":"Email — локальный черновик, не отправлено"}{" · "}{dateText(item.sortAt)}
       </a></li>;
     })}</ul>
     {!query.error&&!query.busy&&query.data?.entries.length===0&&<p>Нет доступных записей.</p>}

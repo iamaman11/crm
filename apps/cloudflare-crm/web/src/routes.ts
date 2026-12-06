@@ -34,7 +34,7 @@ export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
 export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
 export type SearchSource=typeof searchSources[number];
-export type EmailSelection={accountId:string;draftId:string;manage:boolean};
+export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
 export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
@@ -240,14 +240,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   if(path==="telegram"){
     const channels=params.getAll("channel");
     if(channels.length){
-      const ids=params.getAll("accountId"),drafts=params.getAll("draftId"),settings=params.getAll("manage");
-      const accountId=ids[0]??"",draftId=drafts[0]??"",manage=settings[0]==="1";
+      const ids=params.getAll("accountId"),drafts=params.getAll("draftId"),settings=params.getAll("manage"),observations=params.getAll("observationId");
+      const accountId=ids[0]??"",draftId=drafts[0]??"",manage=settings[0]==="1",observationId=observations[0]??"";
       if(channels.length!==1||channels[0]!=="email"||
-        [...params.keys()].some(key=>!["channel","accountId","draftId","manage"].includes(key))||
-        ids.length>1||drafts.length>1||settings.length>1||settings.some(value=>value!=="1")||
-        (ids.length>0&&!validTeamId(accountId))||(drafts.length>0&&(!accountId||!validTeamId(draftId)||manage)))
+        [...params.keys()].some(key=>!["channel","accountId","draftId","manage","observationId"].includes(key))||
+        ids.length>1||drafts.length>1||settings.length>1||observations.length>1||settings.some(value=>value!=="1")||
+        (ids.length>0&&!validTeamId(accountId))||(drafts.length>0&&(!accountId||!validTeamId(draftId)||manage))||
+        (observations.length>0&&(!accountId||drafts.length>0||manage||!/^[a-f0-9]{64}$/.test(observationId))))
         return {kind:"not-found",path:source};
-      return {kind:"section",screen:"telegram",partyId:"",accountId:"",emailSelection:{accountId,draftId,manage}};
+      return {kind:"section",screen:"telegram",partyId:"",accountId:"",emailSelection:{accountId,draftId,manage,...(observationId?{observationId}:{})}};
     }
     const ids=params.getAll("conversationId"),id=ids[0]??"";
     const parties=params.getAll("partyId"),partyId=parties[0]??"";
@@ -489,10 +490,11 @@ export function telegramHref({conversationId,partyId}:{conversationId?:string;pa
   return "#telegram"+(params.size?"?"+params.toString():"");
 }
 
-export function emailHref({accountId="",draftId="",manage=false}:Partial<EmailSelection>={}):string {
+export function emailHref({accountId="",draftId="",manage=false,observationId=""}:Partial<EmailSelection>={}):string {
   const params=new URLSearchParams({channel:"email"});
   if(accountId)params.set("accountId",accountId);
   if(draftId)params.set("draftId",draftId);
+  if(observationId)params.set("observationId",observationId);
   if(manage)params.set("manage","1");
   return "#telegram?"+params.toString();
 }
