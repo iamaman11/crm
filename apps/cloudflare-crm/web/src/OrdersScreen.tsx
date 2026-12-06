@@ -1,8 +1,9 @@
 import {orderStatusLabel,orderMoney} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
-import {Button,Card,FormGrid,PageHeader,TextField} from "@ultimate-crm/ui";
+import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {
-  MemberRole,OrderOperationKind,OrderOperationOutcome,OrderOperationStatus,OrderStatus
+  MemberRole,OrderOperationKind,OrderOperationOutcome,OrderOperationStatus,OrderStatus,
+  OrderSettlementAction,OrderSettlementMatch,OrderSettlementSource
 } from "@ultimate-crm/client/cloudflare";
 import type {Order} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
@@ -18,6 +19,26 @@ function operationStatusLabel(status:OrderOperationStatus):string {
     case OrderOperationStatus.ACKNOWLEDGED:return "подтверждено";
     case OrderOperationStatus.REJECTED:return "отклонено";
     default:return "неизвестно";
+  }
+}
+const settlementSources=[
+  [OrderSettlementSource.BANK_STATEMENT,"Банковская выписка"],
+  [OrderSettlementSource.ERP_EXPORT,"Выгрузка ERP"],
+  [OrderSettlementSource.OTHER_EXTERNAL_RECORD,"Другой внешний источник"],
+] as const;
+const settlementActions=[
+  [OrderSettlementAction.RECORD,"Зарегистрировать"],
+  [OrderSettlementAction.REVIEW,"Рассмотреть"],
+  [OrderSettlementAction.CORRECT,"Исправить"],
+  [OrderSettlementAction.VOID,"Аннулировать"],
+] as const;
+function settlementMatchLabel(value:OrderSettlementMatch):string {
+  switch(value){
+    case OrderSettlementMatch.MATCHED:return "Внутреннее совпадение сумм — не подтверждение оплаты";
+    case OrderSettlementMatch.UNDER:return "Зарегистрированная сумма меньше суммы заказа";
+    case OrderSettlementMatch.OVER:return "Зарегистрированная сумма больше суммы заказа";
+    case OrderSettlementMatch.CURRENCY_MISMATCH:return "Расхождение валют — без конвертации";
+    default:return "Нет активных подтверждений";
   }
 }
 // Display the immutable Quote snapshot using its own authoritative currency precision.
@@ -46,9 +67,23 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
   const [cancelReason,setCancelReason]=useState("");
   const [fulfillmentReference,setFulfillmentReference]=useState("");
   const [cancellationReference,setCancellationReference]=useState("");
+  const selectedOrderId=selected?.orderId??"";
+  const settlement=useQuery(useCallback(async(signal:AbortSignal)=>
+    selectedOrderId?(await api.orders.getOrderSettlement({orderId:selectedOrderId},{signal})).settlement:undefined,
+    [selectedOrderId]));
+  const [settlementAction,setSettlementAction]=useState<OrderSettlementAction>(OrderSettlementAction.RECORD);
+  const [settlementSource,setSettlementSource]=useState<OrderSettlementSource>(OrderSettlementSource.BANK_STATEMENT);
+  const [settlementReference,setSettlementReference]=useState("");
+  const [settlementEvidence,setSettlementEvidence]=useState("");
+  const [settlementAmount,setSettlementAmount]=useState("");
+  const [settlementCurrency,setSettlementCurrency]=useState("");
+  const [settlementAt,setSettlementAt]=useState("");
+  const [settlementReason,setSettlementReason]=useState("");
+  const settlementFactRequired=settlementAction===OrderSettlementAction.RECORD||settlementAction===OrderSettlementAction.CORRECT;
   const refreshOrder=async(id:string)=>{
     setSelected((await api.orders.getOrder({orderId:id})).order);
     await list.reload();
+    if(id===selectedOrderId)await settlement.reload();
   };
   const mutation=useMutation({
     storageKey:"crm.orders.pending.v1",
@@ -56,9 +91,23 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
       (await api.orders.getOrder({orderId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh:({resourceId})=>refreshOrder(resourceId)
   });
-  const busy=mutation.busy||mutation.pending;
+  const settlementMutation=useMutation({
+    storageKey:"crm.orders.settlement.pending.v1",
+    lookup:async({resourceId,key},signal)=>
+      (await api.orders.getOrderSettlement({orderId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:({resourceId})=>refreshOrder(resourceId)
+  });
+  const busy=mutation.busy||mutation.pending||settlementMutation.busy||settlementMutation.pending;
   const open=async(id:string)=>{
-    try{setSelected((await api.orders.getOrder({orderId:id})).order);mutation.changed();}
+    try{
+      setSelected((await api.orders.getOrder({orderId:id})).order);
+      if(id===selectedOrderId)await settlement.reload();
+      mutation.changed();settlementMutation.changed();
+      if(id!==selectedOrderId){
+        setSettlementAction(OrderSettlementAction.RECORD);setSettlementReference("");setSettlementEvidence("");
+        setSettlementAmount("");setSettlementCurrency("");setSettlementAt("");setSettlementReason("");
+      }
+    }
     catch(error){await mutation.reportError(error);}
   };
   const pendingFulfillment=selected?[...selected.operations].reverse().find(op=>
@@ -117,6 +166,65 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
         {op.outcomeAt?" · Время: "+dateText(op.outcomeAt):""}
         {op.outcomeRequestId?" · Request: "+op.outcomeRequestId:" · ожидает подтверждения"}
       </p>)}
+      <h3>Сверка внешних расчётов</h3>
+      <p>Только сведения, зарегистрированные оператором. CRM не проверяет движение денег и не изменяет оплату, исполнение или договор.</p>
+      <QueryNotice query={settlement}/>
+      {settlement.data&&settlement.data.orderId===selected.orderId&&<>
+        <p>Сумма заказа: {orderMoney(selected.quoteCalculation,settlement.data.orderTotal)}</p>
+        <p>Зарегистрировано в валюте заказа: {orderMoney(selected.quoteCalculation,settlement.data.recordedAmount)}</p>
+        <p>{settlementMatchLabel(settlement.data.matchState)}</p>
+        <p>Версия сверки: {settlement.data.version.toString()} · версия заказа: {settlement.data.orderVersion.toString()}</p>
+        <h4>История подтверждений</h4>
+        {settlement.data.events.length===0&&<p>История пуста.</p>}
+        {settlement.data.events.map(event=><div key={event.version.toString()}>
+          <p>v{event.version.toString()} · {settlementActions.find(([action])=>action===event.action)?.[1]}
+            {" · "+(settlementSources.find(([source])=>source===event.source)?.[1]??"Неизвестный источник")}
+            {" · "+event.sourceReference}
+            {" · "+(event.fact?.amount?.minorUnits.toString()??"—")+" минимальных единиц "+(event.fact?.amount?.currencyCode??"")}
+            {" · подтверждение: "+(event.fact?.evidenceReference??"—")}
+            {" · дата источника: "+dateText(event.fact?.occurredAt)}
+            {" · оператор: "+event.actor+" · запись: "+dateText(event.recordedAt)}
+            {" · основание: "+event.reason+" · Request: "+event.requestId}
+          </p>
+        </div>)}
+        {canWrite&&<>
+          <FormGrid>
+            <SelectField label="Действие сверки" value={settlementAction} onChange={e=>
+              setSettlementAction(settlementActions.find(([action])=>String(action)===e.target.value)?.[0]??OrderSettlementAction.RECORD)}>
+              {settlementActions.map(([action,label])=><option key={action} value={action}>{label}</option>)}
+            </SelectField>
+            <SelectField label="Тип внешнего источника" value={settlementSource} onChange={e=>
+              setSettlementSource(settlementSources.find(([source])=>String(source)===e.target.value)?.[0]??OrderSettlementSource.BANK_STATEMENT)}>
+              {settlementSources.map(([source,label])=><option key={source} value={source}>{label}</option>)}
+            </SelectField>
+            <TextField label="Внешний идентификатор расчёта" value={settlementReference} onChange={e=>setSettlementReference(e.target.value)} placeholder="Стабильный уникальный ID с пространством источника"/>
+            {settlementFactRequired&&<>
+              <TextField label="Сумма в минимальных единицах валюты" value={settlementAmount} onChange={e=>setSettlementAmount(e.target.value)} inputMode="numeric" placeholder="Например, 14 для 0.14 USD"/>
+              <TextField label="Валюта расчёта" value={settlementCurrency} onChange={e=>setSettlementCurrency(e.target.value)} placeholder={settlement.data.orderTotal?.currencyCode??"USD"}/>
+              <TextField label="Дата внешнего расчёта" value={settlementAt} onChange={e=>setSettlementAt(e.target.value)} placeholder="ISO 8601"/>
+              <TextField label="Идентификатор подтверждающего материала" value={settlementEvidence} onChange={e=>setSettlementEvidence(e.target.value)} placeholder="Номер выписки / строки / документа"/>
+            </>}
+            <TextField label="Обоснование сверки" value={settlementReason} onChange={e=>setSettlementReason(e.target.value)}/>
+          </FormGrid>
+          <Button disabled={busy||settlement.busy||!!settlement.error||settlement.data.orderVersion!==selected.version||
+            !settlementReference.trim()||!settlementReason.trim()||
+            (settlementFactRequired&&(!/^[1-9]\d{0,18}$/.test(settlementAmount)||BigInt(settlementAmount)>9223372036854775807n||
+              !/^[A-Z]{3}$/.test(settlementCurrency)||!settlementAt.trim()||!settlementEvidence.trim()))}
+            onClick={()=>void settlementMutation.runIntent(()=>{
+              const current=settlement.data;
+              if(!current||current.orderId!==selected.orderId)throw Error("Сверка не загружена");
+              const occurredAt=settlementFactRequired?timestamp(settlementAt):undefined;
+              if(settlementFactRequired&&!occurredAt)throw Error("Дата расчёта обязательна");
+              return prepareMutation(api.orders.applyOrderSettlement,{
+                orderId:selected.orderId,expectedOrderVersion:current.orderVersion,
+                action:settlementAction,source:settlementSource,sourceReference:settlementReference.trim(),
+                ...(settlementFactRequired&&occurredAt?{fact:{amount:{minorUnits:BigInt(settlementAmount),currencyCode:settlementCurrency},
+                  occurredAt,evidenceReference:settlementEvidence.trim()}}:{}),
+                reason:settlementReason.trim(),precondition:{idempotencyKey:settlementMutation.key,expectedVersion:current.version}
+              },selected.orderId);
+            },refreshSelected)}>Сохранить сверку</Button>
+        </>}
+      </>}
       {canWrite&&selected.status===OrderStatus.CONFIRMED&&<>
         <h3>Изменить заказ</h3>
         <FormGrid>
@@ -176,5 +284,6 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
       <Button variant="secondary" disabled={busy} onClick={()=>void open(selected.orderId)}>Обновить заказ</Button>
     </Card>}
     <MutationNotice state={mutation}/>
+    <MutationNotice state={settlementMutation}/>
   </>;
 }

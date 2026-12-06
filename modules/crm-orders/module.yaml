@@ -53,8 +53,14 @@ provides:
     - id: orders.order.reconcile
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ReconcileOrder }
+    - id: orders.settlement.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.GetOrderSettlement }
+    - id: orders.settlement.apply
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ApplyOrderSettlement }
   events: []
-  objects: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]
+  objects: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence]
   ui_extensions:
     - id: orders.navigation
       type: navigation.item
@@ -73,7 +79,7 @@ consumes:
       version: 2.0.0
   events: []
 storage:
-  record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]
+  record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence]
   private_state_namespaces: [crm.orders]
 security:
   data_classes: [internal, confidential, financial]
@@ -87,4 +93,4 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   migrations_path: apps/cloudflare-crm/migrations
-  retained_record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation]
+  retained_record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence]

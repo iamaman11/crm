@@ -2439,6 +2439,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.orders.v2.OrderService/GetOrderSettlement",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ApplyOrderSettlement",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.orders.v2.OrderService/ReconcileOrder",
         RpcPolicy {
             permission: RpcPermission::Read,
