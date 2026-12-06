@@ -1,5 +1,5 @@
-//! Original customer-enrichment immutable provider/mapping definitions.
-//! Configuration only: no provider network, credentials, responses or Party updates.
+//! Original customer-enrichment immutable provider/mapping definitions and preflight.
+//! No provider network, credentials, responses or Party updates.
 use super::{access, bind};
 use crm_customer_enrichment::{
     MappingDraft, MappingNormalization, MappingVersion, ProviderProfileDraft,
@@ -298,6 +298,98 @@ pub(super) async fn mapping(
         .await?
         .map(|s| decode_mapping(&s))
         .transpose()
+}
+
+pub(super) struct RequestPreflight {
+    pub(super) target: crm_customer_enrichment::TargetSnapshot,
+    pub(super) profile: ProviderProfileVersion,
+    pub(super) mapping: MappingVersion,
+    pub(super) evaluated_at_unix_ms: u64,
+    pub(super) blockers: Vec<&'static str>,
+}
+
+pub(super) struct RequestPreflightInput<'a> {
+    pub(super) party_id: &'a str,
+    pub(super) party_version: i64,
+    pub(super) profile_id: &'a str,
+    pub(super) mapping_id: &'a str,
+    pub(super) purpose: &'a str,
+}
+
+/// Original Party and immutable owner definitions are the only sources.
+/// This read is not legal-basis approval, provider readiness or dispatch.
+pub(super) async fn request_preflight(
+    db: &D1Database,
+    tenant: &str,
+    input: RequestPreflightInput<'_>,
+) -> Result<std::result::Result<RequestPreflight, Failure>> {
+    let Some(party) = super::parties::stored(db, tenant, input.party_id).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_PARTY_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let Some(profile) = profile(db, tenant, input.profile_id).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_PROVIDER_PROFILE_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let Some(mapping) = mapping(db, tenant, input.mapping_id).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_MAPPING_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let target = match crm_customer_enrichment::TargetSnapshot::try_new(
+        party.party_id().as_str(),
+        party.version() as u64,
+        mapping.target_field(),
+    ) {
+        Ok(target) => target,
+        Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument))),
+    };
+    let now = super::now_nanos() as u64 / 1_000_000;
+    let mut blockers = Vec::new();
+    if party.version() != input.party_version {
+        blockers.push("party_version_changed");
+    }
+    if mapping.provider_profile_version_id() != profile.version_id() {
+        blockers.push("mapping_profile_mismatch");
+    }
+    if !profile
+        .supported_target_fields()
+        .contains(&mapping.target_field())
+    {
+        blockers.push("target_field_not_supported");
+    }
+    if !profile.is_effective_at(now) {
+        blockers.push("provider_profile_not_effective");
+    }
+    if !profile
+        .purpose_codes()
+        .iter()
+        .any(|purpose| purpose == input.purpose)
+    {
+        blockers.push("purpose_not_permitted_by_profile");
+    }
+    if super::identity_resolution::has_active_lineage(db, tenant, input.party_id).await? {
+        blockers.push("governed_identity_review_required");
+    }
+    if super::parties::stored(db, tenant, input.party_id)
+        .await?
+        .is_none_or(|current| current.version() != party.version())
+        && !blockers.contains(&"party_version_changed")
+    {
+        blockers.push("party_version_changed");
+    }
+    Ok(Ok(RequestPreflight {
+        target,
+        profile,
+        mapping,
+        evaluated_at_unix_ms: now,
+        blockers,
+    }))
 }
 
 #[derive(Deserialize)]

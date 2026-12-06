@@ -116,6 +116,59 @@ impl EnrichmentV2Service {
 }
 impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
     #[worker::send]
+    async fn preview_enrichment(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::PreviewEnrichmentRequest>,
+    ) -> ServiceResult<enrichment_wire::PreviewEnrichmentResponse> {
+        let input = req.to_owned_message();
+        let party = PartyV3Service::valid_id(&input.party_id)?;
+        Self::id(&input.provider_profile_version_id)?;
+        Self::id(&input.mapping_version_id)?;
+        if input.expected_party_version <= 0
+            || input.purpose_code.is_empty()
+            || input.purpose_code.len() > 128
+            || input.purpose_code.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument(
+                "ENRICHMENT_PREVIEW_INPUT_INVALID",
+            ));
+        }
+        let preview = owner::request_preflight(
+            &self.d1()?,
+            &self.actor.tenant,
+            owner::RequestPreflightInput {
+                party_id: party.as_str(),
+                party_version: input.expected_party_version,
+                profile_id: &input.provider_profile_version_id,
+                mapping_id: &input.mapping_version_id,
+                purpose: &input.purpose_code,
+            },
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("PreviewEnrichment", &self.request_id))?;
+        RpcResponse::ok(enrichment_wire::PreviewEnrichmentResponse {
+            party_id: preview.target.resource_id,
+            current_party_version: preview.target.resource_version,
+            target_field: preview.target.target_field.field_name().to_owned(),
+            provider_profile_version_id: preview.profile.version_id().as_str().to_owned(),
+            mapping_version_id: preview.mapping.version_id().as_str().to_owned(),
+            purpose_code: input.purpose_code,
+            configuration_ready: preview.blockers.is_empty(),
+            configuration_blockers: preview
+                .blockers
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            policy_approved: false,
+            provider_execution_available: false,
+            evaluated_at: Some(Self::timestamp(preview.evaluated_at_unix_ms)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn publish_provider_profile(
         &self,
         _ctx: RequestContext,

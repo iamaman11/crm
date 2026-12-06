@@ -883,6 +883,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/PreviewEnrichment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_enrichment.v2.EnrichmentConfigurationService/PublishProviderProfile",
         RpcPolicy {
             permission: RpcPermission::Write,

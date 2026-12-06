@@ -3,12 +3,15 @@ import {Button,Card,RecordPanel,RecordActions,FeedbackPanel,FormGrid,PageHeader,
 import {api,field,timestamp} from "./api";
 import {RawPayloadPolicy} from "@ultimate-crm/client/cloudflare";
 import {enumValue,boundedInt} from "./enumFields";
+import {PartyPicker} from "./Pickers";
+import {partyHref} from "./routes";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 export function EnrichmentScreen() {
   const [profileCursor,setProfileCursor]=useState("");
   const [mappingCursor,setMappingCursor]=useState("");
   const profiles=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listProviderProfiles({page:{pageSize:25,pageToken:profileCursor}},{signal}),[profileCursor]));
   const mappings=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listMappings({page:{pageSize:25,pageToken:mappingCursor}},{signal}),[mappingCursor]));
+  const requestPreview=useReadAction<Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>>();
   const profileDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getProviderProfile>>>();
   const mappingDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getMapping>>>();
   const profileMutation=useMutation({
@@ -35,6 +38,43 @@ export function EnrichmentScreen() {
   const [detailMode,setDetailMode]=useState<"profile"|"mapping"|null>(null);
   return <>
     <PageHeader title="Обогащение данных" description="Неизменяемые версии настроек провайдеров и сопоставлений. Запросы к провайдерам и изменение данных участников пока недоступны." actions={<RecordActions><Button disabled={profileMutation.busy||profileMutation.pending} onClick={()=>{setPublishMode("profile");profileMutation.changed();}}>Новый профиль</Button><Button variant="secondary" disabled={mappingMutation.busy||mappingMutation.pending} onClick={()=>{setPublishMode("mapping");mappingMutation.changed();}}>Новое сопоставление</Button></RecordActions>}/>
+    <Card title="Предварительная проверка задания">
+      <form onSubmit={e=>{
+        e.preventDefault();const data=new FormData(e.currentTarget);
+        void requestPreview.run(async signal=>{
+          const partyId=field(data,"partyId");
+          const party=(await api.partyRecords.getParty({partyId},{signal})).party;
+          if(!party)throw Error("Участник не найден");
+          return api.enrichment.previewEnrichment({
+            partyId,expectedPartyVersion:party.version,
+            providerProfileVersionId:field(data,"profile"),mappingVersionId:field(data,"mapping"),
+            purposeCode:field(data,"purpose")
+          },{signal});
+        });
+      }}><FormGrid>
+        <PartyPicker initialPartyId=""/>
+        <SelectField label="Версия профиля" name="profile" required defaultValue="">
+          <option value="">Выберите профиль из текущей страницы</option>
+          {profiles.data?.profiles.map(p=><option key={p.profileVersionId} value={p.profileVersionId}>{p.providerKey} · {p.profileVersionId}</option>)}
+        </SelectField>
+        <SelectField label="Версия сопоставления" name="mapping" required defaultValue="">
+          <option value="">Выберите сопоставление из текущей страницы</option>
+          {mappings.data?.mappings.map(m=><option key={m.mappingVersionId} value={m.mappingVersionId}>{m.mappingKey} · {m.mappingVersionId}</option>)}
+        </SelectField>
+        <TextField name="purpose" label="Цель обработки" defaultValue="customer_profile_enrichment" required/>
+      </FormGrid><Button type="submit" disabled={requestPreview.busy}>Проверить</Button></form>
+      {requestPreview.error&&<FeedbackPanel tone="danger" title={requestPreview.error}/>}
+      {requestPreview.data&&<div>
+        <p><a href={partyHref(requestPreview.data.partyId)}>Исходная карточка</a> · версия {requestPreview.data.currentPartyVersion.toString()} · поле {requestPreview.data.targetField}</p>
+        <p>{requestPreview.data.configurationReady?"Версии и настройки согласованы на момент проверки.":"Настройки или исходная запись требуют исправления."}</p>
+        <ul>{requestPreview.data.configurationBlockers.map(code=><li key={code}>{({
+          party_version_changed:"Изменилась версия участника",mapping_profile_mismatch:"Сопоставление принадлежит другому профилю",
+          target_field_not_supported:"Поле не поддерживается профилем",provider_profile_not_effective:"Профиль не действует",
+          purpose_not_permitted_by_profile:"Цель не разрешена профилем",governed_identity_review_required:"Требуется проверка канонической записи"
+        } as Record<string,string>)[code]??code}</li>)}</ul>
+        <p>Правовое основание ещё не подтверждено. Запрос провайдеру не отправлен; задание и предложения не созданы.</p>
+      </div>}
+    </Card>
     <Card title="Профили провайдеров"><QueryNotice query={profiles}/>
       {profiles.data?.profiles.map(p=><p key={p.profileVersionId}>
         <Button variant="secondary" onClick={()=>{setDetailMode("profile");void profileDetail.run(signal=>api.enrichment.getProviderProfile({profileVersionId:p.profileVersionId},{signal}));}}>{p.providerKey} · {p.adapterContractVersion}</Button>

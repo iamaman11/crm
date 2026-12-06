@@ -243,6 +243,56 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),enrichmentAuditBefore+7,
    "six tenant-a publishes and one isolated tenant-b publish write audit; replay and denials never do");
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records"),partyCountBefore);
+ // Separate preview fixtures after the frozen configuration assertions.
+ const [target]=await sql("SELECT id,version FROM crm_party_records WHERE tenant='tenant-a' ORDER BY id LIMIT 1");
+ assert.ok(typeof target?.id==="string"&&typeof target.version==="number");
+ const activeProfile=(await fixtureRpc(dispatch,methods.publishProviderProfile,admin,{
+   ...profileInput,providerKey:"preview_registry",effectiveAt:{seconds:1n},expiresAt:undefined,
+   precondition:{idempotencyKey:"enrichment-preview-profile"}
+ })).body.profile;
+ assert.ok(activeProfile);
+ const activeMapping=(await fixtureRpc(dispatch,methods.publishMapping,admin,{
+   ...mappingInput,providerProfileVersionId:activeProfile.profileVersionId,
+   precondition:{idempotencyKey:"enrichment-preview-mapping"}
+ })).body.mapping;
+ assert.ok(activeMapping);
+ const previewInput={partyId:target.id,expectedPartyVersion:BigInt(target.version),
+   providerProfileVersionId:activeProfile.profileVersionId,mappingVersionId:activeMapping.mappingVersionId,
+   purposeCode:"customer_profile_enrichment"};
+ const previewSnapshot=await enrichmentSnapshot();
+ const preview=(await fixtureRpc(dispatch,methods.previewEnrichment,viewer,previewInput)).body;
+ assert.equal(preview.partyId,target.id);
+ assert.equal(preview.currentPartyVersion,BigInt(target.version));
+ assert.equal(preview.targetField,"display_name");
+ assert.equal(preview.policyApproved,false);
+ assert.equal(preview.providerExecutionAvailable,false);
+ assert.equal(preview.configurationBlockers.includes("party_version_changed"),false);
+ assert.equal(preview.configurationBlockers.includes("provider_profile_not_effective"),false);
+ assert.equal(preview.configurationBlockers.includes("mapping_profile_mismatch"),false);
+ const stale=(await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{
+   ...previewInput,expectedPartyVersion:previewInput.expectedPartyVersion+1n
+ })).body;
+ assert.equal(stale.configurationReady,false);
+ assert.ok(stale.configurationBlockers.includes("party_version_changed"));
+ const wrongPurpose=(await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{
+   ...previewInput,purposeCode:"unconfigured_purpose"
+ })).body;
+ assert.ok(wrongPurpose.configurationBlockers.includes("purpose_not_permitted_by_profile"));
+ const expired=(await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{
+   ...previewInput,providerProfileVersionId:profileId,mappingVersionId:mappingId
+ })).body;
+ assert.ok(expired.configurationBlockers.includes("provider_profile_not_effective"));
+ const mismatched=(await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{
+   ...previewInput,mappingVersionId:mappingId
+ })).body;
+ assert.ok(mismatched.configurationBlockers.includes("mapping_profile_mismatch"));
+ await sendFixtureRpc(dispatch,methods.previewEnrichment,tenantB,previewInput,404);
+ await sendFixtureRpc(dispatch,methods.previewEnrichment,null,previewInput,401);
+ assert.deepEqual(await enrichmentSnapshot(),previewSnapshot,"Preview must not mutate definitions, receipts or audit");
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records"),partyCountBefore);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-preflight",result:"PASS",
+   exact_party_version:true,profile_mapping_match:true,purpose_check:true,expired_profile:true,
+   tenant_isolation:true,read_only:true,policy_approved:false,provider_execution:false}));
  console.log(JSON.stringify({event:"crm.native-enrichment-v2",result:"PASS",
    original_owner:"crm.customer-enrichment",immutable:true,tenant_ab:true,replay:true,
    page_bounds:true,d1_audit:true,timestamp_precision:true,provider_execution:"NOT_CONNECTED"}));

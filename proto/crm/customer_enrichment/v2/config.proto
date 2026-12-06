@@ -111,7 +111,33 @@ message ListMappingsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Advisory read of exact current target and immutable definitions.
+message PreviewEnrichmentRequest {
+  string party_id = 1;
+  int64 expected_party_version = 2;
+  string provider_profile_version_id = 3;
+  string mapping_version_id = 4;
+  string purpose_code = 5;
+}
+message PreviewEnrichmentResponse {
+  string party_id = 1;
+  uint64 current_party_version = 2;
+  string target_field = 3;
+  string provider_profile_version_id = 4;
+  string mapping_version_id = 5;
+  string purpose_code = 6;
+  bool configuration_ready = 7;
+  repeated string configuration_blockers = 8;
+  // No dispatch authorization or external execution is established by this read.
+  bool policy_approved = 9;
+  bool provider_execution_available = 10;
+  google.protobuf.Timestamp evaluated_at = 11;
+}
+
 service EnrichmentConfigurationService {
+  rpc PreviewEnrichment(PreviewEnrichmentRequest) returns (PreviewEnrichmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc PublishProviderProfile(PublishProviderProfileRequest) returns (PublishProviderProfileResponse) {
     option idempotency_level = IDEMPOTENT;
   }
