@@ -1744,7 +1744,11 @@ async fn dispatch_tenant(
             continue;
         };
         let changed = candidate.action != "created";
-        let trigger = if changed { "deal_changed" } else { "deal_created" };
+        let trigger = if changed {
+            "deal_changed"
+        } else {
+            "deal_created"
+        };
         if rule.version != candidate.rule_version || rule.trigger != trigger || rule.enabled != 1 {
             continue;
         }

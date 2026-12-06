@@ -131,7 +131,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 Trigger::AUTOMATION_TRIGGER_UNSPECIFIED | Trigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             ) => "deal_created",
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_DEAL_CHANGED) => "deal_changed",
-            _ => return Err(ConnectError::invalid_argument("AUTOMATION_APPROVAL_SOURCE_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_APPROVAL_SOURCE_INVALID",
+                ));
+            }
         };
         let saved = automation::decide_approval(
             &self.d1()?,
@@ -432,12 +436,12 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION) => {
                         ConditionField::SourceVersion
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION) => {
-                        ConditionField::DealEventAction
-                    }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID) => {
-                        ConditionField::PreviousStageId
-                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION,
+                    ) => ConditionField::DealEventAction,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID,
+                    ) => ConditionField::PreviousStageId,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID) => {
                         ConditionField::CurrentStageId
                     }
