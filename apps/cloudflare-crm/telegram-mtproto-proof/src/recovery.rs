@@ -2,7 +2,8 @@
 //! The proof never asks Grammers to advance session update state automatically.
 
 use crate::{
-    NativeTransport, ProviderError, auth::IdentitySession,
+    NativeTransport, ProviderError,
+    auth::IdentitySession,
     runtime_contract::{RuntimeAttachment, RuntimeMediaKind},
 };
 use grammers_client::peer::{Peer, User};
