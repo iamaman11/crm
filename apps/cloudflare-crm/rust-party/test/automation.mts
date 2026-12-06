@@ -5,6 +5,8 @@ import { InteractionService } from "../../../../packages/client/gen/crm/activiti
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -31,6 +33,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...(expectedVersion===undefined?{}:{expectedVersion})});
    const c=CaseService.method,teamId="w8-case-team-"+suffix;
    const q1="w8-case-q1-"+suffix,q2="w8-case-q2-"+suffix,caseId="w8-case-"+suffix;
+   // The shared Sales fixture Account can already be inactive. Use a
+   // dedicated signed Support-compatible Account rather than alter that owner.
+   const partyId="w8-case-party-"+suffix,caseAccountId="w8-case-account-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+     partyId,displayName:partyId,kind:PartyKind.ORGANIZATION,precondition:key("party")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
+     accountId:caseAccountId,primaryPartyId:partyId,name:caseAccountId,precondition:key("account")
+   })).status,200);
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
      email:person,role:1,precondition:key("person")
    })).status,200);
@@ -44,7 +55,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      })).status,200);
    }
    assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
-     caseId,accountId,subject:"Automation assignment",description:"",
+     caseId,accountId:caseAccountId,subject:"Automation assignment",description:"",
      priority:CasePriority.NORMAL,queueId:q1,assigneeIdentity:"native-a@example.test",
      precondition:key("case")
    })).status,200);
@@ -83,6 +94,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(result.body.run?.sourceRecordId,caseId);
      assert.equal(result.body.run?.sourceType,5);
      assert.equal(result.body.run?.status,2);
+     assert.equal((await sql("SELECT account_id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",String(row.task_id)))[0]?.account_id,caseAccountId);
      assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
    }

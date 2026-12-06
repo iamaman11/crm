@@ -92,7 +92,16 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   assert.equal(decisionsBefore.length,1);
   await reloadAutomationWorker();
   assert.deepEqual(await readDecisions(),decisionsBefore,"partial join decision must survive native reload");
-  assert.deepEqual(await readJoin(),beforeReload,"signed approval and receipt readback must survive reload");
+  const afterReload=await readJoin();
+  assert.ok(beforeReload.confirmedMutation&&afterReload.confirmedMutation);
+  // A read has its own request ID, while the original mutation receipt,
+  // resource version, approval evidence and entire run must remain identical.
+  assert.ok(afterReload.confirmedMutation.requestId);
+  assert.notEqual(afterReload.confirmedMutation.requestId,beforeReload.confirmedMutation.requestId);
+  assert.equal(afterReload.confirmedMutation.originalRequestId,secondSaved.body.evidence?.originalRequestId);
+  assert.deepEqual(afterReload,{
+    ...beforeReload,confirmedMutation:{...beforeReload.confirmedMutation,requestId:afterReload.confirmedMutation.requestId}
+  },"signed approval and original receipt readback must survive reload");
   await tick();assert.equal(await count(parallel.run.taskId),0);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,secondVote)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,parallel.input("first"))).status,200);

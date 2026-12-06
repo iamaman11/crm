@@ -95,6 +95,8 @@ function automationErrorLabel(code:string) {
     case "AUTOMATION_WAIT_CALENDAR_INVALID":
     case "AUTOMATION_WAIT_CALENDAR_DEADLINE_INVALID":
       return "Закреплённый рабочий календарь недоступен или срок вне его расчётного горизонта. Проверьте версию календаря; этот запуск не будет выполнен.";
+    case "AUTOMATION_CASE_SOURCE_MISSING":
+      return "Исходное событие назначения обращения не подтверждено. Проверьте историю обращения.";
     case "AUTOMATION_TASK_SOURCE_STALE":
       return "Исходная задача завершена или перенесена до создания результата.";
     case "AUTOMATION_TASK_OWNER_UNAVAILABLE":
