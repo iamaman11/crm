@@ -42,6 +42,12 @@ message CatalogItem {
   crm.contracts.v2.CommercialServiceTerms service_terms = 14;
   CatalogCostSchedule cost_schedule = 15;
 }
+// Portable item-version snapshot; imports create new drafts via the original
+// CatalogService. This is not a backup of transaction or price-book history.
+message CatalogItemMigrationProfile {
+  uint32 profile_version = 1;
+  repeated CatalogItem items = 2;
+}
 message CreateCatalogItemRequest {
   string item_id = 1;
   string version_id = 2;

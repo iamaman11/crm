@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useMemo,useState} from "react";
 import type {FormEvent} from "react";
-import {CatalogItemKind,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
+import {CatalogItemKind,CatalogLifecycle,exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest} from "@ultimate-crm/client/cloudflare";
 import type {
   CatalogItem,PriceBook,ResolvedPrice,CatalogConfiguration,
   ConfigurationOptionGroup,ConfigurationBundle,ConfigurationRule,ConfigurationValidation
@@ -111,6 +111,9 @@ export function CatalogScreen() {
   const [kindFilter,setKindFilter]=useState("");
   const [lifecycleFilter,setLifecycleFilter]=useState("");
   const [bookSearch,setBookSearch]=useState("");
+  const [migrationProfile,setMigrationProfile]=useState("");
+  const [migrationBusy,setMigrationBusy]=useState(false);
+  const [migrationResults,setMigrationResults]=useState<string[]>([]);
 
   const [kind,setKind]=useState(CatalogItemKind.PRODUCT);
   const [createService,setCreateService]=useState(()=>serviceDraft());
@@ -274,6 +277,38 @@ export function CatalogScreen() {
     setEditLifecycle(item.lifecycle);setEditService(serviceDraft(item.serviceTerms));
     setEditCosts(costRows(item.costSchedule));
     setResolved(null);
+  }
+
+  async function exportItemProfile() {
+    if(!selectedItem)return;
+    setError("");setMigrationResults([]);
+    try {
+      const result=await api.catalog.getCatalogItem({itemId:selectedItem.itemId,versionId:selectedItem.versionId});
+      if(!result.item)throw Error("Сервер не вернул выбранную версию.");
+      setMigrationProfile(exportCatalogItemProfile([result.item]));
+    } catch(cause) {setError(errorText(cause));}
+  }
+
+  async function importItemProfile() {
+    if(!canWrite||migrationBusy)return;
+    setMigrationBusy(true);setError("");setNotice("");setMigrationResults([]);
+    try {
+      const entries=parseCatalogItemProfile(migrationProfile);
+      const requests=await Promise.all(entries.map(catalogItemImportRequest));
+      for(const request of requests){
+        try {
+          const result=await api.catalog.createCatalogItem(request);
+          if(!result.item||!result.receipt)throw Error("Нет подтверждения записи. Повторите тот же профиль.");
+          const message=request.sku+" · "+(result.receipt.replayed?"повтор квитанции":"создан черновик")
+            +" · "+(result.receipt.originalRequestId??result.receipt.requestId);
+          setMigrationResults(previous=>[...previous,message]);
+        } catch(cause) {
+          setMigrationResults(previous=>[...previous,request.sku+" · "+errorText(cause)]);
+        }
+      }
+      await refresh();
+    } catch(cause) {setError(errorText(cause));}
+    finally {setMigrationBusy(false);}
   }
 
   async function createItem(event:FormEvent<HTMLFormElement>) {
@@ -522,6 +557,19 @@ export function CatalogScreen() {
     {error?<FeedbackPanel tone="danger" title="Операция не выполнена">{error}</FeedbackPanel>:null}
     {notice?<FeedbackPanel tone="success" title="Готово">{notice}</FeedbackPanel>:null}
 
+    {canWrite&&<section className={styles.section}>
+      <h2>Перенос позиций каталога</h2>
+      <p>Профиль версии 1: экспорт выбранной точной версии, импорт позиций как новых черновиков в текущем рабочем пространстве. История, прайс-листы и внешние доказательства не переносятся. Повтор того же профиля возвращает исходные квитанции; существующие позиции не перезаписываются. Каждая позиция подтверждается отдельно.</p>
+      <label>Профиль переноса каталога<textarea rows={8} value={migrationProfile}
+        disabled={migrationBusy} onChange={event=>setMigrationProfile(event.target.value)}/></label>
+      <div className={styles.actions}>
+        <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedItem}
+          onClick={()=>void exportItemProfile()}>Экспорт выбранной версии</Button>
+        <Button type="button" disabled={busy||migrationBusy||!migrationProfile.trim()}
+          onClick={()=>void importItemProfile()}>Импорт черновиков</Button>
+      </div>
+      {migrationResults.length>0&&<div role="status">{migrationResults.map((result,index)=><p key={index}>{result}</p>)}</div>}
+    </section>}
     <section className={styles.section}>
       <h2>Товары и услуги</h2>
       <div className={styles.filters}>

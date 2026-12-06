@@ -5,6 +5,7 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest} from "../../../../packages/client/src/catalog-item-migration.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string};
 const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();
@@ -373,4 +374,29 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.ok(audit.some(r=>r.action==="catalog.price_book.create"&&r.actor==="native-a@example.test"));
  assert.ok(audit.some(r=>r.action==="catalog.price_entry.create"&&r.actor==="native-a@example.test"));
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action LIKE 'catalog.%'","tenant-a"))[0]?.n??0),26+5);
+ const source=(await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId:standardInput.itemId,versionId:standardInput.versionId})).body.item;
+ assert.ok(source);
+ const portable=exportCatalogItemProfile([source]);
+ const imported=parseCatalogItemProfile(portable);
+ assert.deepEqual(imported,[source],"portable profile retains exact version, timestamps and service terms");
+ assert.throws(()=>parseCatalogItemProfile(exportCatalogItemProfile([source,source])));
+ const command=await catalogItemImportRequest(imported[0]!);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,viewer,command)).status,403);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,command)).status,409,"same-tenant import cannot replace existing item");
+ const target={...source,itemId:"migration-"+randomUUID(),versionId:"migration-"+randomUUID(),sku:"MIG-"+randomUUID().slice(0,8)};
+ const profile=exportCatalogItemProfile([target]);
+ const create=await catalogItemImportRequest(parseCatalogItemProfile(profile)[0]!);
+ const saved=(await fixtureRpc(dispatch,rpc.createCatalogItem,admin,create)).body;
+ assert.equal(saved.item?.versionNumber,1n);
+ assert.equal(saved.item?.publishedAt,undefined);
+ assert.deepEqual(saved.item?.serviceTerms,source.serviceTerms);
+ const again=await catalogItemImportRequest(parseCatalogItemProfile(profile)[0]!);
+ const retry=(await fixtureRpc(dispatch,rpc.createCatalogItem,admin,again)).body;
+ assert.equal(retry.receipt?.replayed,true);
+ assert.equal(retry.receipt?.originalRequestId,saved.receipt?.originalRequestId);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createCatalogItem,admin,{...again,name:"different"})).status,409);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_item_versions WHERE tenant=? AND item_id=?","tenant-a",target.itemId))[0]?.n),1);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_receipts WHERE tenant=? AND resource_id=?","tenant-a",target.itemId))[0]?.n),1);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId:target.itemId})).status,404);
 }
+
