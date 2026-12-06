@@ -1086,7 +1086,11 @@ async fn upsert_runtime_message(
     let provider_message_id = observation.provider_message_id().to_string();
     let conversation_id = stable_id(
         "telegram-conversation",
-        &[observation.tenant().as_str(), observation.account().as_str(), &peer],
+        &[
+            observation.tenant().as_str(),
+            observation.account().as_str(),
+            &peer,
+        ],
     );
     let outbox = bind(
         db,
