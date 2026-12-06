@@ -928,8 +928,7 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let currency_changed = left.currency_code != right.currency_code;
         let economics_changed = left.economics != right.economics;
         let cost_delta = economics_delta(&left, &right, |value| &value.cost_minor)?;
-        let gross_margin_delta =
-            economics_delta(&left, &right, |value| &value.gross_margin_minor)?;
+        let gross_margin_delta = economics_delta(&left, &right, |value| &value.gross_margin_minor)?;
         let net_delta = if currency_changed {
             None
         } else {
