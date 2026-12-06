@@ -969,10 +969,30 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await get())?.waitReleasedAtUnixMillis,BigInt(due.getTime()));
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+
+   // Cross the IANA spring offset transition using the same immutable v1.
+   // Friday 16:30 local plus 60 business minutes reaches Monday 09:30
+   // local; the Monday UTC deadline is an hour earlier after DST.
+   const sunday=new Date(Date.UTC(start.getUTCFullYear(),2,31,15,30));
+   while(sunday.getUTCDay()!==0)sunday.setUTCDate(sunday.getUTCDate()-1);
+   const dstStart=new Date(sunday);dstStart.setUTCDate(dstStart.getUTCDate()-2);
+   const dstDue=new Date(sunday);dstDue.setUTCDate(dstDue.getUTCDate()+1);dstDue.setUTCHours(7,30,0,0);
+   const dstDeal="w8-dst-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dstDeal,accountId,contactId),name:"W8 DST source",precondition:key("dst-deal")
+   })).status,200);
+   await tick(dstStart.getTime());
+   const dstRun=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:dstDeal})).body.run;
+   const dstPending=await dstRun();assert.ok(dstPending);
+   assert.equal(dstPending.waitUntilUnixMillis,BigInt(dstDue.getTime()));
+   await tick(dstDue.getTime()-1);assert.equal((await dstRun())?.attemptCount,0n);
+   await tick(dstDue.getTime());await tick(dstDue.getTime()+1);
+   assert.equal((await dstRun())?.status,2);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",dstPending.taskId))[0]?.n,1);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...put,enabled:false,precondition:{...key("disable"),expectedVersion:1n}
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-business-calendar",result:"PASS",pinned_support_revision:true,
-     iana_timezone:true,weekend_holiday:true,before_at_after:true,one_receipt:true,foreign_calendar_denied:true}));
+     iana_timezone:true,weekend_holiday:true,dst_transition:true,before_at_after:true,one_receipt:true,foreign_calendar_denied:true}));
  }
 }

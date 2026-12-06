@@ -4,6 +4,7 @@ import type {Locator, Page, Response} from "playwright";
 import {AutomationService} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {string} from "../../scripts/json-boundary.mts";
 import type {BrowserSql} from "./browser-boundaries.mts";
@@ -21,7 +22,7 @@ type AutomationMethod = typeof AutomationService.method.putAutomationRule |
   typeof AutomationService.method.decideAutomationApproval |
   typeof AutomationService.method.runInteractionAutomation |
   typeof AutomationService.method.cancelAutomationRun | typeof TaskService.method.createTask |
-  typeof DealService.method.createDeal;
+  typeof DealService.method.createDeal | typeof SlaService.method.saveBusinessCalendar;
 
 export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall,runId,navigate,
   reloadDocument,checkpoint,assertMutation,runScheduled,adminIdentity,nativeCi}: AutomationScenario) {
@@ -286,6 +287,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    checkpoint("SK-08A.3 operator cancellation fences an autonomous pending Task after browser unload");
 
    if(nativeCi&&!adminIdentity.startsWith("service:")){
+     // Create the actual calendar through the existing Support UI and typed
+     // owner, then select its immutable revision in Automation.
+     const calendarId="w8-browser-calendar-"+runId;
+     await navigate("service","Обращения");
+     await page.getByRole("button",{name:"Новый календарь",exact:true}).click();
+     await page.getByLabel("ID календаря",{exact:true}).fill(calendarId);
+     await page.getByLabel("Часовой пояс IANA",{exact:true}).fill("UTC");
+     for(const day of ["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"])
+       await page.getByLabel(day,{exact:true}).fill("00:00-24:00");
+     await mutation(page.getByRole("button",{name:"Сохранить версию календаря",exact:true}),SlaService.method.saveBusinessCalendar);
+     await navigate("automation","Автоматизация");
      const approvalTitle="Browser F2 approval "+runId;
      await page.getByLabel("Событие запуска",{exact:true}).selectOption("3");
      await page.getByLabel("Название новой задачи",{exact:true}).fill(approvalTitle);
@@ -293,6 +305,9 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByLabel("Режим согласования",{exact:true}).selectOption("1");
      await page.getByLabel("Первый согласующий",{exact:true}).selectOption(adminIdentity);
      await page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true}).fill("120");
+     const calendarPicker=page.getByLabel("Рабочий календарь ожидания",{exact:true});
+     await calendarPicker.locator("option").filter({hasText:calendarId+" · UTC · v1"}).waitFor({state:"attached"});
+     await calendarPicker.selectOption(JSON.stringify([calendarId,"1"]));
      await page.getByRole("button",{name:"Добавить группу ИЛИ",exact:true}).click();
      await page.getByLabel("Факт",{exact:true}).selectOption("3");
      await page.getByLabel("Сравнение",{exact:true}).selectOption("3");
@@ -301,6 +316,9 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
      const approvalRuleId=string((await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,approvalTitle))[0]?.id);
      await page.getByRole("region",{name:"Правила автоматизации"}).getByText(approvalTitle,{exact:true}).waitFor();
+     await reloadDocument();
+     await page.getByText("Ожидание до выполнения: 120 сек. · Рабочий календарь "+calendarId+" · Версия 1",{exact:true}).waitFor();
+     assert.equal((await sql("SELECT wait_calendar_id FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,approvalRuleId))[0]?.wait_calendar_id,calendarId);
      const approvalDealTitle="Browser F2 source "+runId;
      await navigate("sales","Сделки");
      await page.getByLabel("Воронка продаж",{exact:true}).selectOption(string(sourceDeal.pipeline_id));
@@ -336,6 +354,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.goto(dealReturnUrl.toString());
      await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
      await page.getByText(/Ожидание завершено/).first().waitFor();
-     checkpoint("W8C typed condition, signed approval, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
+     await page.getByText("Рабочий календарь ожидания: "+calendarId+" · Версия 1",{exact:true}).first().waitFor();
+     checkpoint("W8C typed condition, signed approval, pinned Support calendar, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
    }
 }
