@@ -1421,10 +1421,14 @@ pub(super) async fn dispatch_scheduled(
     let mut tenants = scheduled_tenants(db, &after).await?;
     if tenants.is_empty() && !after.is_empty() {
         // CAS prevents a concurrent invocation from rewinding a newer cursor.
-        let _ = bind(db, "DELETE FROM crm_activity_automation_schedule_cursor WHERE id=1 AND tenant=?", &[JsValue::from_str(&after)])
-            .map_err(|_| storage())?
-            .run()
-            .await;
+        let _ = bind(
+            db,
+            "DELETE FROM crm_activity_automation_schedule_cursor WHERE id=1 AND tenant=?",
+            &[JsValue::from_str(&after)],
+        )
+        .map_err(|_| storage())?
+        .run()
+        .await;
         after.clear();
         tenants = scheduled_tenants(db, &after).await?;
     }
