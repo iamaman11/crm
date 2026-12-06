@@ -184,7 +184,7 @@ export async function verifyOrders(f:Fixture){
   await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
   await verifySettlement(f,orderId,cancelOrderId);
   await verifyLongSettlement(f,cancelOrderId);
-  await verifyOrdersBrowser(f);
+  await verifyOrdersBrowser(f,cancelOrderId);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
     account_owner_resolution:true,versioned_changes:true,cas_race:true,fulfillment_replay:true,
     manual_fulfillment_reconciliation:true,cancellation_outcome:true,tenant_isolation:true,immutable_events:true}));
@@ -367,7 +367,7 @@ async function verifyLongSettlement(f:Fixture,orderId:string){
     page_size:50,correction_review_void_after_200:true,historical_receipt:true,constant_size_receipt:true,physical_audit:true}));
 }
 
-async function verifyOrdersBrowser(f:Fixture){
+async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
   const browser=await chromium.launch({headless:true});
   const orderId="order-browser-"+randomUUID();
   // The accepted fixture has 14 USD minor units total and 4 before charges.
@@ -559,6 +559,22 @@ async function verifyOrdersBrowser(f:Fixture){
       await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
       assert.equal(await page.getByRole("button",{name:"Сохранить сверку",exact:true}).count(),0);
       assert.equal(await page.getByLabel("Действие сверки",{exact:true}).count(),0);
+      // The large immutable history is navigable by a Viewer on mobile.
+      await page.setViewportSize({width:390,height:844});
+      await page.getByRole("button",{name:"Открыть заказ "+longOrderId,exact:true}).click();
+      await page.getByText(/^v205 · Аннулировать/).waitFor();
+      assert.equal(await page.getByText(/^v2 · Зарегистрировать/).count(),0);
+      for(let i=0;i<4;i++){
+        const response=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/GetOrderSettlement")&&r.request().method()==="POST");
+        await page.getByRole("button",{name:"Более ранние события сверки",exact:true}).click();
+        assert.equal((await response).status(),200);
+      }
+      await page.getByText(/^v2 · Зарегистрировать/).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Более ранние события сверки",exact:true}).count(),0);
+      await page.getByRole("button",{name:"К последним событиям сверки",exact:true}).click();
+      await page.getByText(/^v205 · Аннулировать/).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Сохранить сверку",exact:true}).count(),0);
+      console.log(JSON.stringify({event:"crm.browser.order-settlement-history",result:"PASS",mobile:true,viewer:true,oldest_and_newest:true}));
     }finally{await viewerContext.close();}
   }finally{await browser.close();}
 }

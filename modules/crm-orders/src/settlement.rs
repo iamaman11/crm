@@ -426,7 +426,11 @@ mod tests {
         assert!(apply(&mut state, &command("unknown", 1, "USD")).is_err());
         assert!(apply(&mut state, &command("b", -1, "USD")).is_err());
         assert!(apply(&mut state, &command("b", 1, "ZZZ")).is_err());
-        assert!(state.apply(1, &first, None, "admin", "request", 20).is_err());
+        assert!(
+            state
+                .apply(1, &first, None, "admin", "request", 20)
+                .is_err()
+        );
         assert_eq!(state, previous);
     }
 }

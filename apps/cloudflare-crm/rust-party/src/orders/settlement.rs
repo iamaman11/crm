@@ -21,11 +21,7 @@ fn corrupt() -> worker::Error {
     worker::Error::RustError("ORDERS_SETTLEMENT_SNAPSHOT_CORRUPT".into())
 }
 
-async fn load(
-    db: &D1Database,
-    tenant: &str,
-    order_id: &str,
-) -> Result<Option<Settlement>> {
+async fn load(db: &D1Database, tenant: &str, order_id: &str) -> Result<Option<Settlement>> {
     let row = bind(
         db,
         "SELECT o.snapshot,(SELECT e.state FROM crm_order_settlement_events e WHERE e.tenant=o.tenant AND e.order_id=o.order_id ORDER BY e.version DESC LIMIT 1) state FROM crm_order_records o WHERE o.tenant=? AND o.order_id=?",

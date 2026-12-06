@@ -43,8 +43,8 @@ BEFORE INSERT ON crm_order_settlement_events BEGIN
   ) THEN RAISE(ABORT,'ORDERS_SETTLEMENT_REFERENCE_MISSING') END;
   SELECT CASE WHEN EXISTS(
     SELECT 1 FROM crm_order_settlement_events e
-      WHERE e.tenant=NEW.tenant AND e.source=NEW.source
-        AND e.source_reference=NEW.source_reference AND e.action='void'
+      WHERE e.tenant=NEW.tenant AND e.order_id=NEW.order_id
+        AND e.source=NEW.source AND e.source_reference=NEW.source_reference AND e.action='void'
   ) THEN RAISE(ABORT,'ORDERS_SETTLEMENT_REFERENCE_VOID') END;
   SELECT CASE WHEN NEW.version>2 AND NOT EXISTS(
     SELECT 1 FROM crm_order_settlement_events e
