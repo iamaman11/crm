@@ -1284,3 +1284,154 @@ pub(super) async fn evaluate_typed(
         failed_count,
     }))
 }
+
+#[derive(Deserialize)]
+struct PrivacyQualityRow {
+    id: String,
+    version: String,
+    state: String,
+}
+
+/// Current reference-only contribution from the original Data Quality
+/// owner. Shared rule/profile definitions are not subject records. Include
+/// every persisted evaluation and observation, not just the latest result.
+pub(super) async fn privacy_scope_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32)> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_data_quality as quality;
+    use crm_module_sdk::{DataClass, RetentionPolicyId};
+
+    // Each fixed query uses the original owner's foreign keys and applies
+    // the tenant and subject predicates before the ordered keyset limit.
+    // Immutable child records have version 1; Party version is not a
+    // substitute for their resource version.
+    let queries = [
+        (
+            "evaluation-job",
+            "SELECT id,CAST(version AS TEXT) AS version,state FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+            quality::PARTY_EVALUATION_JOB_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "evaluation-input",
+            "SELECT i.job_id AS id,'1' AS version,i.state FROM crm_data_quality_evaluation_inputs i JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id WHERE j.tenant=? AND j.party_id=? AND i.job_id>? ORDER BY i.job_id LIMIT ?",
+            quality::PARTY_EVALUATION_INPUT_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "rule-outcome",
+            "SELECT o.outcome_id AS id,'1' AS version,o.state FROM crm_data_quality_rule_outcomes o JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id WHERE j.tenant=? AND j.party_id=? AND o.outcome_id>? ORDER BY o.outcome_id LIMIT ?",
+            quality::RULE_OUTCOME_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "completeness-result",
+            "SELECT c.id,'1' AS version,c.state FROM crm_data_quality_completeness_results c JOIN crm_data_quality_evaluation_jobs j ON j.tenant=c.tenant AND j.id=c.job_id WHERE j.tenant=? AND j.party_id=? AND c.id>? ORDER BY c.id LIMIT ?",
+            quality::PARTY_COMPLETENESS_RESULT_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "finding",
+            "SELECT id,CAST(version AS TEXT) AS version,state FROM crm_data_quality_findings WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+            quality::FINDING_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "finding-observation",
+            "SELECT o.id,'1' AS version,o.state FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant=? AND f.party_id=? AND o.id>? ORDER BY o.id LIMIT ?",
+            quality::FINDING_OBSERVATION_STATE_RETENTION_POLICY_ID,
+        ),
+    ];
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    for (kind, sql, retention_id) in queries {
+        let retention = RetentionPolicyId::try_new(retention_id)
+            .map_err(|_| error("DATA_QUALITY_PRIVACY_RETENTION_INVALID"))?;
+        let mut after = String::new();
+        loop {
+            let rows = bind(
+                db,
+                sql,
+                &[
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(party_id),
+                    JsValue::from_str(&after),
+                    JsValue::from_f64(100.0),
+                ],
+            )?
+            .all()
+            .await?
+            .results::<PrivacyQualityRow>()?;
+            pages = pages
+                .checked_add(1)
+                .ok_or_else(|| error("DATA_QUALITY_PRIVACY_PAGE_OVERFLOW"))?;
+            let terminal = rows.len() < 100;
+            for row in rows {
+                let state = row.state.as_bytes();
+                // Validate original typed snapshots against the indexed
+                // identity and tenant before projecting only references.
+                let matches = match kind {
+                    "evaluation-job" => {
+                        let value = decode_party_evaluation_job_state(state)
+                            .map_err(|e| error(e.code))?;
+                        value.job_id().as_str() == row.id
+                            && value.party_id().as_str() == party_id
+                    }
+                    "evaluation-input" => {
+                        let value = decode_party_evaluation_input_state(state)
+                            .map_err(|e| error(e.code))?;
+                        value.job_id().as_str() == row.id
+                            && value.party_id().as_str() == party_id
+                    }
+                    "rule-outcome" => {
+                        let value = decode_rule_outcome_state(state).map_err(|e| error(e.code))?;
+                        value.outcome_id() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "completeness-result" => {
+                        let value = decode_party_completeness_result_state(state)
+                            .map_err(|e| error(e.code))?;
+                        value.result_id() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "finding" => {
+                        let value = decode_finding_state(state).map_err(|e| error(e.code))?;
+                        value.finding_id() == row.id
+                            && value.party_id().as_str() == party_id
+                            && value.tenant_id().as_str() == tenant
+                    }
+                    "finding-observation" => {
+                        let value =
+                            decode_finding_observation_state(state).map_err(|e| error(e.code))?;
+                        value.observation_id() == row.id
+                            && value.party_id().as_str() == party_id
+                            && value.tenant_id().as_str() == tenant
+                    }
+                    _ => false,
+                };
+                if !matches || row.id <= after {
+                    return Err(error("DATA_QUALITY_PRIVACY_SCOPE_MISMATCH"));
+                }
+                let evidence = if matches!(kind, "evaluation-input" | "finding") {
+                    EvidenceClass::RetainMinimizedEvidence
+                } else {
+                    EvidenceClass::ImmutableRequiredEvidence
+                };
+                resources.push(
+                    ScopeResource::new(
+                        format!("crm.data-quality.{kind}"),
+                        record_id(&row.id)?,
+                        row.version
+                            .parse::<u64>()
+                            .map_err(|_| error("DATA_QUALITY_PRIVACY_VERSION_INVALID"))?,
+                        DataClass::Personal,
+                        evidence,
+                        retention.clone(),
+                    )
+                    .map_err(|e| error(e.code()))?,
+                );
+                after = row.id;
+            }
+            if terminal {
+                break;
+            }
+        }
+    }
+    Ok((resources, pages))
+}

@@ -1,6 +1,8 @@
 //! D1 operations for the original PrivacyCase domain. No HTTP/JSON business API.
 //! Signed own-scope preview is reference-only, not an execution authorization.
-use super::{access, accounts, bind, consents, contact_points, now_nanos, parties, party_relationships};
+use super::{
+    access, accounts, bind, consents, contact_points, now_nanos, parties, party_relationships,
+};
 use crm_consents::CONSENT_AUTHORIZATION_STATE_RETENTION_POLICY_ID;
 use crm_contact_points::{
     CONTACT_POINT_STATE_RETENTION_POLICY_ID, ContactPointKind, ContactPointStatus,
@@ -706,10 +708,12 @@ pub(super) async fn preview_own_scope(
     }
     let registry = OwnerScopeRegistry::canonical_v2().map_err(as_scope_error)?;
     let communications = super::telegram_privacy::inventory(db, tenant, id).await?;
+    let (quality_resources, quality_pages) =
+        super::data_quality::privacy_scope_inventory(db, tenant, id).await?;
     let tenant_id = TenantId::try_new(tenant.to_owned())
         .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_TENANT_INVALID".into()))?;
     let cursor_digest: [u8; 32] = Sha256::digest(b"").into();
-    let mut contributions = Vec::with_capacity(7);
+    let mut contributions = Vec::with_capacity(8);
     let mut missing_owner_module_ids = Vec::new();
     for contract in registry.contracts() {
         let owner = contract.owner_module_id().as_str();
@@ -734,6 +738,7 @@ pub(super) async fn preview_own_scope(
             "crm.party-relationships" => Some((relationship_resources.clone(), relationship_pages)),
             "crm.customer-accounts" => Some((account_resources.clone(), account_pages)),
             "crm.identity-resolution" => Some((identity_resources.clone(), identity_pages)),
+            "crm.data-quality" => Some((quality_resources.clone(), quality_pages)),
             _ => None,
         };
         let Some((resources, pages)) = resources else {

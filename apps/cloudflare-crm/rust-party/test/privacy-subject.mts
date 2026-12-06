@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { DataQualityDefinitionService, DataQualityEvaluationService } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
@@ -116,6 +117,36 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,AccountService.method.updateAccount,admin,{
    accountId:ownAccountId,name:"Privacy retained account",status:2,
    precondition:{expectedVersion:1n,idempotencyKey:"privacy-account-update-"+randomUUID()}});
+ // Reuse the already published original-owner definitions to create real
+ // evaluation records for this signed subject, without fixture SQL writes.
+ const definition=DataQualityDefinitionService.method;
+ const rules=(await fixtureRpc(dispatch,definition.getLatestPartyRuleSetVersion,admin,{}))
+   .body.ruleSetVersion?.ruleSetVersionRef;
+ const profile=(await fixtureRpc(dispatch,definition.getLatestPartyCompletenessProfileVersion,admin,{}))
+   .body.completenessProfileVersion?.completenessProfileVersionRef;
+ assert.ok(rules);
+ assert.ok(profile);
+ const qualityJob=(await fixtureRpc(dispatch,DataQualityEvaluationService.method.requestPartyEvaluation,admin,{
+   partyId:pagingPersonId,ruleSetVersionRef:rules,completenessProfileVersionRef:profile,
+   expectedPartyResourceVersion:1n,precondition:{idempotencyKey:"privacy-quality-"+randomUUID()}
+ })).body.evaluationJob?.evaluationJobRef?.evaluationJobId;
+ assert.ok(qualityJob);
+ const expectedQuality: {type:string;id:unknown;version:unknown}[]=[];
+ for(const [type,statement] of [
+   ["evaluation-job","SELECT id,version FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=?"],
+   ["evaluation-input","SELECT i.job_id AS id,1 AS version FROM crm_data_quality_evaluation_inputs i JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id WHERE j.tenant=? AND j.party_id=?"],
+   ["rule-outcome","SELECT o.outcome_id AS id,1 AS version FROM crm_data_quality_rule_outcomes o JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id WHERE j.tenant=? AND j.party_id=?"],
+   ["completeness-result","SELECT c.id,1 AS version FROM crm_data_quality_completeness_results c JOIN crm_data_quality_evaluation_jobs j ON j.tenant=c.tenant AND j.id=c.job_id WHERE j.tenant=? AND j.party_id=?"],
+   ["finding","SELECT id,version FROM crm_data_quality_findings WHERE tenant=? AND party_id=?"],
+   ["finding-observation","SELECT o.id,1 AS version FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant=? AND f.party_id=?"],
+ ] as const){
+   for(const row of await sql(statement+" ORDER BY id","tenant-a",pagingPersonId)){
+     expectedQuality.push({type:"crm.data-quality."+type,id:row.id,version:row.version});
+   }
+ }
+ assert.ok(expectedQuality.some(x=>x.type==="crm.data-quality.evaluation-input"&&x.id===qualityJob));
+ assert.ok(expectedQuality.some(x=>x.type==="crm.data-quality.rule-outcome"));
+ assert.ok(expectedQuality.some(x=>x.type==="crm.data-quality.completeness-result"));
  const expectedAccounts=await sql(
    "SELECT id,version FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS "+
    "(SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?)) ORDER BY id",
@@ -148,11 +179,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(preview.body.canonicalPartyId,pagingPersonId);
  assert.equal(preview.body.registryDigest?.length,32);
  assert.deepEqual(preview.body.owners.map(o=>o.ownerModuleId),
-   ["crm.communications","crm.consents","crm.contact-points","crm.customer-accounts","crm.identity-resolution","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
- assert.equal(preview.body.owners.length,7);
+   ["crm.communications","crm.consents","crm.contact-points","crm.customer-accounts","crm.data-quality","crm.identity-resolution","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
+ assert.equal(preview.body.owners.length,8);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.communications")?.resourceCount,0,
    "A verified subject with no linked Telegram identity has an empty Communications inventory");
- assert.deepEqual(preview.body.missingOwnerModuleIds,["crm.customer-data-operations","crm.customer-enrichment","crm.data-quality"]);
+ assert.deepEqual(preview.body.missingOwnerModuleIds,["crm.customer-data-operations","crm.customer-enrichment"]);
  assert.ok(!preview.body.missingOwnerModuleIds.includes("crm.consents"));
  assert.ok(preview.body.owners.every(o=>o.pageCount>=1));
  const scopedConsents=preview.body.resources.filter(x=>x.ownerModuleId==="crm.consents");
@@ -171,6 +202,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const scopedIdentity=preview.body.resources.filter(x=>x.ownerModuleId==="crm.identity-resolution");
  assert.deepEqual(scopedIdentity.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedIdentity);
  assert.ok(scopedIdentity.every(x=>x.evidenceClass==="immutable_required_evidence"));
+ const scopedQuality=preview.body.resources.filter(x=>x.ownerModuleId==="crm.data-quality");
+ const qualityKey=(x:{type:string;id:unknown})=>x.type+":"+String(x.id);
+ const sortQuality=(a:{type:string;id:unknown},b:{type:string;id:unknown})=>
+   qualityKey(a)<qualityKey(b)?-1:qualityKey(a)>qualityKey(b)?1:0;
+ assert.deepEqual(scopedQuality.map(x=>({type:x.resourceType,id:x.resourceId,version:Number(x.resourceVersion)})).sort(sortQuality),
+   expectedQuality.sort(sortQuality),"Every subject-linked quality record matches native D1, excluding unrelated subjects");
+ assert.ok(scopedQuality.some(x=>x.resourceType==="crm.data-quality.evaluation-input"&&
+   x.evidenceClass==="retain_minimized_evidence"&&
+   x.retentionPolicyId==="crm.data_quality.evaluation_input"));
 
  assert.ok(preview.body.owners.every(o=>o.contributionDigest?.length===32));
  assert.ok(preview.body.resources.some(x=>x.resourceId===pagingPersonId
@@ -263,7 +303,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
-   scope_complete:false,covered_owners:7,missing_owners:3,
+   scope_complete:false,covered_owners:8,missing_owners:2,
+   quality_inventory_matches_d1:true,
    inactive_account:true,retained_unmerged_lineage:true,counterparty_excluded:true,
    versioned_owner_registry:true,owner_digests:true,tenant_isolation:true,
    unauthorized_denied:true,read_only_no_audit:true,not_export_eligible:true}));
