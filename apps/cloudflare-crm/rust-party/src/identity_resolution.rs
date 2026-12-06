@@ -625,7 +625,19 @@ pub(super) struct CreateMergeInput {
     pub(super) survivor_party_id: String,
     pub(super) survivor_version: i64,
     pub(super) reason: String,
+    pub(super) reviewed_candidate: Option<(String, i64)>,
 }
+
+const REVIEWED_DECISION_PREFIX: &str = "candidate-review-v1/";
+pub(super) fn reviewed_decision_ref(operation: &MergeOperation) -> Option<(&str, i64)> {
+    let (id, version) = operation
+        .decision_ref()
+        .as_str()
+        .strip_prefix(REVIEWED_DECISION_PREFIX)?
+        .rsplit_once('/')?;
+    Some((id, version.parse().ok()?))
+}
+
 pub(super) async fn create_merge_typed(
     db: &D1Database,
     actor: &access::Actor,
@@ -640,6 +652,7 @@ pub(super) async fn create_merge_typed(
         survivor_party_id,
         survivor_version,
         reason,
+        reviewed_candidate,
     } = input;
     let tenant = &actor.tenant;
     if !(8..=120).contains(&key.len()) {
@@ -648,15 +661,29 @@ pub(super) async fn create_merge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
-    let hash = merge_digest(&json!([
-        "merge",
-        operation_id,
-        source_party_id,
-        source_version,
-        survivor_party_id,
-        survivor_version,
-        reason
-    ]));
+    let hash = if let Some((id, version)) = &reviewed_candidate {
+        merge_digest(&json!([
+            "merge-reviewed-v1",
+            operation_id,
+            source_party_id,
+            source_version,
+            survivor_party_id,
+            survivor_version,
+            reason,
+            id,
+            version
+        ]))
+    } else {
+        merge_digest(&json!([
+            "merge",
+            operation_id,
+            source_party_id,
+            source_version,
+            survivor_party_id,
+            survivor_version,
+            reason
+        ]))
+    };
     let existing = stored_merge(db, tenant, &operation_id).await;
     if let Some(old) = merge_receipt(db, tenant, key).await? {
         return committed_merge(old, &hash, &operation_id, 1, request_id);
@@ -691,6 +718,64 @@ pub(super) async fn create_merge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
+    let pair = match (|| {
+        CanonicalPartyPair::try_new(
+            PartyReference::try_new(source_party_id.clone())?,
+            PartyReference::try_new(survivor_party_id.clone())?,
+        )
+    })() {
+        Ok(pair) => pair,
+        Err(error) => return Ok(Err(candidate_fault(error))),
+    };
+    let candidate_id = match candidate_domain::DuplicateCandidateCaseId::for_pair(&pair) {
+        Ok(id) => id,
+        Err(error) => return Ok(Err(candidate_fault(error))),
+    };
+    let candidate = candidate_case_row(db, tenant, candidate_id.as_str()).await?;
+    let decision_ref = match (reviewed_candidate, candidate) {
+        (None, None) => operation_id.clone(),
+        (Some((id, version)), Some(row)) => {
+            let case = row.case()?;
+            let evidence = case.current_evidence();
+            let (left_version, right_version) = if pair.left().as_str() == source_party_id {
+                (source_version, survivor_version)
+            } else {
+                (survivor_version, source_version)
+            };
+            if id != candidate_id.as_str()
+                || version != case.version()
+                || candidate_status(&case) != "confirmed_duplicate"
+                || evidence.left_party_version() != left_version
+                || evidence.right_party_version() != right_version
+            {
+                return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_STALE")));
+            }
+            let left = contact_points::load(db, tenant, &row.left_contact).await?;
+            let right = contact_points::load(db, tenant, &row.right_contact).await?;
+            let now = now_nanos();
+            let (Some(left), Some(right)) = (left, right) else {
+                return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_STALE")));
+            };
+            if left.version() != row.left_contact_version
+                || right.version() != row.right_contact_version
+                || left.party_ref().as_str() != pair.left().as_str()
+                || right.party_ref().as_str() != pair.right().as_str()
+                || left.kind() != ContactPointKind::Email
+                || right.kind() != ContactPointKind::Email
+                || left.status() != ContactPointStatus::Active
+                || right.status() != ContactPointStatus::Active
+                || !left.is_valid_at(now)
+                || !right.is_valid_at(now)
+                || !left.verification().is_verified()
+                || !right.verification().is_verified()
+                || left.normalized_value() != right.normalized_value()
+            {
+                return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_STALE")));
+            }
+            format!("{REVIEWED_DECISION_PREFIX}{id}/{version}")
+        }
+        _ => return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_REQUIRED"))),
+    };
     // Repeat the known direct reference inventory before committing a canonical
     // link. Fail closed if its source cannot be read. All owner IDs stay intact.
     let _references =
@@ -725,7 +810,7 @@ pub(super) async fn create_merge_typed(
             Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
         },
         survivor_party_version: survivor_version,
-        decision_ref: match DecisionReference::try_new(operation_id.clone()) {
+        decision_ref: match DecisionReference::try_new(decision_ref) {
             Ok(x) => x,
             Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
         },

@@ -25,6 +25,13 @@ impl IdentityV2Service {
                 .unmerge_decision()
                 .map(|d| d.reason().as_str().to_owned()),
             decided_by: operation.decided_by().as_str().to_owned(),
+            reviewed_candidate: identity_resolution::reviewed_decision_ref(operation)
+                .map(|(id, version)| identity_wire::ReviewedCandidateReference {
+                    case_id: id.to_owned(),
+                    case_version: version,
+                    ..Default::default()
+                })
+                .into(),
             survivorship: operation
                 .survivorship()
                 .iter()
@@ -386,6 +393,18 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 "merge create must not include expected_version",
             ));
         }
+        let reviewed_candidate = input
+            .reviewed_candidate
+            .as_option()
+            .map(|reference| {
+                Ok::<_, ConnectError>((
+                    PartyV3Service::valid_id(&reference.case_id)?
+                        .as_str()
+                        .to_owned(),
+                    reference.case_version,
+                ))
+            })
+            .transpose()?;
         let db = self.d1()?;
         let committed = identity_resolution::create_merge_typed(
             &db,
@@ -397,6 +416,7 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 survivor_party_id: survivor.as_str().to_owned(),
                 survivor_version: input.survivor_party_version,
                 reason: input.reason,
+                reviewed_candidate,
             },
             &pre.idempotency_key,
             &self.request_id,

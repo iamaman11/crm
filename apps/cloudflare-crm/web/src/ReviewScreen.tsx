@@ -26,8 +26,8 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const candidates=useQuery(useCallback((signal:AbortSignal)=>api.identityResolution.findSharedEmailCandidates({page:{pageSize:25,pageToken:cursor}},{signal}),[cursor]));
   const activeCandidate=candidates.data?.candidates.find(c=>
     c.firstContactPointId+":"+c.secondContactPointId===selectedCandidate);
-  const reviewFirst=activeCandidate?.firstParty?.partyId??"";
-  const reviewSecond=activeCandidate?.secondParty?.partyId??"";
+  const reviewFirst=activeCandidate?.firstParty?.partyId??comparison.data?.firstParty?.partyId??"";
+  const reviewSecond=activeCandidate?.secondParty?.partyId??comparison.data?.secondParty?.partyId??"";
   const candidateReview=useQuery(useCallback(async(signal:AbortSignal)=>
     reviewFirst&&reviewSecond?api.identityResolution.getDuplicateCandidateCase({
       firstPartyId:reviewFirst,secondPartyId:reviewSecond
@@ -82,6 +82,10 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     comparison.data.secondParty:undefined;
   const survivor=source?.partyId===comparison.data?.firstParty?.partyId?
     comparison.data?.secondParty:source?comparison.data?.firstParty:undefined;
+  const mergeReview=candidateReview.data?.candidateCase;
+  const matchingReview=mergeReview&&source&&survivor&&
+    [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(source.partyId)&&
+    [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(survivor.partyId)?mergeReview:undefined;
   const recordMerge=()=>void mergeMutation.runIntent(()=> {
     if(!confirmedIdentity||!source||!survivor)throw Error("Необходимо подтвердить обе записи и выбрать исходную.");
     return prepareMutation(api.identityResolution.mergeParty,{
@@ -89,6 +93,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
       sourcePartyId:source.partyId,sourcePartyVersion:source.version,
       survivorPartyId:survivor.partyId,survivorPartyVersion:survivor.version,
       reason:"manual_identity_review",
+      reviewedCandidate:matchingReview?{caseId:matchingReview.caseId,caseVersion:matchingReview.version}:undefined,
       precondition:{idempotencyKey:mergeMutation.key}
     },mergeId);
   },async()=>{
@@ -187,10 +192,13 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.
           {" "}Имя канонической записи — из выбранного участника, версия {survivor.version.toString()}.
           {" "}Исходное имя не перезаписывается.</p>}
+        {matchingReview&&<p>Решение о кандидате: {matchingReview.status} · версия {matchingReview.version.toString()}.
+          Для объединения требуется подтверждённое и актуальное решение.</p>}
         <label><input type="checkbox" checked={confirmedIdentity}
           onChange={e=>{setConfirmedIdentity(e.target.checked);mergeMutation.changed();}}/>
           Я вручную проверил личность/организацию и подтверждаю, что это дубликат; совпадение email не является достаточным основанием.</label>{" "}
-        <Button disabled={!confirmedIdentity||!source||!survivor||mergeMutation.busy||mergeMutation.pending}
+        <Button disabled={!confirmedIdentity||!source||!survivor||
+          (!!matchingReview&&matchingReview.status!=="confirmed_duplicate")||mergeMutation.busy||mergeMutation.pending}
           onClick={recordMerge}>Подтвердить объединение</Button>
       </>}
       <MutationNotice state={mergeMutation}/>
@@ -201,6 +209,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         <a href={partyHref(operation.sourcePartyId)}>Исходная запись</a>{" → "}
         <a href={partyHref(operation.survivorPartyId)}>каноническая запись</a>
         {" · "}{operation.reason}
+        {operation.reviewedCandidate&&<p>Решение кандидата: {operation.reviewedCandidate.caseId} · версия {operation.reviewedCandidate.caseVersion.toString()}</p>}
         {operation.survivorship.length===0?<p>Происхождение полей для прежнего решения не записано.</p>:
           <ul>{operation.survivorship.map(field=><li key={field.fieldPath}>
             {field.fieldPath==="display_name"?"Имя":field.fieldPath}:{" "}

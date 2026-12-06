@@ -331,3 +331,46 @@ CREATE INDEX crm_party_source_identity_privacy
 CREATE INDEX crm_party_source_observation_privacy
  ON crm_party_source_field_observations(tenant,party_id,operation_key,field_path);
 
+
+-- Reviewed pairs cannot bypass their review using the legacy manual route.
+-- The original lineage state and receipt preserve the exact review reference.
+CREATE TRIGGER crm_identity_merge_review_guard BEFORE INSERT ON crm_identity_merge_records
+WHEN json_extract(NEW.state,'$.decision_ref') GLOB 'candidate-review-v1/*'
+ OR EXISTS(SELECT 1 FROM crm_identity_candidate_cases c WHERE c.tenant=NEW.tenant
+   AND c.left_party=min(NEW.source_party,NEW.survivor_party)
+   AND c.right_party=max(NEW.source_party,NEW.survivor_party))
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_identity_candidate_cases c
+   JOIN crm_contact_point_records a ON a.tenant=c.tenant AND a.id=c.left_contact
+   JOIN crm_contact_point_records b ON b.tenant=c.tenant AND b.id=c.right_contact
+   WHERE c.tenant=NEW.tenant AND c.status='confirmed_duplicate'
+    AND c.left_party=min(NEW.source_party,NEW.survivor_party)
+    AND c.right_party=max(NEW.source_party,NEW.survivor_party)
+    AND json_extract(NEW.state,'$.decision_ref')='candidate-review-v1/'||c.id||'/'||c.version
+    AND json_extract(c.state,'$.evidence_history[#-1].left_party_version')=
+      CASE WHEN c.left_party=NEW.source_party THEN json_extract(NEW.state,'$.source_party_version')
+        ELSE json_extract(NEW.state,'$.survivor_party_version') END
+    AND json_extract(c.state,'$.evidence_history[#-1].right_party_version')=
+      CASE WHEN c.right_party=NEW.source_party THEN json_extract(NEW.state,'$.source_party_version')
+        ELSE json_extract(NEW.state,'$.survivor_party_version') END
+    AND a.party_id=c.left_party AND b.party_id=c.right_party
+    AND a.version=c.left_contact_version AND b.version=c.right_contact_version
+    AND json_extract(a.state,'$.kind')='email' AND json_extract(b.state,'$.kind')='email'
+    AND json_extract(a.state,'$.status')='active' AND json_extract(b.state,'$.status')='active'
+    AND json_extract(a.state,'$.verification.state')='verified'
+    AND json_extract(b.state,'$.verification.state')='verified'
+    AND json_extract(a.state,'$.normalized_value')=json_extract(b.state,'$.normalized_value')
+    AND COALESCE(json_extract(a.state,'$.valid_from_unix_nanos'),0)<=
+      CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+    AND COALESCE(json_extract(b.state,'$.valid_from_unix_nanos'),0)<=
+      CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+    AND COALESCE(json_extract(a.state,'$.valid_until_unix_nanos'),9223372036854775807)>
+      CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+    AND COALESCE(json_extract(b.state,'$.valid_until_unix_nanos'),9223372036854775807)>
+      CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000
+ ) THEN RAISE(ABORT,'IDENTITY_MERGE_REVIEW_STALE_OR_REQUIRED') END;
+END;
+CREATE TRIGGER crm_identity_merge_review_immutable BEFORE UPDATE ON crm_identity_merge_records
+WHEN json_extract(NEW.state,'$.decision_ref') IS NOT json_extract(OLD.state,'$.decision_ref')
+BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_DECISION_IMMUTABLE'); END;

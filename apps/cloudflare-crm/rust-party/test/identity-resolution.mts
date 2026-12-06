@@ -665,5 +665,33 @@ export async function verifyIdentityCandidateScale(
    original_case:true,tenant_isolation:true,viewer_denied:true,source_cas:true,
    no_unverified_confirmation:true,terminal_history:true,receipt_replay:true,no_merge:true,
    contact_version_refresh:true,audit_rollback:true,verified_operator_confirmation:true}));
+ const linkedMerge=boundaryIntent(scalePrefix+"review-linked-merge",verifiedPair[0],verifiedPair[1]);
+ const beforeLinked=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,linkedMerge,409);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{
+   ...linkedMerge,reviewedCandidate:{caseId:positiveId,caseVersion:2n}
+ },409);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{
+   ...linkedMerge,reviewedCandidate:{caseId:empty.caseId,caseVersion:3n}
+ },409);
+ const rejectedDismissed=boundaryIntent(scalePrefix+"review-dismissed-merge",pairRequest.firstPartyId,pairRequest.secondPartyId);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,rejectedDismissed,409);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeLinked);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",linkedMerge.precondition.idempotencyKey),0);
+ const linkedIntent={...linkedMerge,reviewedCandidate:{caseId:positiveId,caseVersion:3n}};
+ const linked=(await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body;
+ assert.equal(linked.operation?.reviewedCandidate?.caseId,positiveId);
+ assert.equal(linked.operation?.reviewedCandidate?.caseVersion,3n);
+ assert.equal((await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body.receipt?.replayed,true);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND id=? AND json_extract(state,'$.decision_ref')=?",linkedMerge.operationId,"candidate-review-v1/"+positiveId+"/3"),1);
+ const undone=(await fixtureRpc(dispatch,methods.unmergeParty,admin,{
+   operationId:linkedMerge.operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,
+   reason:"incorrect_merge",precondition:{expectedVersion:1n,idempotencyKey:scalePrefix+"review-linked-undo"}
+ })).body;
+ assert.deepEqual(undone.operation?.reviewedCandidate,linked.operation?.reviewedCandidate);
+ assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:linkedMerge.operationId})).body.operation?.reviewedCandidate,linked.operation?.reviewedCandidate);
+ assert.equal((await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body.receipt?.replayed,true);
+ console.log(JSON.stringify({event:"crm.native-w8-reviewed-merge",result:"PASS",review_required:true,
+   stale_review_denied:true,dismissed_denied:true,immutable_decision:true,replay_after_unmerge:true}));
 }
 

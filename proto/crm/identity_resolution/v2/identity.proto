@@ -72,6 +72,12 @@ message FieldSurvivorship {
   string evidence_ref = 4;
 }
 
+// Terminal operator review used by a merge; not independent identity proof.
+message ReviewedCandidateReference {
+  string case_id = 1;
+  int64 case_version = 2;
+}
+
 /** A merge records canonical identity, NEVER deletes/reparents original owners. */
 message MergeOperation {
   string operation_id = 1;
@@ -85,6 +91,7 @@ message MergeOperation {
   optional string unmerge_reason = 9;
   string decided_by = 10;
   repeated FieldSurvivorship survivorship = 11;
+  ReviewedCandidateReference reviewed_candidate = 12;
 }
 
 message MergePartyRequest {
@@ -95,6 +102,7 @@ message MergePartyRequest {
   int64 survivor_party_version = 5;
   string reason = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
+  ReviewedCandidateReference reviewed_candidate = 8;
 }
 message MergePartyResponse {
   MergeOperation operation = 1;
