@@ -5,7 +5,9 @@ use crate::{
     diagnostics::{MutationFailure, ReceiptUncertainty},
 };
 use crm_module_sdk::ErrorCategory;
-use crm_sales::partner_registration::{Decision, PartnerDecision, PartnerRegistration, RegistrationInput};
+use crm_sales::partner_registration::{
+    Decision, PartnerDecision, PartnerRegistration, RegistrationInput,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -26,7 +28,10 @@ pub(crate) struct Context<'a> {
 #[derive(Serialize)]
 pub(crate) enum Command {
     Register(RegistrationInput),
-    Decide { outcome: PartnerDecision, reason: String },
+    Decide {
+        outcome: PartnerDecision,
+        reason: String,
+    },
 }
 
 pub(crate) struct Saved {
@@ -55,7 +60,10 @@ fn number(value: i64) -> JsValue {
 }
 
 fn uncertain(reason: ReceiptUncertainty) -> MutationFailure {
-    MutationFailure::CommitUnconfirmed { code: UNCONFIRMED, reason }
+    MutationFailure::CommitUnconfirmed {
+        code: UNCONFIRMED,
+        reason,
+    }
 }
 
 fn read_failed(_: worker::Error) -> MutationFailure {
@@ -67,12 +75,22 @@ fn decode(row: Row) -> Result<PartnerRegistration> {
         .map_err(|_| worker::Error::RustError("SALES_PARTNER_REGISTRATION_CORRUPT".into()))
 }
 
-pub(crate) async fn get(db: &D1Database, tenant: &str, id: &str) -> Result<Option<PartnerRegistration>> {
+pub(crate) async fn get(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<PartnerRegistration>> {
     bind(db, "SELECT state FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=? ORDER BY version DESC LIMIT 1",
         &[text(tenant), text(id)])?.first::<Row>(None).await?.map(decode).transpose()
 }
 
-pub(crate) async fn list(db: &D1Database, tenant: &str, deal_id: &str, cursor: &str, size: usize) -> Result<(Vec<PartnerRegistration>, Option<String>)> {
+pub(crate) async fn list(
+    db: &D1Database,
+    tenant: &str,
+    deal_id: &str,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<PartnerRegistration>, Option<String>)> {
     let rows = bind(db, "SELECT e.state FROM crm_sales_partner_registration_events e WHERE e.tenant=? AND e.deal_id=? AND e.registration_id>? AND e.version=(SELECT MAX(version) FROM crm_sales_partner_registration_events WHERE tenant=e.tenant AND registration_id=e.registration_id) ORDER BY e.registration_id LIMIT ?",
         &[text(tenant), text(deal_id), text(cursor), number((size+1) as i64)])?.all().await?.results::<Row>()?;
     let mut items = rows.into_iter().map(decode).collect::<Result<Vec<_>>>()?;
@@ -82,10 +100,15 @@ pub(crate) async fn list(db: &D1Database, tenant: &str, deal_id: &str, cursor: &
     } else {
         None
     };
-    Ok((items,next))
+    Ok((items, next))
 }
 
-pub(crate) async fn evidence(db: &D1Database, tenant: &str, id: &str, key: &str) -> Result<Option<(i64,String)>> {
+pub(crate) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
     bind(db, "SELECT version,request_id FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=? AND idempotency_key=?",
         &[text(tenant), text(id),text(key)])?.first::<Evidence>(None).await.map(|row| row.map(|v| (v.version,v.request_id)))
 }
@@ -97,10 +120,14 @@ async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
 
 fn replay(receipt: Receipt, digest: &str) -> WriteResult<Saved> {
     if receipt.digest != digest {
-        return Err(rejected("SALES_PARTNER_IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+        return Err(rejected(
+            "SALES_PARTNER_IDEMPOTENCY_CONFLICT",
+            ErrorCategory::Conflict,
+        ));
     }
     Ok(Saved {
-        registration: serde_json::from_str(&receipt.state).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?,
+        registration: serde_json::from_str(&receipt.state)
+            .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?,
         replayed: true,
         original_request_id: receipt.original_request_id,
     })
@@ -115,50 +142,100 @@ pub(crate) async fn mutate(
     command: Command,
 ) -> WriteResult<Saved> {
     if !ctx.admin {
-        return Err(rejected("SALES_PARTNER_MUTATION_DENIED",ErrorCategory::Authorization));
+        return Err(rejected(
+            "SALES_PARTNER_MUTATION_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
-    let bytes = serde_json::to_vec(&(ctx.actor,deal_id,registration_id,expected,deal_version,&command))
-        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
-    let digest = format!("{:x}",Sha256::digest(bytes));
+    let bytes = serde_json::to_vec(&(
+        ctx.actor,
+        deal_id,
+        registration_id,
+        expected,
+        deal_version,
+        &command,
+    ))
+    .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
     if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
-        return replay(receipt,&digest);
+        return replay(receipt, &digest);
     }
-    let conflict = || rejected(CONFLICT,ErrorCategory::Conflict);
-    let deal = super::load(ctx.db,ctx.tenant,deal_id).await.map_err(read_failed)?
-        .ok_or_else(|| rejected("SALES_DEAL_NOT_FOUND",ErrorCategory::NotFound))?;
-    if deal.version()!=deal_version {
+    let conflict = || rejected(CONFLICT, ErrorCategory::Conflict);
+    let deal = super::load(ctx.db, ctx.tenant, deal_id)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("SALES_DEAL_NOT_FOUND", ErrorCategory::NotFound))?;
+    if deal.version() != deal_version {
         return Err(conflict());
     }
-    let current = get(ctx.db,ctx.tenant,registration_id).await.map_err(read_failed)?;
+    let current = get(ctx.db, ctx.tenant, registration_id)
+        .await
+        .map_err(read_failed)?;
     let partner = match &command {
         Command::Register(input) => {
-            if current.is_some() || expected!=0 { return Err(conflict()); }
+            if current.is_some() || expected != 0 {
+                return Err(conflict());
+            }
             input.partner_account_id.as_str()
         }
-        Command::Decide { .. } => current.as_ref().filter(|v| v.deal_id==deal_id)
-            .ok_or_else(|| rejected("SALES_PARTNER_REGISTRATION_NOT_FOUND",ErrorCategory::NotFound))?.input.partner_account_id.as_str(),
+        Command::Decide { .. } => current
+            .as_ref()
+            .filter(|v| v.deal_id == deal_id)
+            .ok_or_else(|| {
+                rejected(
+                    "SALES_PARTNER_REGISTRATION_NOT_FOUND",
+                    ErrorCategory::NotFound,
+                )
+            })?
+            .input
+            .partner_account_id
+            .as_str(),
     };
-    let account = accounts::identity(ctx.db,ctx.tenant,partner).await.map_err(read_failed)?
-        .ok_or_else(|| rejected("SALES_PARTNER_ACCOUNT_NOT_FOUND",ErrorCategory::NotFound))?;
+    let account = accounts::identity(ctx.db, ctx.tenant, partner)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(|| rejected("SALES_PARTNER_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound))?;
     if account.status != crm_customer_accounts::AccountStatus::Active {
         return Err(conflict());
     }
     let now = crate::now_nanos();
-    let (registration,action) = match command {
+    let (registration, action) = match command {
         Command::Register(input) => (
-            PartnerRegistration::register(registration_id,&deal,input,account.version,ctx.actor,now)
-                .map_err(|e| MutationFailure::Rejected(Box::new(e)))?,
+            PartnerRegistration::register(
+                registration_id,
+                &deal,
+                input,
+                account.version,
+                ctx.actor,
+                now,
+            )
+            .map_err(|e| MutationFailure::Rejected(Box::new(e)))?,
             "register",
         ),
         Command::Decide { outcome, reason } => (
-            current.ok_or_else(conflict)?.decide(expected,&deal,Decision {
-                outcome, reason, actor:ctx.actor.to_owned(), at_unix_nanos:now,
-                deal_version, partner_account_version:account.version,
-            }).map_err(|e| MutationFailure::Rejected(Box::new(e)))?,
-            match outcome { PartnerDecision::Accept => "accept", PartnerDecision::Reject => "reject" },
+            current
+                .ok_or_else(conflict)?
+                .decide(
+                    expected,
+                    &deal,
+                    Decision {
+                        outcome,
+                        reason,
+                        actor: ctx.actor.to_owned(),
+                        at_unix_nanos: now,
+                        deal_version,
+                        partner_account_version: account.version,
+                    },
+                )
+                .map_err(|e| MutationFailure::Rejected(Box::new(e)))?,
+            match outcome {
+                PartnerDecision::Accept => "accept",
+                PartnerDecision::Reject => "reject",
+            },
         ),
     };
-    let state = serde_json::to_string(&registration).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let state = serde_json::to_string(&registration)
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     // The conflict rule is checked atomically with the decision. There may be
     // many influencing partners, but only one accepted source per deal.
     let write = bind(ctx.db,
@@ -168,8 +245,12 @@ pub(crate) async fn mutate(
           text(ctx.tenant),text(deal_id),number(deal_version),text(ctx.tenant),text(&registration.input.partner_account_id),number(account.version),
           text(action),text(&state),text(ctx.tenant),text(deal_id),
           text(action),text(ctx.tenant),text(deal_id),text(&registration.input.partner_account_id),text(&state)]) .map_err(read_failed)?.run().await;
-    match d1_write::confirm(write,prior(ctx),CONFLICT,UNCONFIRMED).await? {
-        Confirmation::Applied => Ok(Saved{registration,replayed:false,original_request_id:None}),
-        Confirmation::Replayed(receipt) => replay(receipt,&digest),
+    match d1_write::confirm(write, prior(ctx), CONFLICT, UNCONFIRMED).await? {
+        Confirmation::Applied => Ok(Saved {
+            registration,
+            replayed: false,
+            original_request_id: None,
+        }),
+        Confirmation::Replayed(receipt) => replay(receipt, &digest),
     }
 }
