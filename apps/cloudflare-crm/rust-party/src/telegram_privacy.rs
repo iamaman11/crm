@@ -119,7 +119,7 @@ pub(super) async fn inventory(
         let mut rows = Vec::new();
         if "conversation" >= after_kind.as_str() {
             let cursor = if after_kind == "conversation" {
-                j(&after_id)
+                JsValue::from_str(&after_id)
             } else {
                 JsValue::NULL
             };
@@ -136,14 +136,14 @@ pub(super) async fn inventory(
                         "AND (?3 IS NULL OR c.conversation_id>?3) ",
                         "ORDER BY c.conversation_id LIMIT ?4"
                     ),
-                    &[j(tenant), j(party), cursor, JsValue::from_f64(limit)],
+                    &[JsValue::from_str(tenant), JsValue::from_str(party), cursor, JsValue::from_f64(limit)],
                 )
                 .await?,
             );
         }
         if "email_draft" >= after_kind.as_str() {
             let cursor = if after_kind == "email_draft" {
-                j(&after_id)
+                JsValue::from_str(&after_id)
             } else {
                 JsValue::NULL
             };
@@ -156,14 +156,14 @@ pub(super) async fn inventory(
                         "FROM crm_email_drafts d WHERE d.tenant=?1 AND d.party_id=?2 ",
                         "AND (?3 IS NULL OR d.draft_id>?3) ORDER BY d.draft_id LIMIT ?4"
                     ),
-                    &[j(tenant), j(party), cursor, JsValue::from_f64(limit)],
+                    &[JsValue::from_str(tenant), JsValue::from_str(party), cursor, JsValue::from_f64(limit)],
                 )
                 .await?,
             );
         }
         if "email_observation" >= after_kind.as_str() {
             let cursor = if after_kind == "email_observation" {
-                j(&after_id)
+                JsValue::from_str(&after_id)
             } else {
                 JsValue::NULL
             };
@@ -179,14 +179,14 @@ pub(super) async fn inventory(
                         "AND d.party_id=?2) AND (?3 IS NULL OR o.message_key>?3) ",
                         "ORDER BY o.message_key LIMIT ?4"
                     ),
-                    &[j(tenant), j(party), cursor, JsValue::from_f64(limit)],
+                    &[JsValue::from_str(tenant), JsValue::from_str(party), cursor, JsValue::from_f64(limit)],
                 )
                 .await?,
             );
         }
         if "message" >= after_kind.as_str() {
             let cursor = if after_kind == "message" {
-                j(&after_id)
+                JsValue::from_str(&after_id)
             } else {
                 JsValue::NULL
             };
@@ -204,8 +204,8 @@ pub(super) async fn inventory(
                         "AND (?3 IS NULL OR m.message_id>?3) ORDER BY m.message_id LIMIT ?4"
                     ),
                     &[
-                        j(tenant),
-                        j(party),
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(party),
                         cursor,
                         JsValue::from_f64(limit),
                     ],
@@ -215,7 +215,7 @@ pub(super) async fn inventory(
         }
         if "outbox" >= after_kind.as_str() {
             let cursor = if after_kind == "outbox" {
-                j(&after_id)
+                JsValue::from_str(&after_id)
             } else {
                 JsValue::NULL
             };
@@ -233,8 +233,8 @@ pub(super) async fn inventory(
                         "AND (?3 IS NULL OR o.outbox_id>?3) ORDER BY o.outbox_id LIMIT ?4"
                     ),
                     &[
-                        j(tenant),
-                        j(party),
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(party),
                         cursor,
                         JsValue::from_f64(limit),
                     ],
@@ -244,7 +244,7 @@ pub(super) async fn inventory(
         }
         if "reply_permit" >= after_kind.as_str() {
             let cursor = if after_kind == "reply_permit" {
-                j(&after_id)
+                JsValue::from_str(&after_id)
             } else {
                 JsValue::NULL
             };
@@ -262,8 +262,8 @@ pub(super) async fn inventory(
                         "AND (?3 IS NULL OR p.permit_id>?3) ORDER BY p.permit_id LIMIT ?4"
                     ),
                     &[
-                        j(tenant),
-                        j(party),
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(party),
                         cursor,
                         JsValue::from_f64(limit),
                     ],
