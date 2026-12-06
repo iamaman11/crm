@@ -6,7 +6,7 @@ import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
 
 const referenceLabels:Record<string,string>={account:"Клиенты",contact_point:"Контакты",relationship:"Связи",
-  consent:"Согласия",source_identity:"Идентификаторы источника",lead:"Лиды",lead_history:"История лидов",
+  consent:"Согласия",source_identity:"Идентификаторы источника",source_field_observation:"История наблюдений полей",lead:"Лиды",lead_history:"История лидов",
   support_case:"Обращения",quality_evaluation:"Проверки качества",quality_finding:"Замечания качества",
   export_selection:"Выборки экспорта",import_row:"Строки импорта",privacy_case:"Privacy-обращения",
   telegram_conversation:"Связанные диалоги Telegram"};
@@ -140,6 +140,22 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
               comparison.data.firstParty.displayName:comparison.data?.secondParty?.displayName??r.partyId}</a>
             {" · "}{referenceLabels[r.resourceKind]??r.resourceKind}: {r.referenceCount.toString()}
           </li>)}</ul>}
+        <h3>Источники имени и версии</h3>
+        <p>Совпадение версии и значения означает наблюдение источником, но не независимое подтверждение личности.</p>
+        {comparison.data.sourceFieldObservations.length===0?
+          <p>Доказательства именованного источника отсутствуют; происхождение имени не установлено.</p>:
+          <ul>{comparison.data.sourceFieldObservations.map(r=><li key={r.partyId+":"+r.sourceId+":"+r.fieldPath}>
+            <a href={partyHref(r.partyId)}>Участник</a>{" · источник "}{r.sourceId}
+            {" · версия привязки "}{r.boundPartyVersion.toString()}
+            {" · "}{r.observationCount===0n?"Историческое доказательство отсутствует":
+              "Последнее наблюдение версии "+r.latestObservedPartyVersion.toString()}
+            {" · "}{r.currentValueCreatedFromSource?"Текущее имя создано этим импортом":
+              r.currentValueObserved?"Текущее значение наблюдалось; авторство не установлено":
+                "Текущая версия не подтверждена источником"}
+          </li>)}</ul>}
+        {[comparison.data.firstParty,comparison.data.secondParty].map(p=>
+          p&&!comparison.data?.sourceFieldObservations.some(r=>r.partyId===p.partyId)&&
+            <p key={p.partyId}><a href={partyHref(p.partyId)}>{p.displayName}</a>: происхождение имени не установлено.</p>)}
         {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.
           {" "}Имя канонической записи — из выбранного участника, версия {survivor.version.toString()}.
           {" "}Исходное имя не перезаписывается.</p>}

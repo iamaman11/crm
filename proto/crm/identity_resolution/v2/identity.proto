@@ -35,6 +35,20 @@ message OriginalReferenceSummary {
   uint64 reference_count = 3;
 }
 
+// Exact version/value observations from committed named-source imports.
+// Latest observed version 0 means no historical field evidence (legacy).
+// Matching a field value neither proves identity nor changes its author.
+message SourceFieldObservationSummary {
+  string party_id = 1;
+  string source_id = 2;
+  string field_path = 3;
+  int64 bound_party_version = 4;
+  int64 latest_observed_party_version = 5;
+  uint64 observation_count = 6;
+  bool current_value_observed = 7;
+  bool current_value_created_from_source = 8;
+}
+
 message ComparePartiesResponse {
   crm.parties.v3.Party first_party = 1;
   crm.parties.v3.Party second_party = 2;
@@ -44,6 +58,7 @@ message ComparePartiesResponse {
   bool operator_confirmed = 5;
   // Frozen direct owner reference inventory, including secondary account membership.
   repeated OriginalReferenceSummary original_references = 6;
+  repeated SourceFieldObservationSummary source_field_observations = 7;
 }
 
 // Original source version chosen by the merge operator; absent on legacy

@@ -564,7 +564,8 @@ pub(super) async fn import_source_batch(
         )));
     }
 
-    let mut statements = Vec::with_capacity(rows.len() * 2 + 2);
+    let mut statements = Vec::with_capacity(rows.len() * 3 + 2);
+    let mut observations = Vec::with_capacity(rows.len());
     let mut party_ids = BTreeSet::new();
     let mut external_ids = BTreeSet::new();
     let mut created = 0;
@@ -579,7 +580,7 @@ pub(super) async fn import_source_batch(
             )));
         }
         let mapped = source_identity(db, tenant, source_id, &row.external_id_sha256).await?;
-        if let Some(mapped_party_id) = mapped {
+        let observed = if let Some(mapped_party_id) = mapped {
             let Some(expected_version) = row.expected_version else {
                 return Ok(Err(MutationFailure::domain(
                     "IMPORT_PREVIEW_STALE",
@@ -623,6 +624,11 @@ pub(super) async fn import_source_batch(
                 ],
             )?);
             replayed += 1;
+            (
+                expected_version,
+                party.display_name().to_owned(),
+                "matched_source_value",
+            )
         } else {
             if row.expected_version.is_some()
                 || stored_versioned(db, tenant, &row.party_id).await?.is_some()
@@ -674,7 +680,28 @@ pub(super) async fn import_source_batch(
                 ],
             )?);
             created += 1;
-        }
+            (
+                party.version(),
+                party.display_name().to_owned(),
+                "created_from_source",
+            )
+        };
+        let (observed_version, observed_name, observation_kind) = observed;
+        let value_digest = format!("{:x}", Sha256::digest(observed_name.as_bytes()));
+        observations.push(bind(
+            db,
+            "INSERT INTO crm_party_source_field_observations(tenant,operation_key,source_id,external_id_sha256,party_id,party_version,field_path,value_sha256,observation_kind) VALUES(?,?,?,?,?,?,'display_name',?,?)",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(operation_key),
+                JsValue::from_str(source_id),
+                JsValue::from_str(&row.external_id_sha256),
+                JsValue::from_str(&row.party_id),
+                JsValue::from_f64(observed_version as f64),
+                JsValue::from_str(&value_digest),
+                JsValue::from_str(observation_kind),
+            ],
+        )?);
     }
     statements.push(bind(
         db,
@@ -689,6 +716,9 @@ pub(super) async fn import_source_batch(
             JsValue::from_str(proof.preview_fingerprint),
         ],
     )?);
+    // The immutable field observation references the receipt inserted above.
+    // Any failure rolls back Party, binding, receipt, evidence and audit together.
+    statements.extend(observations);
     // The operation itself is auditable even when every external ID already
     // maps to an unchanged Party and no identity-binding trigger fires.
     statements.push(bind(
@@ -972,4 +1002,54 @@ pub(super) async fn list_page_typed(
         items.push(party);
     }
     Ok((items, next))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SourceFieldObservationSummary {
+    pub(super) party_id: String,
+    pub(super) source_id: String,
+    pub(super) bound_party_version: i64,
+    pub(super) latest_observed_party_version: i64,
+    pub(super) observation_count: String,
+    pub(super) current_value_observed: i64,
+    pub(super) current_value_created_from_source: i64,
+}
+
+/// Project only source references and verified version/digest agreement.
+/// A matching import observes a value; it does not become its author.
+/// A legacy binding with zero observations explicitly has unknown evidence.
+pub(super) async fn source_field_observations(
+    db: &D1Database,
+    tenant: &str,
+    party: &Party,
+) -> Result<Vec<SourceFieldObservationSummary>> {
+    let value_digest = format!("{:x}", Sha256::digest(party.display_name().as_bytes()));
+    bind(
+        db,
+        "SELECT b.party_id,b.source_id,MAX(b.party_version) AS bound_party_version,
+          COALESCE(MAX(o.party_version),0) AS latest_observed_party_version,
+          CAST(COUNT(o.operation_key) AS TEXT) AS observation_count,
+          MAX(CASE WHEN o.party_version=? AND o.value_sha256=? THEN 1 ELSE 0 END)
+            AS current_value_observed,
+          MAX(CASE WHEN o.party_version=? AND o.value_sha256=?
+            AND o.observation_kind='created_from_source' THEN 1 ELSE 0 END)
+            AS current_value_created_from_source
+         FROM crm_party_source_identities b
+         LEFT JOIN crm_party_source_field_observations o
+           ON o.tenant=b.tenant AND o.source_id=b.source_id
+           AND o.external_id_sha256=b.external_id_sha256 AND o.party_id=b.party_id
+         WHERE b.tenant=? AND b.party_id=?
+         GROUP BY b.party_id,b.source_id ORDER BY b.source_id",
+        &[
+            JsValue::from_f64(party.version() as f64),
+            JsValue::from_str(&value_digest),
+            JsValue::from_f64(party.version() as f64),
+            JsValue::from_str(&value_digest),
+            JsValue::from_str(tenant),
+            JsValue::from_str(party.party_id().as_str()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<SourceFieldObservationSummary>()
 }

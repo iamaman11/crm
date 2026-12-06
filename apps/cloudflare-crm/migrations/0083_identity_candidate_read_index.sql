@@ -35,6 +35,48 @@ CREATE INDEX crm_customer_data_import_rows_subject
 CREATE INDEX crm_customer_data_export_selection_subject
  ON crm_customer_data_export_selection(tenant,party_id,job_id);
 
+-- #561: original Parties owner, exact field observation evidence for each
+-- committed named-source import row. Store a digest, not a second Party value.
+-- Older source bindings are not backfilled with fabricated historical evidence.
+CREATE TABLE crm_party_source_field_observations (
+ tenant TEXT NOT NULL,
+ operation_key TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ external_id_sha256 TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ party_version INTEGER NOT NULL CHECK(party_version>0),
+ field_path TEXT NOT NULL CHECK(field_path='display_name'),
+ value_sha256 TEXT NOT NULL CHECK(length(value_sha256)=64 AND value_sha256 NOT GLOB '*[^0-9a-f]*'),
+ observation_kind TEXT NOT NULL CHECK(observation_kind IN ('created_from_source','matched_source_value')),
+ PRIMARY KEY(tenant,operation_key,party_id,field_path),
+ FOREIGN KEY(tenant,operation_key) REFERENCES crm_party_import_receipts(tenant,key),
+ FOREIGN KEY(tenant,source_id,external_id_sha256) REFERENCES crm_party_source_identities(tenant,source_id,external_id_sha256),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+);
+CREATE INDEX crm_party_source_field_observations_party
+ ON crm_party_source_field_observations(tenant,party_id,source_id,party_version);
+CREATE TRIGGER crm_party_source_field_observation_guard
+BEFORE INSERT ON crm_party_source_field_observations BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_party_import_receipts r
+   JOIN crm_party_source_identities b ON b.tenant=r.tenant AND b.source_id=r.source_id
+   JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+   WHERE r.tenant=NEW.tenant AND r.key=NEW.operation_key AND r.source_id=NEW.source_id
+     AND b.external_id_sha256=NEW.external_id_sha256 AND b.party_id=NEW.party_id
+     AND b.party_version=NEW.party_version AND p.version=NEW.party_version
+     AND (NEW.observation_kind='matched_source_value'
+       OR (NEW.party_version=1 AND p.request_id=r.request_id AND b.request_id=r.request_id))
+     AND (SELECT COUNT(*) FROM crm_party_source_field_observations o
+       WHERE o.tenant=r.tenant AND o.operation_key=r.key)<r.row_count
+ ) THEN RAISE(ABORT,'PARTY_SOURCE_FIELD_EVIDENCE_CONFLICT') END;
+END;
+CREATE TRIGGER crm_party_source_field_observation_no_update
+BEFORE UPDATE ON crm_party_source_field_observations
+BEGIN SELECT RAISE(ABORT,'PARTY_SOURCE_FIELD_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_party_source_field_observation_no_delete
+BEFORE DELETE ON crm_party_source_field_observations
+BEGIN SELECT RAISE(ABORT,'PARTY_SOURCE_FIELD_EVIDENCE_IMMUTABLE'); END;
+
 -- #561: original identity-owner reference snapshot at the merge commit.
 -- Keys are original owner IDs (or exact compound keys), not copies of values.
 -- The source-identity observed version is its recorded Party version; an
@@ -86,6 +128,11 @@ WHEN NEW.status='active' BEGIN
  SELECT NEW.tenant,NEW.id,p.party_id,'source_identity',json_array(a.source_id,a.external_id_sha256),a.party_version
  FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
  JOIN crm_party_source_identities a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'source_field_observation',json_array(a.operation_key,a.field_path),1
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_party_source_field_observations a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
  INSERT INTO crm_identity_merge_original_references
    (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
  SELECT NEW.tenant,NEW.id,p.party_id,'lead',a.id,a.version
@@ -156,3 +203,4 @@ CREATE INDEX crm_identity_privacy_submitted_party_lookup
  ON crm_privacy_case_records(tenant,json_extract(state,'$.subject_binding.submitted_party_id'));
 CREATE INDEX crm_identity_privacy_canonical_party_lookup
  ON crm_privacy_case_records(tenant,json_extract(state,'$.subject_binding.canonical_party_id'));
+

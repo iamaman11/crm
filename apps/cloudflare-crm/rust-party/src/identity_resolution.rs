@@ -195,6 +195,11 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "source_field_observation",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_party_source_field_observations WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
         "lead",
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_sales_lead_records WHERE tenant=? AND original_party_id=?",
         false,
@@ -350,6 +355,7 @@ pub(super) struct PartyComparison {
     pub(super) second: Party,
     pub(super) operator_confirmed: bool,
     pub(super) original_references: Vec<OriginalReferenceSummary>,
+    pub(super) source_field_observations: Vec<parties::SourceFieldObservationSummary>,
 }
 
 /// Returns selected-first order and active governed lineage, not independent
@@ -385,11 +391,15 @@ pub(super) async fn compare_typed(
         second.party_id().as_str(),
     )
     .await?;
+    let mut source_field_observations =
+        parties::source_field_observations(db, tenant, &first).await?;
+    source_field_observations.extend(parties::source_field_observations(db, tenant, &second).await?);
     Ok(Some(PartyComparison {
         first,
         second,
         operator_confirmed: left.canonical_party_ref() == right.canonical_party_ref(),
         original_references,
+        source_field_observations,
     }))
 }
 

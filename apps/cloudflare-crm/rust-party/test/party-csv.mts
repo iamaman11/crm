@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { PartyCsvService } from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -504,6 +505,22 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
    "SELECT version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",versionGuardPartyId
  );
  assert.ok(typeof initialVersionRow?.version==="number");
+ const readFieldEvidence=async()=>{
+   const before=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+   const response=await fixtureRpc(dispatch,IdentityResolutionService.method.compareParties,viewer,{
+     firstPartyId:versionGuardPartyId,secondPartyId:sourcePreview2.body.targetPartyIds[1]!
+   });
+   assert.equal(response.body.identityConfirmed,false);
+   const item=response.body.sourceFieldObservations.find(r=>r.partyId===versionGuardPartyId&&r.sourceId===sourceId);
+   assert.ok(item);
+   assert.equal(item.fieldPath,"display_name");
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),before);
+   return item;
+ };
+ const originalFieldEvidence=await readFieldEvidence();
+ assert.equal(originalFieldEvidence.currentValueObserved,true);
+ assert.equal(originalFieldEvidence.currentValueCreatedFromSource,true);
+ assert.equal(originalFieldEvidence.latestObservedPartyVersion,BigInt(initialVersionRow.version));
  const temporaryPartyName="Temporary source version";
  const temporaryPartyUpdate=await fixtureRpc(dispatch,parties.updateParty,admin,{
    partyId:versionGuardPartyId,displayName:temporaryPartyName,
@@ -523,6 +540,11 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
    "SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",versionGuardPartyId
  );
  assert.equal(restoredVersionRow?.version,initialVersionRow.version+2);
+ const historicalFieldEvidence=await readFieldEvidence();
+ assert.equal(historicalFieldEvidence.currentValueObserved,false,"Restoring the same value does not prove a new version");
+ assert.equal(historicalFieldEvidence.currentValueCreatedFromSource,false);
+ assert.equal(historicalFieldEvidence.latestObservedPartyVersion,originalFieldEvidence.latestObservedPartyVersion);
+ assert.equal(historicalFieldEvidence.observationCount,originalFieldEvidence.observationCount);
  const versionStaleKey="csv-source-version-stale";
  const beforeVersionStaleAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
  const beforeVersionStaleReceipt=await count("SELECT COUNT(*) AS n FROM crm_party_import_receipts WHERE tenant='tenant-a'");
@@ -550,6 +572,25 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(refreshedVersionApply.status,200,formatRpcFailure(refreshedVersionApply));
  assert.equal(refreshedVersionApply.body.createdCount,0);
  assert.equal(refreshedVersionApply.body.replayedCount,3);
+ const refreshedFieldEvidence=await readFieldEvidence();
+ assert.equal(refreshedFieldEvidence.currentValueObserved,true);
+ assert.equal(refreshedFieldEvidence.currentValueCreatedFromSource,false,"Observation is not authorship");
+ assert.equal(refreshedFieldEvidence.latestObservedPartyVersion,BigInt(initialVersionRow.version+2));
+ assert.equal(refreshedFieldEvidence.observationCount,originalFieldEvidence.observationCount+1n);
+ const [fieldProof]=await sql(
+   "SELECT party_version,value_sha256,observation_kind FROM crm_party_source_field_observations WHERE tenant=? AND operation_key=? AND party_id=?",
+   "tenant-a","csv-source-version-refreshed",versionGuardPartyId);
+ assert.deepEqual(fieldProof,{party_version:initialVersionRow.version+2,
+   value_sha256:createHash("sha256").update("Source Person").digest("hex"),observation_kind:"matched_source_value"});
+ await assert.rejects(async()=>sql("DELETE FROM crm_party_source_field_observations WHERE tenant=? AND operation_key=?",
+   "tenant-a","csv-source-version-refreshed"),/PARTY_SOURCE_FIELD_EVIDENCE_IMMUTABLE/);
+ const fieldReplay=await fixtureRpc(dispatch,methods.applyPartyImport,admin,{
+   csv:reorderedSourceCsv,sourceId,expectedSha256Hex:refreshedVersionPreview.body.csvSha256Hex,
+   expectedPreviewFingerprint:refreshedVersionPreview.body.previewFingerprint,
+   precondition:{idempotencyKey:"csv-source-version-refreshed"}
+ });
+ assert.equal(fieldReplay.status,200,formatRpcFailure(fieldReplay));
+ assert.deepEqual(await readFieldEvidence(),refreshedFieldEvidence);
 
  // Two concurrent commits for the same source/external ID cannot create duplicates.
  const concurrentBytes=new TextEncoder().encode(
@@ -607,10 +648,26 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_receipts WHERE tenant='tenant-a'"),sourceRollbackPartyReceiptsBefore);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id='"+rollbackSourceId+"'"),0);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_import_receipts WHERE key='"+rollbackSourceKey+"'"),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant='tenant-a' AND operation_key='"+rollbackSourceKey+"'"),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),sourceRollbackAuditBefore);
+ // A failure in the evidence write occurs after the Party/binding rows
+ // and operation receipt, and must roll back that entire D1 batch.
+ await sql("CREATE TRIGGER fixture_fail_field_observation BEFORE INSERT ON crm_party_source_field_observations "+
+   "WHEN NEW.external_id_sha256='"+rollbackSourceDigest+"' BEGIN SELECT RAISE(ABORT,'fixture field observation failure'); END;");
+ try {
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.applyPartyImport,knownService,rollbackSourceInput,503),
+     "IMPORT_WRITE_UNCONFIRMED");
+ } finally { await sql("DROP TRIGGER fixture_fail_field_observation"); }
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),sourceRollbackPartyBefore);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_receipts WHERE tenant='tenant-a'"),sourceRollbackPartyReceiptsBefore);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id='"+rollbackSourceId+"'"),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_import_receipts WHERE key='"+rollbackSourceKey+"'"),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant='tenant-a' AND operation_key='"+rollbackSourceKey+"'"),0);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),sourceRollbackAuditBefore);
  const rollbackSourceRetry=await fixtureRpc(dispatch,methods.applyPartyImport,knownService,rollbackSourceInput);
  assert.equal(rollbackSourceRetry.status,200,formatRpcFailure(rollbackSourceRetry));
  assert.equal(rollbackSourceRetry.body.createdCount,2);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant='tenant-a' AND operation_key='"+rollbackSourceKey+"'"),2);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.csv_import_identity.bind'"),7);
  // Pilot CRM, Other Pilot, Atomic Receipt Source and Rollback Source are tenant-A sources.
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.csv_import_source.register'"),4);

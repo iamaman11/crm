@@ -76,6 +76,7 @@ export async function verifyIdentityResolution(
    ["relationship","SELECT COUNT(*) AS n FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?)",true],
    ["consent","SELECT COUNT(*) AS n FROM crm_consent_records WHERE tenant=? AND party_id=?",false],
    ["source_identity","SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant=? AND party_id=?",false],
+   ["source_field_observation","SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant=? AND party_id=?",false],
    ["lead","SELECT COUNT(*) AS n FROM crm_sales_lead_records WHERE tenant=? AND original_party_id=?",false],
    ["lead_history","SELECT COUNT(*) AS n FROM crm_sales_lead_events WHERE tenant=? AND original_party_id=?",false],
    ["support_case","SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=? AND party_id=?",false],

@@ -151,12 +151,30 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 .await
                 .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
                 .ok_or_else(|| ConnectError::not_found("PARTIES_NOT_FOUND"))?;
+        let mut source_field_observations = Vec::new();
+        for row in comparison.source_field_observations {
+            let count = row.observation_count.parse::<u64>().map_err(|_| {
+                ConnectError::unavailable("IDENTITY_SOURCE_OBSERVATION_COUNT_INVALID")
+            })?;
+            source_field_observations.push(identity_wire::SourceFieldObservationSummary {
+                party_id: row.party_id,
+                source_id: row.source_id,
+                field_path: "display_name".to_owned(),
+                bound_party_version: row.bound_party_version,
+                latest_observed_party_version: row.latest_observed_party_version,
+                observation_count: count,
+                current_value_observed: row.current_value_observed == 1,
+                current_value_created_from_source: row.current_value_created_from_source == 1,
+                ..Default::default()
+            });
+        }
         RpcResponse::ok(identity_wire::ComparePartiesResponse {
             first_party: Some(PartyV3Service::convert(&comparison.first)?).into(),
             second_party: Some(PartyV3Service::convert(&comparison.second)?).into(),
             same_party_id: false,
             identity_confirmed: false,
             operator_confirmed: comparison.operator_confirmed,
+            source_field_observations,
             original_references: comparison
                 .original_references
                 .into_iter()
