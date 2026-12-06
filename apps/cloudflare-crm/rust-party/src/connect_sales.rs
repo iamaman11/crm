@@ -1552,18 +1552,28 @@ impl SalesV2Service {
     fn stage_rules(
         rules: &sale_wire::PipelineStageRules,
     ) -> std::result::Result<crm_sales::StageRules, ConnectError> {
-        use sale_wire::{PipelineStageBackwardMode as Backward, PipelineStageForwardMode as Forward};
+        use sale_wire::{
+            PipelineStageBackwardMode as Backward, PipelineStageForwardMode as Forward,
+        };
         let allow_skip = match rules.forward_mode {
             x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED => None,
             x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_ANY_LATER => Some(true),
             x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE => Some(false),
-            _ => return Err(ConnectError::invalid_argument("SALES_STAGE_FORWARD_MODE_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_STAGE_FORWARD_MODE_INVALID",
+                ));
+            }
         };
         let allow_regression = match rules.backward_mode {
             x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED => None,
             x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN => Some(false),
             x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON => Some(true),
-            _ => return Err(ConnectError::invalid_argument("SALES_STAGE_BACKWARD_MODE_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_STAGE_BACKWARD_MODE_INVALID",
+                ));
+            }
         };
         Ok(crm_sales::StageRules {
             entry: rules.entry.as_option().map(Self::stage_criteria),

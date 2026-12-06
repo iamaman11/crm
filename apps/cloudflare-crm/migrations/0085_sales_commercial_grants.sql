@@ -328,3 +328,19 @@ AFTER UPDATE ON crm_sales_deal_records WHEN NEW.version>OLD.version BEGIN
       WHERE p.tenant=OLD.tenant AND p.id=json_extract(OLD.state,'$.stage.pipeline_id'))
  );
 END;
+
+-- A version alone does not prove that the expected transition committed.
+-- If a competing Deal update won the same next version, abort the whole
+-- linked D1 batch, including any newly staged follow-up task.
+CREATE TRIGGER crm_sales_link_exact_source_guard
+BEFORE INSERT ON crm_sales_link_delivery_records BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM crm_sales_deal_records d
+    JOIN crm_sales_deal_events e
+      ON e.tenant=d.tenant AND e.deal_id=d.id AND e.deal_version=d.version
+    WHERE d.tenant=NEW.tenant AND d.id=NEW.deal_id AND d.version=NEW.deal_version
+      AND d.request_id=NEW.request_id AND d.actor=NEW.actor
+      AND e.request_id=NEW.request_id AND e.actor=NEW.actor
+      AND e.action IN ('moved','closed')
+  ) THEN RAISE(ABORT,'SALES_LINK_SOURCE_MUTATION_CONFLICT') END;
+END;

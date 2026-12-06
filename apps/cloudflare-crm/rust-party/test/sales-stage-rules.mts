@@ -81,6 +81,14 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   });
   assert.equal(delegated.status,200,formatRpcFailure(delegated));
   assert.equal(delegated.body.deal?.version,5n);
+  // Model the losing stage mutation after a competing non-stage write took
+  // its expected next version. The version-only guard would accept this row.
+  await assert.rejects(sql(
+    "INSERT INTO crm_sales_link_delivery_records(tenant,delivery_id,event_id,deal_id,deal_version,task_id,disposition,state_json,request_id,actor) VALUES(?,?,?,?,5,NULL,'ignored','{}',?,?)",
+    "tenant-a","w8d-false-delivery","w8d-false-event",dealId,
+    "w8d-competing-request","native-a@example.test"
+  ));
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=? AND deal_version=5","tenant-a",dealId))[0]?.n,0);
   assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.capabilities?.advance,true,
     "the signed lead has the existing scoped permission before the stage restriction");
   const restricted=move(stage("final",3),5n,"w8d-stage-admin-only");
