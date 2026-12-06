@@ -279,7 +279,8 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const cancelId="w8d-cancel-reopen";
   await fixtureRpc(dispatch,sales.createDeal,admin,{dealId:cancelId,name:"Cancellation and reopening",accountId,
     stage:{pipelineId:copyId,stageId:"new-qualified",ordinal:migratedDeal?.stage?.ordinal??1},
-    expectedCloseDate:{year:2027,month:12,day:31},precondition:{idempotencyKey:"w8d-cancel-create"}});
+    amount:{currencyCode:"USD",minorUnits:500n},expectedCloseDate:{year:2027,month:12,day:31},
+    precondition:{idempotencyKey:"w8d-cancel-create"}});
   await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:cancelId,outcome:3,reasonCode:"customer.cancelled",
     closeClassification:DealCloseClassification.CANCELLED,precondition:{expectedVersion:1n,idempotencyKey:"w8d-cancel-close"}});
   const browser=await chromium.launch({headless:true});
