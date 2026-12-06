@@ -365,6 +365,29 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 .await
                 .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
                 .ok_or_else(|| ConnectError::not_found("PARTIES_NOT_FOUND"))?;
+        use crm_identity_resolution::NamePreference;
+        let name_review = &comparison.name_review;
+        let (outcome, preferred_party_id) = match name_review.preference {
+            NamePreference::First => (
+                "preferred",
+                Some(comparison.first.party_id().as_str().to_owned()),
+            ),
+            NamePreference::Second => (
+                "preferred",
+                Some(comparison.second.party_id().as_str().to_owned()),
+            ),
+            NamePreference::EqualValues => ("equal_values", None),
+            NamePreference::Conflict => ("conflict", None),
+            NamePreference::IncompatibleKinds => ("incompatible_kinds", None),
+        };
+        let display_name_review = identity_wire::DisplayNameReview {
+            rule: crm_identity_resolution::NAME_AUTHORSHIP_RULE_V1.to_owned(),
+            first_provenance: name_review.first_provenance.as_str().to_owned(),
+            second_provenance: name_review.second_provenance.as_str().to_owned(),
+            outcome: outcome.to_owned(),
+            preferred_party_id,
+            ..Default::default()
+        };
         let mut source_field_observations = Vec::new();
         for row in comparison.source_field_observations {
             let count = row.observation_count.parse::<u64>().map_err(|_| {
@@ -389,6 +412,7 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             identity_confirmed: false,
             operator_confirmed: comparison.operator_confirmed,
             source_field_observations,
+            display_name_review: Some(display_name_review).into(),
             original_references: comparison
                 .original_references
                 .into_iter()
@@ -446,6 +470,7 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 survivor_version: input.survivor_party_version,
                 reason: input.reason,
                 reviewed_candidate,
+                display_name_rule: input.display_name_rule,
             },
             &pre.idempotency_key,
             &self.request_id,

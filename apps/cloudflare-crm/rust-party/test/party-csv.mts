@@ -517,6 +517,12 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
    assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),before);
    return item;
  };
+ const sameKindPair={firstPartyId:versionGuardPartyId,secondPartyId:sourcePreview2.body.targetPartyIds[2]!};
+ const conflictingNames=(await fixtureRpc(dispatch,IdentityResolutionService.method.compareParties,viewer,sameKindPair)).body;
+ assert.equal(conflictingNames.displayNameReview?.firstProvenance,"authored");
+ assert.equal(conflictingNames.displayNameReview?.secondProvenance,"authored");
+ assert.equal(conflictingNames.displayNameReview?.outcome,"conflict");
+ assert.equal(conflictingNames.displayNameReview?.preferredPartyId,undefined);
  const originalFieldEvidence=await readFieldEvidence();
  assert.equal(originalFieldEvidence.currentValueObserved,true);
  assert.equal(originalFieldEvidence.currentValueCreatedFromSource,true);
@@ -591,6 +597,38 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  });
  assert.equal(fieldReplay.status,200,formatRpcFailure(fieldReplay));
  assert.deepEqual(await readFieldEvidence(),refreshedFieldEvidence);
+ const identity=IdentityResolutionService.method;
+ const beforeNameReviewAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+ const preferredName=(await fixtureRpc(dispatch,identity.compareParties,viewer,sameKindPair)).body;
+ assert.equal(preferredName.displayNameReview?.rule,"prefer_source_authorship_v1");
+ assert.equal(preferredName.displayNameReview?.firstProvenance,"observed");
+ assert.equal(preferredName.displayNameReview?.secondProvenance,"authored");
+ assert.equal(preferredName.displayNameReview?.preferredPartyId,sameKindPair.secondPartyId);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeNameReviewAudit);
+ const nameMerge={operationId:"csv-source-authorship-merge",sourcePartyId:versionGuardPartyId,
+   sourcePartyVersion:BigInt(initialVersionRow.version+2),survivorPartyId:sameKindPair.secondPartyId,
+   survivorPartyVersion:1n,reason:"manual_identity_review",displayNameRule:"prefer_source_authorship_v1",
+   precondition:{idempotencyKey:"csv-source-authorship-merge-key"}};
+ await sendFixtureRpc(dispatch,identity.mergeParty,admin,{...nameMerge,
+   sourcePartyId:nameMerge.survivorPartyId,sourcePartyVersion:nameMerge.survivorPartyVersion,
+   survivorPartyId:nameMerge.sourcePartyId,survivorPartyVersion:nameMerge.sourcePartyVersion},409);
+ await sendFixtureRpc(dispatch,identity.mergeParty,viewer,nameMerge,403);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeNameReviewAudit);
+ const nameMerged=(await fixtureRpc(dispatch,identity.mergeParty,admin,nameMerge)).body;
+ assert.equal(nameMerged.operation?.survivorship[0]?.evidenceRef,"prefer_source_authorship_v1");
+ assert.equal(nameMerged.operation?.survivorship[0]?.sourcePartyId,nameMerge.survivorPartyId);
+ assert.equal((await fixtureRpc(dispatch,identity.mergeParty,admin,nameMerge)).body.receipt?.replayed,true);
+ assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",
+   "tenant-a",versionGuardPartyId),[restoredVersionRow]);
+ const nameUndone=(await fixtureRpc(dispatch,identity.unmergeParty,admin,{
+   operationId:nameMerge.operationId,sourcePartyVersion:nameMerge.sourcePartyVersion,
+   survivorPartyVersion:nameMerge.survivorPartyVersion,reason:"incorrect_merge",
+   precondition:{expectedVersion:1n,idempotencyKey:"csv-source-authorship-undo"}
+ })).body;
+ assert.deepEqual(nameUndone.operation?.survivorship,nameMerged.operation?.survivorship);
+ console.log(JSON.stringify({event:"crm.native-w8-name-authorship-rule",result:"PASS",equal_rank_conflict:true,
+   authored_over_observed:true,wrong_survivor_denied:true,viewer_denied:true,read_only:true,
+   original_party_unchanged:true,rule_pinned:true,replay:true,unmerge:true}));
 
  // Two concurrent commits for the same source/external ID cannot create duplicates.
  const concurrentBytes=new TextEncoder().encode(

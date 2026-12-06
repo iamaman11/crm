@@ -359,12 +359,52 @@ pub(super) async fn reference_snapshot(
     Ok(Some((header.scope_version, summaries)))
 }
 
+pub(super) struct NameReview {
+    pub(super) first_provenance: crm_identity_resolution::NameProvenance,
+    pub(super) second_provenance: crm_identity_resolution::NameProvenance,
+    pub(super) preference: crm_identity_resolution::NamePreference,
+}
+
+fn name_review(
+    first: &Party,
+    second: &Party,
+    observations: &[parties::SourceFieldObservationSummary],
+) -> NameReview {
+    use crm_identity_resolution::{NameProvenance, name_preference};
+    let provenance = |party: &Party| {
+        observations
+            .iter()
+            .filter(|row| row.party_id == party.party_id().as_str())
+            .map(|row| {
+                NameProvenance::from_observation(
+                    row.current_value_observed == 1,
+                    row.current_value_created_from_source == 1,
+                )
+            })
+            .max()
+            .unwrap_or(NameProvenance::Unknown)
+    };
+    let first_provenance = provenance(first);
+    let second_provenance = provenance(second);
+    NameReview {
+        first_provenance,
+        second_provenance,
+        preference: name_preference(
+            first_provenance,
+            second_provenance,
+            first.kind() == second.kind(),
+            first.display_name() == second.display_name(),
+        ),
+    }
+}
+
 pub(super) struct PartyComparison {
     pub(super) first: Party,
     pub(super) second: Party,
     pub(super) operator_confirmed: bool,
     pub(super) original_references: Vec<OriginalReferenceSummary>,
     pub(super) source_field_observations: Vec<parties::SourceFieldObservationSummary>,
+    pub(super) name_review: NameReview,
 }
 
 /// Returns selected-first order and active governed lineage, not independent
@@ -404,9 +444,11 @@ pub(super) async fn compare_typed(
         parties::source_field_observations(db, tenant, &first).await?;
     source_field_observations
         .extend(parties::source_field_observations(db, tenant, &second).await?);
+    let name_review = name_review(&first, &second, &source_field_observations);
     Ok(Some(PartyComparison {
         first,
         second,
+        name_review,
         operator_confirmed: left.canonical_party_ref() == right.canonical_party_ref(),
         original_references,
         source_field_observations,
@@ -626,6 +668,7 @@ pub(super) struct CreateMergeInput {
     pub(super) survivor_version: i64,
     pub(super) reason: String,
     pub(super) reviewed_candidate: Option<(String, i64)>,
+    pub(super) display_name_rule: Option<String>,
 }
 
 const REVIEWED_DECISION_PREFIX: &str = "candidate-review-v1/";
@@ -653,6 +696,7 @@ pub(super) async fn create_merge_typed(
         survivor_version,
         reason,
         reviewed_candidate,
+        display_name_rule,
     } = input;
     let tenant = &actor.tenant;
     if !(8..=120).contains(&key.len()) {
@@ -661,7 +705,25 @@ pub(super) async fn create_merge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
-    let hash = if let Some((id, version)) = &reviewed_candidate {
+    let hash = if let Some(rule) = &display_name_rule {
+        if rule != crm_identity_resolution::NAME_AUTHORSHIP_RULE_V1 {
+            return Ok(Err(MergeFault::domain(
+                "IDENTITY_NAME_RULE_INVALID",
+                ErrorCode::InvalidArgument,
+            )));
+        }
+        merge_digest(&json!([
+            "merge-name-rule-v1",
+            operation_id,
+            source_party_id,
+            source_version,
+            survivor_party_id,
+            survivor_version,
+            reason,
+            reviewed_candidate,
+            rule
+        ]))
+    } else if let Some((id, version)) = &reviewed_candidate {
         merge_digest(&json!([
             "merge-reviewed-v1",
             operation_id,
@@ -763,13 +825,25 @@ pub(super) async fn create_merge_typed(
         original_reference_inventory(db, tenant, &source_party_id, &survivor_party_id).await?;
     // Preserve the original value decision and source version; never copy
     // or overwrite a Party field. Old decisions remain explicitly unknown.
+    let name_rule = if let Some(rule) = display_name_rule {
+        let mut observations = parties::source_field_observations(db, tenant, &source).await?;
+        observations.extend(parties::source_field_observations(db, tenant, &survivor).await?);
+        if name_review(&source, &survivor, &observations).preference
+            != crm_identity_resolution::NamePreference::Second
+        {
+            return Ok(Err(candidate_conflict("IDENTITY_NAME_RULE_NOT_SATISFIED")));
+        }
+        rule
+    } else {
+        "operator_selected_survivor_v1".to_owned()
+    };
     let survivorship = (|| {
         SurvivorshipSelection::try_new(
             FieldPath::try_new("display_name")?,
             PartyReference::try_new(survivor_party_id.clone())?,
             survivor_version,
             SourceValueDigest::sha256(survivor.display_name().as_bytes()),
-            EvidenceReference::try_new("operator_selected_survivor_v1")?,
+            EvidenceReference::try_new(name_rule)?,
         )
     })();
     let selection = match survivorship {

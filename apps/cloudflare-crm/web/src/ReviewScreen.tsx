@@ -16,6 +16,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [selectedCandidate,setSelectedCandidate]=useState("");
   const [reviewAttested,setReviewAttested]=useState(false);
   const [mergeSource,setMergeSource]=useState("");
+  const [useNameRule,setUseNameRule]=useState(false);
   const [confirmedIdentity,setConfirmedIdentity]=useState(false);
   const [mergeId,setMergeId]=useState(newId);
   const [unmergeReason,setUnmergeReason]=useState("incorrect_merge");
@@ -86,6 +87,8 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const matchingReview=mergeReview&&source&&survivor&&
     [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(source.partyId)&&
     [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(survivor.partyId)?mergeReview:undefined;
+  const nameReview=comparison.data?.displayNameReview;
+  const nameRuleAvailable=!!survivor&&nameReview?.outcome==="preferred"&&nameReview.preferredPartyId===survivor.partyId;
   const reviewFreshness=candidateReview.data?.reviewFreshness;
   const reviewAllowsMerge=matchingReview?reviewFreshness==="current":reviewFreshness==="absent";
   const recordMerge=()=>void mergeMutation.runIntent(()=> {
@@ -96,6 +99,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
       survivorPartyId:survivor.partyId,survivorPartyVersion:survivor.version,
       reason:"manual_identity_review",
       reviewedCandidate:matchingReview?{caseId:matchingReview.caseId,caseVersion:matchingReview.version}:undefined,
+      displayNameRule:useNameRule&&nameRuleAvailable?nameReview?.rule:undefined,
       precondition:{idempotencyKey:mergeMutation.key}
     },mergeId);
   },async()=>{
@@ -162,7 +166,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
           Открыть выбранного участника</a>.</p>}
       {!!comparison.data?.firstParty&&!!comparison.data.secondParty&&<>
         <SelectField label="Запись-дубликат (неосновная)" value={mergeSource}
-          onChange={e=>{setMergeSource(e.target.value);setConfirmedIdentity(false);mergeMutation.changed();}}>
+          onChange={e=>{setMergeSource(e.target.value);setUseNameRule(false);setConfirmedIdentity(false);mergeMutation.changed();}}>
           <option value="">Выберите запись</option>
           <option value={comparison.data.firstParty.partyId}>{comparison.data.firstParty.displayName}</option>
           <option value={comparison.data.secondParty.partyId}>{comparison.data.secondParty.displayName}</option>
@@ -191,6 +195,15 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         {[comparison.data.firstParty,comparison.data.secondParty].map(p=>
           p&&!comparison.data?.sourceFieldObservations.some(r=>r.partyId===p.partyId)&&
             <p key={p.partyId}><a href={partyHref(p.partyId)}>{p.displayName}</a>: происхождение имени не установлено.</p>)}
+        {nameReview&&<p>Приоритет имени ({nameReview.rule}): {nameReview.outcome==="preferred"?
+          <>предпочтение <a href={partyHref(nameReview.preferredPartyId??"")}>записи с подтверждённым происхождением</a>.</>:
+          nameReview.outcome==="equal_values"?"Имена совпадают; приоритет не нужен.":
+          nameReview.outcome==="incompatible_kinds"?"Несовместимые типы участников.":
+          "Конфликт не разрешён источниками; нужен выбор оператора."}
+          {" "}Наблюдение не означает авторство или подтверждение личности.</p>}
+        {nameRuleAvailable&&<label><input type="checkbox" checked={useNameRule}
+          onChange={e=>{setUseNameRule(e.target.checked);setConfirmedIdentity(false);mergeMutation.changed();}}/>
+          Зафиксировать правило приоритета источника v1 в истории решения</label>}
         {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.
           {" "}Имя канонической записи — из выбранного участника, версия {survivor.version.toString()}.
           {" "}Исходное имя не перезаписывается.</p>}
@@ -221,7 +234,8 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
             {field.fieldPath==="display_name"?"Имя":field.fieldPath}:{" "}
             <a href={partyHref(field.sourcePartyId)}>исходный участник</a>
             {" · версия "}{field.sourcePartyVersion.toString()}
-            {" · "}{field.evidenceRef==="operator_selected_survivor_v1"?"выбор оператора (правило v1)":field.evidenceRef}
+            {" · "}{field.evidenceRef==="operator_selected_survivor_v1"?"выбор оператора (правило v1)":
+              field.evidenceRef==="prefer_source_authorship_v1"?"приоритет авторства источника (правило v1)":field.evidenceRef}
           </li>)}</ul>}
         <Button variant="secondary" disabled={referenceHistory.busy} onClick={()=>{
           setReferenceOperationId(operation.operationId);

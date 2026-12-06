@@ -51,6 +51,15 @@ message SourceFieldObservationSummary {
   bool current_value_created_from_source = 8;
 }
 
+// Advisory precedence for display_name; never an identity verdict.
+message DisplayNameReview {
+  string rule = 1;
+  string first_provenance = 2;
+  string second_provenance = 3;
+  string outcome = 4;
+  optional string preferred_party_id = 5;
+}
+
 message ComparePartiesResponse {
   crm.parties.v3.Party first_party = 1;
   crm.parties.v3.Party second_party = 2;
@@ -61,6 +70,7 @@ message ComparePartiesResponse {
   // Frozen direct owner reference inventory, including secondary account membership.
   repeated OriginalReferenceSummary original_references = 6;
   repeated SourceFieldObservationSummary source_field_observations = 7;
+  DisplayNameReview display_name_review = 8;
 }
 
 // Original source version chosen by the merge operator; absent on legacy
@@ -103,6 +113,9 @@ message MergePartyRequest {
   string reason = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
   ReviewedCandidateReference reviewed_candidate = 8;
+  // Optional explicit acceptance of the versioned authorship rule.
+  // Absence retains the frozen operator-selected-survivor path.
+  optional string display_name_rule = 9;
 }
 message MergePartyResponse {
   MergeOperation operation = 1;

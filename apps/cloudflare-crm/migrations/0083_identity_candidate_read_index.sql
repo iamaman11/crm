@@ -397,3 +397,30 @@ END;
 CREATE TRIGGER crm_identity_merge_review_immutable BEFORE UPDATE ON crm_identity_merge_records
 WHEN json_extract(NEW.state,'$.decision_ref') IS NOT json_extract(OLD.state,'$.decision_ref')
 BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_DECISION_IMMUTABLE'); END;
+
+-- Rule v1 accepts unique current source authorship, not mere observation.
+-- The chosen Party version and digest are already pinned by the original
+-- lineage codec and Party CAS. Author observations are immutable; the source
+-- owner only permits authored observations for the original creation version.
+CREATE TRIGGER crm_identity_merge_name_authorship_guard BEFORE INSERT ON crm_identity_merge_records
+WHEN json_extract(NEW.state,'$.survivorship[0].evidence_ref')='prefer_source_authorship_v1'
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_party_records a JOIN crm_party_records b ON b.tenant=a.tenant
+   JOIN crm_party_source_field_observations o ON o.tenant=b.tenant AND o.party_id=b.id
+   WHERE a.tenant=NEW.tenant AND a.id=NEW.source_party AND b.id=NEW.survivor_party
+    AND a.version=json_extract(NEW.state,'$.source_party_version')
+    AND b.version=json_extract(NEW.state,'$.survivor_party_version')
+    AND json_extract(a.state,'$.kind')=json_extract(b.state,'$.kind')
+    AND json_extract(a.state,'$.display_name')!=json_extract(b.state,'$.display_name')
+    AND json_extract(NEW.state,'$.survivorship[0].field_path')='display_name'
+    AND json_extract(NEW.state,'$.survivorship[0].provenance_party_id')=b.id
+    AND json_extract(NEW.state,'$.survivorship[0].provenance_party_version')=b.version
+    AND o.party_version=b.version AND o.field_path='display_name'
+    AND o.observation_kind='created_from_source'
+    AND o.value_sha256=json_extract(NEW.state,'$.survivorship[0].source_value_sha256')
+    AND NOT EXISTS(SELECT 1 FROM crm_party_source_field_observations other
+      WHERE other.tenant=a.tenant AND other.party_id=a.id AND other.party_version=a.version
+        AND other.field_path='display_name' AND other.observation_kind='created_from_source')
+ ) THEN RAISE(ABORT,'IDENTITY_NAME_RULE_NOT_SATISFIED') END;
+END;
