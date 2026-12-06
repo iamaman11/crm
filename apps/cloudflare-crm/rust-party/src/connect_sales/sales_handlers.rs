@@ -88,6 +88,8 @@ impl GroupRow {
     }
 }
 
+mod partner_registration;
+
 mod sales_export;
 mod sales_history;
 
@@ -1564,6 +1566,42 @@ pub(super) fn deal_create_input(
 }
 
 impl sale_wire::DealService for SalesV2Service {
+    #[worker::send]
+    async fn register_deal_partner(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::RegisterDealPartnerRequest>,
+    ) -> ServiceResult<sale_wire::RegisterDealPartnerResponse> {
+        self.register_partner(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn decide_deal_partner(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::DecideDealPartnerRequest>,
+    ) -> ServiceResult<sale_wire::DecideDealPartnerResponse> {
+        self.decide_partner(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_deal_partner(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetDealPartnerRequest>,
+    ) -> ServiceResult<sale_wire::GetDealPartnerResponse> {
+        self.get_partner(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_deal_partners(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListDealPartnersRequest>,
+    ) -> ServiceResult<sale_wire::ListDealPartnersResponse> {
+        self.list_partners(req.to_owned_message()).await
+    }
+
     #[worker::send]
     async fn get_sales_portfolio(
         &self,

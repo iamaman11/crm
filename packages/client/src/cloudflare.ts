@@ -93,7 +93,7 @@ export { RelationshipDirectionality, RelationshipStatus } from "../gen/crm/party
 export { TaskPriority, TaskStatus } from "../gen/crm/activities/v2/task_pb";
 export { MemberRole } from "../gen/crm/access/v2/member_pb";
 export { InteractionKind } from "../gen/crm/activities/v2/interaction_pb";
-export { DealStatus, DealEventKind, ProbabilitySource, ForecastCategory } from "../gen/crm/sales/v2/deal_pb";
+export { DealStatus, DealEventKind, ProbabilitySource, ForecastCategory, PartnerContribution, PartnerDecision } from "../gen/crm/sales/v2/deal_pb";
 export { CommunicationChannel, ConsentEffect, ConsentStatus, EvaluationReason } from "../gen/crm/consents/v2/consent_pb";
 export {
   TelegramAccountMode, TelegramAccountStatus, TelegramAccountPermission,

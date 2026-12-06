@@ -126,3 +126,68 @@ CREATE TRIGGER crm_order_return_intent_audit AFTER INSERT ON crm_order_return_in
   INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'orders.return_intent.'||NEW.action,NEW.intent_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
+
+-- Sales-owned claims and explicit decisions. Account and Deal remain unchanged.
+CREATE TABLE crm_sales_partner_registration_events (
+  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+  registration_id TEXT NOT NULL,
+  deal_id TEXT NOT NULL,
+  partner_account_id TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK(version IN (1,2)),
+  action TEXT NOT NULL CHECK(action IN ('register','accept','reject')),
+  state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state)='object'),
+  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  digest TEXT NOT NULL CHECK(length(digest)=64),
+  PRIMARY KEY(tenant,registration_id,version),
+  UNIQUE(tenant,idempotency_key),
+  FOREIGN KEY(tenant,deal_id) REFERENCES crm_sales_deal_records(tenant,id),
+  FOREIGN KEY(tenant,partner_account_id) REFERENCES crm_account_records(tenant,id)
+);
+CREATE INDEX crm_sales_partner_registration_list ON crm_sales_partner_registration_events(tenant,deal_id,registration_id,version);
+CREATE UNIQUE INDEX crm_sales_partner_one_source ON crm_sales_partner_registration_events(tenant,deal_id)
+  WHERE action='accept' AND json_extract(state,'$.input.contribution')='source';
+CREATE UNIQUE INDEX crm_sales_partner_unique_claim ON crm_sales_partner_registration_events(tenant,deal_id,partner_account_id,json_extract(state,'$.input.contribution'))
+  WHERE action='register';
+CREATE TRIGGER crm_sales_partner_registration_guard BEFORE INSERT ON crm_sales_partner_registration_events BEGIN
+  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_sales_partner_registration_events WHERE tenant=NEW.tenant AND registration_id=NEW.registration_id),1)
+    OR json_extract(NEW.state,'$.registration_id') IS NOT NEW.registration_id
+    OR json_extract(NEW.state,'$.deal_id') IS NOT NEW.deal_id
+    OR json_extract(NEW.state,'$.input.partner_account_id') IS NOT NEW.partner_account_id
+    OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+    OR COALESCE(json_extract(NEW.state,'$.input.contribution'),'') NOT IN ('source','influence')
+    OR COALESCE(length(trim(json_extract(NEW.state,'$.input.source_reference'))),0)=0
+    THEN RAISE(ABORT,'SALES_PARTNER_REGISTRATION_INVALID') END;
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_deal_records d WHERE d.tenant=NEW.tenant AND d.id=NEW.deal_id
+    AND d.version=CASE WHEN NEW.version=1 THEN json_extract(NEW.state,'$.deal_version') ELSE json_extract(NEW.state,'$.decision.deal_version') END
+    AND json_extract(d.state,'$.status')='open')
+    OR NOT EXISTS(SELECT 1 FROM crm_account_records a WHERE a.tenant=NEW.tenant AND a.id=NEW.partner_account_id
+    AND a.version=CASE WHEN NEW.version=1 THEN json_extract(NEW.state,'$.partner_account_version') ELSE json_extract(NEW.state,'$.decision.partner_account_version') END
+    AND json_extract(a.state,'$.status')='active')
+    THEN RAISE(ABORT,'SALES_PARTNER_AUTHORITY_CHANGED') END;
+  SELECT CASE WHEN NEW.version=1 AND (NEW.action<>'register'
+    OR json_extract(NEW.state,'$.registered_by') IS NOT NEW.actor
+    OR json_extract(NEW.state,'$.decision') IS NOT NULL
+    OR json_type(NEW.state,'$.registered_at') IS NOT 'integer'
+    OR json_extract(NEW.state,'$.registered_at')<=0)
+    THEN RAISE(ABORT,'SALES_PARTNER_INITIAL_INVALID') END;
+  SELECT CASE WHEN NEW.version=2 AND (NEW.action NOT IN ('accept','reject')
+    OR json_extract(NEW.state,'$.decision.outcome') IS NOT NEW.action
+    OR json_extract(NEW.state,'$.decision.actor') IS NOT NEW.actor
+    OR COALESCE(length(trim(json_extract(NEW.state,'$.decision.reason'))),0)=0
+    OR NOT EXISTS(SELECT 1 FROM crm_sales_partner_registration_events p WHERE p.tenant=NEW.tenant AND p.registration_id=NEW.registration_id AND p.version=1
+      AND json_extract(NEW.state,'$.decision.at_unix_nanos')>=json_extract(p.state,'$.registered_at')
+      AND json_remove(p.state,'$.version','$.decision')=json_remove(NEW.state,'$.version','$.decision')))
+    THEN RAISE(ABORT,'SALES_PARTNER_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_sales_partner_registration_immutable_update BEFORE UPDATE ON crm_sales_partner_registration_events BEGIN
+  SELECT RAISE(ABORT,'SALES_PARTNER_REGISTRATION_IMMUTABLE');
+END;
+CREATE TRIGGER crm_sales_partner_registration_immutable_delete BEFORE DELETE ON crm_sales_partner_registration_events BEGIN
+  SELECT RAISE(ABORT,'SALES_PARTNER_REGISTRATION_IMMUTABLE');
+END;
+CREATE TRIGGER crm_sales_partner_registration_audit AFTER INSERT ON crm_sales_partner_registration_events BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.partner_registration.'||NEW.action,NEW.registration_id,datetime('now'),NEW.request_id,NEW.actor);
+END;

@@ -1,6 +1,8 @@
 //! Cloudflare native HTTP/D1 boundary for the ORIGINAL crm-sales Deal aggregate.
 //! Stage progression, closing rules, money and version invariants belong to
 //! crm-sales and crm-core-contracts, never the test pilot's crm_deals model.
+pub(super) mod partner_registration;
+
 use super::{
     bind,
     diagnostics::{MutationFailure, ReadFailureReason, ReceiptUncertainty},

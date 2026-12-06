@@ -67,6 +67,7 @@ import {verifyLifecycle} from "./lifecycle.mts";
 import {verifyCustomerReadParity} from "./customer-read-parity.mts";
 import {verifyReceipts} from "./receipts.mts";
 import {verifySalesOpportunity} from "./sales-opportunity.mts";
+import {verifyDealPartners} from "./sales-partners.mts";
 import {verifyForecast} from "./forecast.mts";
 import {verifySalesScale} from "./sales-scale.mts";
 import {verifySalesCommercial} from "./sales-commercial.mts";
@@ -119,6 +120,7 @@ const {dealId,saleCreate,foreignSaleContactId,salesCreated}=await verifySalesCre
  dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,contactId,pagingPersonId
 });
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
+await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId});
 const {saleUpdated}=await verifySalesUpdate({
  dispatch:rpcFetch,sql,admin,viewer,knownService,dealId,foreignSaleContactId,saleCreate,salesCreated
 });

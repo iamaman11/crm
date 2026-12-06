@@ -1398,7 +1398,89 @@ message GetSalesForecastResponse {
   repeated SalesForecastAction allowed_actions = 6;
 }
 
+// Explicit claims; acceptance records attribution, never commissions or money.
+enum PartnerContribution {
+  PARTNER_CONTRIBUTION_UNSPECIFIED = 0;
+  PARTNER_CONTRIBUTION_SOURCE = 1;
+  PARTNER_CONTRIBUTION_INFLUENCE = 2;
+}
+enum PartnerDecision {
+  PARTNER_DECISION_UNSPECIFIED = 0;
+  PARTNER_DECISION_ACCEPT = 1;
+  PARTNER_DECISION_REJECT = 2;
+}
+message PartnerRegistration {
+  string registration_id = 1;
+  string deal_id = 2;
+  int64 deal_version = 3;
+  string partner_account_id = 4;
+  int64 partner_account_version = 5;
+  int64 version = 6;
+  PartnerContribution contribution = 7;
+  string source_reference = 8;
+  string registered_by = 9;
+  google.protobuf.Timestamp registered_at = 10;
+  PartnerDecision decision = 11;
+  optional string decision_reason = 12;
+  optional string decided_by = 13;
+  google.protobuf.Timestamp decided_at = 14;
+  optional int64 decision_deal_version = 15;
+  optional int64 decision_partner_account_version = 16;
+}
+message RegisterDealPartnerRequest {
+  string registration_id = 1;
+  string deal_id = 2;
+  int64 expected_deal_version = 3;
+  string partner_account_id = 4;
+  PartnerContribution contribution = 5;
+  string source_reference = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message RegisterDealPartnerResponse {
+  PartnerRegistration registration = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message DecideDealPartnerRequest {
+  string registration_id = 1;
+  string deal_id = 2;
+  int64 expected_deal_version = 3;
+  PartnerDecision decision = 4;
+  string reason = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message DecideDealPartnerResponse {
+  PartnerRegistration registration = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDealPartnerRequest {
+  string registration_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetDealPartnerResponse {
+  PartnerRegistration registration = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDealPartnersRequest {
+  string deal_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListDealPartnersResponse {
+  repeated PartnerRegistration registrations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
 service DealService {
+  rpc RegisterDealPartner(RegisterDealPartnerRequest) returns (RegisterDealPartnerResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DecideDealPartner(DecideDealPartnerRequest) returns (DecideDealPartnerResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDealPartner(GetDealPartnerRequest) returns (GetDealPartnerResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDealPartners(ListDealPartnersRequest) returns (ListDealPartnersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SubmitSalesForecast(SubmitSalesForecastRequest) returns (SubmitSalesForecastResponse) {
     option idempotency_level = IDEMPOTENT;
   }

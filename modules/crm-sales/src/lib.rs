@@ -9,6 +9,7 @@ pub mod history;
 pub mod lead;
 pub mod performance;
 pub mod persistence;
+pub mod partner_registration;
 pub mod pipeline;
 pub mod quotas;
 pub mod quote_grants;

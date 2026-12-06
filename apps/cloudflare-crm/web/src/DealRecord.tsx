@@ -1,3 +1,4 @@
+import {DealPartners} from "./DealPartners";
 import {useCallback,useState} from "react";
 import {Button,SelectField} from "@ultimate-crm/ui";
 import type {ContactPoint,Deal,DealCapabilities,SalesPipeline,CommercialCloseFact} from "@ultimate-crm/client/cloudflare";
@@ -261,6 +262,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
           precondition:{expectedVersion:deal.version,idempotencyKey:distribution.key}
         },deal.dealId),async()=>{await details.reload();})}/>}
       <MutationNotice state={distribution}/>
+      <DealPartners key={deal.dealId} deal={deal} canManage={capabilities?.manageOpportunityTeam??false}/>
       <OpportunityTeam deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices} refresh={details.reload}/>
       <DealHistory key={"history:"+deal.dealId+":"+deal.version} dealId={deal.dealId} accountId={deal.accountId} pipeline={pipeline} currencies={currencies} choices={choices}/>
       <InteractionTimeline accountId={deal.accountId} dealId={deal.dealId}/>
