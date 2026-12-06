@@ -116,7 +116,10 @@ test("0082 clean install and populated upgrade preserve prior CRM state and buil
     });
     assert.deepEqual(upgrade.prepare(
       "SELECT referenced_message_key,message_key FROM crm_email_observation_references WHERE tenant=? AND account_id=? ORDER BY referenced_message_key,message_key",
-    ).all("tenant-upgrade", "email-account"), [{
+    ).all("tenant-upgrade", "email-account").map(row => ({
+      referenced_message_key: String(row.referenced_message_key),
+      message_key: String(row.message_key),
+    })), [{
       referenced_message_key: parentKey,
       message_key: childKey,
     }], "the trigger projects only exact mailbox-scoped RFC reference edges");
