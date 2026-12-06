@@ -1607,7 +1607,9 @@ pub(crate) async fn export_price_entries(
         None
     };
     Ok((
-        rows.into_iter().map(entry_from_row).collect::<worker::Result<Vec<_>>>()?,
+        rows.into_iter()
+            .map(entry_from_row)
+            .collect::<worker::Result<Vec<_>>>()?,
         next,
     ))
 }

@@ -762,12 +762,20 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
         let (price_entries, price_entries_page_info) =
             if let Some(page) = input.price_entries_page.as_option() {
                 if self.actor.role != "admin" {
-                    return Err(ConnectError::permission_denied("CATALOG_PRICE_EXPORT_FORBIDDEN"));
+                    return Err(ConnectError::permission_denied(
+                        "CATALOG_PRICE_EXPORT_FORBIDDEN",
+                    ));
                 }
                 if version.is_none() || book.published_at_unix_nanos.is_none() {
-                    return Err(ConnectError::invalid_argument("CATALOG_PRICE_EXPORT_PUBLISHED_VERSION_REQUIRED"));
+                    return Err(ConnectError::invalid_argument(
+                        "CATALOG_PRICE_EXPORT_PUBLISHED_VERSION_REQUIRED",
+                    ));
                 }
-                let size = if page.page_size == 0 { 25 } else { page.page_size as usize };
+                let size = if page.page_size == 0 {
+                    25
+                } else {
+                    page.page_size as usize
+                };
                 if size > 100 {
                     return Err(ConnectError::invalid_argument("page_size exceeds 100"));
                 }
