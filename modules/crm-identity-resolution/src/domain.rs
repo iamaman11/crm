@@ -616,16 +616,15 @@ impl DuplicateCandidateCase {
             }
             previous_count = count;
         }
-        let history_version = i64::try_from(
-            snapshot.evidence_history.len() + snapshot.superseded_decisions.len(),
-        )
-        .map_err(|_| {
-            invalid(
-                "IDENTITY_RESOLUTION_PERSISTED_VERSION_INVALID",
-                "identity_resolution.version",
-                "evidence history length cannot be represented as an aggregate version",
-            )
-        })?;
+        let history_version =
+            i64::try_from(snapshot.evidence_history.len() + snapshot.superseded_decisions.len())
+                .map_err(|_| {
+                    invalid(
+                        "IDENTITY_RESOLUTION_PERSISTED_VERSION_INVALID",
+                        "identity_resolution.version",
+                        "evidence history length cannot be represented as an aggregate version",
+                    )
+                })?;
         let expected_version = match snapshot.status {
             DuplicateCandidateCaseStatus::Open => {
                 if snapshot.decision_reason.is_some() {
@@ -1261,7 +1260,10 @@ mod tests {
         assert_eq!(value.superseded_decisions()[0].version, 2);
         assert_eq!(value.superseded_decisions()[0].evidence_count, 1);
         assert_eq!(value.evidence_history()[0], prior.evidence_history[0]);
-        assert_eq!(DuplicateCandidateCase::rehydrate(value.snapshot()).unwrap(), value);
+        assert_eq!(
+            DuplicateCandidateCase::rehydrate(value.snapshot()).unwrap(),
+            value
+        );
         value
             .dismiss(DecideDuplicateCandidateCase {
                 expected_version: 3,
@@ -1270,7 +1272,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(value.version(), 4);
-        assert_eq!(DuplicateCandidateCase::rehydrate(value.snapshot()).unwrap(), value);
+        assert_eq!(
+            DuplicateCandidateCase::rehydrate(value.snapshot()).unwrap(),
+            value
+        );
     }
 
     #[test]

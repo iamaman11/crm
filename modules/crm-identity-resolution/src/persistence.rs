@@ -224,7 +224,9 @@ impl TryFrom<DuplicateCandidateCaseStateV1> for DuplicateCandidateCaseSnapshot {
                 let reason = DecisionReasonCode::try_new(decision.reason.clone())
                     .map_err(|error| persisted_error(error.to_string()))?;
                 if reason.as_str() != decision.reason {
-                    return Err(persisted_error("superseded decision reason is not canonical"));
+                    return Err(persisted_error(
+                        "superseded decision reason is not canonical",
+                    ));
                 }
                 Ok(SupersededCandidateDecision {
                     version: decision.version,
