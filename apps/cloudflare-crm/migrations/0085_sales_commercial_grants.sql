@@ -545,3 +545,13 @@ BEGIN
       AND length(trim(json_extract(NEW.snapshot,'$.revisions[#-1].terms.renewal_reference')))>0
   ) THEN RAISE(ABORT,'CONTRACTS_RENEWAL_REVISION_OR_INTERVAL_CONFLICT') END;
 END;
+
+-- Cancellation is explicit typed close evidence; do not infer it from reason text.
+CREATE TRIGGER crm_sales_close_classification_guard
+BEFORE UPDATE ON crm_sales_deal_records
+WHEN json_type(NEW.state,'$.close_outcome.classification') IS NOT NULL
+ AND (json_extract(NEW.state,'$.status') IS NOT 'lost'
+      OR json_extract(NEW.state,'$.close_outcome.classification') IS NOT 'cancelled')
+BEGIN
+  SELECT RAISE(ABORT,'SALES_CLOSE_CLASSIFICATION_INVALID');
+END;
