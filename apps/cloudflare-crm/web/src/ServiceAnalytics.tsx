@@ -144,11 +144,11 @@ export function CaseFeedbackEvidencePanel({record,surveys,parentLocked}:{record:
     <QueryNotice query={query}/><MutationNotice state={mutation}/>
     {query.data&&!query.stale&&<>
       <p>{query.data.completeScope?"Полный результат обращения":"Метрики только текущей страницы"}.</p>
-      {query.data.summary.map(s=><FeedbackMetric key={s.measurement} value={s}/>)}
-      {query.data.records.map(f=><div key={JSON.stringify([f.surveyId,f.reference])}>
+      <section aria-label="Текущие показатели обратной связи">{query.data.summary.map(s=><FeedbackMetric key={s.measurement} value={s}/>)}</section>
+      <section aria-label="Текущие свидетельства">{query.data.records.map(f=><div key={JSON.stringify([f.surveyId,f.reference])}>
         <FeedbackRecord value={f}/>
         {canWrite&&<Button variant="secondary" disabled={locked} onClick={()=>{mutation.changed();setEdit(f);setOutcome(f.outcome);}}>Исправить {f.reference}</Button>}
-      </div>)}
+      </div>)}</section>
       <Paging next={query.data.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     </>}
     {canWrite&&<form key={edit?.requestId??"new"} onChange={mutation.changed} onSubmit={event=>{
@@ -186,7 +186,7 @@ export function CaseFeedbackEvidencePanel({record,surveys,parentLocked}:{record:
     <h4>История свидетельств</h4>
     <QueryNotice query={history}/>
     {history.data&&!history.stale&&<>
-      {history.data.records.map(f=><FeedbackRecord key={f.requestId} value={f}/>)}
+      <section aria-label="Версии свидетельств">{history.data.records.map(f=><FeedbackRecord key={f.requestId} value={f}/>)}</section>
       <Paging next={history.data.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
     </>}
   </section>;

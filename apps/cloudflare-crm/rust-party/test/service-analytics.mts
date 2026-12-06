@@ -140,12 +140,20 @@ type BrowserFixture={page:Page;sql:BrowserSql;tenantA:string;caseId:string;check
 export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
   const row=(await sql("SELECT queue_id,subject,status FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
   assert.ok(row);
+  // Start without a focused case; the report link must actually open it.
+  await page.getByRole("link",{name:"Обращения",exact:true}).first().click();
+  await expect(page).toHaveURL(/#service$/);
   const report=page.getByRole("region",{name:"Аналитика обращений"});
   await report.getByLabel("Отчёт: очередь",{exact:true}).selectOption(String(row.queue_id));
+  const reportResponse=page.waitForResponse(r=>new URL(r.url()).pathname===fixtureRpcPath(c.getServiceReport)&&r.request().method()==="POST");
   await report.getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
+  assert.equal((await reportResponse).status(),200);
   const link=report.getByRole("link",{name:"Источник: "+String(row.subject),exact:true});
   await expect(link).toBeVisible();await expect(link).toHaveAttribute("href","#service?caseId="+encodeURIComponent(caseId));
   await link.click();
+  await expect(page).toHaveURL(new RegExp("#service\\?caseId="+caseId+"$"));
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  checkpoint("service-analytics-filter-typed-report-source-link");
   const mutate=async(name:string,method:Parameters<typeof fixtureRpcPath>[0])=>{
     const pending=page.waitForResponse(r=>new URL(r.url()).pathname===fixtureRpcPath(method)&&r.request().method()==="POST");
     await page.getByRole("button",{name,exact:true}).click();await assertMutation(await pending,method.name);
@@ -156,32 +164,58 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
     await mutate("Сохранить",c.resolveCase);
   }
   const panel=page.getByRole("region",{name:"Документированная обратная связь"});
-  const survey=String((await sql("SELECT survey_id FROM crm_support_survey_current WHERE tenant=? AND question='Browser depth survey'",tenantA))[0]?.survey_id);
+  const surveyRow=(await sql("SELECT survey_id,kind FROM crm_support_survey_current WHERE tenant=? AND question='Browser depth survey'",tenantA))[0];
+  assert.ok(surveyRow);assert.equal(surveyRow.kind,"csat");
+  const survey=String(surveyRow.survey_id);
   await panel.getByLabel("Опрос для документирования",{exact:true}).selectOption(survey);
   await panel.getByLabel("Ссылка на источник",{exact:true}).fill("browser-evidence");
   await panel.getByLabel("Результат обратной связи",{exact:true}).selectOption(String(FeedbackEvidenceOutcome.NO_RESPONSE));
   await panel.getByLabel("Описание свидетельства",{exact:true}).fill("Browser documented attempt");
   await mutate("Сохранить свидетельство",d.recordCaseFeedbackEvidence);
-  await panel.getByRole("button",{name:"Исправить browser-evidence",exact:true}).click();
+  const current=panel.getByRole("region",{name:"Текущие свидетельства",exact:true});
+  const metric=panel.getByRole("region",{name:"Текущие показатели обратной связи",exact:true});
+  const history=panel.getByRole("region",{name:"Версии свидетельств",exact:true});
+  await expect(current.getByText(/browser-evidence.*запись v1.*Без ответа/)).toBeVisible();
+  await expect(metric.getByText("CSAT (%): — · ответов 0 из 1 документированных попыток; без ответа 1.",{exact:true})).toBeVisible();
+  checkpoint("service-analytics-browser-no-response");
+  await current.getByRole("button",{name:"Исправить browser-evidence",exact:true}).click();
   await panel.getByLabel("Результат обратной связи",{exact:true}).selectOption(String(FeedbackEvidenceOutcome.ANSWER));
   await panel.getByLabel("Документированная оценка",{exact:true}).fill("5");
   await panel.getByLabel("Причина исправления",{exact:true}).fill("Browser response received");
   await mutate("Сохранить свидетельство",d.recordCaseFeedbackEvidence);
+  const versions=await sql("SELECT version,outcome,score,correction FROM crm_support_feedback_evidence_versions WHERE tenant=? AND case_id=? AND reference='browser-evidence' ORDER BY version",tenantA,caseId);
+  assert.deepEqual(versions,[{version:1,outcome:"no_response",score:null,correction:""},{version:2,outcome:"answer",score:5,correction:"Browser response received"}]);
+  checkpoint("service-analytics-browser-correction-d1");
   await reloadDocument();
-  await expect(panel.getByText(/Browser response received/).first()).toBeVisible();
-  await expect(panel.getByText(/CSAT.*100.0.*ответов 1 из 1/)).toBeVisible();
-  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_evidence_versions WHERE tenant=? AND case_id=? AND reference='browser-evidence'",tenantA,caseId))[0]?.n,2);
+  await expect(current.getByText("Причина исправления: Browser response received",{exact:true})).toBeVisible();
+  await expect(current.getByText(/browser-evidence.*запись v2.*Оценка 5/)).toBeVisible();
+  checkpoint("service-analytics-browser-current-reload");
+  await expect(metric.getByText("CSAT (%): 100.0 · ответов 1 из 1 документированных попыток; без ответа 0.",{exact:true})).toBeVisible();
+  await expect(history.getByText(/browser-evidence.*запись v1.*Без ответа/)).toBeVisible();
+  await expect(history.getByText(/browser-evidence.*запись v2.*Оценка 5/)).toBeVisible();
+  checkpoint("service-analytics-browser-metric-history-reload");
   const viewport=page.viewportSize();
   await page.setViewportSize({width:390,height:844});
   await expect(panel).toBeVisible();
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"Service analytics mobile overflow");
+  const mobile=await page.evaluate(()=>{
+    const viewport=window.innerWidth,documentWidth=document.documentElement.scrollWidth;
+    const overflow=Array.from(document.querySelectorAll("main *")).filter(element=>{
+      const rect=element.getBoundingClientRect();
+      return rect.width>0&&rect.right>viewport+1;
+    }).slice(0,12).map(element=>({tag:element.tagName,width:Math.round(element.getBoundingClientRect().width)}));
+    return {viewport,documentWidth,overflow};
+  });
+  // Only geometry and tags, never customer data, in the safe CI diagnostics.
+  console.log(JSON.stringify({event:"crm.service-analytics.mobile-layout",...mobile}));
+  assert.ok(mobile.documentWidth<=mobile.viewport+1,"Service analytics mobile overflow");
   if(viewport)await page.setViewportSize(viewport);
   checkpoint("service-analytics-report-drilldown-feedback-correction-reload-mobile");
 }
 export async function verifyBrowserServiceAnalyticsViewer(page:Page,base:string,caseId:string){
   await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));
   const panel=page.getByRole("region",{name:"Документированная обратная связь"});
-  await expect(panel.getByText(/Browser response received/).first()).toBeVisible();
+  await expect(panel.getByRole("region",{name:"Текущие свидетельства",exact:true}).getByText("Причина исправления: Browser response received",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("region",{name:"Текущие показатели обратной связи",exact:true}).getByText("CSAT (%): 100.0 · ответов 1 из 1 документированных попыток; без ответа 0.",{exact:true})).toBeVisible();
   await expect(panel.getByRole("button",{name:"Сохранить свидетельство"})).toHaveCount(0);
   await expect(panel.getByRole("button",{name:"Исправить browser-evidence"})).toHaveCount(0);
   await page.getByRole("region",{name:"Аналитика обращений"}).getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
