@@ -637,10 +637,14 @@ pub(super) async fn create_request_draft(
         )));
     }
     let now = preview.evaluated_at_unix_ms;
+    let tenant_id = TenantId::try_new(tenant.to_owned())
+        .map_err(|_| worker::Error::RustError("ENRICHMENT_TENANT_INVALID".into()))?;
+    let requested_by = ActorId::try_new(actor.identity.clone())
+        .map_err(|_| worker::Error::RustError("ENRICHMENT_ACTOR_INVALID".into()))?;
     let value = match (|| {
         EnrichmentRequest::create(EnrichmentRequestDraft {
-            tenant_id: TenantId::try_new(tenant.to_owned())?,
-            requested_by: ActorId::try_new(actor.identity.clone())?,
+            tenant_id,
+            requested_by,
             idempotency_key: IdempotencyKey::try_new(key.to_owned())?,
             target: preview.target,
             provider_profile_version_id: preview.profile.version_id().clone(),
