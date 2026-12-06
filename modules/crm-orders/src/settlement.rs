@@ -225,7 +225,10 @@ impl Settlement {
             || !required(actor, 254)
             || !required(request_id, 120)
             || now <= 0
-            || self.events.last().is_some_and(|e| now < e.recorded_at_unix_nanos)
+            || self
+                .events
+                .last()
+                .is_some_and(|e| now < e.recorded_at_unix_nanos)
         {
             return Err(invalid("ORDERS_SETTLEMENT_COMMAND_INVALID"));
         }
@@ -233,9 +236,10 @@ impl Settlement {
         if self.events.len() >= 200 {
             return Err(conflict("ORDERS_SETTLEMENT_HISTORY_LIMIT"));
         }
-        let previous = self.events.iter().rev().find(|e| {
-            e.source == command.source && e.source_reference == command.source_reference
-        });
+        let previous =
+            self.events.iter().rev().find(|e| {
+                e.source == command.source && e.source_reference == command.source_reference
+            });
         let fact = match (command.action, previous, command.fact.as_ref()) {
             (SettlementAction::Record, None, Some(fact)) => {
                 fact.validate(now)?;
