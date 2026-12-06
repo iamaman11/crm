@@ -2,7 +2,8 @@
 //! No external transport or provider identity assertion is available.
 use super::{access::Actor, bind, now_nanos, telegram_inbox::Page};
 use crm_communications::{
-    AccountMode, ActorIdentity, EmailAccountId, EmailAddress, GrantId, GrantPermission, GrantSubject,
+    AccountMode, ActorIdentity, EmailAccountId, EmailAddress, GrantId, GrantPermission,
+    GrantSubject,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -78,11 +79,7 @@ pub struct Mutation<'a> {
     pub request_id: &'a str,
 }
 
-async fn lookup(
-    db: &D1Database,
-    actor: &Actor,
-    key: &str,
-) -> Result<Option<StoredReceipt>> {
+async fn lookup(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<StoredReceipt>> {
     bind(
         db,
         "SELECT resource_id,CAST(resource_version AS TEXT) AS resource_version,operation,\

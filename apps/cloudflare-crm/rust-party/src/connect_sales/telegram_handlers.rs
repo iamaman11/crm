@@ -1414,8 +1414,9 @@ fn email_account(
         owner_identity: row.owner_identity,
         address: row.address,
         mode: mode.into(),
-        transport: telegram_wire::EmailTransportAvailability::EMAIL_TRANSPORT_AVAILABILITY_UNAVAILABLE
-            .into(),
+        transport:
+            telegram_wire::EmailTransportAvailability::EMAIL_TRANSPORT_AVAILABILITY_UNAVAILABLE
+                .into(),
         can_read: row.can_read == 1,
         can_reply: row.can_reply == 1,
         version: 1,
@@ -1623,13 +1624,10 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, telegram_wire::GetEmailMutationReceiptRequest>,
     ) -> ServiceResult<telegram_wire::GetEmailMutationReceiptResponse> {
-        let saved = crate::email_inbox::recover(
-            &self.env,
-            &self.actor,
-            req.receipt_idempotency_key,
-        )
-        .await
-        .map_err(email_error)?;
+        let saved =
+            crate::email_inbox::recover(&self.env, &self.actor, req.receipt_idempotency_key)
+                .await
+                .map_err(email_error)?;
         let Some(saved) = saved else {
             return RpcResponse::ok(telegram_wire::GetEmailMutationReceiptResponse::default());
         };

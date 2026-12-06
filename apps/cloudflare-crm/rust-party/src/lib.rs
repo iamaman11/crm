@@ -55,6 +55,8 @@ mod diagnostics;
 #[cfg(feature = "native")]
 mod documents;
 #[cfg(feature = "native")]
+mod email_inbox;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
@@ -96,8 +98,6 @@ mod support_reporting;
 mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
-#[cfg(feature = "native")]
-mod email_inbox;
 #[cfg(feature = "native")]
 pub mod telegram_accounts;
 #[cfg(feature = "native")]
