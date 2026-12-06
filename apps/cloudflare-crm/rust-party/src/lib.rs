@@ -2491,6 +2491,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.orders.v2.OrderService/RequestOrderReturnIntent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/CancelOrderReturnIntent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/GetOrderReturnIntent",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrderReturnIntents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.orders.v2.OrderService/GetOrderSettlement",
         RpcPolicy {
             permission: RpcPermission::Read,

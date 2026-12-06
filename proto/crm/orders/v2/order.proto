@@ -257,7 +257,78 @@ message ApplyOrderSettlementResponse {
   OrderSettlement settlement = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+// Intent only: neither a transfer of money nor proof of return.
+enum OrderReturnKind {
+  ORDER_RETURN_KIND_UNSPECIFIED = 0;
+  ORDER_RETURN_KIND_RETURN = 1;
+  ORDER_RETURN_KIND_REFUND = 2;
+}
+message OrderReturnIntent {
+  string intent_id = 1;
+  string order_id = 2;
+  int64 order_version = 3;
+  int64 version = 4;
+  OrderReturnKind kind = 5;
+  crm.core.v2.ExactMoney amount = 6;
+  string reason = 7;
+  string requested_by = 8;
+  google.protobuf.Timestamp requested_at = 9;
+  optional string cancelled_by = 10;
+  google.protobuf.Timestamp cancelled_at = 11;
+  optional string cancellation_reason = 12;
+}
+message RequestOrderReturnIntentRequest {
+  string order_id = 1;
+  string intent_id = 2;
+  int64 expected_order_version = 3;
+  OrderReturnKind kind = 4;
+  crm.core.v2.ExactMoney amount = 5;
+  string reason = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message RequestOrderReturnIntentResponse {
+  OrderReturnIntent intent = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CancelOrderReturnIntentRequest {
+  string order_id = 1;
+  string intent_id = 2;
+  string reason = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CancelOrderReturnIntentResponse {
+  OrderReturnIntent intent = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetOrderReturnIntentRequest {
+  string intent_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetOrderReturnIntentResponse {
+  OrderReturnIntent intent = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListOrderReturnIntentsRequest {
+  string order_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListOrderReturnIntentsResponse {
+  repeated OrderReturnIntent intents = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
 service OrderService {
+  rpc RequestOrderReturnIntent(RequestOrderReturnIntentRequest) returns (RequestOrderReturnIntentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelOrderReturnIntent(CancelOrderReturnIntentRequest) returns (CancelOrderReturnIntentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetOrderReturnIntent(GetOrderReturnIntentRequest) returns (GetOrderReturnIntentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListOrderReturnIntents(ListOrderReturnIntentsRequest) returns (ListOrderReturnIntentsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetOrderSettlement(GetOrderSettlementRequest) returns (GetOrderSettlementResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

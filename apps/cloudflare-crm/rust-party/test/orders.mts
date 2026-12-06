@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementDirection,OrderSettlementMatch,OrderSettlementSource} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementDirection,OrderSettlementMatch,OrderSettlementSource,OrderReturnKind} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {QuoteService} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -183,6 +183,36 @@ export async function verifyOrders(f:Fixture){
   await assert.rejects(sql("UPDATE crm_order_events SET action=? WHERE tenant=? AND order_id=?","tampered","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
   await verifySettlement(f,orderId,cancelOrderId);
+  const intentId="return-"+randomUUID();
+  const intentOrder=(await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order!;
+  const request={orderId,intentId,expectedOrderVersion:intentOrder.version,kind:OrderReturnKind.REFUND,
+    amount:{minorUnits:8n,currencyCode:"USD"},reason:"Internal refund request",precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,viewer,request)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,tenantB,request)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,{...request,amount:{minorUnits:8n,currencyCode:"EUR"}})).status,400);
+  const beforeSettlement=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement;
+  const requested=await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,request);
+  assert.equal(requested.body.intent?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,request)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,{...request,reason:"Changed"})).status,409);
+  const competing={...request,intentId:"return-"+randomUUID(),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,competing)).status,409);
+  const cancel={orderId,intentId,reason:"Withdrawn",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelOrderReturnIntent,viewer,cancel)).status,403);
+  const cancelled=await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,cancel);
+  assert.equal(cancelled.body.intent?.version,2n);
+  assert.ok(cancelled.body.intent?.cancelledAt);
+  assert.equal((await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,cancel)).body.receipt?.replayed,true);
+  const next=await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,competing);
+  assert.equal(next.body.intent?.version,1n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrderReturnIntent,tenantB,{intentId})).status,404);
+  const recovered=await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId,receiptIdempotencyKey:request.precondition.idempotencyKey});
+  assert.equal(recovered.body.confirmedMutation?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrderReturnIntents,viewer,{orderId,page:{pageSize:10}})).body.intents.length,2);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement,beforeSettlement);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,intentOrder);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_return_intent_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.intent_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",intentId))[0]?.n,2);
+  console.log(JSON.stringify({event:"crm.native.order-return-intent",result:"PASS",exact_amount:true,cas:true,replay:true,role_tenant:true,no_external_effect:true}));
   await verifyLongSettlement(f,cancelOrderId);
   await verifyOrdersBrowser(f,cancelOrderId);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,

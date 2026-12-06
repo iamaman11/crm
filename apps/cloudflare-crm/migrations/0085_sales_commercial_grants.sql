@@ -64,3 +64,65 @@ AFTER INSERT ON crm_sales_quote_grant_events BEGIN
   VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.quote_grant.'||NEW.action,NEW.grant_id,
     datetime('now'),NEW.request_id,NEW.actor);
 END;
+
+-- Orders-owned internal intentions, distinct from settlement facts.
+CREATE TABLE crm_order_return_intent_events (
+  tenant TEXT NOT NULL,
+  intent_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK(version IN (1,2)),
+  action TEXT NOT NULL CHECK(action IN ('request','cancel')),
+  state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state)='object'),
+  actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  digest TEXT NOT NULL CHECK(length(digest)=64),
+  PRIMARY KEY(tenant,intent_id,version),
+  UNIQUE(tenant,idempotency_key),
+  FOREIGN KEY(tenant,order_id) REFERENCES crm_order_records(tenant,order_id)
+);
+CREATE INDEX crm_order_return_intent_list ON crm_order_return_intent_events(tenant,order_id,intent_id,version);
+CREATE TRIGGER crm_order_return_intent_guard BEFORE INSERT ON crm_order_return_intent_events BEGIN
+  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_order_return_intent_events WHERE tenant=NEW.tenant AND intent_id=NEW.intent_id),1)
+    OR json_extract(NEW.state,'$.intent_id') IS NOT NEW.intent_id
+    OR json_extract(NEW.state,'$.order_id') IS NOT NEW.order_id
+    OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+    THEN RAISE(ABORT,'ORDERS_RETURN_INTENT_VERSION_CONFLICT') END;
+  SELECT CASE WHEN NEW.version=1 AND (
+    NEW.action<>'request'
+    OR json_extract(NEW.state,'$.requested_by') IS NOT NEW.actor
+    OR json_extract(NEW.state,'$.cancelled_at') IS NOT NULL
+    OR json_extract(NEW.state,'$.cancelled_by') IS NOT NULL
+    OR json_extract(NEW.state,'$.cancellation_reason') IS NOT NULL
+    OR COALESCE(json_extract(NEW.state,'$.request.kind'),'') NOT IN ('return','refund')
+    OR json_type(NEW.state,'$.request.amount_minor') IS NOT 'integer'
+    OR json_extract(NEW.state,'$.request.amount_minor')<=0
+    OR NOT EXISTS(SELECT 1 FROM crm_order_records o WHERE o.tenant=NEW.tenant AND o.order_id=NEW.order_id
+      AND o.version=json_extract(NEW.state,'$.order_version')
+      AND (json_extract(NEW.state,'$.request.kind')='refund' OR o.status='fulfilled')
+      AND json_extract(o.quote_snapshot,'$.quote.calculation.currency_code')=json_extract(NEW.state,'$.request.currency_code')
+      AND json_extract(NEW.state,'$.request.amount_minor')<=CAST(json_extract(o.quote_snapshot,'$.quote.calculation.net_minor') AS INTEGER)-COALESCE(
+        (SELECT SUM(json_extract(e.state,'$.request.amount_minor')) FROM crm_order_return_intent_events e WHERE e.tenant=o.tenant AND e.order_id=o.order_id AND e.action='request'
+          AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events x WHERE x.tenant=e.tenant AND x.intent_id=e.intent_id AND x.version>e.version)),0))
+  ) THEN RAISE(ABORT,'ORDERS_RETURN_INTENT_INVALID') END;
+  SELECT CASE WHEN NEW.version=2 AND (
+    NEW.action<>'cancel'
+    OR json_extract(NEW.state,'$.cancelled_by') IS NOT NEW.actor
+    OR json_type(NEW.state,'$.cancelled_at') IS NOT 'integer'
+    OR COALESCE(length(trim(json_extract(NEW.state,'$.cancellation_reason'))),0)=0
+    OR NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events p WHERE p.tenant=NEW.tenant AND p.intent_id=NEW.intent_id AND p.order_id=NEW.order_id AND p.version=1
+      AND json_extract(NEW.state,'$.cancelled_at')>=json_extract(p.state,'$.requested_at')
+      AND json_remove(p.state,'$.version','$.cancelled_by','$.cancelled_at','$.cancellation_reason')=
+          json_remove(NEW.state,'$.version','$.cancelled_by','$.cancelled_at','$.cancellation_reason'))
+  ) THEN RAISE(ABORT,'ORDERS_RETURN_INTENT_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_order_return_intent_immutable_update BEFORE UPDATE ON crm_order_return_intent_events BEGIN
+  SELECT RAISE(ABORT,'ORDERS_RETURN_INTENT_IMMUTABLE');
+END;
+CREATE TRIGGER crm_order_return_intent_immutable_delete BEFORE DELETE ON crm_order_return_intent_events BEGIN
+  SELECT RAISE(ABORT,'ORDERS_RETURN_INTENT_IMMUTABLE');
+END;
+CREATE TRIGGER crm_order_return_intent_audit AFTER INSERT ON crm_order_return_intent_events BEGIN
+  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+  VALUES(lower(hex(randomblob(16))),NEW.tenant,'orders.return_intent.'||NEW.action,NEW.intent_id,datetime('now'),NEW.request_id,NEW.actor);
+END;

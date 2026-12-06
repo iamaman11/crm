@@ -53,11 +53,21 @@ pub struct QuoteGrant {
 }
 
 fn invalid(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::InvalidArgument, false, "Invalid quote grant.")
+    SdkError::new(
+        code,
+        ErrorCategory::InvalidArgument,
+        false,
+        "Invalid quote grant.",
+    )
 }
 
 fn conflict(code: &'static str) -> SdkError {
-    SdkError::new(code, ErrorCategory::Conflict, false, "Quote grant state changed.")
+    SdkError::new(
+        code,
+        ErrorCategory::Conflict,
+        false,
+        "Quote grant state changed.",
+    )
 }
 
 fn human(value: &str) -> bool {
@@ -123,9 +133,10 @@ impl QuoteGrant {
             return Err(invalid("SALES_QUOTE_GRANT_INVALID"));
         }
         Ok(Self {
-            version: self.version.checked_add(1).ok_or_else(|| {
-                conflict("SALES_QUOTE_GRANT_VERSION_EXHAUSTED")
-            })?,
+            version: self
+                .version
+                .checked_add(1)
+                .ok_or_else(|| conflict("SALES_QUOTE_GRANT_VERSION_EXHAUSTED"))?,
             revoked_by: Some(actor.to_owned()),
             revoked_at_unix_nanos: Some(now),
             ..self.clone()
