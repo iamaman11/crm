@@ -1,6 +1,7 @@
 import {useCallback,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,MemberRole,
-  AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus} from "@ultimate-crm/client/cloudflare";
+  AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
+  AutomationConditionField as Field,AutomationConditionOperator as Op} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
@@ -15,6 +16,10 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Задача подтверждена",detail:"",retry:false};
     case AutomationRunDisposition.RETRY_READY:
       return {title:"Готово к повтору",detail:"Повторяется только сохранённое намерение.",retry:true};
+    case AutomationRunDisposition.CONDITION_FALSE:
+      return {title:"Условие не выполнено",detail:"Решение сохранено; задача не создаётся.",retry:false};
+    case AutomationRunDisposition.CONDITION_UNKNOWN:
+      return {title:"Недостаточно данных",detail:"Неизвестный факт не разрешает выполнение. Решение сохранено.",retry:false};
     case AutomationRunDisposition.AUTHORITY_MISSING:
       return {title:"Полномочие отозвано",detail:"Полномочие автора закреплённой версии больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.",retry:false};
     case AutomationRunDisposition.WAITING_ASSIGNEE:
@@ -113,6 +118,18 @@ function parseRunResource(resourceId:string) {
   return {ruleId,sourceType:parsedType as AutomationTrigger,sourceId,expectedRuleVersion};
 }
 
+type ConditionDraft={field:Field;operator:Op;value:string;negate:boolean};
+const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
+const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
+function conditionOperators(field:Field) {
+  return [
+    {value:Op.EQUAL,label:"Равно"},
+    {value:Op.NOT_EQUAL,label:"Не равно"},
+    ...(field===Field.SOURCE_VERSION?[{value:Op.AT_LEAST,label:"Не меньше"},{value:Op.AT_MOST,label:"Не больше"}]:[]),
+    ...(field===Field.DEAL_ID?[{value:Op.IS_MISSING,label:"Отсутствует"},{value:Op.IS_PRESENT,label:"Присутствует"}]:[])
+  ];
+}
+
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 export function AutomationScreen({initialInteractionId=""}:{initialInteractionId?:string}) {
@@ -129,6 +146,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [secondApprover,setSecondApprover]=useState("");
   const [approvalDelay,setApprovalDelay]=useState("0");
   const [approvalExpiry,setApprovalExpiry]=useState("86400");
+  const [conditions,setConditions]=useState<ConditionDraft[][]>([]);
   const [trigger,setTrigger]=useState<AutomationTrigger>(AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
   const [runFilter,setRunFilter]=useState("");
@@ -198,12 +216,15 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
     setDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
-    resetApproval();ruleMutation.changed();
+    setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
     setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
+    setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
+      field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
+    })))??[]);
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
     setSecondApprover(rule.approvalPolicy?.secondApprover??"");
@@ -240,6 +261,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
+        {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
         {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
           {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.;
@@ -277,11 +299,23 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Выберите разных согласующих и допустимые сроки ожидания и истечения."));
             return;
           }
+          if(conditions.some(group=>group.length===0||group.some(predicate=>
+            !presence(predicate.operator)&&(!predicate.value.trim()||
+              (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
+                BigInt(predicate.value)>9_223_372_036_854_775_807n)))))){
+            void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами или положительными версиями."));
+            return;
+          }
           const id=editing?.ruleId??draftId;
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
             dueAfterSeconds:BigInt(seconds),
+            ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
+              field:predicate.field,operator:predicate.operator,negate:predicate.negate,
+              ...(presence(predicate.operator)?{}:predicate.field===Field.SOURCE_VERSION?
+                {integerOperand:BigInt(predicate.value)}:{textOperand:predicate.value.trim()})
+            }))}))}}:{}),
             ...(gated?{approvalPolicy:{mode:approvalMode,firstApprover,
               secondApprover:approvalMode===AutomationApprovalMode.SINGLE?"":secondApprover,
               delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry)}}:{}),
@@ -314,6 +348,44 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <TextField label="Срок после выполнения (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
+          <fieldset>
+            <legend>Условия выполнения</legend>
+            <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
+            {conditions.map((group,groupIndex)=><fieldset key={groupIndex}>
+              <legend>Группа {groupIndex+1}</legend>
+              {group.map((predicate,predicateIndex)=>{
+                const update=(patch:Partial<ConditionDraft>)=>{
+                  setConditions(old=>old.map((g,i)=>i===groupIndex?g.map((p,j)=>j===predicateIndex?{...p,...patch}:p):g));
+                  ruleMutation.changed();
+                };
+                return <div key={predicateIndex}>
+                  <SelectField label="Факт" value={String(predicate.field)} onChange={event=>
+                    update({field:Number(event.target.value) as Field,operator:Op.EQUAL,value:""})}>
+                    <option value={Field.ACCOUNT_ID}>ID клиента</option>
+                    <option value={Field.DEAL_ID}>ID сделки</option>
+                    <option value={Field.SOURCE_VERSION}>Версия источника</option>
+                  </SelectField>
+                  <SelectField label="Сравнение" value={String(predicate.operator)} onChange={event=>
+                    update({operator:Number(event.target.value) as Op,value:""})}>
+                    {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
+                  </SelectField>
+                  {!presence(predicate.operator)&&<TextField label="Значение условия" value={predicate.value}
+                    onChange={event=>update({value:event.target.value})}/>}
+                  <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/> НЕ</label>
+                  <Button type="button" variant="secondary" onClick={()=>{
+                    setConditions(old=>old.map((g,i)=>i===groupIndex?g.filter((_,j)=>j!==predicateIndex):g).filter(g=>g.length>0));
+                    ruleMutation.changed();
+                  }}>Удалить условие</Button>
+                </div>;
+              })}
+              <Button type="button" variant="secondary" onClick={()=>{
+                setConditions(old=>old.map((g,i)=>i===groupIndex?[...g,newPredicate()]:g));ruleMutation.changed();
+              }}>Добавить И</Button>
+            </fieldset>)}
+            <Button type="button" variant="secondary" onClick={()=>{
+              setConditions(old=>[...old,[newPredicate()]]);ruleMutation.changed();
+            }}>Добавить группу ИЛИ</Button>
+          </fieldset>
           {trigger===AutomationTrigger.DEAL_CREATED&&<fieldset>
             <legend>Согласование новой сделки</legend>
             <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>

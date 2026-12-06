@@ -4,6 +4,9 @@
 //! manual Interaction→Task execution.
 use super::*;
 use crate::activity_automation as automation;
+use crm_activities::automation::{
+    ConditionField, ConditionGroup, ConditionOperator, ConditionPredicate, RuleConditions,
+};
 
 impl auto_wire::AutomationService for AutomationV2Service {
     #[worker::send]
@@ -66,6 +69,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 .unwrap_or_default(),
             approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
             approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
+            conditions_json: Self::conditions_input(input.conditions.as_option())?,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -382,6 +386,79 @@ impl auto_wire::AutomationService for AutomationV2Service {
 }
 
 impl AutomationV2Service {
+    fn conditions_input(
+        value: Option<&auto_wire::AutomationConditions>,
+    ) -> std::result::Result<String, ConnectError> {
+        use auto_wire::{AutomationConditionField as Field, AutomationConditionOperator as Op};
+        let Some(value) = value else {
+            return Ok(String::new());
+        };
+        let invalid = || ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_CONDITIONS_INVALID");
+        let mut groups = Vec::new();
+        for group in &value.any_of {
+            let mut predicates = Vec::new();
+            for predicate in &group.all_of {
+                let field = match predicate.field {
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_ACCOUNT_ID) => ConditionField::AccountId,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_DEAL_ID) => ConditionField::DealId,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION) => ConditionField::SourceVersion,
+                    _ => return Err(invalid()),
+                };
+                let operator = match predicate.operator {
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_EQUAL) => ConditionOperator::Equal,
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL) => ConditionOperator::NotEqual,
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_AT_LEAST) => ConditionOperator::AtLeast,
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_AT_MOST) => ConditionOperator::AtMost,
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_MISSING) => ConditionOperator::IsMissing,
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_PRESENT) => ConditionOperator::IsPresent,
+                    _ => return Err(invalid()),
+                };
+                predicates.push(ConditionPredicate {
+                    field,
+                    operator,
+                    text_operand: predicate.text_operand.clone(),
+                    integer_operand: predicate.integer_operand,
+                    negate: predicate.negate,
+                });
+            }
+            groups.push(ConditionGroup { all_of: predicates });
+        }
+        let conditions = RuleConditions { any_of: groups };
+        conditions.validate().map_err(|error| ConnectError::invalid_argument(error.code))?;
+        serde_json::to_string(&conditions).map_err(|_| ConnectError::internal("AUTOMATION_CONDITION_ENCODING_FAILED"))
+    }
+    fn conditions(
+        value: &str,
+    ) -> std::result::Result<Option<auto_wire::AutomationConditions>, ConnectError> {
+        use auto_wire::{AutomationConditionField as Field, AutomationConditionOperator as Op};
+        let conditions = RuleConditions::decode(value)
+            .map_err(|_| ConnectError::internal("AUTOMATION_CONDITION_ENCODING_FAILED"))?;
+        Ok(conditions.map(|conditions| auto_wire::AutomationConditions {
+            any_of: conditions.any_of.into_iter().map(|group| auto_wire::AutomationConditionGroup {
+                all_of: group.all_of.into_iter().map(|predicate| auto_wire::AutomationConditionPredicate {
+                    field: match predicate.field {
+                        ConditionField::AccountId => Field::AUTOMATION_CONDITION_FIELD_ACCOUNT_ID,
+                        ConditionField::DealId => Field::AUTOMATION_CONDITION_FIELD_DEAL_ID,
+                        ConditionField::SourceVersion => Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION,
+                    }.into(),
+                    operator: match predicate.operator {
+                        ConditionOperator::Equal => Op::AUTOMATION_CONDITION_OPERATOR_EQUAL,
+                        ConditionOperator::NotEqual => Op::AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL,
+                        ConditionOperator::AtLeast => Op::AUTOMATION_CONDITION_OPERATOR_AT_LEAST,
+                        ConditionOperator::AtMost => Op::AUTOMATION_CONDITION_OPERATOR_AT_MOST,
+                        ConditionOperator::IsMissing => Op::AUTOMATION_CONDITION_OPERATOR_IS_MISSING,
+                        ConditionOperator::IsPresent => Op::AUTOMATION_CONDITION_OPERATOR_IS_PRESENT,
+                    }.into(),
+                    text_operand: predicate.text_operand,
+                    integer_operand: predicate.integer_operand,
+                    negate: predicate.negate,
+                    ..Default::default()
+                }).collect(),
+                ..Default::default()
+            }).collect(),
+            ..Default::default()
+        }))
+    }
     fn source_identity(
         source_type: buffa::EnumValue<auto_wire::AutomationTrigger>,
         source_id: &str,
@@ -518,6 +595,7 @@ impl AutomationV2Service {
             task_subject: row.task_subject.clone(),
             assignee_email: row.assignee_email.clone(),
             due_after_seconds: row.due_after_seconds,
+            conditions: Self::conditions(&row.conditions_json)?.into(),
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
@@ -538,6 +616,9 @@ impl AutomationV2Service {
         row: &automation::RunRow,
     ) -> std::result::Result<auto_wire::AutomationRun, ConnectError> {
         let status = match row.status.as_str() {
+            "pending" if row.condition_outcome != "matched" => {
+                auto_wire::AutomationRunStatus::AUTOMATION_RUN_STATUS_NO_ACTION
+            }
             "pending" if row.cancel_request_id.is_some() => {
                 auto_wire::AutomationRunStatus::AUTOMATION_RUN_STATUS_CANCELLED
             }
@@ -554,6 +635,8 @@ impl AutomationV2Service {
         let disposition = match row.disposition()? {
             RunDisposition::Committed => WireDisposition::AUTOMATION_RUN_DISPOSITION_COMMITTED,
             RunDisposition::RetryReady => WireDisposition::AUTOMATION_RUN_DISPOSITION_RETRY_READY,
+            RunDisposition::ConditionFalse => WireDisposition::AUTOMATION_RUN_DISPOSITION_CONDITION_FALSE,
+            RunDisposition::ConditionUnknown => WireDisposition::AUTOMATION_RUN_DISPOSITION_CONDITION_UNKNOWN,
             RunDisposition::AuthorityMissing => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING
             }

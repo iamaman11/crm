@@ -42,7 +42,7 @@ export type { Member, Team } from "../gen/crm/access/v2/member_pb";
 export type { Interaction } from "../gen/crm/activities/v2/interaction_pb";
 export type { AutomationRule, AutomationRun, AutomationApprovalGate } from "../gen/crm/activities/v2/automation_pb";
 export { AutomationTrigger, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
-  AutomationApprovalDecision, AutomationApprovalGateStatus } from "../gen/crm/activities/v2/automation_pb";
+  AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator } from "../gen/crm/activities/v2/automation_pb";
 export type { Lead } from "../gen/crm/sales/v2/lead_pb";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb";

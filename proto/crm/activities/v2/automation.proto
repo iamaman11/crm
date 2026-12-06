@@ -60,6 +60,36 @@ message AutomationApprovalGate {
   string pinned_assignee_email = 10;
   optional int64 pinned_due_at_unix_nanos = 11;
 }
+// Conditions use only frozen source facts. OR of AND groups with explicit
+// negation; incompatible operands and unknown enum values are rejected.
+enum AutomationConditionField {
+  AUTOMATION_CONDITION_FIELD_UNSPECIFIED = 0;
+  AUTOMATION_CONDITION_FIELD_ACCOUNT_ID = 1;
+  AUTOMATION_CONDITION_FIELD_DEAL_ID = 2;
+  AUTOMATION_CONDITION_FIELD_SOURCE_VERSION = 3;
+}
+enum AutomationConditionOperator {
+  AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
+  AUTOMATION_CONDITION_OPERATOR_EQUAL = 1;
+  AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL = 2;
+  AUTOMATION_CONDITION_OPERATOR_AT_LEAST = 3;
+  AUTOMATION_CONDITION_OPERATOR_AT_MOST = 4;
+  AUTOMATION_CONDITION_OPERATOR_IS_MISSING = 5;
+  AUTOMATION_CONDITION_OPERATOR_IS_PRESENT = 6;
+}
+message AutomationConditionPredicate {
+  AutomationConditionField field = 1;
+  AutomationConditionOperator operator = 2;
+  optional string text_operand = 3;
+  optional int64 integer_operand = 4;
+  bool negate = 5;
+}
+message AutomationConditionGroup {
+  repeated AutomationConditionPredicate all_of = 1;
+}
+message AutomationConditions {
+  repeated AutomationConditionGroup any_of = 1;
+}
 message AutomationRule {
   string rule_id = 1;
   int64 version = 2;
@@ -70,6 +100,7 @@ message AutomationRule {
   string assignee_email = 6;
   int64 due_after_seconds = 7;
   AutomationApprovalPolicy approval_policy = 8;
+  AutomationConditions conditions = 9;
 }
 
 message PutAutomationRuleRequest {
@@ -82,6 +113,7 @@ message PutAutomationRuleRequest {
   // Absent expected_version creates; present expected_version replaces by CAS.
   crm.core.v2.MutationPrecondition precondition = 7;
   AutomationApprovalPolicy approval_policy = 8;
+  AutomationConditions conditions = 9;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -120,6 +152,7 @@ enum AutomationRunStatus {
   AUTOMATION_RUN_STATUS_PENDING = 1;
   AUTOMATION_RUN_STATUS_COMMITTED = 2;
   AUTOMATION_RUN_STATUS_CANCELLED = 3;
+  AUTOMATION_RUN_STATUS_NO_ACTION = 4;
 }
 // Current server-derived disposition of the immutable claimed intent.
 // A pending ledger entry is not itself proof that the Task did not commit.
@@ -140,6 +173,8 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED = 11;
   // The pinned human publisher no longer has the exact active admin authority.
   AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING = 12;
+  AUTOMATION_RUN_DISPOSITION_CONDITION_FALSE = 13;
+  AUTOMATION_RUN_DISPOSITION_CONDITION_UNKNOWN = 14;
 }
 message AutomationRun {
   string rule_id = 1;

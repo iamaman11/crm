@@ -3,6 +3,13 @@
 -- Existing immutable snapshots/receipts are preserved. For legacy current
 -- versions the migration establishes an explicit membership baseline, not a
 -- reconstructed historical membership version. Missing authority fails closed.
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN conditions_json TEXT NOT NULL DEFAULT ''
+ CHECK(conditions_json='' OR json_valid(conditions_json));
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN condition_outcome TEXT NOT NULL DEFAULT 'matched'
+ CHECK(condition_outcome IN ('matched','false','unknown'));
+
 ALTER TABLE crm_activity_automation_rule_versions
  ADD COLUMN publisher_member_version INTEGER NOT NULL DEFAULT 0
  CHECK(publisher_member_version>=0);
@@ -49,7 +56,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -61,7 +68,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -81,7 +88,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -93,7 +100,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.update',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -117,3 +124,52 @@ WHEN EXISTS(
  )
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_PUBLISHER_AUTHORITY_MISSING'); END;
+
+-- A non-matching condition is a terminal no-effect decision in the same
+-- ledger; retaining its source identity prevents repeated scans/starvation.
+DROP TRIGGER crm_activity_automation_approval_gate_claim;
+CREATE TRIGGER crm_activity_automation_approval_gate_claim
+AFTER INSERT ON crm_activity_automation_runs
+WHEN NEW.condition_outcome='matched' AND EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=NEW.tenant
+ AND r.id=NEW.rule_id AND r.version=NEW.rule_version AND r.approval_mode<>'none')
+BEGIN
+ INSERT INTO crm_activity_automation_approval_gates
+ (tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,
+  not_before_unix_millis,expires_at_unix_millis)
+ SELECT NEW.tenant,NEW.seq,r.approval_mode,r.first_approver,r.second_approver,
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.first_approver
+   AND u.active=1 AND u.role='admin'),0),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.second_approver
+   AND u.active=1 AND u.role='admin'),0),
+  NEW.created_at_unix_millis+r.approval_delay_seconds*1000,
+  NEW.created_at_unix_millis+r.approval_expiry_seconds*1000
+ FROM crm_activity_automation_rules r
+ WHERE r.tenant=NEW.tenant AND r.id=NEW.rule_id AND r.version=NEW.rule_version
+ AND r.approval_mode<>'none';
+END;
+
+CREATE TRIGGER crm_activity_automation_condition_no_action_audit
+AFTER INSERT ON crm_activity_automation_runs
+WHEN NEW.condition_outcome<>'matched'
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,
+  CASE NEW.condition_outcome WHEN 'false' THEN 'activities.automation.run.condition_false'
+  ELSE 'activities.automation.run.condition_unknown' END,
+  NEW.task_id,datetime('now'),NEW.original_request_id,NEW.requested_by);
+END;
+
+CREATE TRIGGER crm_activity_automation_condition_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.condition_outcome IS NOT OLD.condition_outcome
+ OR (OLD.condition_outcome<>'matched' AND (
+  NEW.status IS NOT OLD.status OR NEW.attempt_count IS NOT OLD.attempt_count
+  OR NEW.cancel_request_id IS NOT OLD.cancel_request_id
+ ))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_CONDITION_OUTCOME_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_condition_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.condition_outcome<>'matched')
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_CONDITION_NOT_MATCHED'); END;

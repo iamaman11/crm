@@ -698,4 +698,68 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      concurrent_cron:true,late_scheduled_time_catch_up:true,versioned_rule_identity:true,journal_error_code:true}));
  }
 
+ // Typed condition decisions are durable even when no Task is authorized.
+ {
+   const suffix=randomUUID(),person="w8-condition-"+suffix+"@example.test";
+   const key=(label:string)=>({idempotencyKey:"w8-condition-"+label+"-"+suffix});
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const baseRule={trigger:3,enabled:true,taskSubject:"W8 typed condition",assigneeEmail:person,dueAfterSeconds:0n};
+   const predicate={field:1,operator:1,textOperand:accountId};
+   const publish=async(label:string,textOperand:string)=>{
+     const ruleId="w8-condition-"+label+"-"+suffix;
+     const conditions={anyOf:[{allOf:[{...predicate,textOperand}]}]};
+     const put={...baseRule,ruleId,conditions,precondition:key(label)};
+     const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     const read=await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId});
+     assert.deepEqual(read.body.rule,saved.body.rule);
+     return ruleId;
+   };
+   const yes=await publish("yes",accountId),no=await publish("no","different-account");
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,ruleId:"w8-invalid-"+suffix,conditions:{anyOf:[{allOf:[{...predicate,field:3}]}]},
+     precondition:key("invalid")
+   })).status,400);
+   const dealId="w8-condition-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),name:"W8 condition source",precondition:key("deal")
+   })).status,200);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   await tick();await tick();
+   const get=(ruleId:string)=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId,sourceType:3,sourceId:dealId,expectedRuleVersion:1n
+   });
+   const matched=(await get(yes)).body.run,skipped=(await get(no)).body.run;
+   assert.ok(matched&&skipped);
+   assert.equal(matched.status,2);
+   assert.equal(skipped.status,4);
+   assert.equal(skipped.disposition,13);
+   assert.equal(skipped.attemptCount,0n);
+   assert.equal(skipped.canCancel,false);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",skipped.taskId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",no,dealId))[0]?.n,1);
+   const unknownRule="w8-condition-unknown-"+suffix,sourceId="w8-condition-interaction-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,trigger:1,ruleId:unknownRule,conditions:{anyOf:[{allOf:[{field:2,operator:1,textOperand:dealId,negate:true}]}]},
+     precondition:key("unknown")
+   })).status,200);
+   // No linked deal: NOT unknown remains unknown, never true.
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,{
+     interactionId:sourceId,accountId,kind:1,text:"W8 unknown fact",occurredAt:{seconds:1700000000n,nanos:0},precondition:key("source")
+   })).status,200);
+   const request={ruleId:unknownRule,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("run")};
+   const unknown=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+   assert.equal(unknown.status,200,formatRpcFailure(unknown));
+   assert.equal(unknown.body.run?.status,4);assert.equal(unknown.body.run?.disposition,14);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
+   const read=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId:unknownRule,interactionId:sourceId,receiptIdempotencyKey:request.precondition.idempotencyKey
+   });
+   assert.equal(read.body.confirmedMutation?.originalRequestId,unknown.body.receipt?.originalRequestId);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",typed_operands:true,
+     durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
+ }
+
 }
