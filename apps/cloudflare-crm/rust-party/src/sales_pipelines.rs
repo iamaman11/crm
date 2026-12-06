@@ -338,7 +338,7 @@ pub(super) async fn update(
             .map_err(|error| worker::Error::RustError(error.code))?;
             let probability =
                 crm_core_contracts::BasisPoints::try_new(target.probability_basis_points)
-                    .map_err(|error| worker::Error::RustError(error.code))?;
+                    .map_err(|error| worker::Error::RustError(error.code.to_owned()))?;
             let expected_version = deal.version();
             if let Err(error) = deal.migrate_stage(target_stage, probability, now) {
                 return Ok(Err(Failure::domain(error.code, ErrorCode::Aborted)));
