@@ -364,6 +364,9 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await reloadDocument();
      await runDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await publishedDefinition.getByText("Название задачи: "+approvalTitle,{exact:true}).waitFor();
+     await runDefinition.getByText("Результаты проверки условий",{exact:true}).click();
+     await runDefinition.getByText("Условие 1: Выполнено",{exact:true}).waitFor();
+     checkpoint("W8C immutable predicate evidence after reload");
      checkpoint("W8C immutable published rule inspection after reload");
      checkpoint("W8C typed condition, signed approval, pinned Support calendar, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
    }

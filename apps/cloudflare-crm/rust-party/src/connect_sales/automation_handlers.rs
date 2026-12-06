@@ -5,7 +5,8 @@
 use super::*;
 use crate::activity_automation as automation;
 use crm_activities::automation::{
-    ConditionField, ConditionGroup, ConditionOperator, ConditionPredicate, RuleConditions,
+    ConditionField, ConditionGroup, ConditionOperator, ConditionOutcome, ConditionPredicate,
+    RuleConditions,
 };
 
 impl auto_wire::AutomationService for AutomationV2Service {
@@ -963,7 +964,34 @@ impl AutomationV2Service {
                 ));
             }
         };
+        let condition_evidence = row.condition_evidence()?;
+        let condition_evidence_available = condition_evidence.is_some();
+        let condition_evidence = condition_evidence
+            .unwrap_or_default()
+            .into_iter()
+            .map(|group| auto_wire::AutomationConditionGroupEvidence {
+                predicate_outcomes: group
+                    .into_iter()
+                    .map(|outcome| {
+                        use auto_wire::AutomationConditionOutcome as Outcome;
+                        match outcome {
+                            ConditionOutcome::Matched => {
+                                Outcome::AUTOMATION_CONDITION_OUTCOME_MATCHED
+                            }
+                            ConditionOutcome::False => Outcome::AUTOMATION_CONDITION_OUTCOME_FALSE,
+                            ConditionOutcome::Unknown => {
+                                Outcome::AUTOMATION_CONDITION_OUTCOME_UNKNOWN
+                            }
+                        }
+                        .into()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
         Ok(auto_wire::AutomationRun {
+            condition_evidence_available,
+            condition_evidence,
             rule_id: row.rule_id.clone(),
             rule_version: row.rule_version,
             source_event_id: row.source_event_id.clone(),

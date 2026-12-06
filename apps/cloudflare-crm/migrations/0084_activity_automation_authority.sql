@@ -265,6 +265,10 @@ ALTER TABLE crm_activity_automation_runs
 ALTER TABLE crm_activity_automation_runs
  ADD COLUMN condition_outcome TEXT NOT NULL DEFAULT 'matched'
  CHECK(condition_outcome IN ('matched','false','unknown'));
+-- Empty marks legacy history without predicate-level evidence; never infer it.
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN condition_evidence_json TEXT NOT NULL DEFAULT ''
+ CHECK(condition_evidence_json='' OR (json_valid(condition_evidence_json) AND json_type(condition_evidence_json)='array'));
 
 ALTER TABLE crm_activity_automation_rule_versions
  ADD COLUMN publisher_member_version INTEGER NOT NULL DEFAULT 0
@@ -484,6 +488,7 @@ END;
 CREATE TRIGGER crm_activity_automation_condition_immutable
 BEFORE UPDATE ON crm_activity_automation_runs
 WHEN NEW.condition_outcome IS NOT OLD.condition_outcome
+ OR NEW.condition_evidence_json IS NOT OLD.condition_evidence_json
  OR (OLD.condition_outcome<>'matched' AND (
   NEW.status IS NOT OLD.status OR NEW.attempt_count IS NOT OLD.attempt_count
   OR NEW.cancel_request_id IS NOT OLD.cancel_request_id

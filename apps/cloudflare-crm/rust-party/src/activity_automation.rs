@@ -159,6 +159,7 @@ pub(super) struct RunRow {
     pub interaction_id: String,
     pub source_stale: i64,
     pub condition_outcome: String,
+    condition_evidence_json: String,
     pub wait_until_unix_millis: i64,
     pub wait_released_at_unix_millis: i64,
     pub wait_calendar_id: String,
@@ -223,6 +224,16 @@ pub(super) struct StepEventRow {
 }
 
 impl RunRow {
+    pub(super) fn condition_evidence(
+        &self,
+    ) -> Result<Option<Vec<Vec<ConditionOutcome>>>, ConnectError> {
+        if self.condition_evidence_json.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(&self.condition_evidence_json)
+            .map(Some)
+            .map_err(|_| storage())
+    }
     pub(super) fn step_history(&self) -> Result<Vec<StepEventRow>, ConnectError> {
         serde_json::from_str(&self.step_history_json).map_err(|_| storage())
     }
@@ -753,7 +764,7 @@ const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,",
     "CASE WHEN a.source_task_assignment_id<>'' THEN 'task_assignment_changed' WHEN a.source_health_id<>'' THEN 'health_threshold_crossed' WHEN a.source_case_id<>'' THEN 'case_assignment_changed' WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,",
-    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
+    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),'') AS wait_calendar_id,",
@@ -967,14 +978,15 @@ pub(super) async fn execute_interaction(
             reminder_at_unix_nanos: None,
         };
         let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
+        let evidence = serde_json::to_string(&plan.condition_evidence).map_err(|_| storage())?;
         let write = bind(
             db,
             concat!(
                 "INSERT INTO crm_activity_automation_runs",
                 "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,interaction_id,task_id,",
-                "task_intent,run_request_key,run_request_digest,status,condition_outcome,",
+                "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
                 "requested_by,original_request_id,created_at_unix_millis)",
-                " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?",
+                " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " WHERE r.tenant=? AND r.id=? AND r.version=? AND r.enabled=1",
@@ -988,6 +1000,7 @@ pub(super) async fn execute_interaction(
                 JsValue::from_str(key),
                 JsValue::from_str(&request_digest),
                 JsValue::from_str(condition_outcome.code()),
+                JsValue::from_str(&evidence),
                 JsValue::from_str(&principal.identity),
                 JsValue::from_str(request_id),
                 JsValue::from_f64(js_sys::Date::now()),
@@ -1456,6 +1469,7 @@ pub(super) struct ScheduledSource<'a> {
     source_version: i64,
     checked_at_unix_nanos: i64,
     condition_outcome: ConditionOutcome,
+    condition_evidence: &'a [Vec<ConditionOutcome>],
 }
 
 #[derive(Default, Debug)]
@@ -1562,6 +1576,7 @@ async fn claim_scheduled_run(
         source_version,
         checked_at_unix_nanos: now,
         condition_outcome,
+        condition_evidence,
     } = source;
     let tenant = principal.tenant();
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
@@ -1579,6 +1594,7 @@ async fn claim_scheduled_run(
     let (wait_until, scheduling_error) =
         scheduled_wait(db, tenant, rule, now, condition_outcome).await?;
     let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
+    let evidence = serde_json::to_string(condition_evidence).map_err(|_| storage())?;
     let request_key_digest = format!("{:x}", Sha256::digest(event_id.as_bytes()));
     let request_key = format!("automation-scheduled-{}", &request_key_digest[..48]);
     let request_digest = format!(
@@ -1601,9 +1617,9 @@ async fn claim_scheduled_run(
         concat!(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
-            "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
+            "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
             "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code)",
-            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?",
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?",
             " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.id=?",
             " AND r.version=? AND (CASE WHEN r.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN r.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN r.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN r.is_deal_changed=1 THEN 'deal_changed' ELSE r.trigger_kind END)=?",
             " AND r.enabled=1 ON CONFLICT DO NOTHING"
@@ -1626,6 +1642,7 @@ async fn claim_scheduled_run(
             JsValue::from_str(&request_key),
             JsValue::from_str(&request_digest),
             JsValue::from_str(condition_outcome.code()),
+            JsValue::from_str(&evidence),
             JsValue::from_str(principal.identity()),
             JsValue::from_str(&original_request_id),
             JsValue::from_f64(js_sys::Date::now()),
@@ -1948,6 +1965,7 @@ async fn dispatch_tenant(
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
+                condition_evidence: &plan.condition_evidence,
             },
             input,
         )
@@ -2067,6 +2085,7 @@ async fn dispatch_tenant(
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
+                condition_evidence: &plan.condition_evidence,
             },
             input,
         )
@@ -2186,6 +2205,7 @@ async fn dispatch_tenant(
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
+                condition_evidence: &plan.condition_evidence,
             },
             input,
         )
@@ -2302,6 +2322,7 @@ async fn dispatch_tenant(
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
+                condition_evidence: &plan.condition_evidence,
             },
             input,
         )
@@ -2419,6 +2440,7 @@ async fn dispatch_tenant(
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
+                condition_evidence: &plan.condition_evidence,
             },
             input,
         )

@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
-  AutomationConditionField as Field,AutomationConditionOperator as Op} from "@ultimate-crm/client/cloudflare";
+  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
@@ -604,6 +604,17 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={state.title}>
         <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
         <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion}/>
+        {run.conditionEvidenceAvailable?<details><summary>Результаты проверки условий</summary>
+          {run.conditionEvidence.length===0?<p>Правило без условий.</p>:
+            run.conditionEvidence.map((group,index)=><section key={index}>
+              <h4>Группа {index+1}</h4>
+              <ol>{group.predicateOutcomes.map((outcome,predicate)=><li key={predicate}>
+                Условие {predicate+1}: {outcome===AutomationConditionOutcome.MATCHED?"Выполнено":
+                  outcome===AutomationConditionOutcome.FALSE?"Не выполнено":
+                    outcome===AutomationConditionOutcome.UNKNOWN?"Факт неизвестен":"Неизвестный результат"}
+              </li>)}</ol>
+            </section>)}
+        </details>:<p>Для исторического запуска отдельные результаты условий не сохранены.</p>}
         <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
         {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}

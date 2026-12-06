@@ -1060,7 +1060,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const predicate={field:1,operator:1,textOperand:accountId};
    const publish=async(label:string,textOperand:string)=>{
      const ruleId="w8-condition-"+label+"-"+suffix;
-     const conditions={anyOf:[{allOf:[{...predicate,textOperand}]}]};
+     const conditions={anyOf:[{allOf:[{...predicate,textOperand}]},
+       ...(label==="yes"?[{allOf:[{...predicate,textOperand:"different-account"},{...predicate,textOperand:accountId}]}]:[])]};
      const put={...baseRule,ruleId,conditions,precondition:key(label)};
      const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
      assert.equal(saved.status,200,formatRpcFailure(saved));
@@ -1085,6 +1086,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const matched=(await get(yes)).body.run,skipped=(await get(no)).body.run;
    assert.ok(matched&&skipped);
    assert.equal(matched.status,2);
+   assert.equal(matched.conditionEvidenceAvailable,true);
+   assert.deepEqual(matched.conditionEvidence.map(group=>group.predicateOutcomes),[[1],[2,1]]);
+   assert.equal(skipped.conditionEvidenceAvailable,true);
+   assert.deepEqual(skipped.conditionEvidence.map(group=>group.predicateOutcomes),[[2]]);
    assert.equal(skipped.status,4);
    assert.equal(skipped.disposition,13);
    assert.equal(skipped.attemptCount,0n);
@@ -1104,12 +1109,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const unknown=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
    assert.equal(unknown.status,200,formatRpcFailure(unknown));
    assert.equal(unknown.body.run?.status,4);assert.equal(unknown.body.run?.disposition,14);
+   assert.equal(unknown.body.run?.conditionEvidenceAvailable,true);
+   assert.deepEqual(unknown.body.run?.conditionEvidence.map(group=>group.predicateOutcomes),[[3]]);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
    const read=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId:unknownRule,interactionId:sourceId,receiptIdempotencyKey:request.precondition.idempotencyKey
    });
    assert.equal(read.body.confirmedMutation?.originalRequestId,unknown.body.receipt?.originalRequestId);
-   console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",typed_operands:true,
+   const evidenceRows=()=>sql("SELECT condition_evidence_json FROM crm_activity_automation_runs WHERE tenant=? AND rule_id IN (?,?,?) ORDER BY rule_id","tenant-a",yes,no,unknownRule);
+   const evidenceBefore=await evidenceRows();
+   assert.equal(evidenceBefore.length,3);
+   await reloadAutomationWorker();
+   await tick();
+   assert.deepEqual(await evidenceRows(),evidenceBefore);
+   assert.deepEqual((await get(yes)).body.run?.conditionEvidence,matched.conditionEvidence);
+   assert.deepEqual((await get(no)).body.run?.conditionEvidence,skipped.conditionEvidence);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId:unknownRule,interactionId:sourceId
+   })).body.run?.conditionEvidence,unknown.body.run?.conditionEvidence);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",predicate_evidence:true,all_predicates_evaluated:true,evidence_reload:true,typed_operands:true,
      durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
 
    // Cross a real scheduler tenant-page boundary. All extra tenants are empty

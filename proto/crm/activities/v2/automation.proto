@@ -259,6 +259,16 @@ message AutomationStepEvent {
   int64 at_unix_millis = 4;
   string error_code = 5;
 }
+enum AutomationConditionOutcome {
+  AUTOMATION_CONDITION_OUTCOME_UNSPECIFIED = 0;
+  AUTOMATION_CONDITION_OUTCOME_MATCHED = 1;
+  AUTOMATION_CONDITION_OUTCOME_FALSE = 2;
+  AUTOMATION_CONDITION_OUTCOME_UNKNOWN = 3;
+}
+message AutomationConditionGroupEvidence {
+  // Same order as the pinned published rule; no raw source values.
+  repeated AutomationConditionOutcome predicate_outcomes = 1;
+}
 message AutomationRun {
   string rule_id = 1;
   int64 rule_version = 2;
@@ -299,6 +309,8 @@ message AutomationRun {
   string source_deal_action = 32;
   // The exact preceding owner snapshot for a health threshold event.
   string source_previous_record_id = 33;
+  bool condition_evidence_available = 34;
+  repeated AutomationConditionGroupEvidence condition_evidence = 35;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

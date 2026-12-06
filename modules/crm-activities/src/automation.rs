@@ -92,7 +92,8 @@ pub struct RuleConditions {
     pub any_of: Vec<ConditionGroup>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConditionOutcome {
     #[default]
     Matched,
@@ -356,33 +357,39 @@ impl RuleConditions {
         deal: Option<&str>,
         version: i64,
         change: Option<SourceChangeFacts<'_>>,
-    ) -> ConditionOutcome {
+    ) -> (ConditionOutcome, Vec<Vec<ConditionOutcome>>) {
+        // Evaluate all pure predicates, including those after a decisive result.
+        // Persist only outcomes in published group/predicate order, not raw facts.
+        let evidence: Vec<Vec<_>> = self
+            .any_of
+            .iter()
+            .map(|group| {
+                group
+                    .all_of
+                    .iter()
+                    .map(|predicate| predicate.evaluate(account, deal, version, change))
+                    .collect()
+            })
+            .collect();
+        let mut matched = false;
         let mut unknown = false;
-        for group in &self.any_of {
-            let mut group_unknown = false;
-            let mut group_false = false;
-            for predicate in &group.all_of {
-                match predicate.evaluate(account, deal, version, change) {
-                    ConditionOutcome::Matched => {}
-                    ConditionOutcome::False => {
-                        group_false = true;
-                        break;
-                    }
-                    ConditionOutcome::Unknown => group_unknown = true,
+        for group in &evidence {
+            if !group.contains(&ConditionOutcome::False) {
+                if group.contains(&ConditionOutcome::Unknown) {
+                    unknown = true;
+                } else {
+                    matched = true;
                 }
-            }
-            if !group_false {
-                if !group_unknown {
-                    return ConditionOutcome::Matched;
-                }
-                unknown = true;
             }
         }
-        if unknown {
+        let outcome = if matched {
+            ConditionOutcome::Matched
+        } else if unknown {
             ConditionOutcome::Unknown
         } else {
             ConditionOutcome::False
-        }
+        };
+        (outcome, evidence)
     }
 }
 
@@ -451,6 +458,7 @@ pub struct PlannedAutomationTask {
     pub priority: TaskPriority,
     pub due_at_unix_nanos: Option<i64>,
     pub condition_outcome: ConditionOutcome,
+    pub condition_evidence: Vec<Vec<ConditionOutcome>>,
 }
 
 fn invalid(code: &'static str) -> SdkError {
@@ -738,12 +746,12 @@ impl AutomationRule {
                     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
             })
             .transpose()?;
-        let condition_outcome =
-            self.conditions
-                .as_ref()
-                .map_or(ConditionOutcome::Matched, |conditions| {
-                    conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
-                });
+        let (condition_outcome, condition_evidence) = self
+            .conditions
+            .as_ref()
+            .map_or((ConditionOutcome::Matched, Vec::new()), |conditions| {
+                conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
+            });
         Ok(Some(PlannedAutomationTask {
             task_id: RecordId::try_new(format!("automation-{digest}"))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?,
@@ -757,6 +765,7 @@ impl AutomationRule {
             priority: self.priority,
             due_at_unix_nanos,
             condition_outcome,
+            condition_evidence,
         }))
     }
 }
@@ -1029,18 +1038,18 @@ mod tests {
         };
         assert!(conditions.validate().is_ok());
         assert_eq!(
-            conditions.evaluate("account-1", None, 1, None),
+            conditions.evaluate("account-1", None, 1, None).0,
             ConditionOutcome::Unknown
         );
         assert_eq!(
-            conditions.evaluate("account-2", None, 1, None),
+            conditions.evaluate("account-2", None, 1, None).0,
             ConditionOutcome::False
         );
         conditions.any_of.push(ConditionGroup {
             all_of: vec![account, version],
         });
         assert_eq!(
-            conditions.evaluate("account-1", None, 2, None),
+            conditions.evaluate("account-1", None, 2, None).0,
             ConditionOutcome::Matched
         );
         let invalid = ConditionPredicate {
