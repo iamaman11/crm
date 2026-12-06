@@ -156,11 +156,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             mapping_version_id: preview.mapping.version_id().as_str().to_owned(),
             purpose_code: input.purpose_code,
             configuration_ready: preview.blockers.is_empty(),
-            configuration_blockers: preview
-                .blockers
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            configuration_blockers: preview.blockers.into_iter().map(str::to_owned).collect(),
             policy_approved: false,
             provider_execution_available: false,
             evaluated_at: Some(Self::timestamp(preview.evaluated_at_unix_ms)?).into(),
