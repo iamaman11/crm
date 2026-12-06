@@ -516,7 +516,9 @@ mod tests {
         assert_eq!(copy.cloned_from.as_ref().unwrap().version, 1);
         let mut changes = copy.stage_inputs();
         changes[0].name = "Edited".into();
-        let edited = copy.reconfigure(1, "Copy 2".into(), false, changes).unwrap();
+        let edited = copy
+            .reconfigure(1, "Copy 2".into(), false, changes)
+            .unwrap();
         assert_eq!(edited.cloned_from, copy.cloned_from);
         assert_ne!(edited.stages, source.stages);
         assert_eq!(source.version, 1);
@@ -525,11 +527,17 @@ mod tests {
             edited
         );
         assert_eq!(
-            source.clone_as(2, "stale".into(), "Stale".into()).unwrap_err().code,
+            source
+                .clone_as(2, "stale".into(), "Stale".into())
+                .unwrap_err()
+                .code,
             "SALES_PIPELINE_CLONE_SOURCE_STALE"
         );
         assert_eq!(
-            source.clone_as(1, "source".into(), "Self".into()).unwrap_err().code,
+            source
+                .clone_as(1, "source".into(), "Self".into())
+                .unwrap_err()
+                .code,
             "SALES_PIPELINE_CLONE_SELF"
         );
     }
