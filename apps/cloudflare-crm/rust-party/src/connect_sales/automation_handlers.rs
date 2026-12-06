@@ -35,6 +35,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
             ) => "deal_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
+            ) => "case_assignment_changed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -131,6 +134,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 Trigger::AUTOMATION_TRIGGER_UNSPECIFIED | Trigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             ) => "deal_created",
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_DEAL_CHANGED) => "deal_changed",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED) => {
+                "case_assignment_changed"
+            }
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "AUTOMATION_APPROVAL_SOURCE_INVALID",
@@ -597,6 +603,9 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
             ) => "deal_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
+            ) => "case_assignment_changed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -699,6 +708,9 @@ impl AutomationV2Service {
             "task_overdue" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
             "deal_created" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            "case_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED
+            }
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -830,6 +842,9 @@ impl AutomationV2Service {
             "task_overdue" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
             "deal_created" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            "case_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED
+            }
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -843,7 +858,9 @@ impl AutomationV2Service {
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
-            source_record_id: if row.source_deal_id.is_empty() {
+            source_record_id: if !row.source_case_id.is_empty() {
+                row.source_case_id.clone()
+            } else if row.source_deal_id.is_empty() {
                 row.source_id.clone()
             } else {
                 row.source_deal_id.clone()

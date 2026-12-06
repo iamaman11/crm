@@ -14,6 +14,7 @@ pub enum AutomationTrigger {
     TaskOverdue,
     DealCreated,
     DealChanged,
+    CaseAssignmentChanged,
 }
 
 impl AutomationTrigger {
@@ -23,6 +24,7 @@ impl AutomationTrigger {
             Self::TaskOverdue => "task_overdue",
             Self::DealCreated => "deal_created",
             Self::DealChanged => "deal_changed",
+            Self::CaseAssignmentChanged => "case_assignment_changed",
         }
     }
 }
@@ -296,6 +298,11 @@ pub enum AutomationSource<'a> {
         source_version: i64,
         facts: DealChangeFacts<'a>,
     },
+    CaseAssignmentChanged {
+        case_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -431,6 +438,27 @@ impl AutomationRule {
                     Some(facts),
                 )
             }
+            AutomationSource::CaseAssignmentChanged {
+                case_id,
+                account_id,
+                source_version,
+            } => {
+                if self.trigger != AutomationTrigger::CaseAssignmentChanged || source_version < 2 {
+                    return Ok(None);
+                }
+                RecordId::try_new(case_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::CaseAssignmentChanged,
+                    case_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    None,
+                )
+            }
             AutomationSource::TaskOverdue {
                 task,
                 generated_by_automation,
@@ -468,12 +496,18 @@ impl AutomationRule {
         // A Deal may change repeatedly within one rule revision. Use the
         // immutable owner event composite (Deal id, Deal version), not rowid.
         // Old created/manual/timer source IDs and their hashes remain exact.
-        let source_id = if kind == AutomationTrigger::DealChanged {
-            let event = serde_json::to_vec(&(source_id, source_version))
-                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
-            format!("deal-event-{:x}", Sha256::digest(event))
-        } else {
-            source_id.to_owned()
+        let source_id = match kind {
+            AutomationTrigger::DealChanged | AutomationTrigger::CaseAssignmentChanged => {
+                let event = serde_json::to_vec(&(source_id, source_version))
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+                let prefix = if kind == AutomationTrigger::DealChanged {
+                    "deal-event"
+                } else {
+                    "case-assignment-event"
+                };
+                format!("{prefix}-{:x}", Sha256::digest(event))
+            }
+            _ => source_id.to_owned(),
         };
         let identity = serde_json::to_vec(&(
             self.rule_id.as_str(),
@@ -802,6 +836,29 @@ mod tests {
             ..missing_deal
         };
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn case_assignment_identity_is_revision_scoped_and_account_bound() {
+        let rule = rule(AutomationTrigger::CaseAssignmentChanged);
+        let plan = |source_version| {
+            rule.plan(
+                AutomationSource::CaseAssignmentChanged {
+                    case_id: "case-1",
+                    account_id: "account-1",
+                    source_version,
+                },
+                100,
+            )
+            .unwrap()
+        };
+        assert!(plan(1).is_none());
+        let first = plan(2).unwrap();
+        assert_eq!(first, plan(2).unwrap());
+        assert_ne!(first.task_id, plan(3).unwrap().task_id);
+        assert_eq!(first.account_id, "account-1");
+        assert_eq!(first.deal_id, None);
+        assert!(first.source_id.starts_with("case-assignment-event-"));
     }
 
     #[test]

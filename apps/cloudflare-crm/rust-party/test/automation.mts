@@ -4,7 +4,7 @@ import { AutomationService } from "../../../../packages/client/gen/crm/activitie
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
-import { SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -24,6 +24,75 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
  const member=MemberService.method;
+ // P185 bounded: exact assignment events for account-linked Support Cases.
+ {
+   const suffix=randomUUID(),person="w8-case-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-case-"+label+"-"+suffix,
+     ...(expectedVersion===undefined?{}:{expectedVersion})});
+   const c=CaseService.method,teamId="w8-case-team-"+suffix;
+   const q1="w8-case-q1-"+suffix,q2="w8-case-q2-"+suffix,caseId="w8-case-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{
+     teamId,name:teamId,description:"Automation fixture",
+     roster:{memberEmails:["native-a@example.test",person]},precondition:key("team")
+   })).status,200);
+   for(const queueId of [q1,q2]){
+     assert.equal((await fixtureRpc(dispatch,c.createQueue,admin,{
+       queueId,name:queueId,teamId,precondition:key(queueId===q1?"q1":"q2")
+     })).status,200);
+   }
+   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
+     caseId,accountId,subject:"Automation assignment",description:"",
+     priority:CasePriority.NORMAL,queueId:q1,assigneeIdentity:"native-a@example.test",
+     precondition:key("case")
+   })).status,200);
+   // One owner event before publication must not be backfilled.
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{
+     caseId,queueId:q1,assigneeIdentity:person,precondition:key("before",1n)
+   })).body.case?.version,2n);
+   const ruleId="w8-case-rule-"+suffix;
+   const put={ruleId,trigger:5,enabled:true,taskSubject:"Assignment follow-up "+suffix,
+     assigneeEmail:person,dueAfterSeconds:0n,precondition:key("rule")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,put)).status,403);
+   const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+   assert.equal(saved.status,200,formatRpcFailure(saved));
+   assert.equal(saved.body.rule?.trigger,5);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const rows=()=>sql("SELECT source_version,task_id,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_case_id=? ORDER BY source_version","tenant-a",ruleId,caseId);
+   await tick();assert.equal((await rows()).length,0);
+   const change={caseId,queueId:q1,assigneeIdentity:"native-a@example.test",precondition:key("assign",2n)};
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,change)).body.case?.version,3n);
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,change)).body.receipt?.replayed,true);
+   const moved=await fixtureRpc(dispatch,c.assignCase,admin,{
+     caseId,queueId:q2,assigneeIdentity:"native-a@example.test",precondition:key("move",3n)
+   });
+   assert.equal(moved.body.case?.version,4n);
+   assert.equal((await fixtureRpc(dispatch,c.addInternalNote,admin,{
+     caseId,text:"Non-assignment fixture",precondition:key("note",4n)
+   })).body.case?.version,5n);
+   await tick();await tick();
+   const persisted=await rows();
+   assert.deepEqual(persisted.map(r=>r.source_version),[3,4]);
+   assert.notEqual(persisted[0]?.source_id,persisted[1]?.source_id);
+   for(const row of persisted){
+     const read={ruleId,sourceType:5,sourceId:String(row.source_id),expectedRuleVersion:1n};
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+     assert.equal(result.status,200);
+     assert.equal(result.body.run?.sourceRecordId,caseId);
+     assert.equal(result.body.run?.sourceType,5);
+     assert.equal(result.body.run?.status,2);
+     assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:key("disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",
+     original_support_receipts:true,publication_fence:true,assignee_change:true,queue_change:true,
+     unrelated_note_ignored:true,replay_once:true,tenant_isolation:true}));
+ }
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.
  {

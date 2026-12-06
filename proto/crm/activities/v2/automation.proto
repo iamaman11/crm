@@ -14,6 +14,8 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_DEAL_CREATED = 3;
   // Original Sales immutable lifecycle event after creation.
   AUTOMATION_TRIGGER_DEAL_CHANGED = 4;
+  // Immutable Support Case assignment change with an existing Account.
+  AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED = 5;
 }
 
 // A bounded, immutable approval policy for Deal-created follow-up.
