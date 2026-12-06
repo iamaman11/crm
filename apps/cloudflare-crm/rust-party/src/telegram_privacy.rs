@@ -179,12 +179,7 @@ pub(super) async fn inventory(
                         "AND d.party_id=?2) AND (?3 IS NULL OR o.message_key>?3) ",
                         "ORDER BY o.message_key LIMIT ?4"
                     ),
-                    &[
-                        j(tenant),
-                        j(party),
-                        cursor,
-                        JsValue::from_f64(limit),
-                    ],
+                    &[j(tenant), j(party), cursor, JsValue::from_f64(limit)],
                 )
                 .await?,
             );
