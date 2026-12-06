@@ -394,6 +394,38 @@ mod tests {
     }
 
     #[test]
+    fn correction_across_currencies_updates_only_active_contributions() {
+        let mut state = state();
+        let mut a = command("a", 40, "USD");
+        let mut b = command("b", 60, "EUR");
+        let mut c = command("c", 1, "EUR");
+        apply(&mut state, &a).unwrap();
+        apply(&mut state, &b).unwrap();
+        apply(&mut state, &c).unwrap();
+        assert_eq!(state.recorded_minor, 40);
+        assert_eq!(state.match_state, SettlementMatch::CurrencyMismatch);
+        b.action = SettlementAction::Correct;
+        b.fact.as_mut().unwrap().currency_code = "USD".into();
+        apply(&mut state, &b).unwrap();
+        assert_eq!(state.recorded_minor, 100);
+        assert_eq!(state.match_state, SettlementMatch::CurrencyMismatch);
+        c.action = SettlementAction::Void;
+        c.fact = None;
+        apply(&mut state, &c).unwrap();
+        assert_eq!(state.match_state, SettlementMatch::Matched);
+        a.action = SettlementAction::Correct;
+        a.fact.as_mut().unwrap().currency_code = "EUR".into();
+        apply(&mut state, &a).unwrap();
+        assert_eq!(state.recorded_minor, 60);
+        assert_eq!(state.match_state, SettlementMatch::CurrencyMismatch);
+        a.action = SettlementAction::Void;
+        a.fact = None;
+        apply(&mut state, &a).unwrap();
+        assert_eq!(state.recorded_minor, 60);
+        assert_eq!(state.match_state, SettlementMatch::Under);
+    }
+
+    #[test]
     fn long_history_does_not_limit_correction_or_void() {
         let mut state = state();
         let mut command = command("a", 1, "USD");

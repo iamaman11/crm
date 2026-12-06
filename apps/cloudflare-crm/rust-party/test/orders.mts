@@ -331,6 +331,7 @@ async function verifyLongSettlement(f:Fixture,orderId:string){
     action:OrderSettlementAction.REVIEW,reason:"Reviewed beyond 200 events",precondition:pre(version)};
   const reviewed=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,review);
   assert.equal(reviewed.body.settlement?.version,204n);
+  assert.equal(reviewed.body.settlement?.events.length,50);
   const voided=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
     ...review,action:OrderSettlementAction.VOID,reason:"Voided beyond 200 events",precondition:pre(204n)
   });
@@ -340,6 +341,9 @@ async function verifyLongSettlement(f:Fixture,orderId:string){
   const replay=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first);
   assert.equal(replay.body.receipt?.replayed,true);
   assert.deepEqual(replay.body.settlement,original.body.settlement,"historical receipt page remains exact");
+  const replayPage=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,review);
+  assert.equal(replayPage.body.receipt?.replayed,true);
+  assert.deepEqual(replayPage.body.settlement,reviewed.body.settlement,"full historical page and cursor remain exact");
   const latest=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement;
   assert.ok(latest);
   assert.equal(latest.events.length,50);
