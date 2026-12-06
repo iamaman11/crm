@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
-import {EmailAccountMode,EmailDraftState,EmailGrantPermission,MemberRole,
-  ContactPointKind,ContactPointStatus,type EmailAccount,type EmailDraft} from "@ultimate-crm/client/cloudflare";
+import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,MemberRole,
+  ContactPointKind,ContactPointStatus,type EmailAccount,type EmailDraft,type EmailObservation} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allOwners,ownerLabel,ownerWire} from "./ownerCatalog";
@@ -105,11 +105,11 @@ function GrantCatalog({account,refresh}:{account:EmailAccount;refresh:Refresh}){
   </Card>;
 }
 
-function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;parent:EmailDraft|undefined;refresh:Refresh;admin:boolean}){
+function DraftComposer({account,parent,observation,refresh,admin}:{account:EmailAccount;parent:EmailDraft|undefined;observation?:EmailObservation;refresh:Refresh;admin:boolean}){
   const accountId=account.accountId;
   const [id,setId]=useState(newId);
-  const [recipient,setRecipient]=useState(parent?.recipient??"");
-  const [subject,setSubject]=useState(parent?.subject??"");
+  const [recipient,setRecipient]=useState(parent?.recipient??observation?.sender??"");
+  const [subject,setSubject]=useState(parent?.subject??observation?.subject??"");
   const [body,setBody]=useState("");
   const [link,setLink]=useState(false);
   const [partyId,setPartyId]=useState("");
@@ -128,7 +128,7 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
   const matches=contacts.data?.contactPoints.filter(point=>point.normalizedValue===canonicalRecipient)??[];
   const validLink=!link||(admin&&!!partyId&&!!contactId&&!contacts.stale&&!contacts.busy&&
     matches.some(point=>point.contactPointId===contactId));
-  return <Card title={parent?"Продолжить локальную цепочку":"Новый черновик Email"}>
+  return <Card title={parent?"Продолжить локальную цепочку":observation?"Локальный ответ на письмо":"Новый черновик Email"}>
     <p>Сохранение не отправляет письмо. Внешний транспорт недоступен.</p>
     <form className={styles.composer+" "+styles.settingsForm} onSubmit={event=>{
       event.preventDefault();
@@ -136,11 +136,12 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.createEmailDraft>[0])=>api.emailInbox.createEmailDraft(input),{
         accountId,draftId:id,recipient:recipient.trim(),subject,body,
         ...(parent?{parentDraftId:parent.draftId}:{}),
+        ...(observation?{parentObservationId:observation.observationId}:{}),
         ...(link?{partyLink:{partyId,contactPointId:contactId,...(customerAccountId?{customerAccountId}:{})}}:{}),
         precondition:{idempotencyKey:mutation.key}
       },id),async()=>{const savedId=id;setId(newId());setBody("");await refresh();navigateTo(emailHref({accountId,draftId:savedId}));});
     }}>
-      <label>Кому<input aria-label="Кому" type="email" maxLength={254} required value={recipient} disabled={disabled}
+      <label>Кому<input aria-label="Кому" type="email" maxLength={254} required value={recipient} disabled={disabled||!!observation||!!parent?.parentObservationId}
         onChange={event=>{setRecipient(event.target.value);setContactId("");mutation.changed();}}/></label>
       <label>Тема<input aria-label="Тема" maxLength={998} value={subject} disabled={disabled}
         onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>
@@ -170,7 +171,7 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
   </Card>;
 }
 
-function ObservedEmail({account,selected}:{account:EmailAccount;selected:string}){
+function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:string;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const accountId=account.accountId;
   const list=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailObservations({
@@ -179,7 +180,7 @@ function ObservedEmail({account,selected}:{account:EmailAccount;selected:string}
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
   [accountId,selected]));
-  return <Card title="Сохранённые наблюдения Email">
+  return <><Card title="Сохранённые наблюдения Email">
     <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>
@@ -198,10 +199,13 @@ function ObservedEmail({account,selected}:{account:EmailAccount;selected:string}
       <p>{detail.data.rootMessageId?"Корень цепочки: "+detail.data.rootMessageId:"Связь цепочки не подтверждена"}</p>
       <div className={styles.bubble}><p>{detail.data.body}</p></div>
     </>}</>}
-  </Card>;
+  </Card>
+    {account.canReply&&!detail.busy&&!detail.error&&detail.data?.observation?.direction===EmailObservationDirection.INBOUND&&
+      <DraftComposer key={selected} account={account} parent={undefined} observation={detail.data.observation} refresh={detail.reload} admin={admin}/>}
+  </>;
 }
 
-function DraftInbox({account,draftId,admin}:{account:EmailAccount;draftId:string;admin:boolean}){
+function DraftInbox({account,draftId,admin,showComposer}:{account:EmailAccount;draftId:string;admin:boolean;showComposer:boolean}){
   const accountId=account.accountId;
   const [cursor,setCursor]=useState("");
   const [thread,setThread]=useState("");
@@ -240,6 +244,7 @@ function DraftInbox({account,draftId,admin}:{account:EmailAccount;draftId:string
       {selected&&<>
         <p><strong>{selected.subject||"(без темы)"}</strong></p>
         <p>Кому: {selected.recipient}</p>
+        {selected.parentObservationId&&<a href={emailHref({accountId,observationId:selected.parentObservationId})}>Исходное наблюдение Email</a>}
         {selected.partyLink&&<p>Участник: <PartyName partyId={selected.partyLink.partyId}/> · ручная привязка
           {selected.partyLink.customerAccountId&&<> · <a href={"#accounts/"+encodeURIComponent(selected.partyLink.customerAccountId)}>Карточка клиента</a></>}
         </p>}
@@ -252,7 +257,7 @@ function DraftInbox({account,draftId,admin}:{account:EmailAccount;draftId:string
         </div>
       </>}
     </Card>}
-    {account.canReply&&<>{parent&&<Button variant="secondary" onClick={()=>setParent(undefined)}>Новый отдельный черновик</Button>}
+    {account.canReply&&showComposer&&<>{parent&&<Button variant="secondary" onClick={()=>setParent(undefined)}>Новый отдельный черновик</Button>}
       <DraftComposer key={parent?.draftId??"new"} account={account} parent={parent} refresh={reload} admin={admin}/>
     </>}
     {!account.canReply&&<p>Доступ только для чтения.</p>}
@@ -314,8 +319,8 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
         {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={accounts.reload}/>}
         {account&&!manage&&account.canRead&&<div key={account.accountId}>
-          <ObservedEmail account={account} selected={observationId}/>
-          <DraftInbox account={account} draftId={draftId} admin={!!admin}/>
+          <ObservedEmail account={account} selected={observationId} admin={!!admin}/>
+          <DraftInbox key={observationId} account={account} draftId={draftId} admin={!!admin} showComposer={!observationId}/>
         </div>}
       </div>
     </div>}

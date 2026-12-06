@@ -186,6 +186,7 @@ CREATE TABLE crm_email_drafts (
   draft_id TEXT NOT NULL CHECK(length(draft_id) BETWEEN 1 AND 128),
   thread_id TEXT NOT NULL,
   parent_draft_id TEXT,
+  parent_observation_id TEXT CHECK(parent_observation_id IS NULL OR (length(parent_observation_id)=64 AND parent_observation_id NOT GLOB '*[^0-9a-f]*')),
   party_id TEXT,
   contact_point_id TEXT,
   contact_point_version INTEGER,
@@ -211,6 +212,7 @@ CREATE TABLE crm_email_drafts (
   FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id),
   FOREIGN KEY(tenant,account_id,thread_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
   FOREIGN KEY(tenant,account_id,parent_draft_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
+  FOREIGN KEY(tenant,account_id,parent_observation_id) REFERENCES crm_email_observations(tenant,account_id,message_key),
   CHECK((parent_draft_id IS NULL AND thread_id=draft_id)
     OR (parent_draft_id IS NOT NULL AND parent_draft_id<>draft_id AND thread_id<>draft_id))
 );
@@ -236,7 +238,10 @@ CREATE TRIGGER crm_email_draft_insert_guard BEFORE INSERT ON crm_email_drafts BE
   WHERE x.tenant=NEW.tenant AND x.account_id=NEW.account_id AND x.identity=NEW.actor_identity AND x.can_reply=1)
  OR (NEW.parent_draft_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM crm_email_drafts p
   WHERE p.tenant=NEW.tenant AND p.account_id=NEW.account_id AND p.draft_id=NEW.parent_draft_id
-    AND p.thread_id=NEW.thread_id))
+    AND p.thread_id=NEW.thread_id AND p.parent_observation_id IS NEW.parent_observation_id))
+ OR (NEW.parent_observation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM crm_email_observations o
+  WHERE o.tenant=NEW.tenant AND o.account_id=NEW.account_id AND o.message_key=NEW.parent_observation_id
+    AND o.direction='inbound'))
  THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_SCOPE_INVALID') END;
 END;
 CREATE TRIGGER crm_email_draft_no_update BEFORE UPDATE ON crm_email_drafts

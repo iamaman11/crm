@@ -1555,6 +1555,7 @@ fn email_draft(
         draft_id: item.draft_id.clone(),
         thread_id: item.thread_id.clone(),
         parent_draft_id: item.parent_draft_id.clone(),
+        parent_observation_id: item.parent_observation_id.clone(),
         party_link: item
             .party_link
             .as_ref()
@@ -1706,6 +1707,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
                     .as_deref()
                     .map(email_draft_id)
                     .transpose()?,
+                observation: input.parent_observation_id,
                 content,
                 party_link,
             },

@@ -198,6 +198,48 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{accountId:emailId,observationId:childObservation})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,admin,{accountId:emailId})).status,403);
 
+  // A local reply preserves the original observed message, never transport success.
+  const observedReplyInput = {
+    accountId:emailId,draftId:randomUUID(),parentObservationId:childObservation,
+    recipient:"sender@example.test",subject:"Local reply",body:"Not transmitted",
+    precondition:{idempotencyKey:randomUUID()},
+  };
+  const observedReply=await fixtureRpc(dispatch,emailRpc.createEmailDraft,owner,observedReplyInput);
+  receipt(observedReply.body.receipt,observedReply,1n);
+  assert.equal((await fixtureRpc(dispatch,emailRpc.createEmailDraft,owner,observedReplyInput)).body.receipt?.replayed,true);
+  const observedReplyDetail=await fixtureRpc(dispatch,emailRpc.getEmailDraft,emailReaderJwt,{accountId:emailId,draftId:observedReplyInput.draftId});
+  assert.equal(observedReplyDetail.body.draft?.parentObservationId,childObservation);
+  assert.equal(observedReplyDetail.body.draft?.state,EmailDraftState.LOCAL_ONLY);
+  assert.equal(observedReplyDetail.body.draft?.authorIdentity,ownerEmail);
+  const continuedReplyInput={
+    ...observedReplyInput,draftId:randomUUID(),parentObservationId:undefined,parentDraftId:observedReplyInput.draftId,
+    precondition:{idempotencyKey:randomUUID()},
+  };
+  const continuedReply=await fixtureRpc(dispatch,emailRpc.createEmailDraft,owner,continuedReplyInput);
+  receipt(continuedReply.body.receipt,continuedReply,1n);
+  const continuedReplyDetail=await fixtureRpc(dispatch,emailRpc.getEmailDraft,owner,{accountId:emailId,draftId:continuedReplyInput.draftId});
+  assert.equal(continuedReplyDetail.body.draft?.parentObservationId,childObservation);
+  assert.equal(continuedReplyDetail.body.draft?.threadId,observedReplyInput.draftId);
+  for(const token of [emailReaderJwt,tenantB]){
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.createEmailDraft,token,{
+      ...observedReplyInput,draftId:randomUUID(),precondition:{idempotencyKey:randomUUID()},
+    })).status,403);
+  }
+  for(const bad of [
+    {...observedReplyInput,recipient:"wrong@example.test"},
+    {...observedReplyInput,parentDraftId:draftId},
+    {...observedReplyInput,parentObservationId:"invalid"},
+  ]){
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.createEmailDraft,owner,{
+      ...bad,draftId:randomUUID(),precondition:{idempotencyKey:randomUUID()},
+    })).status,400);
+  }
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.createEmailDraft,owner,{
+    ...observedReplyInput,parentObservationId:parentObservation,
+  })).status,400);
+  const replyRows=await sql("SELECT parent_observation_id,state FROM crm_email_drafts WHERE tenant='tenant-a' AND account_id=? AND parent_observation_id=?",emailId,childObservation);
+  assert.equal(replyRows.length,2);
+  assert.ok(replyRows.every(row=>row.state==="local_only"));
   const revokeEmailInput = {
     accountId: emailId, grantId: emailGrantId,
     precondition: { idempotencyKey: randomUUID(), expectedVersion: 1n },
@@ -220,7 +262,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",
   ]);
   const emailReceipts = await sql("SELECT count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND account_id=?", emailId);
-  assert.equal(Number(emailReceipts[0]?.n), 5);
+  assert.equal(Number(emailReceipts[0]?.n), 7);
   // A local draft can be associated only through explicit manual review and
   // a current exact ContactPoint and optional primary Account.
   const linkedPartyId = "party-email-" + randomUUID();

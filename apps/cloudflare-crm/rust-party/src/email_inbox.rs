@@ -418,6 +418,7 @@ pub struct CreateDraft {
     pub account: EmailAccountId,
     pub id: EmailDraftId,
     pub parent: Option<EmailDraftId>,
+    pub observation: Option<String>,
     pub content: EmailDraftContent,
     pub party_link: Option<EmailDraftPartyLink>,
 }
@@ -475,7 +476,13 @@ pub async fn create_draft(
     use super::telegram_messages::{email_draft_digest, encrypt_email_draft};
     let db = human_db(env, op.actor)?;
     draft_access(&db, op.actor, &input.account, true).await?;
-    if input.parent.as_ref() == Some(&input.id) {
+    if input.parent.as_ref() == Some(&input.id)
+        || (input.parent.is_some() && input.observation.is_some())
+        || input
+            .observation
+            .as_deref()
+            .is_some_and(|value| !valid_observation_key(value))
+    {
         return Err(Error::Invalid);
     }
     let account = input.account.as_str();
@@ -490,7 +497,8 @@ pub async fn create_draft(
     let link = input.party_link.as_ref();
     let link_intent = link.map(|link| (link.party(), link.contact(), link.account()));
     let intent = Zeroizing::new(
-        serde_json::to_string(&(id, parent, &content, link_intent)).map_err(|_| Error::Storage)?,
+        serde_json::to_string(&(id, parent, &input.observation, &content, link_intent))
+            .map_err(|_| Error::Storage)?,
     );
     let hash = email_draft_digest(env, &op.actor.tenant, account, &intent)
         .await
@@ -504,6 +512,20 @@ pub async fn create_draft(
     };
     if let Some(saved) = lookup(&db, op.actor, op.key).await? {
         return validate(saved);
+    }
+    let observation = if let Some(parent) = input.parent.as_ref() {
+        get_draft(env, op.actor, &input.account, parent)
+            .await?
+            .parent_observation_id
+    } else {
+        input.observation
+    };
+    if let Some(observation) = observation.as_deref() {
+        let (source, _) = get_observation(env, op.actor, &input.account, observation).await?;
+        let sender = EmailAddress::try_new(&source.payload.sender).map_err(|_| Error::Storage)?;
+        if source.direction != "inbound" || sender.as_str() != input.content.recipient().as_str() {
+            return Err(Error::Invalid);
+        }
     }
     let (point_version, account_version) = if let Some(link) = link {
         let (point, account) =
@@ -522,9 +544,9 @@ pub async fn create_draft(
     let result = bind(
         &db,
         "INSERT INTO crm_email_drafts(tenant,account_id,draft_id,thread_id,parent_draft_id,\
-         ciphertext,nonce,key_version,created_at,actor_identity,request_id,idempotency_key,payload_digest,party_id,contact_point_id,contact_point_version,customer_account_id,customer_account_version) \
+         ciphertext,nonce,key_version,created_at,actor_identity,request_id,idempotency_key,payload_digest,party_id,contact_point_id,contact_point_version,customer_account_id,customer_account_version,parent_observation_id) \
          SELECT ?1,?2,?3,COALESCE((SELECT thread_id FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4),?3),?4, \
-         ?5,?6,?7,CAST(?8 AS INTEGER),?9,?10,?11,?12,?13,?14,CAST(?15 AS INTEGER),?16,CAST(?17 AS INTEGER) \
+         ?5,?6,?7,CAST(?8 AS INTEGER),?9,?10,?11,?12,?13,?14,CAST(?15 AS INTEGER),?16,CAST(?17 AS INTEGER),?18 \
          WHERE EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=?1 AND x.account_id=?2 AND x.identity=?9 AND x.can_reply=1) \
          AND (?4 IS NULL OR EXISTS(SELECT 1 FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4)) \
          ON CONFLICT DO NOTHING",
@@ -546,6 +568,7 @@ pub async fn create_draft(
             point_version.as_deref().map_or(JsValue::NULL, j),
             link.and_then(EmailDraftPartyLink::account).map_or(JsValue::NULL, j),
             account_version.as_deref().map_or(JsValue::NULL, j),
+            observation.as_deref().map_or(JsValue::NULL, j),
         ],
     )
     .map_err(|_| Error::Storage)?
@@ -566,6 +589,7 @@ struct DraftRow {
     draft_id: String,
     thread_id: String,
     parent_draft_id: Option<String>,
+    parent_observation_id: Option<String>,
     party_id: Option<String>,
     contact_point_id: Option<String>,
     customer_account_id: Option<String>,
@@ -581,13 +605,14 @@ pub struct DraftView {
     pub draft_id: String,
     pub thread_id: String,
     pub parent_draft_id: Option<String>,
+    pub parent_observation_id: Option<String>,
     pub party_link: Option<EmailDraftPartyLink>,
     pub actor_identity: String,
     pub created_at: String,
     pub content: EmailDraftContent,
 }
 
-const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.party_id,d.contact_point_id,d.customer_account_id,d.actor_identity,\
+const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.parent_observation_id,d.party_id,d.contact_point_id,d.customer_account_id,d.actor_identity,\
     CAST(d.created_at AS TEXT) AS created_at,d.ciphertext,d.nonce,d.key_version";
 
 async fn decode_draft(
@@ -628,6 +653,7 @@ async fn decode_draft(
         draft_id: row.draft_id,
         thread_id: row.thread_id,
         parent_draft_id: row.parent_draft_id,
+        parent_observation_id: row.parent_observation_id,
         party_link,
         actor_identity: row.actor_identity,
         created_at: row.created_at,

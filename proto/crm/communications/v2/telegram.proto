@@ -721,6 +721,7 @@ message EmailDraft {
   EmailDraftState state = 9;
   int64 version = 10;
   EmailDraftPartyLink party_link = 11;
+  optional string parent_observation_id = 12;
 }
 
 message CreateEmailDraftRequest {
@@ -732,6 +733,8 @@ message CreateEmailDraftRequest {
   string body = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
   EmailDraftPartyLink party_link = 8;
+  // Start a local reply to an inbound observation; mutually exclusive with parent_draft_id.
+  optional string parent_observation_id = 9;
 }
 
 message CreateEmailDraftResponse {
