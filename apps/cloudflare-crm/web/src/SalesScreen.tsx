@@ -1529,8 +1529,9 @@ function QuotePanel({dealId}:{dealId:string}) {
       {comparison.error&&<p role="alert">{comparison.error}</p>}
       {comparison.data?.before?.quoteId===q.quoteId&&comparison.data.after&&<div>
         <p>{comparison.data.currencyChanged?"Валюта изменилась; денежная разница несопоставима.":"Разница итогов: "+(comparison.data.netDelta?.minorUnits.toString()??"—")+" "+(comparison.data.netDelta?.currencyCode??"")+" (minor units)"}</p>
+        {comparison.data.economicsChanged&&<p>Экономика изменилась. Разница себестоимости: {comparison.data.costDelta?.minorUnits.toString()??"не определена"} {comparison.data.costDelta?.currencyCode??""} · разница валовой маржи: {comparison.data.grossMarginDelta?.minorUnits.toString()??"не определена"} {comparison.data.grossMarginDelta?.currencyCode??""} (minor units).</p>}
         {comparison.data.lineChanges.map(change=><div key={change.lineIndex+":"+change.catalogItemId}>
-          <p>Строка {change.lineIndex+1} · {change.catalogItemId}</p>
+          <p>Строка {change.lineIndex+1} · {change.catalogItemId}{change.economicsChanged?" · экономика изменилась":""}</p>
           {change.configurationChanged&&<>
             <p>Конфигурация: {change.beforeConfiguration?.configurationVersionId??"нет"} → {change.afterConfiguration?.configurationVersionId??"нет"}</p>
             <p>Опции до: {change.beforeConfiguration?.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}</p>

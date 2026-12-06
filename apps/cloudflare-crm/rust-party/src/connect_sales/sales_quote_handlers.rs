@@ -221,8 +221,14 @@ fn line_revision_changes(
         let old_charges = old.map(|line| line.charges.as_slice()).unwrap_or_default();
         let new_charges = new.map(|line| line.charges.as_slice()).unwrap_or_default();
         let configuration_changed = old_configuration != new_configuration;
-        let old_economics = before.economics.as_ref().and_then(|value| value.lines.get(index));
-        let new_economics = after.economics.as_ref().and_then(|value| value.lines.get(index));
+        let old_economics = before
+            .economics
+            .as_ref()
+            .and_then(|value| value.lines.get(index));
+        let new_economics = after
+            .economics
+            .as_ref()
+            .and_then(|value| value.lines.get(index));
         let economics_changed = old_economics != new_economics;
         if !configuration_changed && old_charges == new_charges && !economics_changed {
             continue;
@@ -264,6 +270,36 @@ fn line_revision_changes(
         });
     }
     Ok(changes)
+}
+
+fn economics_delta(
+    left: &QuoteCalculation,
+    right: &QuoteCalculation,
+    field: fn(&crm_sales::quotes::QuoteEconomics) -> &Option<String>,
+) -> std::result::Result<Option<core_v2::ExactMoney>, ConnectError> {
+    if left.currency_code != right.currency_code {
+        return Ok(None);
+    }
+    let old = left
+        .economics
+        .as_ref()
+        .and_then(|value| field(value).as_ref());
+    let new = right
+        .economics
+        .as_ref()
+        .and_then(|value| field(value).as_ref());
+    match (old, new) {
+        (Some(old), Some(new)) => {
+            let old = money(old, &left.currency_code)?.minor_units;
+            let new = money(new, &right.currency_code)?.minor_units;
+            Ok(new.checked_sub(old).map(|minor_units| core_v2::ExactMoney {
+                minor_units,
+                currency_code: right.currency_code.clone(),
+                ..Default::default()
+            }))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn economics_wire(
@@ -891,28 +927,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let line_changes = line_revision_changes(&left, &right)?;
         let currency_changed = left.currency_code != right.currency_code;
         let economics_changed = left.economics != right.economics;
-        let economics_delta = |field: fn(&crm_sales::quotes::QuoteEconomics) -> &Option<String>|
-         -> std::result::Result<Option<core_v2::ExactMoney>, ConnectError> {
-            if currency_changed {
-                return Ok(None);
-            }
-            let old = left.economics.as_ref().and_then(|value| field(value).as_ref());
-            let new = right.economics.as_ref().and_then(|value| field(value).as_ref());
-            match (old, new) {
-                (Some(old), Some(new)) => {
-                    let old = money(old, &left.currency_code)?.minor_units;
-                    let new = money(new, &right.currency_code)?.minor_units;
-                    Ok(new.checked_sub(old).map(|minor_units| core_v2::ExactMoney {
-                        minor_units,
-                        currency_code: right.currency_code.clone(),
-                        ..Default::default()
-                    }))
-                }
-                _ => Ok(None),
-            }
-        };
-        let cost_delta = economics_delta(|value| &value.cost_minor)?;
-        let gross_margin_delta = economics_delta(|value| &value.gross_margin_minor)?;
+        let cost_delta = economics_delta(&left, &right, |value| &value.cost_minor)?;
+        let gross_margin_delta =
+            economics_delta(&left, &right, |value| &value.gross_margin_minor)?;
         let net_delta = if currency_changed {
             None
         } else {
