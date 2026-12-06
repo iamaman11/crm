@@ -784,7 +784,10 @@ fn observation_headers(
     actor: &Actor,
     account: &EmailAccountId,
     payload: &ObservationPayload,
-) -> Result<(crm_communications::EmailObservationKey, crm_communications::EmailThreadHeaders)> {
+) -> Result<(
+    crm_communications::EmailObservationKey,
+    crm_communications::EmailThreadHeaders,
+)> {
     use crm_communications::{EmailMessageId, EmailObservationKey, EmailThreadHeaders, TenantId};
     let parse = |value: &String| EmailMessageId::try_new(value).map_err(|_| Error::Storage);
     let key = EmailObservationKey::new(
@@ -794,8 +797,16 @@ fn observation_headers(
     );
     let headers = EmailThreadHeaders::try_new(
         key.clone(),
-        payload.in_reply_to.iter().map(parse).collect::<Result<Vec<_>>>()?,
-        payload.references.iter().map(parse).collect::<Result<Vec<_>>>()?,
+        payload
+            .in_reply_to
+            .iter()
+            .map(parse)
+            .collect::<Result<Vec<_>>>()?,
+        payload
+            .references
+            .iter()
+            .map(parse)
+            .collect::<Result<Vec<_>>>()?,
     )
     .map_err(|_| Error::Storage)?;
     Ok((key, headers))
@@ -819,7 +830,8 @@ async fn decode_observation(
     )
     .await
     .map_err(|_| Error::Storage)?;
-    let payload: ObservationPayload = serde_json::from_str(&plaintext).map_err(|_| Error::Storage)?;
+    let payload: ObservationPayload =
+        serde_json::from_str(&plaintext).map_err(|_| Error::Storage)?;
     observation_headers(actor, account, &payload)?;
     if payload.source_id.is_empty() || payload.source_id.chars().any(char::is_control) {
         return Err(Error::Storage);
@@ -828,12 +840,25 @@ async fn decode_observation(
     for recipient in &payload.recipients {
         EmailAddress::try_new(recipient).map_err(|_| Error::Storage)?;
     }
-    let fingerprint = |kind, value| {
-        email_observation_fingerprint(env, &actor.tenant, account.as_str(), kind, value)
-    };
-    if fingerprint("message", &payload.message_id).await.map_err(|_| Error::Storage)?
+    if email_observation_fingerprint(
+        env,
+        &actor.tenant,
+        account.as_str(),
+        "message",
+        &payload.message_id,
+    )
+    .await
+    .map_err(|_| Error::Storage)?
         != row.message_key
-        || fingerprint("source", &payload.source_id).await.map_err(|_| Error::Storage)?
+        || email_observation_fingerprint(
+            env,
+            &actor.tenant,
+            account.as_str(),
+            "source",
+            &payload.source_id,
+        )
+        .await
+        .map_err(|_| Error::Storage)?
             != row.source_key
     {
         return Err(Error::Storage);
@@ -843,7 +868,13 @@ async fn decode_observation(
     let mut expected = Vec::new();
     for reference in payload.references.iter().chain(&payload.in_reply_to) {
         expected.push(
-            fingerprint("message", reference)
+            email_observation_fingerprint(
+                env,
+                &actor.tenant,
+                account.as_str(),
+                "message",
+                reference,
+            )
                 .await
                 .map_err(|_| Error::Storage)?,
         );
