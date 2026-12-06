@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {DealService,DealCloseClassification} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {DomainErrorDetailSchema} from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import {decodeFixtureDetail,fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -187,13 +187,22 @@ const salesActorSnapshot=async()=>(await sql("SELECT "+
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records "+
     "WHERE tenant='tenant-a' AND deal_id='"+dealId+"'"))[0]?.n,2,
     "reopen must not invent a stage-change delivery");
-  const reclosed=await fixtureRpc(dispatch,sales.closeDeal,admin,{
-    dealId,outcome:3,reasonCode:"customer-cancelled",
+  const cancellation={
+    dealId,outcome:3,reasonCode:"customer-cancelled",closeClassification:DealCloseClassification.CANCELLED,
     precondition:{expectedVersion:5n,idempotencyKey:"r72-close-again"}
-  });
+  };
+  assert.equal((await fixtureRpcError(dispatch,sales.closeDeal,viewer,cancellation)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,sales.closeDeal,admin,{...cancellation,outcome:2})).status,400);
+  const reclosed=await fixtureRpc(dispatch,sales.closeDeal,admin,cancellation);
   assert.equal(reclosed.status,200);
   assert.equal(reclosed.body.deal?.status,3);
   assert.equal(reclosed.body.deal?.version,6n);
+  assert.equal(reclosed.body.deal?.closeClassification,DealCloseClassification.CANCELLED);
+  assert.equal((await fixtureRpc(dispatch,sales.closeDeal,admin,cancellation)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,sales.closeDeal,admin,{...cancellation,closeClassification:DealCloseClassification.UNSPECIFIED})).status,409);
+  const cancelledHistory=await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId,page:{pageSize:25}});
+  assert.equal(cancelledHistory.body.events[0]?.closeClassification,DealCloseClassification.CANCELLED);
+  assert.equal(cancelledHistory.body.events[0]?.reasonCode,"customer-cancelled");
   assert.equal((await fixtureRpc(dispatch,sales.closeDeal,admin,closeSale)).body.receipt?.replayed,true,
     "first CloseDeal must replay unchanged after stage reorder and reopen");
   const reopenAuditBefore=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' "+

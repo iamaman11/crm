@@ -275,6 +275,8 @@ END;
 -- A move reason is not a close reason; do not rewrite older events.
 ALTER TABLE crm_sales_pipeline_records ADD COLUMN last_migration TEXT NOT NULL DEFAULT '[]'
   CHECK(json_valid(last_migration) AND json_type(last_migration)='array');
+ALTER TABLE crm_sales_deal_events ADD COLUMN close_classification TEXT
+  CHECK(close_classification IS NULL OR close_classification='cancelled');
 ALTER TABLE crm_sales_deal_events ADD COLUMN previous_pipeline_id TEXT;
 ALTER TABLE crm_sales_deal_events ADD COLUMN previous_catalog_version INTEGER;
 ALTER TABLE crm_sales_deal_events ADD COLUMN completed_exit_checklist TEXT
@@ -294,7 +296,7 @@ AFTER UPDATE ON crm_sales_deal_records WHEN NEW.version>OLD.version BEGIN
    tenant,deal_id,deal_version,action,pipeline_id,previous_stage_id,
    stage_id,previous_stage_ordinal,stage_ordinal,previous_status,status,
    reason_code,actor,request_id,occurred_at_unix_nanos,catalog_version,commercial_close_fact,opportunity_team_after,
-   previous_pipeline_id,previous_catalog_version,completed_exit_checklist
+   previous_pipeline_id,previous_catalog_version,completed_exit_checklist,close_classification
  ) VALUES(
    NEW.tenant,NEW.id,NEW.version,
    CASE
@@ -343,7 +345,13 @@ AFTER UPDATE ON crm_sales_deal_records WHEN NEW.version>OLD.version BEGIN
          AND json_extract(m.value,'$.receipt_key')=NEW.idem_key
      ) THEN 1 ELSE 0 END FROM crm_sales_pipeline_records p
       WHERE p.tenant=OLD.tenant AND p.id=json_extract(OLD.state,'$.stage.pipeline_id')),
-   CASE WHEN NEW.last_action='sales_deals.advance' THEN NEW.last_stage_checklist ELSE NULL END
+   CASE WHEN NEW.last_action='sales_deals.advance' THEN NEW.last_stage_checklist ELSE NULL END,
+   CASE
+     WHEN json_extract(OLD.state,'$.status')='open' AND json_extract(NEW.state,'$.status')='lost'
+       THEN json_extract(NEW.state,'$.close_outcome.classification')
+     WHEN json_extract(OLD.state,'$.status')='lost' AND json_extract(NEW.state,'$.status')='open'
+       THEN json_extract(OLD.state,'$.close_outcome.classification')
+     ELSE NULL END
  );
 END;
 

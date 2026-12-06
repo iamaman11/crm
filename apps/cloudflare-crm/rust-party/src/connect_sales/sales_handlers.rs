@@ -3758,6 +3758,11 @@ impl sale_wire::DealService for SalesV2Service {
                 expected_version: version.unwrap_or_default(),
                 outcome: status,
                 reason_code: input.reason_code,
+                classification: match input.close_classification.as_known() {
+                    Some(sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED) => None,
+                    Some(sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_CANCELLED) => Some(crm_sales::DealCloseClassification::Cancelled),
+                    None => return Err(ConnectError::invalid_argument("SALES_CLOSE_CLASSIFICATION_INVALID")),
+                },
                 credit_selection: input.credit_selection.as_option().map(|value| {
                     crm_sales::CloseCreditSelection {
                         team_id: value.team_id.clone(),
@@ -3955,6 +3960,11 @@ impl sale_wire::DealService for SalesV2Service {
                     previous_status: previous_status.into(),
                     status: status(&row.status)?.into(),
                     reason_code: row.reason_code.unwrap_or_default(),
+                    close_classification: match row.close_classification.as_deref() {
+                        None => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED,
+                        Some("cancelled") => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_CANCELLED,
+                        Some(_) => return Err(ConnectError::internal("SALES_CLOSE_CLASSIFICATION_INVALID")),
+                    }.into(),
                     actor: row.actor,
                     request_id: row.request_id,
                     occurred_at: Some(ContactPointV2Service::timestamp(

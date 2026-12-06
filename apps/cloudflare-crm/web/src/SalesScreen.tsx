@@ -3,7 +3,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,DealCloseClassification,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -949,8 +949,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             if(!creditReady||!closeCredit)throw Error("Обновите коммерческую атрибуцию");
             return prepareMutation(api.deals.closeDeal,{
               dealId:advance.dealId,
-              outcome:enumValue(field(data,"targetStatus"),
+              outcome:field(data,"targetStatus")==="cancelled"?DealStatus.LOST:enumValue(field(data,"targetStatus"),
                 [DealStatus.WON,DealStatus.LOST],"Результат сделки"),
+              ...(field(data,"targetStatus")==="cancelled"?{closeClassification:DealCloseClassification.CANCELLED}:{}),
               reasonCode:field(data,"reason"),precondition,
               creditSelection:closeCredit.selection,
               expectedCreditDecision:closeCredit.response.expectedDecision,...checklist
@@ -985,6 +986,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         <SelectField label="Результат сделки" name="targetStatus" defaultValue={DealStatus.WON}>
           <option value={DealStatus.WON}>Выиграна</option>
           <option value={DealStatus.LOST}>Проиграна</option>
+          <option value="cancelled">Отменена</option>
         </SelectField>
         <TextField label="Причина закрытия" name="reason" required/>
         <section aria-label="Предварительная коммерческая атрибуция">
@@ -1301,6 +1303,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
       {line.configuration&&<p>Конфигурация: {line.configuration.configurationId} · {line.configuration.configurationVersionId} · товар {line.configuration.catalogItemVersionId}; опции: {line.configuration.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}; bundles: {line.configuration.selectedBundleIds.join(", ")||"нет"}</p>}
       {line.charges.map(charge=><p key={charge.chargeId}>Начисление {charge.kind===QuoteChargeKind.TAX?"налог":"сбор"} «{charge.label}»: {moneyText(charge.amount,currencies)} · источник {charge.sourceReference} v{charge.sourceVersion.toString()} · доказательство {charge.evidenceRef} · {charge.roundingPolicy}</p>)}
       {c.economics?.lines[index]?.cost?<p>Себестоимость строки: {moneyText(c.economics.lines[index]?.costAmount,currencies)} · маржа: {moneyText(c.economics.lines[index]?.grossMarginAmount,currencies)} · единица: {moneyText(c.economics.lines[index]?.cost?.unitAmount,currencies)} / {line.unit} · источник: {c.economics.lines[index]?.cost?.sourceReference} · версия: {c.economics.lines[index]?.cost?.catalogItemVersionId} · {dateText(c.economics.lines[index]?.cost?.effectiveFrom)} — {c.economics.lines[index]?.cost?.effectiveTo?dateText(c.economics.lines[index]?.cost?.effectiveTo):"без окончания"}</p>:<p>Себестоимость строки неизвестна.</p>}
+      {line.promotion&&<p>Промоцена: {line.promotion.sourceReference} · v{line.promotion.sourceVersion.toString()}</p>}
       <p>{line.matchExplanation}</p>
     </details>)}
     {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}

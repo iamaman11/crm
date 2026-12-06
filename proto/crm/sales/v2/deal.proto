@@ -14,6 +14,12 @@ enum DealStatus {
   DEAL_STATUS_LOST = 3;
 }
 
+// Cancellation is a non-won closure classification, not a second pipeline state.
+enum DealCloseClassification {
+  DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED = 0;
+  DEAL_CLOSE_CLASSIFICATION_CANCELLED = 1;
+}
+
 enum ProbabilitySource {
   PROBABILITY_SOURCE_UNSPECIFIED = 0;
   PROBABILITY_SOURCE_MANUAL = 1;
@@ -85,6 +91,7 @@ message Deal {
   SalesRoutingDecision initial_routing = 18;
   CommercialCloseFact commercial_close_fact = 19;
   repeated OpportunityParticipant opportunity_team = 20;
+  DealCloseClassification close_classification = 21;
 }
 
 message CommercialDimension {
@@ -216,6 +223,7 @@ message CloseDealRequest {
   CloseCreditSelection credit_selection = 5;
   optional string expected_credit_decision = 6;
   StageChecklistCompletion exit_checklist = 7;
+  DealCloseClassification close_classification = 8;
 }
 message CloseDealResponse {
   Deal deal = 1;
@@ -266,6 +274,8 @@ message DealEvent {
   optional string previous_pipeline_id = 17;
   optional int64 previous_catalog_version = 18;
   StageChecklistEvidence completed_exit_checklist = 19;
+  // Classification of the close, also retained on its reversal.
+  DealCloseClassification close_classification = 20;
 }
 message ListDealEventsRequest {
   string deal_id = 1;

@@ -1496,6 +1496,10 @@ impl SalesV2Service {
                 .close_outcome()
                 .map(|outcome| ContactPointV2Service::timestamp(outcome.closed_at_unix_nanos()))
                 .into(),
+            close_classification: match deal.close_outcome().and_then(|value| value.classification()) {
+                Some(crm_sales::DealCloseClassification::Cancelled) => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_CANCELLED,
+                None => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED,
+            }.into(),
             close_reason_code: deal
                 .close_outcome()
                 .map_or(String::new(), |x| x.reason_code().as_str().to_owned()),

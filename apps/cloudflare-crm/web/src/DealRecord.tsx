@@ -3,7 +3,7 @@ import {useCallback,useState} from "react";
 import {Button,SelectField} from "@ultimate-crm/ui";
 import type {ContactPoint,Deal,DealCapabilities,SalesPipeline,CommercialCloseFact} from "@ultimate-crm/client/cloudflare";
 import {DealEventKind,OpportunityTeamRole} from "@ultimate-crm/client/cloudflare";
-import {ContactPointStatus,DealStatus,ForecastCategory,ProbabilitySource} from "@ultimate-crm/client/cloudflare";
+import {ContactPointStatus,DealStatus,DealCloseClassification,ForecastCategory,ProbabilitySource} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {contactKindLabel} from "./contactLabels";
 import {AccountName} from "./Pickers";
@@ -184,6 +184,7 @@ export function DealHistory({dealId,accountId,pipeline,pipelines=[],currencies,c
         {" · "}{dateText(event.occurredAt)}
         {event.previousPipelineId&&event.previousPipelineId!==event.pipelineId&&<p>Перенос: {catalog(event.previousPipelineId)?.name??event.previousPipelineId} → {catalog(event.pipelineId)?.name??event.pipelineId}</p>}
         <p>Этап: {event.previousStageId?stageLabel(catalog(event.previousPipelineId??event.pipelineId),event.previousStageId)+" → ":""}{stageLabel(catalog(event.pipelineId),event.stageId)}</p>
+        {event.closeClassification===DealCloseClassification.CANCELLED&&<p>Классификация закрытия: отмена</p>}
         {event.reasonCode&&<p>Причина: {event.reasonCode}</p>}
         {event.completedExitChecklist&&<><p>Подтверждённый чек-лист (версия {event.completedExitChecklist.catalogVersion.toString()}):</p>
           <ul>{event.completedExitChecklist.items.map(item=><li key={item.itemId}>{item.label}</li>)}</ul></>}
@@ -261,7 +262,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
       <p>Сумма: {moneyText(deal.amount,currencies)} · вероятность: {percent(deal.probabilityBasisPoints)}%</p>
       {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
       <p>Ожидаемое закрытие: {inputDate(deal.expectedCloseDate) || "Не назначено"}</p>
-      <p>Статус: {dealStatusText(deal.status)}</p>
+      <p>Статус: {deal.closeClassification===DealCloseClassification.CANCELLED?"Отменена":dealStatusText(deal.status)}</p>
       {deal.closeReasonCode&&<p>Причина закрытия: {deal.closeReasonCode}</p>}
       <p>Создана: {dateText(deal.createdAt)} · обновлена: {dateText(deal.updatedAt)}</p>
       {deal.closedAt&&<p>Закрыта: {dateText(deal.closedAt)}</p>}

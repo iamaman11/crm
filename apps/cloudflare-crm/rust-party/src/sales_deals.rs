@@ -100,6 +100,8 @@ pub(super) struct CloseInput {
     pub(super) outcome: StatusInput,
     pub(super) reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) classification: Option<crm_sales::DealCloseClassification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) credit_selection: Option<crm_sales::CloseCreditSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) expected_credit_decision: Option<String>,
@@ -1887,7 +1889,7 @@ async fn stage_mutation(
                 Ok(v) => v,
                 Err(e) => return Ok(rejected_sdk(e)),
             };
-            deal.close_with_credit(
+            deal.close_classified(
                 CloseDeal {
                     expected_version,
                     outcome: value.outcome.into(),
@@ -1899,6 +1901,7 @@ async fn stage_mutation(
                     .map_or_else(crm_sales::CloseCreditContext::default, |value| {
                         value.context.clone()
                     }),
+                value.classification,
             )
         }
     };
@@ -2184,6 +2187,7 @@ pub(super) struct DealEventRow {
     pub(super) previous_pipeline_id: Option<String>,
     pub(super) previous_catalog_version: Option<i64>,
     pub(super) completed_exit_checklist: Option<String>,
+    pub(super) close_classification: Option<String>,
     pub(super) stage_id: String,
     pub(super) previous_status: Option<String>,
     pub(super) status: String,
@@ -2209,7 +2213,7 @@ pub(super) async fn list_events(
     size: usize,
 ) -> Result<(Vec<DealEventRow>, Option<String>)> {
     let mut rows=bind(db,
-        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.previous_pipeline_id,e.previous_catalog_version,e.completed_exit_checklist,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
+        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.previous_pipeline_id,e.previous_catalog_version,e.completed_exit_checklist,e.close_classification,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(id),

@@ -209,9 +209,16 @@ pub enum ForecastCategory {
     Omitted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DealCloseClassification {
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DealCloseOutcome {
     status: DealStatus,
+    classification: Option<DealCloseClassification>,
     reason_code: ReasonCode,
     closed_at_unix_nanos: i64,
     commercial_fact: Option<crate::CommercialCloseFact>,
@@ -220,6 +227,10 @@ pub struct DealCloseOutcome {
 impl DealCloseOutcome {
     pub const fn status(&self) -> DealStatus {
         self.status
+    }
+
+    pub const fn classification(&self) -> Option<DealCloseClassification> {
+        self.classification
     }
 
     pub fn reason_code(&self) -> &ReasonCode {
@@ -280,6 +291,7 @@ pub struct DealSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DealCloseOutcomeSnapshot {
     pub status: DealStatus,
+    pub classification: Option<DealCloseClassification>,
     pub reason_code: ReasonCode,
     pub closed_at_unix_nanos: i64,
     pub commercial_fact: Option<crate::CommercialCloseFact>,
@@ -537,7 +549,9 @@ impl Deal {
                 ));
             }
             (status, Some(outcome)) => {
-                if outcome.status != status {
+                if outcome.status != status
+                    || (outcome.classification.is_some() && status != DealStatus::Lost)
+                {
                     return Err(invalid(
                         "SALES_CLOSE_OUTCOME_STATUS_MISMATCH",
                         "deal.close_outcome.status",
@@ -573,6 +587,7 @@ impl Deal {
                 Some(DealCloseOutcome {
                     commercial_fact: outcome.commercial_fact,
                     status: outcome.status,
+                    classification: outcome.classification,
                     reason_code: outcome.reason_code,
                     closed_at_unix_nanos: outcome.closed_at_unix_nanos,
                 })
@@ -620,6 +635,7 @@ impl Deal {
                 .as_ref()
                 .map(|outcome| DealCloseOutcomeSnapshot {
                     status: outcome.status,
+                    classification: outcome.classification,
                     reason_code: outcome.reason_code.clone(),
                     closed_at_unix_nanos: outcome.closed_at_unix_nanos,
                     commercial_fact: outcome.commercial_fact.clone(),
@@ -852,6 +868,7 @@ impl Deal {
                 })?;
                 Some(DealCloseOutcome {
                     status: command.target_status,
+                    classification: None,
                     reason_code,
                     closed_at_unix_nanos: command.occurred_at_unix_nanos,
                     commercial_fact: None,
@@ -956,6 +973,15 @@ impl Deal {
         command: CloseDeal,
         context: crate::CloseCreditContext,
     ) -> Result<(), SdkError> {
+        self.close_classified(command, context, None)
+    }
+
+    pub fn close_classified(
+        &mut self,
+        command: CloseDeal,
+        context: crate::CloseCreditContext,
+        classification: Option<DealCloseClassification>,
+    ) -> Result<(), SdkError> {
         self.require_version(command.expected_version)?;
         self.require_monotonic_time(command.occurred_at_unix_nanos)?;
         if self.status != DealStatus::Open {
@@ -971,6 +997,13 @@ impl Deal {
                 "close outcome must be Won or Lost",
             ));
         }
+        if classification.is_some() && command.outcome != DealStatus::Lost {
+            return Err(invalid(
+                "SALES_CLOSE_CLASSIFICATION_INVALID",
+                "deal.outcome",
+                "cancellation requires a non-won closure",
+            ));
+        }
         let fact = crate::CommercialCloseFact::capture(
             self,
             command.outcome,
@@ -981,6 +1014,7 @@ impl Deal {
         self.close_outcome = Some(DealCloseOutcome {
             commercial_fact: Some(fact),
             status: command.outcome,
+            classification,
             reason_code: command.reason_code,
             closed_at_unix_nanos: command.occurred_at_unix_nanos,
         });
