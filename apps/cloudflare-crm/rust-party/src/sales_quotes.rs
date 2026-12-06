@@ -281,7 +281,8 @@ pub(super) async fn list(
     cursor: &str,
     size: usize,
 ) -> Result<(Vec<Event>, Option<String>)> {
-    let mut sql = format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND quote_id>?");
+    let mut sql =
+        format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND quote_id>?");
     let mut values = vec![text(tenant), text(cursor)];
     if let Some(deal_id) = deal_id {
         sql.push_str(" AND deal_id=?");
@@ -293,10 +294,7 @@ pub(super) async fn list(
     }
     sql.push_str(" ORDER BY quote_id LIMIT ?");
     values.push(number((size + 1) as i64));
-    let mut events = bind(db, &sql, &values)?
-    .all()
-    .await?
-    .results::<Event>()?;
+    let mut events = bind(db, &sql, &values)?.all().await?.results::<Event>()?;
     let next = if events.len() > size {
         events.pop();
         events.last().map(|event| event.quote_id.clone())

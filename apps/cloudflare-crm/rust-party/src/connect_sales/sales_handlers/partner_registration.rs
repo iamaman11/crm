@@ -23,7 +23,16 @@ pub(super) fn wire(
         }
         .into(),
         source_reference: value.input.source_reference.clone(),
-        grant: value.input.grant.as_ref().map(|g| sale_wire::PartnerGrantReference { grant_id: g.grant_id.clone(), version: g.version, ..Default::default() }).into(),
+        grant: value
+            .input
+            .grant
+            .as_ref()
+            .map(|g| sale_wire::PartnerGrantReference {
+                grant_id: g.grant_id.clone(),
+                version: g.version,
+                ..Default::default()
+            })
+            .into(),
         registered_by: value.registered_by.clone(),
         registered_at: Some(ContactPointV2Service::timestamp(value.registered_at)).into(),
         decision: value
@@ -126,8 +135,11 @@ impl SalesV2Service {
                     partner_account_id: input.partner_account_id,
                     contribution,
                     source_reference: input.source_reference,
-                    grant: input.grant.as_option().map(|g| crm_sales::partner_registration::GrantReference {
-                        grant_id: g.grant_id.clone(), version: g.version,
+                    grant: input.grant.as_option().map(|g| {
+                        crm_sales::partner_registration::GrantReference {
+                            grant_id: g.grant_id.clone(),
+                            version: g.version,
+                        }
                     }),
                 }),
             )

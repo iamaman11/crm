@@ -1060,7 +1060,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         let deal_id = if input.all_deals {
             if !input.deal_id.is_empty() {
-                return Err(ConnectError::invalid_argument("SALES_QUOTE_QUEUE_SCOPE_INVALID"));
+                return Err(ConnectError::invalid_argument(
+                    "SALES_QUOTE_QUEUE_SCOPE_INVALID",
+                ));
             }
             if !owner::can_mutate(&self.actor) {
                 return Err(ConnectError::permission_denied("SALES_QUOTE_QUEUE_DENIED"));
@@ -1070,17 +1072,36 @@ impl wire::QuoteService for SalesQuoteV2Service {
             id(&input.deal_id)?;
             Some(input.deal_id.as_str())
         };
-        let status = input.status.map(|value| match value {
-            buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_DRAFT) => Ok(QuoteStatus::Draft),
-            buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_SUBMITTED) => Ok(QuoteStatus::Submitted),
-            buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_APPROVED) => Ok(QuoteStatus::Approved),
-            buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_REJECTED) => Ok(QuoteStatus::Rejected),
-            buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_ACCEPTED) => Ok(QuoteStatus::Accepted),
-            buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_EXPIRED) => Ok(QuoteStatus::Expired),
-            _ => Err(ConnectError::invalid_argument("SALES_QUOTE_QUEUE_STATUS_INVALID")),
-        }).transpose()?;
+        let status = input
+            .status
+            .map(|value| match value {
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_DRAFT) => {
+                    Ok(QuoteStatus::Draft)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_SUBMITTED) => {
+                    Ok(QuoteStatus::Submitted)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_APPROVED) => {
+                    Ok(QuoteStatus::Approved)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_REJECTED) => {
+                    Ok(QuoteStatus::Rejected)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_ACCEPTED) => {
+                    Ok(QuoteStatus::Accepted)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_EXPIRED) => {
+                    Ok(QuoteStatus::Expired)
+                }
+                _ => Err(ConnectError::invalid_argument(
+                    "SALES_QUOTE_QUEUE_STATUS_INVALID",
+                )),
+            })
+            .transpose()?;
         let (cursor, size) = page(input.page.as_option())?;
-        if !cursor.is_empty() { id(cursor)?; }
+        if !cursor.is_empty() {
+            id(cursor)?;
+        }
         let (events, next) = owner::list(
             &self.d1()?,
             &self.actor.tenant,

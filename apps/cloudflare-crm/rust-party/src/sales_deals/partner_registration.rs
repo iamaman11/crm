@@ -158,7 +158,10 @@ pub(crate) async fn mutate(
             .await
             .map_err(read_failed)?
         {
-            return Err(rejected("SALES_PARTNER_GRANT_DENIED", ErrorCategory::Authorization));
+            return Err(rejected(
+                "SALES_PARTNER_GRANT_DENIED",
+                ErrorCategory::Authorization,
+            ));
         }
     }
     let bytes = serde_json::to_vec(&(
@@ -205,12 +208,21 @@ pub(crate) async fn mutate(
             .partner_account_id
             .as_str(),
     };
+    if deal.account().is_some_and(|a| a.resource_id == partner) {
+        return Err(rejected(
+            "SALES_PARTNER_REGISTRATION_INVALID",
+            ErrorCategory::InvalidArgument,
+        ));
+    }
     let account = accounts::identity(ctx.db, ctx.tenant, partner)
         .await
         .map_err(read_failed)?
         .ok_or_else(|| rejected("SALES_PARTNER_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound))?;
     if account.status != crm_customer_accounts::AccountStatus::Active {
-        return Err(conflict());
+        return Err(rejected(
+            "SALES_PARTNER_ACCOUNT_INACTIVE",
+            ErrorCategory::Conflict,
+        ));
     }
     let now = crate::now_nanos();
     let (registration, action) = match command {

@@ -25,7 +25,11 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
   const b=register(String(accounts[1]?.id),PartnerContribution.SOURCE);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,a)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,tenantB,a)).status,404);
+  assert.equal(deal.accountId,customerAccountId);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,{...a,partnerAccountId:customerAccountId})).status,400);
+  const inactive=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? AND json_extract(state,'$.status')='inactive' ORDER BY id LIMIT 1","tenant-a",customerAccountId);
+  assert.equal(inactive.length,1,"Independent inactive partner fixture required");
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,{...a,partnerAccountId:String(inactive[0]?.id)})).status,409);
   const first=await fixtureRpc(dispatch,rpc.registerDealPartner,admin,a);
   assert.equal(first.body.registration?.version,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.registerDealPartner,admin,a)).body.receipt?.replayed,true);
