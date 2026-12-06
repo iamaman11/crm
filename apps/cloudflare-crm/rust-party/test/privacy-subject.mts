@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
+import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { decodeFixtureDetail, fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -135,6 +137,30 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
    "WHERE tenant_id='tenant-a' AND subject_id='"+ownCaseId+"'"))[0]?.n,
    previewAuditBefore,"Read-only preview must never create an audit write");
+ // A canonical link does not authorize disclosure of an unrelated Party.
+ // Both current preview and replay of the old proof must fail closed while
+ // the topology is active; unmerge retains the original verified binding.
+ const relatedParty="privacy-lineage-"+randomUUID();
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:relatedParty,kind:PartyKind.PERSON,displayName:"Privacy lineage fixture",
+   precondition:{idempotencyKey:"privacy-lineage-party-"+randomUUID()}});
+ const mergeId="privacy-lineage-op-"+randomUUID();
+ const lineage=await fixtureRpc(dispatch,IdentityResolutionService.method.mergeParty,admin,{
+   operationId:mergeId,sourcePartyId:relatedParty,sourcePartyVersion:1n,
+   survivorPartyId:pagingPersonId,survivorPartyVersion:1n,reason:"manual_identity_review",
+   precondition:{idempotencyKey:"privacy-lineage-merge-"+randomUUID()}});
+ assert.equal(lineage.body.operation?.active,true);
+ assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId}))
+   .body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,ownProof))
+   .body.code,"failed_precondition");
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:ownCaseId}))
+   .body.privacyCase?.version,3n);
+ await fixtureRpc(dispatch,IdentityResolutionService.method.unmergeParty,admin,{
+   operationId:mergeId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",
+   precondition:{expectedVersion:1n,idempotencyKey:"privacy-lineage-undo-"+randomUUID()}});
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body,
+   preview.body,"Undo preserves only the original signed subject scope");
  const r4Cancelled=await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
    caseId:ownCaseId,
    precondition:{expectedVersion:3n,idempotencyKey:"r4-privacy-cancel-after-verify"}

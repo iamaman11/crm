@@ -35,6 +35,12 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     },{signal})).confirmedMutation,
     refresh:async()=>{await lineage.reload();await currentCanonical.reload();}
   });
+  const refreshComparison=async()=>{
+    const first=comparison.data?.firstParty?.partyId,second=comparison.data?.secondParty?.partyId;
+    if(first&&second)await comparison.run(signal=>api.identityResolution.compareParties({
+      firstPartyId:first,secondPartyId:second
+    },{signal}));
+  };
   const source=comparison.data?.firstParty?.partyId===mergeSource?
     comparison.data.firstParty:comparison.data?.secondParty?.partyId===mergeSource?
     comparison.data.secondParty:undefined;
@@ -51,7 +57,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     },mergeId);
   },async()=>{
     setConfirmedIdentity(false);setMergeSource("");setMergeId(newId());
-    await lineage.reload();await currentCanonical.reload();
+    await lineage.reload();await currentCanonical.reload();await refreshComparison();
   });
   const undoMerge=async(operation:{
     operationId:string;sourcePartyId:string;survivorPartyId:string;version:bigint;
@@ -69,7 +75,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         reason:unmergeReason,
         precondition:{expectedVersion:operation.version,idempotencyKey:unmergeMutation.key}
       },operation.operationId),async()=>{
-        await lineage.reload();await currentCanonical.reload();
+        await lineage.reload();await currentCanonical.reload();await refreshComparison();
       });
     }catch(error){await unmergeMutation.reportError(error);}
   };
@@ -77,9 +83,9 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     {comparison.data.firstParty&&<a href={partyHref(comparison.data.firstParty.partyId)}>{comparison.data.firstParty.displayName}</a>}
     {" / "}
     {comparison.data.secondParty&&<a href={partyHref(comparison.data.secondParty.partyId)}>{comparison.data.secondParty.displayName}</a>}:
-    {comparison.data.samePartyId?" одна запись":" разные записи"}; {comparison.data.operatorConfirmed?
-      "оператор связал записи каноническим решением":"активного решения об объединении нет"}.
-    {" "}Независимая проверка личности: {comparison.data.identityConfirmed?"подтверждена":"не подтверждена"}.
+    {comparison.data.samePartyId?" одна запись":" разные записи"}; {comparison.data.identityConfirmed?"личность подтверждена":"личность не подтверждена"}.
+    {" "}{comparison.data.operatorConfirmed?
+      "Оператор связал записи каноническим решением.":"Активного решения об объединении нет."}
     {" "}Имя: {comparison.data.firstParty?.displayName===comparison.data.secondParty?.displayName?
       "совпадает (не доказательство личности)":"различается"}.
   </p>;

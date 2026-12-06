@@ -253,6 +253,14 @@ pub(super) async fn transition_typed(
                 ErrorCode::PermissionDenied,
             )));
         }
+        if super::identity_resolution::has_active_lineage(db, tenant, submitted_party_id.as_str())
+            .await?
+        {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
         Some((
             submitted_party_id.as_str().to_owned(),
             contact_point_id.as_str().to_owned(),
@@ -277,9 +285,8 @@ pub(super) async fn transition_typed(
         } => {
             let verified_by = ActorId::try_new(actor.identity.clone())
                 .map_err(|_| worker::Error::RustError("PRIVACY_ACTOR_INVALID".into()))?;
-            // The active CRM has no merge topology; generation 1 names the
-            // current unmerged canonical Party. R5b must explicitly re-check
-            // canonical identity generations before any export or erasure.
+            // Generation 1 is valid only for an isolated original Party.
+            // Revalidate the identity owner's topology in the same D1 write.
             case.verify_subject(
                 expected_version,
                 submitted_party_id.clone(),
@@ -322,8 +329,11 @@ pub(super) async fn transition_typed(
             JsValue::from_str(&contact_id),
             JsValue::from_str(&party_id),
             JsValue::from_f64(point_version as f64),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&party_id),
+            JsValue::from_str(&party_id),
         ]);
-        "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND created_by=? AND EXISTS (SELECT 1 FROM crm_contact_point_records WHERE tenant=? AND id=? AND party_id=? AND version=?)"
+        "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND created_by=? AND EXISTS (SELECT 1 FROM crm_contact_point_records WHERE tenant=? AND id=? AND party_id=? AND version=?) AND NOT EXISTS (SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active' AND (source_party=? OR survivor_party=?))"
     } else {
         "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=?"
     };
@@ -400,11 +410,16 @@ pub(super) async fn preview_own_scope(
             ErrorCode::PermissionDenied,
         )));
     }
-    // The active Worker has no canonical merge topology. Generation 1 is an
-    // unmerged Person; any future topology change must block this preview
-    // until the R5b generation can be checked via its original owner.
+    // A generation-one preview covers only the isolated original Person.
+    // Active lineage must not widen self-verified access to another Party.
     if subject.identity_resolution_generation != 1
         || subject.canonical_party_id != subject.submitted_party_id
+        || super::identity_resolution::has_active_lineage(
+            db,
+            tenant,
+            subject.canonical_party_id.as_str(),
+        )
+        .await?
     {
         return Ok(Err(Failure::domain(
             "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
@@ -550,6 +565,14 @@ pub(super) async fn preview_own_scope(
             )
             .map_err(as_scope_error)?,
         );
+    }
+    // This is a read-only preview, not a durable authorization. Fail closed
+    // if the canonical scope has changed while collecting owner reads.
+    if super::identity_resolution::has_active_lineage(db, tenant, id).await? {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
     }
     Ok(Ok(ScopePreview {
         case,

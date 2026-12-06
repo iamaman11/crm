@@ -4,9 +4,9 @@ use crm_contact_points::{ContactPointKind, ContactPointStatus};
 use crm_identity_resolution::{
     ActiveMergeEdge, CanonicalPartyGraph, CanonicalPartyPair, CreateMergeOperation,
     DecisionReference, EvidenceReference, FieldPath, LineageDecisionReasonCode, MergeOperation,
-    MergeOperationId, MergeOperationStatus, PartyReference, RecordedEmailContact, SourceValueDigest,
-    SurvivorshipSelection, UnmergeMergeOperation,
-    decode_merge_operation_state, discover_shared_recorded_emails, encode_merge_operation_state,
+    MergeOperationId, MergeOperationStatus, PartyReference, RecordedEmailContact,
+    SourceValueDigest, SurvivorshipSelection, UnmergeMergeOperation, decode_merge_operation_state,
+    discover_shared_recorded_emails, encode_merge_operation_state,
 };
 use crm_module_sdk::ActorId;
 use crm_parties::{Party, decode_party_state};
@@ -273,6 +273,28 @@ pub(super) async fn merge_receipt(
         &[JsValue::from_str(tenant),JsValue::from_str(key)])?
         .first::<MergeReceipt>(None).await
 }
+/// Scope verification must not treat a Party with any active lineage as a
+/// generation-one isolated identity. Read the original owner's index.
+pub(super) async fn has_active_lineage(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<bool> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_identity_merge_records WHERE tenant=? AND status='active'
+          AND (source_party=? OR survivor_party=?) LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(party_id),
+            JsValue::from_str(party_id),
+        ],
+    )?
+    .first::<MergeStateRow>(None)
+    .await?;
+    Ok(row.is_some())
+}
+
 pub(super) async fn canonical_graph(db: &D1Database, tenant: &str) -> Result<CanonicalPartyGraph> {
     // Refuse incomplete topology, never silently resolve a truncated edge set.
     let rows = bind(db,

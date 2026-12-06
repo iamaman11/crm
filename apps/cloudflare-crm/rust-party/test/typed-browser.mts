@@ -2113,6 +2113,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(l03Merge);
    assert.equal(l03Merge.version,1);
    assert.equal(l03Merge.status,"active");
+   await canonicalCard.getByText(/выбор оператора \(правило v1\)/).waitFor();
+   await candidateRow.getByText(/Оператор связал записи каноническим решением/).waitFor();
    await navigate("parties?partyId="+encodeURIComponent(otherPartyId),"Люди и организации");
    await page.getByRole("link",{name:"Открыть каноническую запись",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Browser Other "+runId,exact:true}).waitFor();
@@ -2129,6 +2131,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.deepEqual(l03After,l03Before,"Lineage cannot lose downstream references");
    await reloadDocument();
    await canonicalCard.getByText(/Отменено:/).waitFor();
+   await canonicalCard.getByText(/выбор оператора \(правило v1\)/).waitFor();
    await navigate("parties?partyId="+encodeURIComponent(otherPartyId),"Люди и организации");
    await page.getByRole("heading",{name:"Browser Other "+runId,exact:true}).waitFor();
    await expect(page.getByRole("link",{name:"Открыть каноническую запись",exact:true})).toHaveCount(0);

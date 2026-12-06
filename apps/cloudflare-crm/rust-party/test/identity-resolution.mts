@@ -247,6 +247,65 @@ export async function verifyIdentityResolution(
  const afterDownstream=await Promise.all(downstreamTables.map(async table=>
    await count("SELECT COUNT(*) AS n FROM "+table)));
  assert.deepEqual(afterDownstream,beforeDownstream,"canonical lineage never rewires other owners");
+ // Seed a group of distinct same-name Parties using the original typed owner.
+ // Names alone must not create candidate evidence. With 16 shared-email
+ // contacts there are 120 pairs, exceeding the former 100-pair cap.
+ const scalePrefix="w8-identity-scale-"+randomUUID()+"-";
+ const scaleParties=Array.from({length:16},(_,i)=>scalePrefix+i);
+ for(const partyId of scaleParties){
+   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+     partyId,kind:PartyKind.PERSON,displayName:"Same name fixture",
+     precondition:{idempotencyKey:"w8-scale-party-"+partyId}});
+ }
+ const distinct=await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:scaleParties[0]!,secondPartyId:scaleParties[1]!});
+ assert.equal(distinct.body.firstParty?.displayName,distinct.body.secondParty?.displayName);
+ assert.equal(distinct.body.operatorConfirmed,false);
+ assert.equal(distinct.body.identityConfirmed,false);
+ const nameOnly=await collectFixturePages(async pageToken=>{
+   const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,
+     {page:{pageSize:25,pageToken}});
+   return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
+ });
+ assert.equal(nameOnly.length,matches.length,"Names alone do not add email candidates");
+ const seedId=scalePrefix+"contact-0";
+ for(const [index,partyId] of scaleParties.entries()){
+   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+     contactPointId:scalePrefix+"contact-"+index,partyId,kind:ContactPointKind.EMAIL,
+     value:"w8-shared-"+scalePrefix+"@example.test",preferred:false,
+     precondition:{idempotencyKey:"w8-scale-contact-"+partyId}});
+ }
+ // Disposable D1-only scale padding cloned from a real typed owner snapshot.
+ // Every clone has a unique valid ID/email and passes existing D1 triggers.
+ // These are synthetic data, not verified or external-source evidence.
+ await sql("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<301), "+
+   "ids(id,email) AS (SELECT ?||'pad-'||i,'padding-'||i||'@example.test' FROM seq) "+
+   "INSERT INTO crm_contact_point_records(tenant,id,party_id,state,version,idem_key,idem_digest,request_id,actor) "+
+   "SELECT r.tenant,ids.id,r.party_id,json_set(r.state,'$.contact_point_id',ids.id,'$.normalized_value',ids.email,'$.display_value',ids.email),"+
+   "r.version,ids.id||'-key',lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor "+
+   "FROM ids CROSS JOIN crm_contact_point_records r WHERE r.tenant='tenant-a' AND r.id=?",
+   scalePrefix,seedId);
+ const totalContacts=await count("SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant='tenant-a'");
+ assert.ok(totalContacts>300);
+ const scaleAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+ const started=performance.now();
+ const scaled=await collectFixturePages(async pageToken=>{
+   const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,
+     {page:{pageSize:25,pageToken}});
+   assert.ok(body.candidates.length<=25);
+   return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
+ });
+ const elapsed=Math.round(performance.now()-started);
+ const scalePairs=scaled.map(c=>[c.firstParty?.partyId,c.secondParty?.partyId].join("|"));
+ assert.equal(scalePairs.length,matches.length+120);
+ assert.equal(new Set(scalePairs).size,scalePairs.length);
+ assert.deepEqual(scalePairs,[...scalePairs].sort());
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),scaleAudit);
+ assert.equal((await fixtureRpc(dispatch,methods.findSharedEmailCandidates,tenantB,
+   {page:{pageSize:25}})).body.candidates.length,0);
+ console.log(JSON.stringify({event:"crm.native-w8-identity-candidate-scale",result:"PASS",
+   contacts:totalContacts,pairs:scalePairs.length,page_size:25,elapsed_ms:elapsed,
+   no_name_only_match:true,no_read_audit:true,tenant_isolation:true}));
  console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
    generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
    replay_receipt:true,immutable_history:true,canonical_resolve:true,
