@@ -153,6 +153,7 @@ pub(super) struct RunRow {
     pub source_case_id: String,
     pub source_health_id: String,
     pub source_health_previous_id: String,
+    pub source_task_assignment_id: String,
     pub source_deal_action: String,
     pub source_version: i64,
     pub interaction_id: String,
@@ -307,6 +308,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         "deal_changed" => AutomationTrigger::DealChanged,
         "case_assignment_changed" => AutomationTrigger::CaseAssignmentChanged,
         "health_threshold_crossed" => AutomationTrigger::HealthThresholdCrossed,
+        "task_assignment_changed" => AutomationTrigger::TaskAssignmentChanged,
         "task_overdue" => AutomationTrigger::TaskOverdue,
         _ => return Err(invalid("ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED")),
     };
@@ -344,6 +346,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
                 | AutomationTrigger::DealChanged
                 | AutomationTrigger::CaseAssignmentChanged
                 | AutomationTrigger::HealthThresholdCrossed
+                | AutomationTrigger::TaskAssignmentChanged
         ))
         .map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(
@@ -433,7 +436,7 @@ pub(super) async fn get(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,CASE WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
@@ -514,7 +517,11 @@ pub(super) async fn put(
     let is_deal_changed = input.trigger == "deal_changed";
     let is_case_assignment_changed = input.trigger == "case_assignment_changed";
     let is_health_threshold_crossed = input.trigger == "health_threshold_crossed";
-    let stored_trigger = if is_deal_changed || is_case_assignment_changed || is_health_threshold_crossed
+    let is_task_assignment_changed = input.trigger == "task_assignment_changed";
+    let stored_trigger = if is_deal_changed
+        || is_case_assignment_changed
+        || is_health_threshold_crossed
+        || is_task_assignment_changed
     {
         "deal_created"
     } else {
@@ -523,22 +530,23 @@ pub(super) async fn put(
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
-            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,enabled,task_subject,assignee_email,",
+            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
             " COALESCE((SELECT MAX(rowid) FROM crm_support_case_events WHERE tenant=?),0),",
-            " COALESCE((SELECT MAX(rowid) FROM crm_customer_success_health_snapshots WHERE tenant=?),0),?,?,?,?)",
+            " COALESCE((SELECT MAX(rowid) FROM crm_customer_success_health_snapshots WHERE tenant=?),0),",
+            " COALESCE((SELECT MAX(rowid) FROM crm_activity_task_receipts WHERE tenant=?),0),?,?,?,?)",
             " ON CONFLICT(tenant,id) DO NOTHING"
         )
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,enabled=?,task_subject=?,assignee_email=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -546,6 +554,7 @@ pub(super) async fn put(
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
             "published_after_case_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_support_case_events WHERE tenant=?),0),",
             "published_after_health_rowid=COALESCE((SELECT MAX(rowid) FROM crm_customer_success_health_snapshots WHERE tenant=?),0),",
+            "published_after_task_receipt_rowid=COALESCE((SELECT MAX(rowid) FROM crm_activity_task_receipts WHERE tenant=?),0),",
             "idem_key=?,idem_digest=?,request_id=?,actor=?",
             " WHERE tenant=? AND id=? AND version=?"
         )
@@ -558,6 +567,7 @@ pub(super) async fn put(
             JsValue::from_f64(if is_deal_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if is_case_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if is_health_threshold_crossed { 1.0 } else { 0.0 }),
+            JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
@@ -574,6 +584,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.retry_delay_seconds as f64),
             JsValue::from_str(&input.wait_calendar_id),
             JsValue::from_f64(input.wait_calendar_version as f64),
+            JsValue::from_str(tenant),
             JsValue::from_str(tenant),
             JsValue::from_str(tenant),
             JsValue::from_str(tenant),
@@ -588,6 +599,7 @@ pub(super) async fn put(
             JsValue::from_f64(if is_deal_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if is_case_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if is_health_threshold_crossed { 1.0 } else { 0.0 }),
+            JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
@@ -604,6 +616,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.retry_delay_seconds as f64),
             JsValue::from_str(&input.wait_calendar_id),
             JsValue::from_f64(input.wait_calendar_version as f64),
+            JsValue::from_str(tenant),
             JsValue::from_str(tenant),
             JsValue::from_str(tenant),
             JsValue::from_str(tenant),
@@ -649,7 +662,7 @@ pub(super) async fn list_rules(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,CASE WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
@@ -692,8 +705,8 @@ async fn source(
 // original Task owner may validate its digest and reconcile the actual commit.
 const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,",
-    "CASE WHEN a.source_health_id<>'' THEN 'health_threshold_crossed' WHEN a.source_case_id<>'' THEN 'case_assignment_changed' WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
-    "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,",
+    "CASE WHEN a.source_task_assignment_id<>'' THEN 'task_assignment_changed' WHEN a.source_health_id<>'' THEN 'health_threshold_crossed' WHEN a.source_case_id<>'' THEN 'case_assignment_changed' WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
+    "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,",
     "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -1350,7 +1363,7 @@ struct ScheduledDealSource {
     status: String,
 }
 #[derive(Deserialize)]
-struct ScheduledCaseSource {
+struct ScheduledAssignmentSource {
     rule_id: String,
     rule_version: i64,
     source_id: String,
@@ -1387,6 +1400,7 @@ pub(super) struct ScheduledSource<'a> {
     source_case_id: &'a str,
     source_health_id: &'a str,
     source_health_previous_id: &'a str,
+    source_task_assignment_id: &'a str,
     source_version: i64,
     checked_at_unix_nanos: i64,
     condition_outcome: ConditionOutcome,
@@ -1398,6 +1412,7 @@ pub(super) struct ScheduledSummary {
     pub deals_created: u32,
     pub case_assignments: u32,
     pub health_threshold_crossings: u32,
+    pub task_assignments: u32,
     pub tasks_overdue: u32,
     pub failed: u32,
 }
@@ -1491,6 +1506,7 @@ async fn claim_scheduled_run(
         source_case_id,
         source_health_id,
         source_health_previous_id,
+        source_task_assignment_id,
         source_version,
         checked_at_unix_nanos: now,
         condition_outcome,
@@ -1499,7 +1515,7 @@ async fn claim_scheduled_run(
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
     let stored_source_type = if matches!(
         source_type,
-        "deal_changed" | "case_assignment_changed" | "health_threshold_crossed"
+        "deal_changed" | "case_assignment_changed" | "health_threshold_crossed" | "task_assignment_changed"
     ) {
         "deal_created"
     } else {
@@ -1530,11 +1546,11 @@ async fn claim_scheduled_run(
         concat!(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
-            "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
+            "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
             "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code)",
-            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?",
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?",
             " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.id=?",
-            " AND r.version=? AND (CASE WHEN r.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN r.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN r.is_deal_changed=1 THEN 'deal_changed' ELSE r.trigger_kind END)=?",
+            " AND r.version=? AND (CASE WHEN r.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN r.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN r.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN r.is_deal_changed=1 THEN 'deal_changed' ELSE r.trigger_kind END)=?",
             " AND r.enabled=1 ON CONFLICT DO NOTHING"
         ),
         &[
@@ -1548,6 +1564,7 @@ async fn claim_scheduled_run(
             JsValue::from_str(source_case_id),
             JsValue::from_str(source_health_id),
             JsValue::from_str(source_health_previous_id),
+            JsValue::from_str(source_task_assignment_id),
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(&input.id),
             JsValue::from_str(&snapshot),
@@ -1592,6 +1609,7 @@ async fn claim_scheduled_run(
         || row.source_case_id != source_case_id
         || row.source_health_id != source_health_id
         || row.source_health_previous_id != source_health_previous_id
+        || row.source_task_assignment_id != source_task_assignment_id
     {
         return Err(ConnectError::unavailable(
             "AUTOMATION_SCHEDULED_SOURCE_IDENTITY_MISMATCH",
@@ -1637,6 +1655,7 @@ pub(super) async fn dispatch_scheduled(
                 total.deals_created += summary.deals_created;
                 total.case_assignments += summary.case_assignments;
                 total.health_threshold_crossings += summary.health_threshold_crossings;
+                total.task_assignments += summary.task_assignments;
                 total.tasks_overdue += summary.tasks_overdue;
                 total.failed += summary.failed;
             }
@@ -1782,7 +1801,7 @@ async fn dispatch_tenant(
             " FROM crm_activity_automation_rules r",
             " JOIN crm_sales_deal_events e ON e.tenant=r.tenant",
             " JOIN crm_sales_deal_records d ON d.tenant=e.tenant AND d.id=e.deal_id",
-            " WHERE r.tenant=? AND r.trigger_kind='deal_created' AND r.is_case_assignment_changed=0 AND r.is_health_threshold_crossed=0 AND r.enabled=1",
+            " WHERE r.tenant=? AND r.trigger_kind='deal_created' AND r.is_case_assignment_changed=0 AND r.is_health_threshold_crossed=0 AND r.is_task_assignment_changed=0 AND r.enabled=1",
             " AND ((r.is_deal_changed=0 AND e.action='created') OR (r.is_deal_changed=1 AND e.action<>'created'))",
             " AND e.rowid>r.published_after_deal_event_rowid",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
@@ -1870,6 +1889,7 @@ async fn dispatch_tenant(
                 source_case_id: "",
                 source_health_id: "",
                 source_health_previous_id: "",
+                source_task_assignment_id: "",
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
@@ -1926,7 +1946,7 @@ async fn dispatch_tenant(
     .all()
     .await
     .map_err(|_| storage())?
-    .results::<ScheduledCaseSource>()
+    .results::<ScheduledAssignmentSource>()
     .map_err(|_| storage())?;
     for candidate in cases {
         let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
@@ -1979,6 +1999,7 @@ async fn dispatch_tenant(
                 source_case_id: &candidate.source_id,
                 source_health_id: "",
                 source_health_previous_id: "",
+                source_task_assignment_id: "",
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
@@ -2003,6 +2024,116 @@ async fn dispatch_tenant(
             .await
             {
                 Ok(saved) if saved.run.status == "committed" => summary.case_assignments += 1,
+                Ok(_) => {}
+                Err(_) => summary.failed += 1,
+            }
+        }
+    }
+
+    // A Task reassignment is derived only from adjacent original Task receipts.
+    // Read-only calls, ordinary subject changes and repeated owner values
+    // are not events, and the original Task owner remains the action owner.
+    let task_assignments = bind(
+        db,
+        concat!(
+            "SELECT r.id AS rule_id,r.version AS rule_version,",
+            " e.task_id AS source_id,e.version AS source_version,e.account_id",
+            " FROM crm_activity_automation_rules r",
+            " JOIN crm_activity_automation_task_assignment_events e ON e.tenant=r.tenant",
+            " WHERE r.tenant=? AND r.is_task_assignment_changed=1 AND r.enabled=1",
+            " AND e.event_rowid>r.published_after_task_receipt_rowid",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
+            "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.rule_version=r.version",
+            "   AND a.source_task_assignment_id=e.task_id AND a.source_version=e.version)",
+            " ORDER BY e.event_rowid,r.id LIMIT ?"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<ScheduledAssignmentSource>()
+    .map_err(|_| storage())?;
+    for candidate in task_assignments {
+        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+            continue;
+        };
+        if rule.version != candidate.rule_version
+            || rule.trigger != "task_assignment_changed"
+            || rule.enabled != 1
+        {
+            continue;
+        }
+        let domain = check(&wire_input(&rule), rule.version)?;
+        let Some(plan) = domain
+            .plan(
+                AutomationSource::TaskAssignmentChanged {
+                    task_id: &candidate.source_id,
+                    account_id: &candidate.account_id,
+                    source_version: candidate.source_version,
+                },
+                now,
+            )
+            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"))?
+        else {
+            continue;
+        };
+        let input = activity_tasks::CreateInput {
+            id: plan.task_id.as_str().to_owned(),
+            subject: plan.subject,
+            description: Some(format!(
+                "Создано из назначения задачи {}",
+                candidate.source_id
+            )),
+            account_id: plan.account_id,
+            deal_id: None,
+            assignee_email: Some(rule.assignee_email.clone()),
+            owner_team_id: None,
+            priority: activity_tasks::Priority::High,
+            due_at_unix_nanos: plan.due_at_unix_nanos,
+            reminder_at_unix_nanos: None,
+        };
+        if let Some(row) = claim_scheduled_run(
+            db,
+            principal,
+            &rule,
+            ScheduledSource {
+                source_type: "task_assignment_changed",
+                source_id: &plan.source_id,
+                source_deal_id: "",
+                source_deal_action: "",
+                source_case_id: "",
+                source_health_id: "",
+                source_health_previous_id: "",
+                source_task_assignment_id: &candidate.source_id,
+                source_version: candidate.source_version,
+                checked_at_unix_nanos: now,
+                condition_outcome: plan.condition_outcome,
+            },
+            input,
+        )
+        .await?
+        {
+            let request_id = super::native_request_id().map_err(|_| storage())?;
+            match execute_claimed(
+                db,
+                row,
+                ExecutionContext {
+                    tenant,
+                    actor: principal.identity(),
+                    request_id: &request_id,
+                    now,
+                    system_actor: true,
+                    rpc_method: "ScheduledAutomation",
+                },
+            )
+            .await
+            {
+                Ok(saved) if saved.run.status == "committed" => summary.task_assignments += 1,
                 Ok(_) => {}
                 Err(_) => summary.failed += 1,
             }
@@ -2094,6 +2225,7 @@ async fn dispatch_tenant(
                 source_case_id: "",
                 source_health_id: &candidate.source_id,
                 source_health_previous_id: &candidate.previous_snapshot_id,
+                source_task_assignment_id: "",
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
@@ -2210,6 +2342,7 @@ async fn dispatch_tenant(
                 source_case_id: "",
                 source_health_id: "",
                 source_health_previous_id: "",
+                source_task_assignment_id: "",
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
@@ -2783,6 +2916,7 @@ pub(super) async fn get_run(
             | "deal_changed"
             | "case_assignment_changed"
             | "health_threshold_crossed"
+            | "task_assignment_changed"
             | "task_overdue"
     ) {
         return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_TYPE_INVALID"));
@@ -2800,7 +2934,7 @@ pub(super) async fn get_run(
     }
     let Some(event) = bind(
         db,
-        "SELECT source_event_id AS event_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND (CASE WHEN source_health_id<>'' THEN 'health_threshold_crossed' WHEN source_case_id<>'' THEN 'case_assignment_changed' WHEN source_deal_id<>'' THEN 'deal_changed' ELSE source_type END)=? AND source_id=? AND (?=0 OR rule_version=?) ORDER BY rule_version DESC LIMIT 1",
+        "SELECT source_event_id AS event_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND (CASE WHEN source_task_assignment_id<>'' THEN 'task_assignment_changed' WHEN source_health_id<>'' THEN 'health_threshold_crossed' WHEN source_case_id<>'' THEN 'case_assignment_changed' WHEN source_deal_id<>'' THEN 'deal_changed' ELSE source_type END)=? AND source_id=? AND (?=0 OR rule_version=?) ORDER BY rule_version DESC LIMIT 1",
         &[JsValue::from_str(tenant), JsValue::from_str(rule),
           JsValue::from_str(source_type), JsValue::from_str(source_id),
           JsValue::from_f64(expected_version as f64),JsValue::from_f64(expected_version as f64)],

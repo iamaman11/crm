@@ -41,6 +41,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
             ) => "health_threshold_crossed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
+            ) => "task_assignment_changed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -142,6 +145,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             }
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED) => {
                 "health_threshold_crossed"
+            }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED) => {
+                "task_assignment_changed"
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -647,6 +653,9 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
             ) => "health_threshold_crossed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
+            ) => "task_assignment_changed",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -754,6 +763,9 @@ impl AutomationV2Service {
             }
             "health_threshold_crossed" => {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED
+            }
+            "task_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
             }
             _ => {
                 return Err(ConnectError::internal(
@@ -892,6 +904,9 @@ impl AutomationV2Service {
             "health_threshold_crossed" => {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED
             }
+            "task_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
+            }
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -905,7 +920,9 @@ impl AutomationV2Service {
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
-            source_record_id: if !row.source_health_id.is_empty() {
+            source_record_id: if !row.source_task_assignment_id.is_empty() {
+                row.source_task_assignment_id.clone()
+            } else if !row.source_health_id.is_empty() {
                 row.source_health_id.clone()
             } else if !row.source_case_id.is_empty() {
                 row.source_case_id.clone()

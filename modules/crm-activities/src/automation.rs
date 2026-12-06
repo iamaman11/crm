@@ -16,6 +16,7 @@ pub enum AutomationTrigger {
     DealChanged,
     CaseAssignmentChanged,
     HealthThresholdCrossed,
+    TaskAssignmentChanged,
 }
 
 impl AutomationTrigger {
@@ -27,6 +28,7 @@ impl AutomationTrigger {
             Self::DealChanged => "deal_changed",
             Self::CaseAssignmentChanged => "case_assignment_changed",
             Self::HealthThresholdCrossed => "health_threshold_crossed",
+            Self::TaskAssignmentChanged => "task_assignment_changed",
         }
     }
 }
@@ -368,6 +370,11 @@ pub enum AutomationSource<'a> {
         source_version: i64,
         facts: HealthChangeFacts<'a>,
     },
+    TaskAssignmentChanged {
+        task_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -565,6 +572,27 @@ impl AutomationRule {
                     Some(SourceChangeFacts::Health(facts)),
                 )
             }
+            AutomationSource::TaskAssignmentChanged {
+                task_id,
+                account_id,
+                source_version,
+            } => {
+                if self.trigger != AutomationTrigger::TaskAssignmentChanged || source_version < 2 {
+                    return Ok(None);
+                }
+                RecordId::try_new(task_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::TaskAssignmentChanged,
+                    task_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    None,
+                )
+            }
             AutomationSource::TaskOverdue {
                 task,
                 generated_by_automation,
@@ -603,13 +631,15 @@ impl AutomationRule {
         // immutable owner event composite (Deal id, Deal version), not rowid.
         // Old created/manual/timer source IDs and their hashes remain exact.
         let source_id = match kind {
-            AutomationTrigger::DealChanged | AutomationTrigger::CaseAssignmentChanged => {
+            AutomationTrigger::DealChanged
+            | AutomationTrigger::CaseAssignmentChanged
+            | AutomationTrigger::TaskAssignmentChanged => {
                 let event = serde_json::to_vec(&(source_id, source_version))
                     .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
-                let prefix = if kind == AutomationTrigger::DealChanged {
-                    "deal-event"
-                } else {
-                    "case-assignment-event"
+                let prefix = match kind {
+                    AutomationTrigger::DealChanged => "deal-event",
+                    AutomationTrigger::CaseAssignmentChanged => "case-assignment-event",
+                    _ => "task-assignment-event",
                 };
                 format!("{prefix}-{:x}", Sha256::digest(event))
             }
@@ -984,6 +1014,28 @@ mod tests {
         assert_eq!(planned.deal_id, None);
         rule.trigger = AutomationTrigger::DealCreated;
         assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn task_assignment_identity_is_versioned_and_never_treated_as_overdue() {
+        let rule = rule(AutomationTrigger::TaskAssignmentChanged);
+        let plan = |source_version| {
+            rule.plan(
+                AutomationSource::TaskAssignmentChanged {
+                    task_id: "task-1",
+                    account_id: "account-1",
+                    source_version,
+                },
+                100,
+            )
+            .unwrap()
+        };
+        assert!(plan(1).is_none());
+        let first = plan(2).unwrap();
+        assert_eq!(first, plan(2).unwrap());
+        assert_ne!(first.task_id, plan(3).unwrap().task_id);
+        assert!(first.source_id.starts_with("task-assignment-event-"));
+        assert_eq!(first.account_id, "account-1");
     }
 
     #[test]

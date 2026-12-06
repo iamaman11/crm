@@ -172,6 +172,59 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-health-threshold",result:"PASS",
      original_customer_success_snapshots:true,baseline_no_backfill:true,unchanged_no_event:true,
      downward_crossing_once:true,upward_condition_false:true,exact_predecessor:true,tenant_isolation:true}));
+
+   // P185 also covers reassignment of original Activities Tasks, without
+   // altering its existing owner or treating a repeated read as an event.
+   const taskRule="w8-task-assignment-rule-"+suffix;
+   const sourceTask="w8-task-assignment-source-"+suffix;
+   const taskCreated=await fixtureRpc(dispatch,tasks.createTask,admin,{
+     taskId:sourceTask,accountId:caseAccountId,subject:"Task assignment fixture",
+     priority:2,assigneeEmail:"native-a@example.test",precondition:key("task-source")
+   });
+   assert.equal(taskCreated.status,200,formatRpcFailure(taskCreated));
+   const taskPut={ruleId:taskRule,trigger:7,enabled:true,
+     taskSubject:"Task assignment follow-up "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     precondition:key("task-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,taskPut)).status,200);
+   const taskRows=()=>sql("SELECT source_version,source_id,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_task_assignment_id=? ORDER BY source_version","tenant-a",taskRule,sourceTask);
+   await tick();assert.equal((await taskRows()).length,0);
+   const assignTask={taskId:sourceTask,assigneeEmail:person,precondition:key("task-assign",1n)};
+   assert.equal((await fixtureRpcError(dispatch,tasks.updateTask,viewer,assignTask)).status,403);
+   const changedTask=await fixtureRpc(dispatch,tasks.updateTask,admin,assignTask);
+   assert.equal(changedTask.status,200,formatRpcFailure(changedTask));
+   assert.equal(changedTask.body.task?.version,2n);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,assignTask)).body.receipt?.replayed,true);
+   const changedTeam=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sourceTask,ownerTeamId:teamId,precondition:key("task-team",2n)
+   });
+   assert.equal(changedTeam.status,200,formatRpcFailure(changedTeam));
+   assert.equal(changedTeam.body.task?.version,3n);
+   const ordinaryUpdate=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sourceTask,subject:{set:"Ordinary subject change"},precondition:key("task-title",3n)
+   });
+   assert.equal(ordinaryUpdate.status,200,formatRpcFailure(ordinaryUpdate));
+   assert.equal(ordinaryUpdate.body.task?.version,4n);
+   await fixtureRpc(dispatch,tasks.getTask,admin,{taskId:sourceTask});
+   await fixtureRpc(dispatch,tasks.getTask,admin,{taskId:sourceTask});
+   await tick();await tick();
+   const assignments=await taskRows();
+   assert.deepEqual(assignments.map(r=>r.source_version),[2,3]);
+   assert.notEqual(assignments[0]?.source_id,assignments[1]?.source_id);
+   for(const row of assignments){
+     const read={ruleId:taskRule,sourceType:7,sourceId:String(row.source_id),expectedRuleVersion:1n};
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+     assert.equal(result.status,200);
+     assert.equal(result.body.run?.sourceRecordId,sourceTask);
+     assert.equal(result.body.run?.status,2);
+     assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...taskPut,enabled:false,precondition:key("task-rule-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-task-assignment",result:"PASS",
+     original_task_receipts:true,actor_reassignment:true,team_reassignment:true,
+     read_and_subject_ignored:true,replay_once:true,tenant_isolation:true}));
  }
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.

@@ -18,6 +18,8 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED = 5;
   // Comparable adjacent Customer Success snapshots crossing an owner health band.
   AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED = 6;
+  // Original Task owner reassignment between adjacent committed versions.
+  AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED = 7;
 }
 
 // A bounded, immutable approval policy for Deal-created follow-up.

@@ -24,6 +24,14 @@ ALTER TABLE crm_activity_automation_rules
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN published_after_health_rowid INTEGER NOT NULL DEFAULT 0
  CHECK(published_after_health_rowid>=0);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN is_task_assignment_changed INTEGER NOT NULL DEFAULT 0
+ CHECK(is_task_assignment_changed IN (0,1) AND
+       (is_task_assignment_changed=0 OR (trigger_kind='deal_created'
+        AND is_deal_changed=0 AND is_case_assignment_changed=0 AND is_health_threshold_crossed=0)));
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN published_after_task_receipt_rowid INTEGER NOT NULL DEFAULT 0
+ CHECK(published_after_task_receipt_rowid>=0);
 ALTER TABLE crm_activity_automation_runs
  ADD COLUMN source_case_id TEXT NOT NULL DEFAULT ''
  CHECK(source_case_id='' OR (source_type='deal_created' AND source_version>1 AND length(source_case_id)<=180));
@@ -108,6 +116,55 @@ CREATE VIEW crm_activity_automation_health_threshold_events AS
  AND cur.watch_threshold=prev.watch_threshold
  AND cur.band<>prev.band AND cur.score<>prev.score;
 
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN source_task_assignment_id TEXT NOT NULL DEFAULT ''
+ CHECK(source_task_assignment_id='' OR (source_type='deal_created' AND source_version>1
+   AND source_deal_id='' AND source_case_id='' AND source_health_id=''
+   AND length(source_task_assignment_id)<=180));
+
+-- Original Activities Task receipts are written atomically by the existing
+-- owner on each committed Task version. Use adjacent receipt snapshots, not
+-- a mutable Task poll or a synthetic audit event. Require the exact tenant,
+-- original request provenance and an Account reference in the owner snapshot.
+-- Read-only index for the Automation lookup; no Task owner mutation changes.
+CREATE INDEX crm_automation_task_receipt_version
+ ON crm_activity_task_receipts(tenant,json_extract(state,'$.task_id'),json_extract(state,'$.version'))
+ WHERE json_valid(state);
+CREATE VIEW crm_activity_automation_task_assignment_events AS
+ SELECT cur.tenant,cur.rowid AS event_rowid,
+        json_extract(cur.state,'$.task_id') AS task_id,
+        json_extract(cur.state,'$.version') AS version,
+        json_extract(a.value,'$.resource_id') AS account_id
+ FROM crm_activity_task_receipts cur
+ JOIN crm_activity_task_receipts prev ON prev.tenant=cur.tenant
+  AND json_valid(prev.state)
+  AND json_extract(prev.state,'$.task_id')=json_extract(cur.state,'$.task_id')
+  AND json_extract(prev.state,'$.version')=json_extract(cur.state,'$.version')-1
+  AND prev.rowid<cur.rowid
+ JOIN json_each(cur.state,'$.related_resources') a
+  ON json_extract(a.value,'$.resource_type')='crm.customer-accounts'
+ JOIN crm_activity_task_records t ON t.tenant=cur.tenant
+  AND t.id=json_extract(cur.state,'$.task_id')
+  AND t.account_id=json_extract(a.value,'$.resource_id')
+ WHERE json_valid(cur.state)
+ AND json_type(cur.state,'$.version')='integer'
+ AND json_extract(cur.state,'$.version')>1
+ AND cur.original_request_id IS NOT NULL AND prev.original_request_id IS NOT NULL
+ AND cur.original_request_id<>prev.original_request_id
+ AND json_extract(cur.state,'$.owner.kind') IN ('actor','team')
+ AND json_extract(prev.state,'$.owner.kind') IN ('actor','team')
+ AND (json_extract(cur.state,'$.owner.kind') IS NOT json_extract(prev.state,'$.owner.kind')
+   OR json_extract(cur.state,'$.owner.actor_id') IS NOT json_extract(prev.state,'$.owner.actor_id')
+   OR json_extract(cur.state,'$.owner.team_id') IS NOT json_extract(prev.state,'$.owner.team_id'));
+
+CREATE UNIQUE INDEX crm_automation_task_assignment_event
+ ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_task_assignment_id,source_version)
+ WHERE source_task_assignment_id<>'';
+CREATE TRIGGER crm_activity_automation_task_assignment_source_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.source_task_assignment_id IS NOT OLD.source_task_assignment_id
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+
 CREATE UNIQUE INDEX crm_automation_changed_deal_event
  ON crm_activity_automation_runs(tenant,rule_id,rule_version,source_deal_id,source_version)
  WHERE source_deal_id<>'';
@@ -121,7 +178,7 @@ BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='deal_created'
- AND a.source_case_id='' AND a.source_health_id='' AND NOT EXISTS(
+ AND a.source_case_id='' AND a.source_health_id='' AND a.source_task_assignment_id='' AND NOT EXISTS(
   SELECT 1 FROM crm_sales_deal_events e
   WHERE e.tenant=a.tenant AND e.deal_id=COALESCE(NULLIF(a.source_deal_id,''),a.source_id)
    AND e.deal_version=a.source_version AND e.action=COALESCE(NULLIF(a.source_deal_action,''),'created')
@@ -153,6 +210,18 @@ WHEN EXISTS(
  )
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_HEALTH_SOURCE_MISSING'); END;
+CREATE TRIGGER crm_activity_automation_task_assignment_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_task_assignment_id<>''
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_activity_automation_task_assignment_events e
+  WHERE e.tenant=a.tenant AND e.task_id=a.source_task_assignment_id
+   AND e.version=a.source_version AND e.account_id=NEW.account_id
+ )
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_ASSIGNMENT_SOURCE_MISSING'); END;
 
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN conditions_json TEXT NOT NULL DEFAULT ''
@@ -224,13 +293,14 @@ AFTER INSERT ON crm_activity_automation_rules
 BEGIN
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
+    'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
@@ -238,13 +308,14 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
+    'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
@@ -260,13 +331,14 @@ BEGIN
  THEN RAISE(ABORT,'AUTOMATION_RULE_VERSION_GAP') END;
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
+    'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
@@ -274,13 +346,14 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
+    'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
    'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
