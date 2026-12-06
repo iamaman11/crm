@@ -297,12 +297,23 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpcError(dispatch,rpc.submitQuote,admin,{quoteId:staleConfigId,precondition:pre(1n)})).status,409);
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleId,precondition:pre(1n)});
+  const staleAcceptanceId="quote-stale-accept-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:staleAcceptanceId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:staleAcceptanceId,precondition:pre(2n)});
   const nextItemVersion="quote-iv-"+randomUUID();
-  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.updateCatalogItem,admin,{...item,versionId:nextItemVersion,name:"Quote fixture changed",costSchedule:{costs:[{...item.costSchedule.costs[0]!,unitAmount:{minorUnits:6n,currencyCode:"USD"},sourceReference:"fixture-cost-v2"}]},precondition:pre(1n)});
   await fixtureRpc(dispatch,catalog.publishCatalogItem,admin,{itemId,versionId:nextItemVersion,precondition:pre(2n)});
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,reviewer,{quoteId:staleId,precondition:pre(2n)})).status,409);
   assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:staleId})).body.quote?.status,QuoteStatus.SUBMITTED);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{
+    quoteId:staleAcceptanceId,source:"email",evidenceRef:"stale-cost",occurredAt:ts(Date.now()),precondition:pre(3n)
+  })).status,409);
+  const oldCost=await fixtureRpc(dispatch,catalog.getCatalogItem,viewer,{itemId,versionId:itemVersion});
+  const newCost=await fixtureRpc(dispatch,catalog.getCatalogItem,viewer,{itemId,versionId:nextItemVersion});
+  assert.equal(oldCost.body.item?.costSchedule?.costs[0]?.unitAmount?.minorUnits,3n);
+  assert.equal(newCost.body.item?.costSchedule?.costs[0]?.unitAmount?.minorUnits,6n);
   await verifyBrowser(f,quoteId);
   return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:approvalRaceId,cancellationQuoteId,browserQuoteId};
 }
