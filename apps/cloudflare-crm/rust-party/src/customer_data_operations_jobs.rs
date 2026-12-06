@@ -956,12 +956,25 @@ fn party_kind(kind: PartyImportKind) -> DomainPartyKind {
         PartyImportKind::Organization => DomainPartyKind::Organization,
     }
 }
+pub(super) struct ImportRowReadback {
+    pub row: ImportRow,
+    pub expected_party_version: Option<i64>,
+}
+
+fn import_row_readback(record: ImportRowRecord) -> Result<ImportRowReadback> {
+    Ok(ImportRowReadback {
+        row: decode_import_row_state(record.state.as_bytes()).map_err(sdk_error)?,
+        expected_party_version: record.expected_party_version,
+    })
+}
+
 pub(super) async fn validate_import_rows(
     db: &D1Database,
     actor: &access::Actor,
     input: ValidateImportRowsInput<'_>,
-) -> Result<std::result::Result<(ImportJob, Vec<ImportRow>, bool, String), parties::MutationFailure>>
-{
+) -> Result<
+    std::result::Result<(ImportJob, Vec<ImportRowReadback>, bool, String), parties::MutationFailure>,
+> {
     let ValidateImportRowsInput {
         job_id,
         start_row,
@@ -991,7 +1004,7 @@ pub(super) async fn validate_import_rows(
         let records = import_rows(db, &actor.tenant, job_id, start_row, max_rows).await?;
         let rows = records
             .into_iter()
-            .map(|r| decode_import_row_state(r.state.as_bytes()).map_err(sdk_error))
+            .map(import_row_readback)
             .collect::<Result<Vec<_>>>()?;
         return Ok(Ok((job, rows, true, old.original_request_id)));
     }
@@ -1289,7 +1302,10 @@ pub(super) async fn validate_import_rows(
               source_digest_value.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
               expected_party_version.map(|v|JsValue::from_f64(v as f64)).unwrap_or(JsValue::NULL),
               JsValue::from_f64(row.version() as f64),JsValue::from_str(request_id)])?);
-        rows_out.push(row);
+        rows_out.push(ImportRowReadback {
+            row,
+            expected_party_version,
+        });
     }
     job.record_validation_batch(RecordImportValidationBatch {
         expected_version,
@@ -1334,7 +1350,7 @@ pub(super) async fn validate_import_rows(
             let records = import_rows(db, &actor.tenant, job_id, start_row, max_rows).await?;
             let rows = records
                 .into_iter()
-                .map(|r| decode_import_row_state(r.state.as_bytes()).map_err(sdk_error))
+                .map(import_row_readback)
                 .collect::<Result<Vec<_>>>()?;
             return Ok(Ok((current, rows, true, old.original_request_id)));
         }
@@ -1776,16 +1792,26 @@ pub(super) async fn list_import_rows(
     status: Option<&str>,
     cursor: u32,
     page_size: u32,
-) -> Result<Vec<ImportRow>> {
-    let limit = page_size.clamp(1, 100);
-    let rows=bind(db,
+) -> Result<(Vec<ImportRowReadback>, Option<u32>)> {
+    let size = page_size.clamp(1, 100) as usize;
+    let mut rows=bind(db,
       "SELECT row_position,state,expected_party_version,version FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND (?='' OR status=?) AND row_position>? ORDER BY row_position LIMIT ?",
       &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(status.unwrap_or("")),
-        JsValue::from_str(status.unwrap_or("")),JsValue::from_f64(cursor as f64),JsValue::from_f64(limit as f64)])?
+        JsValue::from_str(status.unwrap_or("")),JsValue::from_f64(cursor as f64),JsValue::from_f64((size+1) as f64)])?
       .all().await?.results::<ImportRowRecord>()?;
-    rows.into_iter()
-        .map(|r| decode_import_row_state(r.state.as_bytes()).map_err(sdk_error))
-        .collect()
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let next = if more {
+        rows.last().map(|record| record.row_position)
+    } else {
+        None
+    };
+    Ok((
+        rows.into_iter()
+            .map(import_row_readback)
+            .collect::<Result<Vec<_>>>()?,
+        next,
+    ))
 }
 
 #[derive(Deserialize)]

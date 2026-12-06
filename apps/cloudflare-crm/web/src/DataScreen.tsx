@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
+import {partyHref} from "./routes";
 import {MemberRole,PartyKind} from "@ultimate-crm/client/cloudflare";
 import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus} from "@ultimate-crm/client/cloudflare";
 
@@ -95,6 +96,14 @@ export function DataScreen() {
   const [durableBusy,setDurableBusy]=useState(false);
   const [durableAction,setDurableAction]=useState("");
   const [selectedImportJobId,setSelectedImportJobId]=useState("");
+  const [selectedImportRowFilter,setSelectedImportRowFilter]=useState<ImportRowStatus>(ImportRowStatus.UNSPECIFIED);
+  const [selectedImportNext,setSelectedImportNext]=useState("");
+  const [durableMapping,setDurableMapping]=useState({
+    partyKindColumn:"kind",displayNameColumn:"display_name",sourceExternalIdColumn:"party_id",
+    targetPartyIdColumn:"",externalRowKeyColumn:""
+  });
+  const [durableDelimiter,setDurableDelimiter]=useState("44");
+  const [durablePolicy,setDurablePolicy]=useState<PartialExecutionPolicy>(PartialExecutionPolicy.ALL_VALID_ROWS);
   const [selectedImportRows,setSelectedImportRows]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportRows>>["importRows"]>([]);
 
   useEffect(()=>{
@@ -137,17 +146,19 @@ export function DataScreen() {
     setImportJobs(imports.importJobs);
     setExportJobs(exports.exportJobs);
   },[loadDurableJobs]);
-  const refreshImportRows=async(jobId:string)=>{
+  const refreshImportRows=async(jobId:string,status:ImportRowStatus=ImportRowStatus.UNSPECIFIED,pageToken="")=>{
     const result=await api.dataOperations.listPartyImportRows({
-      importJobId:jobId,page:{pageSize:100,pageToken:""}
+      importJobId:jobId,status,page:{pageSize:50,pageToken}
     });
     setSelectedImportRows(result.importRows);
     setSelectedImportJobId(jobId);
+    setSelectedImportRowFilter(status);
+    setSelectedImportNext(result.pageInfo?.nextPageToken??"");
   };
   useEffect(()=>{
     if(!isAdmin){
       setImportJobs([]);setExportJobs([]);
-      setSelectedImportJobId("");setSelectedImportRows([]);
+      setSelectedImportJobId("");setSelectedImportRows([]);setSelectedImportNext("");
       return;
     }
     let active=true;
@@ -169,6 +180,15 @@ export function DataScreen() {
     if(!source)throw Error("Выбранный источник больше не найден. Обновите список источников.");
     if(durableBytes.length===0||durableBytes.length>MAX_DURABLE_SOURCE_BYTES)
       throw Error("Размер исходного CSV должен быть от 1 байта до 256 КиБ.");
+    const mapped={
+      partyKindColumn:durableMapping.partyKindColumn.trim(),
+      displayNameColumn:durableMapping.displayNameColumn.trim(),
+      sourceExternalIdColumn:durableMapping.sourceExternalIdColumn.trim(),
+      targetPartyIdColumn:durableMapping.targetPartyIdColumn.trim(),
+      externalRowKeyColumn:durableMapping.externalRowKeyColumn.trim()
+    };
+    if(!mapped.partyKindColumn||!mapped.displayNameColumn||!mapped.sourceExternalIdColumn)
+      throw Error("Укажите колонки типа, имени и внешнего ID.");
     const contentHash=await sha256Bytes(durableBytes);
     const createdArtifact=await api.dataOperationsSource.createPartyImportSourceArtifact({
       expectedSizeBytes:BigInt(durableBytes.length),
@@ -191,15 +211,17 @@ export function DataScreen() {
       importJobId:newId(),artifactId,sourceId,sourceName:source.displayName,sourceSystemId:sourceId,
       parserProfile:{
         format:ImportSourceFormat.CSV,encoding:ImportTextEncoding.UTF8,
-        delimiterAscii:44,quoteAscii:34,headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,
+        delimiterAscii:Number(durableDelimiter),quoteAscii:34,headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,
         parserVersion:ImportParserVersion.CSV_V1,
         canonicalizationVersion:ImportCanonicalizationVersion.V1
       },
       mapping:{
-        partyKindColumn:"kind",displayNameColumn:"display_name",
-        sourceExternalIdColumn:"party_id"
+        partyKindColumn:mapped.partyKindColumn,displayNameColumn:mapped.displayNameColumn,
+        sourceExternalIdColumn:mapped.sourceExternalIdColumn,
+        ...(mapped.targetPartyIdColumn?{targetPartyIdColumn:mapped.targetPartyIdColumn}:{}),
+        ...(mapped.externalRowKeyColumn?{externalRowKeyColumn:mapped.externalRowKeyColumn}:{})
       },
-      partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+      partialExecutionPolicy:durablePolicy,
       precondition:{idempotencyKey:newId()}
     });
     const job=createdJob.importJob;
@@ -440,7 +462,23 @@ export function DataScreen() {
           catch(error){setDurableFileError(api.describeError(error));}
         }}/>
       {durableFileName&&<p>Выбран файл: {durableFileName}</p>}
-      <p>Лимит исходного файла — 256 КиБ, части передаются по 16 КиБ. Используется выбранный выше зарегистрированный источник и профиль CSV v1: party_id, kind, display_name.</p>
+      <p>Лимит исходного файла — 256 КиБ, части передаются по 16 КиБ. Выбранный источник, профиль CSV v1 и маппинг сохраняются в задании. Проверка строк не меняет карточки участников.</p>
+      <details><summary>Настроить профиль и колонки CSV</summary>
+        <SelectField label="Разделитель CSV" value={durableDelimiter} disabled={durableBusy||!!durableAction}
+          onChange={e=>setDurableDelimiter(e.target.value)}>
+          <option value="44">Запятая</option><option value="59">Точка с запятой</option><option value="9">Табуляция</option>
+        </SelectField>
+        {([["partyKindColumn","Колонка типа"],["displayNameColumn","Колонка имени"],
+          ["sourceExternalIdColumn","Колонка внешнего ID"],["targetPartyIdColumn","Колонка целевого ID (необязательно)"],
+          ["externalRowKeyColumn","Колонка ключа строки (необязательно)"]] as const).map(([field,label])=>
+          <TextField key={field} label={label} value={durableMapping[field]} disabled={durableBusy||!!durableAction}
+            onChange={e=>setDurableMapping(previous=>({...previous,[field]:e.target.value}))}/>)}
+        <SelectField label="Политика выполнения" value={String(durablePolicy)} disabled={durableBusy||!!durableAction}
+          onChange={e=>setDurablePolicy(enumValue(e.target.value,[PartialExecutionPolicy.ALL_VALID_ROWS,PartialExecutionPolicy.REQUIRE_ALL_VALID],"Политика"))}>
+          <option value={PartialExecutionPolicy.ALL_VALID_ROWS}>Только корректные строки</option>
+          <option value={PartialExecutionPolicy.REQUIRE_ALL_VALID}>Только если все строки корректны</option>
+        </SelectField>
+      </details>
       {durableFileError&&<FeedbackPanel tone="danger" title={durableFileError}/>}
       <Button disabled={!durableBytes||!sourceId||durableBusy||!!durableAction}
         onClick={()=>void runDurableAction("create-import",async()=>{
@@ -459,6 +497,18 @@ export function DataScreen() {
             <p><strong>{job.sourceName}</strong> · {importStatusLabel(job.status)}</p>
             <p>Проверено: {validated}/{job.totalRows}; корректных: {job.validRows}; с ошибками: {job.invalidRows}; выполнено: {job.succeededRows}; checkpoint: {job.checkpointRowPosition}; версия: {job.version.toString()}</p>
             <p><code>{job.importJobId}</code></p>
+            <details><summary>Сохранённая спецификация импорта</summary>
+              <p>Источник: {job.sourceSystemId||"Не определён"} · артефакт: {job.sourceArtifactId}</p>
+              <p>SHA-256 файла: <code>{job.sourceSha256Hex}</code></p>
+              <p>Версия маппинга: <code>{job.mappingVersionId}</code></p>
+              <p>Парсер: {job.parserProfileVersion} · разделитель ASCII: {job.parserProfile?.delimiterAscii??"—"}</p>
+              {job.mapping?<ul>
+                <li>Тип: {job.mapping.partyKindColumn}</li><li>Имя: {job.mapping.displayNameColumn}</li>
+                <li>Внешний ID: {job.mapping.sourceExternalIdColumn??"—"}</li>
+                <li>Целевой ID: {job.mapping.targetPartyIdColumn??"Формируется сервером"}</li>
+                <li>Ключ строки: {job.mapping.externalRowKeyColumn??"Позиция строки"}</li>
+              </ul>:<p>Маппинг не предоставлен сервером.</p>}
+            </details>
             {job.status===ImportJobStatus.CREATED&&validated<job.totalRows&&
               <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.importJobId,()=>validateNextImportBatch(job.importJobId))}>Проверить следующую пачку</Button>}
             {job.status===ImportJobStatus.CREATED&&validated===job.totalRows&&
@@ -468,10 +518,28 @@ export function DataScreen() {
             {job.status!==ImportJobStatus.COMPLETED&&job.status!==ImportJobStatus.CANCELLED&&
               <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.importJobId,()=>cancelImport(job.importJobId))}>Отменить</Button>}
             <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("rows-"+job.importJobId,()=>refreshImportRows(job.importJobId))}>Показать результаты строк</Button>
-            {selected&&selectedImportRows.length>0&&<ol>{selectedImportRows.map(row=><li key={row.importRowId}>
-              Строка {row.rowPosition}: {row.displayName||"—"} · {row.status===ImportRowStatus.VALID?"проверена":row.status===ImportRowStatus.INVALID?"ошибка":row.status===ImportRowStatus.SUCCEEDED?"записана":row.status===ImportRowStatus.FAILED_RETRYABLE?"ожидает повтора":"—"}
-              {row.diagnostics.map((diagnostic,index)=><span key={index}> · {diagnostic.code} ({diagnostic.field})</span>)}
-            </li>)}</ol>}
+            {selected&&<>
+              <SelectField label="Фильтр строк" value={String(selectedImportRowFilter)} disabled={!!durableAction||durableBusy}
+                onChange={e=>{const status=enumValue(e.target.value,[ImportRowStatus.UNSPECIFIED,ImportRowStatus.VALID,
+                  ImportRowStatus.INVALID,ImportRowStatus.SUCCEEDED,ImportRowStatus.FAILED_RETRYABLE],"Статус строки");
+                  void runDurableAction("rows-filter",()=>refreshImportRows(job.importJobId,status));}}>
+                <option value={ImportRowStatus.UNSPECIFIED}>Все</option><option value={ImportRowStatus.VALID}>Проверенные</option>
+                <option value={ImportRowStatus.INVALID}>С ошибками</option><option value={ImportRowStatus.SUCCEEDED}>Записанные</option>
+                <option value={ImportRowStatus.FAILED_RETRYABLE}>Ожидают повтора</option>
+              </SelectField>
+              {selectedImportRows.length===0?<p>Нет строк в выбранном состоянии.</p>:<ol>{selectedImportRows.map(row=><li key={row.importRowId}>
+                Строка {row.rowPosition}: {row.displayName||"—"} · {row.status===ImportRowStatus.VALID?"проверена":row.status===ImportRowStatus.INVALID?"ошибка":row.status===ImportRowStatus.SUCCEEDED?"записана":row.status===ImportRowStatus.FAILED_RETRYABLE?"ожидает повтора":"—"}
+                {row.status===ImportRowStatus.SUCCEEDED&&row.targetPartyId&&<> · <a href={partyHref(row.targetPartyId)}>Открыть участника</a></>}
+                {row.expectedPartyVersion!==undefined&&<p>Версия найденной записи при проверке: {row.expectedPartyVersion.toString()}</p>}
+                {row.sourceExternalIdSha256&&<details><summary>Хеш внешнего ID</summary><code>{row.sourceExternalIdSha256}</code></details>}
+                {row.diagnostics.map((diagnostic,index)=><p key={index}>{csvErrorLabels[diagnostic.code]??diagnostic.code} ({diagnostic.field})</p>)}
+                {row.lastExecutionErrorCode&&<p>Ошибка исполнения: {row.lastExecutionErrorCode}</p>}
+              </li>)}</ol>}
+              <Button variant="secondary" disabled={!!durableAction||durableBusy}
+                onClick={()=>void runDurableAction("rows-first",()=>refreshImportRows(job.importJobId,selectedImportRowFilter))}>Первая страница</Button>
+              <Button variant="secondary" disabled={!selectedImportNext||!!durableAction||durableBusy}
+                onClick={()=>void runDurableAction("rows-next",()=>refreshImportRows(job.importJobId,selectedImportRowFilter,selectedImportNext))}>Следующая страница</Button>
+            </>}
           </article>;
         })}
       </section>

@@ -85,6 +85,12 @@ async function createImportJob(
     precondition:{idempotencyKey:key},
   });
   assert.ok(result.body.importJob);
+  assert.equal(result.body.importJob.sourceSystemId,sourceId);
+  assert.equal(result.body.importJob.parserProfile?.delimiterAscii,selectedParserProfile.delimiterAscii);
+  assert.equal(result.body.importJob.mapping?.partyKindColumn,selectedMapping.partyKindColumn);
+  assert.equal(result.body.importJob.mapping?.displayNameColumn,selectedMapping.displayNameColumn);
+  assert.equal(result.body.importJob.mapping?.sourceExternalIdColumn,selectedMapping.sourceExternalIdColumn);
+  assert.ok(result.body.importJob.mappingVersionId);
   return result.body.importJob;
 }
 
@@ -342,6 +348,20 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   assert.equal(rowPage.body.importRows.length,64);
   assert.ok(rowPage.body.importRows.every(row=>row.status===ImportRowStatus.SUCCEEDED));
+  assert.ok(rowPage.body.importRows.every(row=>row.expectedPartyVersion===undefined));
+  assert.equal(reloaded.mappingVersionId,job.mappingVersionId);
+  assert.equal(reloaded.mapping?.sourceExternalIdColumn,mapping.sourceExternalIdColumn);
+  assert.equal(reloaded.parserProfile?.parserVersion,parserProfile.parserVersion);
+  const pageA=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:job.importJobId,status:ImportRowStatus.SUCCEEDED,page:{pageSize:32}});
+  assert.equal(pageA.body.importRows.length,32);
+  assert.equal(pageA.body.pageInfo?.nextPageToken,"32");
+  const pageB=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:job.importJobId,status:ImportRowStatus.SUCCEEDED,page:{pageSize:32,pageToken:"32"}});
+  assert.equal(pageB.body.importRows.length,32);
+  assert.equal(pageB.body.pageInfo?.nextPageToken??"","");
+  assert.deepEqual([...pageA.body.importRows,...pageB.body.importRows].map(row=>row.importRowId),
+    rowPage.body.importRows.map(row=>row.importRowId));
 
   // Same source + same external IDs reuses the already bound Parties, never duplicates them.
   let repeated=await createImportJob(dispatch,admin,artifactId,sourceId,"Durable CSV Job Source",
@@ -353,6 +373,11 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   })).body.importJob!;
   repeated=await executeAllRows(dispatch,admin,repeated,"durable-import-job-replay-execute");
   assert.equal(repeated.status,ImportJobStatus.COMPLETED);
+  const repeatRows=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,admin,{
+    importJobId:repeated.importJobId,page:{pageSize:100}});
+  assert.equal(repeatRows.body.importRows.length,64);
+  assert.ok(repeatRows.body.importRows.every(row=>row.expectedPartyVersion===1n),
+    "Matched source rows retain the observed original Party version");
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant='tenant-a'"),afterFirstImport,
     "same source/external ID must reuse the original Party records");
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant='tenant-a' AND source_id=?",sourceId),64);

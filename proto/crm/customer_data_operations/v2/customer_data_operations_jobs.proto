@@ -110,6 +110,10 @@ message ImportJob {
   int64 created_at_unix_nanos = 15;
   int64 updated_at_unix_nanos = 16;
   int64 version = 17;
+  // Immutable original import specification, not the current UI defaults.
+  string source_system_id = 18;
+  ImportParserProfile parser_profile = 19;
+  PartyImportMapping mapping = 20;
 }
 message ImportRowDiagnostic {
   string code = 1;
@@ -128,6 +132,8 @@ message ImportRow {
   uint32 execution_attempts = 10;
   string last_execution_error_code = 11;
   int64 version = 12;
+  // Party version observed at validation, if the source matched it.
+  optional int64 expected_party_version = 13;
 }
 message PartyExportJob {
   string export_job_id = 1;

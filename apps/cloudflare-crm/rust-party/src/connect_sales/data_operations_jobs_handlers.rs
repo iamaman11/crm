@@ -3,9 +3,9 @@
 use super::super::customer_data_operations_jobs as owner;
 use super::*;
 use crm_customer_data_operations::{
-    ImportJob, ImportJobStatus, ImportParserProfile, ImportRow, ImportRowStatus,
-    PartialExecutionPolicy, PartyExportJob, PartyExportJobStatus, PartyExportKindFilter,
-    PartyImportKind, PartyImportMapping, RowIdentitySource,
+    ImportJob, ImportJobStatus, ImportParserProfile, ImportRowStatus, PartialExecutionPolicy,
+    PartyExportJob, PartyExportJobStatus, PartyExportKindFilter, PartyImportKind, PartyImportMapping,
+    RowIdentitySource,
 };
 
 pub(super) struct CustomerDataOperationsJobsV2Service {
@@ -69,7 +69,32 @@ impl CustomerDataOperationsJobsV2Service {
                 csv_wire::PartialExecutionPolicy::PARTIAL_EXECUTION_POLICY_REQUIRE_ALL_VALID
             }
         };
+        let profile = job.source().parser_profile();
+        let mapping = job.mapping();
         csv_wire::ImportJob {
+            source_system_id: job.source().source_system_id().as_str().to_owned(),
+            parser_profile: Some(csv_wire::ImportParserProfile {
+                format: csv_wire::ImportSourceFormat::IMPORT_SOURCE_FORMAT_CSV.into(),
+                encoding: csv_wire::ImportTextEncoding::IMPORT_TEXT_ENCODING_UTF8.into(),
+                delimiter_ascii: u32::from(profile.delimiter()),
+                quote_ascii: u32::from(profile.quote()),
+                header_mode: csv_wire::ImportHeaderMode::IMPORT_HEADER_MODE_REQUIRED_FIRST_ROW.into(),
+                parser_version: csv_wire::ImportParserVersion::IMPORT_PARSER_VERSION_CSV_V1.into(),
+                canonicalization_version:
+                    csv_wire::ImportCanonicalizationVersion::IMPORT_CANONICALIZATION_VERSION_V1
+                        .into(),
+                ..Default::default()
+            })
+            .into(),
+            mapping: Some(csv_wire::PartyImportMapping {
+                target_party_id_column: mapping.target_party_id_column().map(str::to_owned),
+                party_kind_column: mapping.party_kind_column().to_owned(),
+                display_name_column: mapping.display_name_column().to_owned(),
+                source_external_id_column: mapping.source_external_id_column().map(str::to_owned),
+                external_row_key_column: mapping.external_row_key_column().map(str::to_owned),
+                ..Default::default()
+            })
+            .into(),
             import_job_id: job.job_id().as_str().to_owned(),
             source_artifact_id: artifact_id.to_owned(),
             source_id: source_id.to_owned(),
@@ -96,7 +121,8 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
-    fn import_row_view(row: &ImportRow) -> csv_wire::ImportRow {
+    fn import_row_view(readback: &owner::ImportRowReadback) -> csv_wire::ImportRow {
+        let row = &readback.row;
         let snapshot = row.snapshot();
         let status = match row.status() {
             ImportRowStatus::Pending => csv_wire::ImportRowStatus::IMPORT_ROW_STATUS_UNSPECIFIED,
@@ -153,6 +179,7 @@ impl CustomerDataOperationsJobsV2Service {
             execution_attempts: snapshot.execution_attempts,
             last_execution_error_code: snapshot.last_execution_error_code.unwrap_or_default(),
             version: row.version(),
+            expected_party_version: readback.expected_party_version,
             ..Default::default()
         }
     }
@@ -897,8 +924,13 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         } else {
             input.page.page_size.min(100)
         };
-        let rows = owner::list_import_rows(
-            &self.d1()?,
+        let db = self.d1()?;
+        owner::get_import_job_details(&db, &self.actor.tenant, &input.import_job_id)
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND"))?;
+        let (rows, next) = owner::list_import_rows(
+            &db,
             &self.actor.tenant,
             &input.import_job_id,
             status,
@@ -907,17 +939,10 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
-        let next = if rows.len() == page_size as usize {
-            rows.last()
-                .map(|row| row.row_position().to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
         RpcResponse::ok(csv_wire::ListPartyImportRowsResponse {
             import_rows: rows.iter().map(Self::import_row_view).collect(),
             page_info: Some(core_v2::PageInfo {
-                next_page_token: next,
+                next_page_token: next.map(|cursor| cursor.to_string()).unwrap_or_default(),
                 ..Default::default()
             })
             .into(),
