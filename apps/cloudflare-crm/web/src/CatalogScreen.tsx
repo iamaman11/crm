@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useMemo,useState} from "react";
 import type {FormEvent} from "react";
-import {CatalogItemKind,CatalogLifecycle,exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportPriceBookProfile,parsePriceBookProfile,priceBookImportRequests} from "@ultimate-crm/client/cloudflare";
+import {CatalogItemKind,CatalogLifecycle,exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportPriceBookProfile,parsePriceBookProfile,priceBookImportRequests,exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "@ultimate-crm/client/cloudflare";
 import type {
   CatalogItem,PriceBook,ResolvedPrice,CatalogConfiguration,
   ConfigurationOptionGroup,ConfigurationBundle,ConfigurationRule,ConfigurationValidation
@@ -113,6 +113,7 @@ export function CatalogScreen() {
   const [bookSearch,setBookSearch]=useState("");
   const [migrationProfile,setMigrationProfile]=useState("");
   const [bookProfile,setBookProfile]=useState("");
+  const [configurationProfile,setConfigurationProfile]=useState("");
   const [migrationBusy,setMigrationBusy]=useState(false);
   const [migrationResults,setMigrationResults]=useState<string[]>([]);
 
@@ -324,12 +325,12 @@ export function CatalogScreen() {
       do {
         const result=await api.catalog.getPriceBook({
           priceBookId:book.priceBookId,versionId:book.versionId,
-          priceEntriesPage:{pageSize:100,pageToken:cursor}
+          page:{pageSize:100,pageToken:cursor}
         });
-        if(result.priceBook?.versionId!==book.versionId||!result.priceBook.publishedAt||!result.priceEntriesPageInfo)
+        if(result.priceBook?.versionId!==book.versionId||!result.priceBook.publishedAt||!result.pageInfo)
           throw Error("Нет подтверждения точной версии прайс-листа.");
         entries.push(...result.priceEntries);
-        const next=result.priceEntriesPageInfo.nextPageToken;
+        const next=result.pageInfo.nextPageToken;
         if(next&&next===cursor)throw Error("Курсор экспорта не продвинулся.");
         cursor=next;
       }while(cursor);
@@ -354,6 +355,44 @@ export function CatalogScreen() {
         }catch(cause){setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+errorText(cause)]);}
       }
       await refresh();
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
+  }
+
+  async function exportSelectedConfiguration() {
+    if(!canWrite||!selectedConfiguration?.publishedAt||migrationBusy)return;
+    const value=selectedConfiguration;
+    setMigrationBusy(true);setError("");setMigrationResults([]);
+    try{
+      const response=await api.catalog.getCatalogConfiguration({configurationId:value.configurationId,versionId:value.versionId});
+      if(!response.configuration?.publishedAt||response.configuration.versionId!==value.versionId)
+        throw Error("Не подтверждена точная опубликованная конфигурация.");
+      setConfigurationProfile(exportConfigurationProfile([response.configuration]));
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
+  }
+
+  async function importConfigurations() {
+    if(!canWrite||migrationBusy)return;
+    setMigrationBusy(true);setError("");setNotice("");setMigrationResults([]);
+    try{
+      const values=parseConfigurationProfile(configurationProfile);
+      const requests=await Promise.all(values.map(configurationImportRequest));
+      for(const request of requests){
+        try{
+          const source=values.find(value=>value.versionId===request.versionId);
+          const target=(await api.catalog.getCatalogItem({itemId:request.itemId,versionId:request.itemVersionId})).item;
+          if(!source||!target?.publishedAt||target.family!==source.family||target.category!==source.category)
+            throw Error("Требуется исходная опубликованная версия товара с той же категорией и семейством.");
+          const result=await api.catalog.createCatalogConfiguration(request);
+          if(!result.configuration||!result.receipt)throw Error("Нет подтверждения записи конфигурации.");
+          setMigrationResults(previous=>[...previous,request.configurationId+" · "+(result.receipt?.replayed?"повтор квитанции":"создан черновик")+" · "+(result.receipt?.originalRequestId??result.receipt?.requestId)]);
+        }catch(cause){setMigrationResults(previous=>[...previous,request.configurationId+" · "+errorText(cause)]);}
+      }
+      if(selectedItem){
+        const result=await api.catalog.listCatalogConfigurations({itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}});
+        setConfigurations(sortConfigurationVersions(result.configurations));
+      }
     }catch(cause){setError(errorText(cause));}
     finally{setMigrationBusy(false);}
   }
@@ -610,7 +649,7 @@ export function CatalogScreen() {
 
     {canWrite&&<section className={styles.section}>
       <h2>Перенос позиций каталога</h2>
-      <p>Профиль версии 1: экспорт выбранной точной версии, импорт позиций как новых черновиков в текущем рабочем пространстве. История, прайс-листы и внешние доказательства не переносятся. Повтор того же профиля возвращает исходные квитанции; существующие позиции не перезаписываются. Каждая позиция подтверждается отдельно.</p>
+      <p>Профиль версии 1: экспорт выбранной точной версии, импорт позиций как новых черновиков в текущем рабочем пространстве. История и внешние доказательства не переносятся. Прайс-листы и конфигурации переносятся отдельно. Повтор того же профиля возвращает исходные квитанции; существующие позиции не перезаписываются. Каждая позиция подтверждается отдельно.</p>
       <label>Профиль переноса каталога<textarea rows={8} value={migrationProfile}
         disabled={migrationBusy} onChange={event=>setMigrationProfile(event.target.value)}/></label>
       <div className={styles.actions}>
@@ -625,6 +664,13 @@ export function CatalogScreen() {
       <div className={styles.actions}>
         <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedBook?.publishedAt} onClick={()=>void exportBookProfile()}>Экспорт прайс-листа</Button>
         <Button type="button" disabled={busy||migrationBusy||!bookProfile.trim()} onClick={()=>void importBookProfile()}>Импорт прайс-листа в черновик</Button>
+      </div>
+      <h3>Перенос конфигураций</h3>
+      <p>Точная опубликованная конфигурация: группы, варианты, комплекты и правила совместимости. Импорт создаёт черновики для уже опубликованных версий товаров, без перезаписи или автоматической публикации.</p>
+      <label>Профиль переноса конфигураций<textarea rows={8} value={configurationProfile} disabled={migrationBusy} onChange={event=>setConfigurationProfile(event.target.value)}/></label>
+      <div className={styles.actions}>
+        <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedConfiguration?.publishedAt} onClick={()=>void exportSelectedConfiguration()}>Экспорт конфигурации</Button>
+        <Button type="button" disabled={busy||migrationBusy||!configurationProfile.trim()} onClick={()=>void importConfigurations()}>Импорт конфигураций в черновики</Button>
       </div>
       {migrationResults.length>0&&<div role="status">{migrationResults.map((result,index)=><p key={index}>{result}</p>)}</div>}
     </section>}

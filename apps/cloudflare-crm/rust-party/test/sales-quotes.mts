@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "../../../../packages/client/src/cloudflare.ts";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
@@ -342,6 +343,28 @@ export async function verifySalesQuotes(f:Fixture) {
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
   await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,itemSku:item.sku,configurationId,configurationVersionId:configurationVersion2});
+  const exportedConfiguration=(await fixtureRpc(dispatch,catalog.getCatalogConfiguration,admin,{
+    configurationId,versionId:configurationVersion1
+  })).body.configuration;
+  assert.ok(exportedConfiguration?.publishedAt);
+  const portableConfiguration=exportConfigurationProfile([exportedConfiguration]);
+  assert.deepEqual(parseConfigurationProfile(portableConfiguration),[exportedConfiguration]);
+  assert.throws(()=>parseConfigurationProfile(exportConfigurationProfile([exportedConfiguration,exportedConfiguration])));
+  const sameConfiguration=await configurationImportRequest(exportedConfiguration);
+  assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,viewer,sameConfiguration)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,admin,sameConfiguration)).status,409);
+  const transferred={...exportedConfiguration,configurationId:"transfer-config-"+randomUUID(),versionId:"transfer-config-v-"+randomUUID()};
+  const transferCommand=await configurationImportRequest(parseConfigurationProfile(exportConfigurationProfile([transferred]))[0]!);
+  const transfer=(await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,transferCommand)).body;
+  assert.equal(transfer.configuration?.publishedAt,undefined);
+  assert.equal(transfer.configuration?.versionNumber,1n);
+  assert.deepEqual(transfer.configuration?.optionGroups,transferred.optionGroups);
+  assert.deepEqual(transfer.configuration?.bundles,transferred.bundles);
+  assert.deepEqual(transfer.configuration?.rules,transferred.rules);
+  const transferReplay=(await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,transferCommand)).body;
+  assert.equal(transferReplay.receipt?.replayed,true);
+  assert.equal(transferReplay.receipt?.originalRequestId,transfer.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{configurationId:transferred.configurationId,versionId:transferred.versionId})).status,404);
 
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();

@@ -244,19 +244,19 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const adminBook=await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:bookId,versionId:bookV1});
  assert.deepEqual(viewerBook.body.priceBook,adminBook.body.priceBook);
  assert.equal(viewerBook.body.priceBook?.versionId,bookV1);
- const priceExport={priceBookId:bookId,versionId:bookV1,priceEntriesPage:{pageSize:2,pageToken:""}};
+ const priceExport={priceBookId:bookId,versionId:bookV1,page:{pageSize:2,pageToken:""}};
  assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,viewer,priceExport)).status,403);
  assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,admin,{...priceExport,versionId:undefined})).status,400);
  assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,tenantB,priceExport)).status,404);
  const firstExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,priceExport)).body;
  assert.equal(firstExport.priceEntries.length,2);
- assert.ok(firstExport.priceEntriesPageInfo?.nextPageToken);
- const secondExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...priceExport,priceEntriesPage:{pageSize:2,pageToken:firstExport.priceEntriesPageInfo.nextPageToken}})).body;
+ assert.ok(firstExport.pageInfo?.nextPageToken);
+ const secondExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...priceExport,page:{pageSize:2,pageToken:firstExport.pageInfo.nextPageToken}})).body;
  assert.equal(secondExport.priceEntries.length,2);
- assert.ok(secondExport.priceEntriesPageInfo?.nextPageToken);
- const lastExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...priceExport,priceEntriesPage:{pageSize:2,pageToken:secondExport.priceEntriesPageInfo.nextPageToken}})).body;
+ assert.ok(secondExport.pageInfo?.nextPageToken);
+ const lastExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...priceExport,page:{pageSize:2,pageToken:secondExport.pageInfo.nextPageToken}})).body;
  assert.equal(lastExport.priceEntries.length,1);
- assert.equal(lastExport.priceEntriesPageInfo?.nextPageToken,"");
+ assert.equal(lastExport.pageInfo?.nextPageToken,"");
  const allPriceEntries=[...firstExport.priceEntries,...secondExport.priceEntries,...lastExport.priceEntries];
  assert.equal(new Set(allPriceEntries.map(entry=>entry.priceEntryId)).size,5);
  assert.ok(firstExport.priceBook);
@@ -429,7 +429,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_item_versions WHERE tenant=? AND item_id=?","tenant-a",target.itemId))[0]?.n),1);
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_receipts WHERE tenant=? AND resource_id=?","tenant-a",target.itemId))[0]?.n),1);
  assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId:target.itemId})).status,404);
- const historical=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,priceEntriesPage:{pageSize:100}})).body;
+ const historical=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,page:{pageSize:100}})).body;
  assert.ok(historical.priceBook);
  const serviceEntry=historical.priceEntries.find(entry=>entry.catalogItemId===serviceId);
  assert.ok(serviceEntry);
@@ -443,7 +443,7 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.deepEqual(importedEntry.priceEntry,targetPrice);
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,commands.book)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,rpc.addPriceEntry,admin,commands.entries[0]!)).body.receipt?.replayed,true);
- assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,admin,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,priceEntriesPage:{pageSize:10}})).status,400);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,admin,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,page:{pageSize:10}})).status,400);
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=?","tenant-a",targetBook.priceBookId))[0]?.n),1);
 }
 

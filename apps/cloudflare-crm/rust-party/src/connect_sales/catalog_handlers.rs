@@ -759,9 +759,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             }
             None => None,
         };
-        let (price_entries, price_entries_page_info) = if let Some(page) =
-            input.price_entries_page.as_option()
-        {
+        let (price_entries, page_info) = if let Some(page) = input.page.as_option() {
             if self.actor.role != "admin" {
                 return Err(ConnectError::permission_denied(
                     "CATALOG_PRICE_EXPORT_FORBIDDEN",
@@ -803,7 +801,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             price_book: Some(book_wire(&book)).into(),
             confirmed_mutation: read_evidence(&self.request_id, evidence).into(),
             price_entries,
-            price_entries_page_info: price_entries_page_info.into(),
+            page_info: page_info.into(),
             ..Default::default()
         })
     }

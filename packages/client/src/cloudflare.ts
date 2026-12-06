@@ -1,6 +1,6 @@
 import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
-import { CatalogItemMigrationProfileSchema, CreateCatalogItemRequestSchema, PriceBookMigrationProfileSchema, CreatePriceBookRequestSchema, AddPriceEntryRequestSchema } from "../gen/crm/catalog/v2/catalog_pb.js";
-import type { CatalogItem, CreateCatalogItemRequest, PriceBook, PriceEntry, PriceBookMigrationProfile, CreatePriceBookRequest, AddPriceEntryRequest } from "../gen/crm/catalog/v2/catalog_pb.js";
+import { CatalogItemMigrationProfileSchema, CreateCatalogItemRequestSchema, PriceBookMigrationProfileSchema, CreatePriceBookRequestSchema, AddPriceEntryRequestSchema, CatalogConfigurationMigrationProfileSchema, CreateCatalogConfigurationRequestSchema } from "../gen/crm/catalog/v2/catalog_pb.js";
+import type { CatalogItem, CreateCatalogItemRequest, PriceBook, PriceEntry, PriceBookMigrationProfile, CreatePriceBookRequest, AddPriceEntryRequest, CatalogConfiguration, CreateCatalogConfigurationRequest } from "../gen/crm/catalog/v2/catalog_pb.js";
 import { createClient, ConnectError, Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../gen/crm/core/v2/operation_pb.js";
@@ -197,6 +197,38 @@ export async function priceBookImportRequests(profile: PriceBookMigrationProfile
     priceBookId: book.priceBookId, versionId: book.versionId, name: book.name,
     minimumMarginBps: book.minimumMarginBps, precondition: {idempotencyKey: bookKey}
   }), entries};
+}
+export function exportConfigurationProfile(configurations: CatalogConfiguration[]): string {
+  return toJsonString(CatalogConfigurationMigrationProfileSchema,
+    create(CatalogConfigurationMigrationProfileSchema, {profileVersion: 1, configurations}),
+    {prettySpaces: 2});
+}
+
+export function parseConfigurationProfile(source: string): CatalogConfiguration[] {
+  const profile = fromJsonString(CatalogConfigurationMigrationProfileSchema, source);
+  if (profile.profileVersion !== 1 || !profile.configurations.length)
+    throw Error("Unsupported or empty configuration migration profile");
+  const ids = new Set<string>();
+  const versions = new Set<string>();
+  for (const value of profile.configurations) {
+    if (!value.configurationId || !value.versionId || !value.itemId || !value.itemVersionId ||
+        value.versionNumber < 1n || !value.publishedAt ||
+        ids.has(value.configurationId) || versions.has(value.versionId))
+      throw Error("Expected unique exact published configuration versions");
+    ids.add(value.configurationId);
+    versions.add(value.versionId);
+  }
+  return profile.configurations;
+}
+
+export async function configurationImportRequest(value: CatalogConfiguration): Promise<CreateCatalogConfigurationRequest> {
+  const key = await catalogImportKey("catalog-config-import-v1-", [value.configurationId, value.versionId]);
+  return create(CreateCatalogConfigurationRequestSchema, {
+    configurationId: value.configurationId, versionId: value.versionId,
+    itemId: value.itemId, itemVersionId: value.itemVersionId,
+    optionGroups: value.optionGroups, bundles: value.bundles, rules: value.rules,
+    precondition: {idempotencyKey: key}
+  });
 }
 export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb.js";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb.js";

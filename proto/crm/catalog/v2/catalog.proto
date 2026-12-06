@@ -161,13 +161,13 @@ message GetPriceBookRequest {
   optional string version_id = 2;
   optional string receipt_idempotency_key = 3;
   // Admin-only export of an exact immutable published version.
-  crm.core.v2.PageRequest price_entries_page = 4;
+  crm.core.v2.PageRequest page = 4;
 }
 message GetPriceBookResponse {
   PriceBook price_book = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   repeated PriceEntry price_entries = 3;
-  crm.core.v2.PageInfo price_entries_page_info = 4;
+  crm.core.v2.PageInfo page_info = 4;
 }
 message ListPriceBooksRequest {
   crm.core.v2.PageRequest page = 1;
@@ -298,6 +298,11 @@ message CatalogConfiguration {
   repeated ConfigurationRule rules = 10;
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp published_at = 12;
+}
+// Exact published configuration snapshot, imported through the original owner.
+message CatalogConfigurationMigrationProfile {
+  uint32 profile_version = 1;
+  repeated CatalogConfiguration configurations = 2;
 }
 message ConfigurationSelection {
   repeated string option_ids = 1;
