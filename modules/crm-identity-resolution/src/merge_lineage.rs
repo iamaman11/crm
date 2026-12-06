@@ -221,7 +221,10 @@ pub fn name_preference(
     if same_value {
         return NamePreference::EqualValues;
     }
-    match (first == NameProvenance::Authored, second == NameProvenance::Authored) {
+    match (
+        first == NameProvenance::Authored,
+        second == NameProvenance::Authored,
+    ) {
         (true, false) => NamePreference::First,
         (false, true) => NamePreference::Second,
         _ => NamePreference::Conflict,
