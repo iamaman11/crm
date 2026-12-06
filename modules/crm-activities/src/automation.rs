@@ -426,9 +426,7 @@ impl AutomationRule {
                         | Field::PreviousStageId
                         | Field::CurrentStageId
                         | Field::PreviousStatus
-                        | Field::CurrentStatus => {
-                            self.trigger != AutomationTrigger::DealChanged
-                        }
+                        | Field::CurrentStatus => self.trigger != AutomationTrigger::DealChanged,
                         Field::PreviousHealthBand
                         | Field::CurrentHealthBand
                         | Field::PreviousHealthScore
@@ -547,7 +545,8 @@ impl AutomationRule {
                 source_version,
                 facts,
             } => {
-                if self.trigger != AutomationTrigger::HealthThresholdCrossed || source_version != 1 {
+                if self.trigger != AutomationTrigger::HealthThresholdCrossed || source_version != 1
+                {
                     return Ok(None);
                 }
                 if !matches!(facts.previous_band, "healthy" | "watch" | "at_risk")
