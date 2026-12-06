@@ -1324,7 +1324,10 @@ async fn customer_coverage(
         .any(|row| row.current_value_created_from_source == 1)
     {
         "authored"
-    } else if observations.iter().any(|row| row.current_value_observed == 1) {
+    } else if observations
+        .iter()
+        .any(|row| row.current_value_observed == 1)
+    {
         "observed"
     } else {
         "unknown"
