@@ -1312,7 +1312,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
    const rows=(id:string)=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",id);
    await tick(start-1);assert.deepEqual(await rows(ruleId),[]);assert.deepEqual(await rows(once.ruleId),[]);
-   await tick(start);await tick(start);
+   await Promise.all([tick(start),tick(start)]);await tick(start);
    assert.deepEqual((await rows(ruleId)).map(row=>row.source_schedule_millis),[start]);
    assert.deepEqual((await rows(once.ruleId)).map(row=>row.source_schedule_millis),[start]);
    await reloadAutomationWorker();

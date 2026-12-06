@@ -868,3 +868,18 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_schedule_authority v
   WHERE v.tenant=a.tenant AND v.run_seq=a.seq AND v.account_id=NEW.account_id))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_SCHEDULE_SOURCE_INVALID'); END;
+
+-- Fail atomically at claim, rather than consuming an invalid timer occurrence.
+CREATE TRIGGER crm_activity_automation_schedule_claim_guard
+AFTER INSERT ON crm_activity_automation_runs
+WHEN (NEW.source_schedule_millis>0 AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_schedule_authority v
+ WHERE v.tenant=NEW.tenant AND v.run_seq=NEW.seq
+ AND v.account_id=json_extract(NEW.task_intent,'$.account_id')))
+ OR (NEW.source_schedule_millis=0 AND EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(v.state,'$.trigger')='schedule_due'))
+ OR (NEW.source_schedule_millis>0 AND
+ (NEW.source_deal_id<>'' OR NEW.source_case_id<>'' OR NEW.source_health_id<>'' OR NEW.source_task_assignment_id<>''))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_SCHEDULE_SOURCE_INVALID'); END;

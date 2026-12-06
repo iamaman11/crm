@@ -554,7 +554,10 @@ pub(super) async fn put(
         let exists = bind(
             db,
             "SELECT id FROM crm_account_records WHERE tenant=? AND id=?",
-            &[JsValue::from_str(tenant), JsValue::from_str(&input.schedule_account_id)],
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(&input.schedule_account_id),
+            ],
         )
         .map_err(|_| storage())?
         .first::<serde_json::Value>(None)

@@ -104,6 +104,8 @@ function automationErrorLabel(code:string) {
       return "Исходное изменение владельца задачи не подтверждено. Проверьте историю задачи.";
     case "AUTOMATION_CASE_SOURCE_MISSING":
       return "Исходное событие назначения обращения не подтверждено. Проверьте историю обращения.";
+    case "AUTOMATION_SCHEDULE_SOURCE_INVALID":
+      return "Такт расписания не соответствует закреплённой версии правила или клиенту.";
     case "AUTOMATION_TASK_SOURCE_STALE":
       return "Исходная задача завершена или перенесена до создания результата.";
     case "AUTOMATION_TASK_OWNER_UNAVAILABLE":
@@ -461,6 +463,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
+            <p>Повторение — точный интервал UTC. Такты до публикации версии не запускаются; пропущенные после публикации догоняются по очереди.</p>
             <TextField label="ID клиента для расписания" value={scheduleAccount} required
               onChange={event=>{setScheduleAccount(event.target.value);ruleMutation.changed();}}/>
             <TextField label="Первый срок UTC (ISO, с Z)" value={scheduleStart} required
@@ -644,6 +647,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<p>Исходная задача: {run.sourceRecordId}</p>}
+        {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
