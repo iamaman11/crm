@@ -355,6 +355,16 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
      await page.getByText(/Ожидание завершено/).first().waitFor();
      await page.getByText("Рабочий календарь ожидания: "+calendarId+" · Версия 1",{exact:true}).first().waitFor();
+     const runDefinition=page.getByText("Правило: "+approvalRuleId+" · Версия: 1",{exact:true}).locator("..");
+     await runDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
+     const publishedDefinition=runDefinition.getByRole("region",{name:"Закреплённая версия правила"});
+     await publishedDefinition.getByRole("heading",{name:"Опубликованная версия 1",exact:true}).waitFor();
+     await publishedDefinition.getByText("Название задачи: "+approvalTitle,{exact:true}).waitFor();
+     await publishedDefinition.getByText("Календарь: "+calendarId+" · v1",{exact:true}).waitFor();
+     await reloadDocument();
+     await runDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
+     await publishedDefinition.getByText("Название задачи: "+approvalTitle,{exact:true}).waitFor();
+     checkpoint("W8C immutable published rule inspection after reload");
      checkpoint("W8C typed condition, signed approval, pinned Support calendar, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
    }
 }

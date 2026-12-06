@@ -194,9 +194,18 @@ impl auto_wire::AutomationService for AutomationV2Service {
         let input = req.to_owned_message();
         let id = automation::rule_id(&input.rule_id)?;
         let db = self.d1()?;
-        let rule = automation::get(&db, &self.actor.tenant, id.as_str())
-            .await?
-            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
+        if input.version.is_some() && input.receipt_idempotency_key.is_some() {
+            return Err(ConnectError::invalid_argument(
+                "ACTIVITIES_AUTOMATION_HISTORICAL_RECEIPT_LOOKUP_INVALID",
+            ));
+        }
+        let rule = match input.version {
+            Some(version) => {
+                automation::get_version(&db, &self.actor.tenant, id.as_str(), version).await?
+            }
+            None => automation::get(&db, &self.actor.tenant, id.as_str()).await?,
+        }
+        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {

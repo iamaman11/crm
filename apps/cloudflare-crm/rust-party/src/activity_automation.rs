@@ -448,6 +448,43 @@ pub(super) async fn get(
     .await
     .map_err(|_| storage())
 }
+/// Read the original immutable publication, never the current mutable rule.
+pub(super) async fn get_version(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: i64,
+) -> Result<Option<RuleRow>, ConnectError> {
+    if version <= 0 {
+        return Err(invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"));
+    }
+    #[derive(Deserialize)]
+    struct VersionState {
+        state: String,
+    }
+    let stored = bind(
+        db,
+        "SELECT state FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? AND version=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_f64(version as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<VersionState>(None)
+    .await
+    .map_err(|_| storage())?;
+    stored
+        .map(|saved| {
+            let rule: RuleRow = serde_json::from_str(&saved.state).map_err(|_| storage())?;
+            if rule.rule_id != id || rule.version != version {
+                return Err(storage());
+            }
+            Ok(rule)
+        })
+        .transpose()
+}
 pub(super) async fn get_receipt(
     db: &D1Database,
     tenant: &str,

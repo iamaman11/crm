@@ -150,6 +150,44 @@ function conditionOperators(field:Field) {
   ];
 }
 
+// Explicit read-only inspection; mount the query only on operator request.
+function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
+  const definition=useQuery(useCallback(async(signal:AbortSignal)=>
+    (await api.automations.getAutomationRule({ruleId,version},{signal})).rule,[ruleId,version]));
+  const rule=definition.data;
+  return <section aria-label="Закреплённая версия правила">
+    <QueryNotice query={definition}/>
+    {rule&&<>
+      <h3>Опубликованная версия {rule.version.toString()}</h3>
+      <p>Название задачи: {rule.taskSubject}</p>
+      <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
+        {rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
+      <p>Срок задачи: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
+      {rule.waitCalendarId&&<p>Календарь: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
+      <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
+        {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
+      {rule.conditions?<ol>{rule.conditions.anyOf.map((group,index)=><li key={index}>
+        Группа ИЛИ {index+1}<ul>{group.allOf.map((predicate,position)=><li key={position}>
+          {predicate.negate?"НЕ ":""}{Field[predicate.field]} ·
+          {" "}{conditionOperators(predicate.field).find(op=>op.value===predicate.operator)?.label??Op[predicate.operator]}
+          {" "}{predicate.textOperand??predicate.integerOperand?.toString()??""}
+        </li>)}</ul>
+      </li>)}</ol>:<p>Без дополнительных условий.</p>}
+      {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
+        {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
+        {" · "}{rule.approvalPolicy.joinAny?"Достаточно одного одобрения":"Все требуемые решения"}
+        {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.; истечение {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
+    </>}
+  </section>;
+}
+function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
+  const [open,setOpen]=useState(false);
+  return <>
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть версию правила":"Показать версию правила"}</Button>
+    {open&&<PublishedRuleDetails ruleId={ruleId} version={version}/>}
+  </>;
+}
+
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 export function AutomationScreen({initialInteractionId=""}:{initialInteractionId?:string}) {
@@ -551,6 +589,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
            (gate.mode===AutomationApprovalMode.PARALLEL||gate.firstDecision===AutomationApprovalDecision.APPROVE)));
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={state.title}>
         <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
+        <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion}/>
         <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
         {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}

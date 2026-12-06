@@ -1186,6 +1186,24 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      precondition:{...key("revision"),expectedVersion:1n}
    });
    assert.equal(revision.status,200,formatRpcFailure(revision));
+   const pinnedRead={ruleId,version:1n};
+   const physicalRules=()=>sql("SELECT version,state,request_id FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version","tenant-a",ruleId);
+   const auditCount=()=>sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",ruleId);
+   const rulesBefore=await physicalRules(),auditBefore=await auditCount();
+   assert.equal(rulesBefore.length,2);
+   const exact=(await fixtureRpc(dispatch,automation.getAutomationRule,viewer,pinnedRead)).body;
+   assert.deepEqual(exact.rule,saved.body.rule);
+   assert.equal(exact.confirmedMutation,undefined);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId})).body.rule,revision.body.rule);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,admin,{ruleId,version:2n})).body.rule,revision.body.rule);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,viewer,{ruleId,version:0n})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,viewer,{ruleId,version:99n})).status,404);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,tenantB,pinnedRead)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,viewer,{
+     ...pinnedRead,receiptIdempotencyKey:key("rule").idempotencyKey
+   })).status,400);
+   assert.deepEqual(await physicalRules(),rulesBefore);
+   assert.deepEqual(await auditCount(),auditBefore);
    await tick(due-1);
    const beforeReload=(await get()).body.run;
    assert.equal(beforeReload?.disposition,15);
@@ -1198,6 +1216,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await reloadAutomationWorker();
    assert.deepEqual(await readStoredRun(),persistedBefore,"native reload must preserve the exact durable run");
    assert.deepEqual((await get()).body.run,beforeReload,"signed readback must preserve pinned version, wait and history");
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,pinnedRead)).body,exact);
+   assert.deepEqual(await physicalRules(),rulesBefore);
+   assert.deepEqual(await auditCount(),auditBefore);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-rule-revision-read",result:"PASS",
+     current_and_historical_distinct:true,exact_original_rule:true,tenant_isolation:true,read_only:true,
+     missing_version_denied:true,invalid_version_denied:true,native_reload:true}));
    await tick(due-1);
    assert.equal((await get()).body.run?.disposition,15);
    assert.equal((await readReceiptCount())[0]?.n,0);

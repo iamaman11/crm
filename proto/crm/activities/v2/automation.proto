@@ -165,6 +165,9 @@ message PutAutomationRuleResponse {
 message GetAutomationRuleRequest {
   string rule_id = 1;
   optional string receipt_idempotency_key = 2;
+  // Omitted: current rule. Present: exact immutable published revision.
+  // Historical reads are independent of current mutation-receipt lookup.
+  optional int64 version = 3;
 }
 message GetAutomationRuleResponse {
   AutomationRule rule = 1;
