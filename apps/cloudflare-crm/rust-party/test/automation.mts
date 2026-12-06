@@ -17,8 +17,9 @@ type AutomationFixture = {
  sql: (statement: string, ...bindings: (string | number)[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
  accountId: string; contactId: string; existingDealId: string; admin: string; viewer: string; tenantB: string; knownService: string;
  runScheduled: (input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
+ reloadAutomationWorker: ()=>Promise<void>;
 };
-export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,runScheduled}: AutomationFixture) {
+export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,runScheduled,reloadAutomationWorker}: AutomationFixture) {
  const automation=AutomationService.method;
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
@@ -957,7 +958,20 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    });
    assert.equal(revision.status,200,formatRpcFailure(revision));
    await tick(due-1);
+   const beforeReload=(await get()).body.run;
+   assert.equal(beforeReload?.disposition,15);
+   assert.ok(beforeReload);
+   const readStoredRun=()=>sql("SELECT * FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId);
+   const readReceiptCount=()=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId);
+   const persistedBefore=await readStoredRun();
+   assert.equal(persistedBefore.length,1);
+   assert.equal((await readReceiptCount())[0]?.n,0);
+   await reloadAutomationWorker();
+   assert.deepEqual(await readStoredRun(),persistedBefore,"native reload must preserve the exact durable run");
+   assert.deepEqual((await get()).body.run,beforeReload,"signed readback must preserve pinned version, wait and history");
+   await tick(due-1);
    assert.equal((await get()).body.run?.disposition,15);
+   assert.equal((await readReceiptCount())[0]?.n,0);
    await tick(due);await tick(due+1);
    const completed=(await get()).body.run;
    assert.equal(completed?.status,2);assert.equal(completed?.ruleVersion,1n);
@@ -997,7 +1011,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...baseRule,enabled:false,precondition:{...key("disable-final"),expectedVersion:5n}
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,
-     pinned_version:true,at_due_once:true,duplicate_tick:true,disable_reenable_fence:true}));
+     pinned_version:true,native_worker_reload:true,persisted_run_equal:true,signed_history_readback:true,
+     at_due_once:true,duplicate_tick:true,disable_reenable_fence:true}));
  }
 
  // The accepted versioned Support calendar, not a second timezone engine.

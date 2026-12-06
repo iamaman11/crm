@@ -30,6 +30,7 @@ type Claims = Record<string, unknown>;
 type Sign = import("node:crypto").KeyObject;
 type HarnessScenario = {
  cwd: string; base: string; worker: Omit<WorkerHandle,"getEnv" | "applyD1Migrations">; testHarness: TestHarness;
+ reloadAutomationWorker: () => Promise<void>;
  sql: (query: string,...params: BindingValue[]) => Promise<Record<string,unknown>[]>;
  statement: (query: string,...params: BindingValue[]) => Statement;
  batch: (statements: Statement[]) => Promise<FixtureResult[]>;
@@ -157,12 +158,12 @@ assert.equal(record(databases[0]).database_id,"00000000-0000-4000-8000-000000000
 assert.equal(record(config.vars).CRM_CI_LOCAL_ONLY,"yes");
 // Use the same provider boundary as production-access.mjs. Do not inject
 // authentication keys into the Worker or bypass its normal JWKS fetch.
+const workerVars={GIT_SHA:sourceSha,
+ // Synthetic local-only message encryption key; no Telegram credentials.
+ TELEGRAM_SESSION_MASTER_KEY:"47".repeat(32),
+ CRM_SCHEMA_TABLES_SHA256:crmTableSetDigest(canonicalCrmSchema(join(cwd,"../migrations")))};
 const testHarness=createTestHarness({
- root:cwd,
- workers:[{configPath,vars:{GIT_SHA:sourceSha,
-   // Synthetic local-only message encryption key; no Telegram credentials.
-   TELEGRAM_SESSION_MASTER_KEY:"47".repeat(32),
-   CRM_SCHEMA_TABLES_SHA256:crmTableSetDigest(canonicalCrmSchema(join(cwd,"../migrations")))}}]
+ root:cwd,workers:[{configPath,vars:workerVars}]
 });
 let jwksRequests=0;
 const fetchOriginal=globalThis.fetch.bind(globalThis);
@@ -334,7 +335,24 @@ try{
  assert.deepEqual(inventory,denialProof.rpc,"isolated denial and business harnesses must expose identical compiled RPC/owner/policy inventory");
  const {unauthenticatedDenials,viewerDenials}=denialProof;
  const tenantB=jwt("native-b@example.test");
- await scenarios({cwd,base,worker,testHarness,sql,statement,batch,partySnapshot,rpcFetch,call,
+ // Automation recovery exercises Wrangler's supported live Worker reload,
+ // not reset(), which would destroy the fixture's D1 state. Reacquire the
+ // binding and keep the original signed RPC route and compiled source.
+ let automationReloadCount=0;
+ const reloadAutomationWorker=async()=>{
+   const probe="automation-recovery-reload-"+(++automationReloadCount);
+   await testHarness.update({root:cwd,workers:[{configPath,
+     vars:{...workerVars,CRM_AUTOMATION_RELOAD_PROBE:probe}}]});
+   const reloaded=testHarness.getWorker<Record<string,unknown> & {DB: FixtureDb}>("crm-rust-party-ci-local");
+   const nextEnv=await reloaded.getEnv();
+   assert.equal(nextEnv.CRM_AUTOMATION_RELOAD_PROBE,probe);
+   assert.equal(nextEnv.GIT_SHA,sourceSha);
+   assert.equal(nextEnv.CRM_CI_LOCAL_ONLY,"yes");
+   assert.equal((await testHarness.listen()).url.origin,base);
+   fixtureDb=nextEnv.DB;
+   assert.ok(fixtureDb,"D1 binding must survive the native Worker reload");
+ };
+ await scenarios({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
    sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt,serviceJwt,signedJwt,privateKey});
  assert.deepEqual([...new Set([...writesWithReceipt,...noChangeCalls])].sort(),[...mutationPaths].sort(),
    "every write method must return either a committed receipt or an explicit no-change result");

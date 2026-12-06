@@ -14,8 +14,9 @@ type Fixture={
   accountId:string;contactId:string;admin:string;viewer:string;tenantB:string;knownService:string;
   jwt:(email:string)=>string;
   runScheduled:(input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
+  reloadAutomationWorker:()=>Promise<void>;
 };
-export async function verifyAutomationApprovals({dispatch,sql,accountId,contactId,admin,viewer,tenantB,knownService,jwt,runScheduled}:Fixture){
+export async function verifyAutomationApprovals({dispatch,sql,accountId,contactId,admin,viewer,tenantB,knownService,jwt,runScheduled,reloadAutomationWorker}:Fixture){
   const suffix=randomUUID(),first="native-a@example.test",second="approval-"+suffix+"@example.test";
   const methods=AutomationService.method;
   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"f2-"+label+"-"+suffix,
@@ -78,8 +79,22 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   await serial.disable();
   // Parallel join: independently authorized distinct slots, reverse ordering.
   const parallel=await scenario("parallel",Mode.PARALLEL);
-  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,parallel.input("second"))).status,200);
+  const secondVote=parallel.input("second");
+  const secondSaved=await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,secondVote);
+  assert.equal(secondSaved.status,200);
   await tick();assert.equal(await count(parallel.run.taskId),0);
+  const readJoin=()=>parallel.get(secondVote.precondition.idempotencyKey);
+  const beforeReload=await readJoin();
+  assert.ok(beforeReload.confirmedApproval);
+  assert.deepEqual(beforeReload.confirmedApproval,secondSaved.body.evidence);
+  const readDecisions=()=>sql("SELECT d.* FROM crm_activity_automation_approval_decisions d JOIN crm_activity_automation_runs r ON r.tenant=d.tenant AND r.seq=d.run_seq WHERE r.tenant=? AND r.task_id=? ORDER BY d.slot","tenant-a",parallel.run.taskId);
+  const decisionsBefore=await readDecisions();
+  assert.equal(decisionsBefore.length,1);
+  await reloadAutomationWorker();
+  assert.deepEqual(await readDecisions(),decisionsBefore,"partial join decision must survive native reload");
+  assert.deepEqual(await readJoin(),beforeReload,"signed approval and receipt readback must survive reload");
+  await tick();assert.equal(await count(parallel.run.taskId),0);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,secondVote)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,parallel.input("first"))).status,200);
   await tick();await tick();assert.equal(await count(parallel.run.taskId),1);
   assert.equal((await parallel.get()).run?.approvalGate?.status,Gate.COMMITTED);
@@ -221,6 +236,7 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   console.log(JSON.stringify({event:"crm.native-w8-automation-publisher-fence",result:"PASS",revoked:true,
     restored_does_not_revive:true,zero_effect:true,closed_ui:true}));
   console.log(JSON.stringify({event:"crm.native-f2-durable-approvals",result:"PASS",serial:true,parallel:true,
+    native_worker_reload_join:true,partial_decision_persisted:true,approval_receipt_replayed:true,
     signed_authority:true,receipt_recovery:true,expiry:true,cancellation:true,revocation_fenced:true,
     original_task_owner:true,cron_independent:true}));
 }

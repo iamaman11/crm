@@ -73,7 +73,7 @@ import {verifySalesCommercial} from "./sales-commercial.mts";
 import {verifySalesLifecycle} from "./sales-lifecycle.mts";
 import {registerNativeTests} from "./native-harness.mts";
 
-registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,partySnapshot,rpcFetch,call,
+registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
  sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt})=>{
  const describeQueryPlan=(value: unknown)=>JSON.stringify(value,
    (_key,item)=>typeof item==="bigint"?item.toString():item);
@@ -215,7 +215,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyCustomerReadParity({dispatch:rpcFetch,sql,admin,viewer,tenantB,id,accountId,contactId,rMid,dealId,linkedTaskId});
  // SK-05: the SAME binary Connect + signed worker + original Activities D1
  // validates completed calls/meetings/notes independently of Sales stage audit.
- const runScheduled=worker.scheduled.bind(worker);
+ const runScheduled=(input:Parameters<typeof worker.scheduled>[0])=>
+   testHarness.getWorker("crm-rust-party-ci-local").scheduled(input);
  const {eventLater,eventEarlier,eventNote,failedId}=await verifyInteractions({
    dispatch:rpcFetch,sql,accountId,accountNextId,dealId,sourceSha,admin,viewer,tenantB,
    runScheduledProbe:async()=>{
@@ -312,7 +313,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifySalesCoverage({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifySalesCommercial({dispatch:rpcFetch,sql,statement,batch,accountId,admin,viewer,tenantB,forecastReviewer});
  await verifyLifecycle({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB});
- const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled};
+ const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled,reloadAutomationWorker};
  await verifyAutomation(automationFixture);
  await verifyAutomationApprovals({...automationFixture,jwt});
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
