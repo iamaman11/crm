@@ -6,8 +6,8 @@ use super::d1_write::{self, Confirmation};
 use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
-    AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome, DealChangeFacts, HealthChangeFacts,
-    RuleConditions,
+    AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome, DealChangeFacts,
+    HealthChangeFacts, RuleConditions,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority};
@@ -514,7 +514,8 @@ pub(super) async fn put(
     let is_deal_changed = input.trigger == "deal_changed";
     let is_case_assignment_changed = input.trigger == "case_assignment_changed";
     let is_health_threshold_crossed = input.trigger == "health_threshold_crossed";
-    let stored_trigger = if is_deal_changed || is_case_assignment_changed || is_health_threshold_crossed {
+    let stored_trigger = if is_deal_changed || is_case_assignment_changed || is_health_threshold_crossed
+    {
         "deal_created"
     } else {
         &input.trigger
@@ -2116,7 +2117,9 @@ async fn dispatch_tenant(
             )
             .await
             {
-                Ok(saved) if saved.run.status == "committed" => summary.health_threshold_crossings += 1,
+                Ok(saved) if saved.run.status == "committed" => {
+                    summary.health_threshold_crossings += 1
+                }
                 Ok(_) => {}
                 Err(_) => summary.failed += 1,
             }

@@ -170,7 +170,9 @@ impl ConditionPredicate {
                 Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
             ) => {
                 self.text_operand.is_none()
-                    && self.integer_operand.is_some_and(|value| (0..=100).contains(&value))
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=100).contains(&value))
             }
             (Field::DealId, Op::IsMissing | Op::IsPresent) => {
                 self.text_operand.is_none() && self.integer_operand.is_none()
@@ -207,20 +209,26 @@ impl ConditionPredicate {
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
-            (field @ (Field::SourceVersion | Field::PreviousHealthScore | Field::CurrentHealthScore), operator) => {
+            (
+                field @ (Field::SourceVersion
+                | Field::PreviousHealthScore
+                | Field::CurrentHealthScore),
+                operator,
+            ) => {
                 let fact = match field {
                     Field::SourceVersion => Some(version),
                     Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
                     Field::CurrentHealthScore => health_change.map(|f| f.current_score),
                     _ => None,
                 };
-                fact.zip(self.integer_operand).and_then(|(actual, expected)| match operator {
-                    Op::Equal => Some(actual == expected),
-                    Op::NotEqual => Some(actual != expected),
-                    Op::AtLeast => Some(actual >= expected),
-                    Op::AtMost => Some(actual <= expected),
-                    _ => None,
-                })
+                fact.zip(self.integer_operand)
+                    .and_then(|(actual, expected)| match operator {
+                        Op::Equal => Some(actual == expected),
+                        Op::NotEqual => Some(actual != expected),
+                        Op::AtLeast => Some(actual >= expected),
+                        Op::AtMost => Some(actual <= expected),
+                        _ => None,
+                    })
             }
             (field, operator) => {
                 let fact = match field {
@@ -233,7 +241,9 @@ impl ConditionPredicate {
                     Field::CurrentStatus => deal_change.map(|f| f.status),
                     Field::PreviousHealthBand => health_change.map(|f| f.previous_band),
                     Field::CurrentHealthBand => health_change.map(|f| f.current_band),
-                    Field::SourceVersion | Field::PreviousHealthScore | Field::CurrentHealthScore => None,
+                    Field::SourceVersion
+                    | Field::PreviousHealthScore
+                    | Field::CurrentHealthScore => None,
                 };
                 fact.zip(self.text_operand.as_deref())
                     .and_then(|(actual, expected)| match operator {
@@ -405,12 +415,17 @@ impl AutomationRule {
                     use ConditionField as Field;
                     match p.field {
                         Field::AccountId | Field::DealId | Field::SourceVersion => false,
-                        Field::DealEventAction | Field::PreviousStageId | Field::CurrentStageId
-                        | Field::PreviousStatus | Field::CurrentStatus => {
+                        Field::DealEventAction
+                        | Field::PreviousStageId
+                        | Field::CurrentStageId
+                        | Field::PreviousStatus
+                        | Field::CurrentStatus => {
                             self.trigger != AutomationTrigger::DealChanged
                         }
-                        Field::PreviousHealthBand | Field::CurrentHealthBand
-                        | Field::PreviousHealthScore | Field::CurrentHealthScore => {
+                        Field::PreviousHealthBand
+                        | Field::CurrentHealthBand
+                        | Field::PreviousHealthScore
+                        | Field::CurrentHealthScore => {
                             self.trigger != AutomationTrigger::HealthThresholdCrossed
                         }
                     }

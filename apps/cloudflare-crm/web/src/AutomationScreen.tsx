@@ -348,8 +348,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           if(conditions.some(group=>group.length===0||group.some(predicate=>
             !presence(predicate.operator)&&(!predicate.value.trim()||
               (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
-                BigInt(predicate.value)>9_223_372_036_854_775_807n)))))){
-            void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами или положительными версиями."));
+                BigInt(predicate.value)>9_223_372_036_854_775_807n))||
+              (healthScoreField(predicate.field)&&(!/^(0|[1-9][0-9]?)$|^100$/.test(predicate.value))))))){
+            void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100."));
             return;
           }
           const id=editing?.ruleId??draftId;

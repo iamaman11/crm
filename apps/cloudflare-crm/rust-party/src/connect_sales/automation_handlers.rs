@@ -463,16 +463,24 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS) => {
                         ConditionField::CurrentStatus
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND) => {
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND,
+                    ) => {
                         ConditionField::PreviousHealthBand
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND) => {
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND,
+                    ) => {
                         ConditionField::CurrentHealthBand
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE) => {
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE,
+                    ) => {
                         ConditionField::PreviousHealthScore
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE) => {
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE,
+                    ) => {
                         ConditionField::CurrentHealthScore
                     }
                     _ => return Err(invalid()),
