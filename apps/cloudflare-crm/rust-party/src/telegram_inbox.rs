@@ -399,6 +399,8 @@ pub async fn list_messages(
         };
         items.push(TimelineView { row, body_text });
     }
+    // Decryption yields to the runtime; check live grants again before disclosure.
+    get_conversation(env, actor, conversation_id).await?;
     Ok(Page {
         items,
         next_page_token,
@@ -461,6 +463,7 @@ pub async fn get_outbox(
             .ok_or(OwnerConnectionError::Storage)?,
     )
     .await?;
+    get_conversation(env, actor, conversation_id).await?;
     Ok(TimelineView {
         row,
         body_text: Some(body_text),

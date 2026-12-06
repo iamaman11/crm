@@ -1376,14 +1376,12 @@ async fn upsert_runtime_message(
             let update_conversation = bind(
                 db,
                 "UPDATE crm_telegram_conversations SET \
-                 last_message_at=CASE WHEN last_message_at IS NULL OR last_message_at<=CAST(? AS INTEGER) THEN CAST(? AS INTEGER) ELSE last_message_at END,\
-                 last_message_id=CASE WHEN last_message_at IS NULL OR last_message_at<=CAST(? AS INTEGER) THEN ? ELSE last_message_id END,\
+                 last_message_at=CASE WHEN last_message_at IS NULL OR last_message_at<CAST(?1 AS INTEGER) THEN CAST(?1 AS INTEGER) ELSE last_message_at END,\
+                 last_message_id=CASE WHEN last_message_at IS NULL OR last_message_at<CAST(?1 AS INTEGER) OR (last_message_at=CAST(?1 AS INTEGER) AND (last_message_id IS NULL OR last_message_id<?2)) THEN ?2 ELSE last_message_id END,\
                  unread_count=unread_count+?,last_action='inbound_update',version=version+1,\
                  updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by='service:telegram-runtime',updated_request_id=? \
                  WHERE tenant=? AND conversation_id=? AND changes()=1",
                 &[
-                    JsValue::from_str(&occurred_at.to_string()),
-                    JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&message_id),
                     JsValue::from_f64(if message.outgoing || message.deleted { 0.0 } else { 1.0 }),
