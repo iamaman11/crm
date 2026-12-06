@@ -1,6 +1,6 @@
 import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
-import { CatalogItemMigrationProfileSchema, CreateCatalogItemRequestSchema } from "../gen/crm/catalog/v2/catalog_pb.js";
-import type { CatalogItem, CreateCatalogItemRequest } from "../gen/crm/catalog/v2/catalog_pb.js";
+import { CatalogItemMigrationProfileSchema, CreateCatalogItemRequestSchema, PriceBookMigrationProfileSchema, CreatePriceBookRequestSchema, AddPriceEntryRequestSchema } from "../gen/crm/catalog/v2/catalog_pb.js";
+import type { CatalogItem, CreateCatalogItemRequest, PriceBook, PriceEntry, PriceBookMigrationProfile, CreatePriceBookRequest, AddPriceEntryRequest } from "../gen/crm/catalog/v2/catalog_pb.js";
 import { createClient, ConnectError, Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../gen/crm/core/v2/operation_pb.js";
@@ -133,11 +133,15 @@ export function parseCatalogItemProfile(source: string): CatalogItem[] {
   return profile.items;
 }
 
-export async function catalogItemImportRequest(item: CatalogItem): Promise<CreateCatalogItemRequest> {
-  const bytes = new TextEncoder().encode(JSON.stringify([item.itemId, item.versionId]));
+async function catalogImportKey(prefix: string, identities: string[]): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(identities));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const key = "catalog-import-v1-" + Array.from(new Uint8Array(digest),
+  return prefix + Array.from(new Uint8Array(digest),
     byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function catalogItemImportRequest(item: CatalogItem): Promise<CreateCatalogItemRequest> {
+  const key = await catalogImportKey("catalog-import-v1-", [item.itemId, item.versionId]);
   return create(CreateCatalogItemRequestSchema, {
     itemId: item.itemId, versionId: item.versionId, kind: item.kind, sku: item.sku,
     name: item.name, description: item.description, category: item.category,
@@ -146,6 +150,53 @@ export async function catalogItemImportRequest(item: CatalogItem): Promise<Creat
     ...(item.costSchedule ? { costSchedule: item.costSchedule } : {}),
     precondition: { idempotencyKey: key }
   });
+}
+export function exportPriceBookProfile(book: PriceBook, entries: PriceEntry[]): string {
+  return toJsonString(PriceBookMigrationProfileSchema,
+    create(PriceBookMigrationProfileSchema, {profileVersion: 1, priceBook: book, priceEntries: entries}),
+    {prettySpaces: 2});
+}
+
+export function parsePriceBookProfile(source: string): PriceBookMigrationProfile {
+  const profile = fromJsonString(PriceBookMigrationProfileSchema, source);
+  const book = profile.priceBook;
+  if (profile.profileVersion !== 1 || !book?.priceBookId || !book.versionId ||
+      book.versionNumber < 1n || !book.publishedAt || !profile.priceEntries.length) {
+    throw Error("Expected an exact published price-book migration profile");
+  }
+  const ids = new Set<string>();
+  for (const entry of profile.priceEntries) {
+    if (!entry.priceEntryId || ids.has(entry.priceEntryId) ||
+        entry.priceBookId !== book.priceBookId || entry.priceBookVersionId !== book.versionId ||
+        !entry.catalogItemId || !entry.catalogItemVersionId || !entry.unitAmount ||
+        !entry.quantityMin || !entry.effectiveFrom) {
+      throw Error("Price-book profile contains inconsistent or duplicate entries");
+    }
+    ids.add(entry.priceEntryId);
+  }
+  return profile;
+}
+
+export async function priceBookImportRequests(profile: PriceBookMigrationProfile): Promise<{
+  book: CreatePriceBookRequest; entries: AddPriceEntryRequest[];
+}> {
+  const book = profile.priceBook;
+  if (!book) throw Error("Price-book profile missing book");
+  const bookKey = await catalogImportKey("catalog-book-import-v1-", [book.priceBookId, book.versionId]);
+  const entries = await Promise.all(profile.priceEntries.map(async entry => create(AddPriceEntryRequestSchema, {
+    priceEntryId: entry.priceEntryId, priceBookId: entry.priceBookId,
+    priceBookVersionId: entry.priceBookVersionId, catalogItemId: entry.catalogItemId,
+    catalogItemVersionId: entry.catalogItemVersionId, unitAmount: entry.unitAmount,
+    quantityMin: entry.quantityMin, quantityMax: entry.quantityMax,
+    effectiveFrom: entry.effectiveFrom, effectiveTo: entry.effectiveTo,
+    customerAccountId: entry.customerAccountId, segmentId: entry.segmentId, channelId: entry.channelId,
+    promotion: entry.promotion,
+    precondition: {idempotencyKey: await catalogImportKey("catalog-entry-import-v1-", [entry.priceBookId, entry.priceBookVersionId, entry.priceEntryId]), expectedVersion: 1n}
+  })));
+  return {book: create(CreatePriceBookRequestSchema, {
+    priceBookId: book.priceBookId, versionId: book.versionId, name: book.name,
+    minimumMarginBps: book.minimumMarginBps, precondition: {idempotencyKey: bookKey}
+  }), entries};
 }
 export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb.js";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb.js";

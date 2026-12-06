@@ -1587,6 +1587,31 @@ async fn existing_entries(
     rows.into_iter().map(entry_from_row).collect()
 }
 
+pub(crate) async fn export_price_entries(
+    db: &D1Database,
+    tenant: &str,
+    book: &PriceBookVersion,
+    after: &str,
+    size: usize,
+) -> worker::Result<(Vec<PriceEntry>, Option<String>)> {
+    let mut rows=bind(
+        db,
+        "SELECT id,price_book_id,price_book_version_id,catalog_item_id,catalog_item_version_id,currency_code,CAST(unit_amount_minor_units AS TEXT) unit_amount_minor_units,CAST(quantity_min_micros AS TEXT) quantity_min_micros,CASE WHEN quantity_max_micros IS NULL THEN NULL ELSE CAST(quantity_max_micros AS TEXT) END quantity_max_micros,CAST(effective_from_unix_nanos AS TEXT) effective_from_unix_nanos,CASE WHEN effective_to_unix_nanos IS NULL THEN NULL ELSE CAST(effective_to_unix_nanos AS TEXT) END effective_to_unix_nanos,customer_account_id,segment_id,channel_id,state FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=? AND price_book_version_id=? AND id>? ORDER BY id LIMIT ?",
+        &[JsValue::from_str(tenant),JsValue::from_str(&book.price_book_id),JsValue::from_str(&book.version_id),JsValue::from_str(after),JsValue::from_f64((size+1) as f64)],
+    )?.all().await?.results::<PriceEntryRow>()?;
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let next = if more {
+        rows.last().map(|row| row.id.clone())
+    } else {
+        None
+    };
+    Ok((
+        rows.into_iter().map(entry_from_row).collect::<worker::Result<Vec<_>>>()?,
+        next,
+    ))
+}
+
 pub(crate) async fn add_price_entry(
     db: &D1Database,
     actor: &access::Actor,

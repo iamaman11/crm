@@ -555,3 +555,7 @@ WHEN json_type(NEW.state,'$.close_outcome.classification') IS NOT NULL
 BEGIN
   SELECT RAISE(ABORT,'SALES_CLOSE_CLASSIFICATION_INVALID');
 END;
+
+-- Keyset export of immutable, explicitly selected published Price Book versions.
+CREATE INDEX idx_crm_catalog_price_export
+  ON crm_catalog_price_entries(tenant,price_book_id,price_book_version_id,id);

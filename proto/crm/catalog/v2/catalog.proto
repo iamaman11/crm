@@ -160,10 +160,14 @@ message GetPriceBookRequest {
   string price_book_id = 1;
   optional string version_id = 2;
   optional string receipt_idempotency_key = 3;
+  // Admin-only export of an exact immutable published version.
+  crm.core.v2.PageRequest price_entries_page = 4;
 }
 message GetPriceBookResponse {
   PriceBook price_book = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  repeated PriceEntry price_entries = 3;
+  crm.core.v2.PageInfo price_entries_page_info = 4;
 }
 message ListPriceBooksRequest {
   crm.core.v2.PageRequest page = 1;
@@ -191,6 +195,12 @@ message PriceEntry {
   optional string segment_id = 12;
   optional string channel_id = 13;
   crm.contracts.v2.PromotionReference promotion = 14;
+}
+// Portable exact price-book version and entries; import creates a draft.
+message PriceBookMigrationProfile {
+  uint32 profile_version = 1;
+  PriceBook price_book = 2;
+  repeated PriceEntry price_entries = 3;
 }
 message AddPriceEntryRequest {
   string price_entry_id = 1;

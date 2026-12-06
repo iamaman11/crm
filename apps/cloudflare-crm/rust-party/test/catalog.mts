@@ -5,7 +5,7 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest} from "../../../../packages/client/src/cloudflare.ts";
+import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportPriceBookProfile,parsePriceBookProfile,priceBookImportRequests} from "../../../../packages/client/src/cloudflare.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string};
 const ts=(seconds:bigint)=>({seconds,nanos:0}),key=(s:string)=>"catalog-"+s+"-"+randomUUID();
@@ -244,6 +244,26 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const adminBook=await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:bookId,versionId:bookV1});
  assert.deepEqual(viewerBook.body.priceBook,adminBook.body.priceBook);
  assert.equal(viewerBook.body.priceBook?.versionId,bookV1);
+ const priceExport={priceBookId:bookId,versionId:bookV1,priceEntriesPage:{pageSize:2,pageToken:""}};
+ assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,viewer,priceExport)).status,403);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,admin,{...priceExport,versionId:undefined})).status,400);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,tenantB,priceExport)).status,404);
+ const firstExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,priceExport)).body;
+ assert.equal(firstExport.priceEntries.length,2);
+ assert.ok(firstExport.priceEntriesPageInfo?.nextPageToken);
+ const secondExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...priceExport,priceEntriesPage:{pageSize:2,pageToken:firstExport.priceEntriesPageInfo.nextPageToken}})).body;
+ assert.equal(secondExport.priceEntries.length,2);
+ assert.ok(secondExport.priceEntriesPageInfo?.nextPageToken);
+ const lastExport=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...priceExport,priceEntriesPage:{pageSize:2,pageToken:secondExport.priceEntriesPageInfo.nextPageToken}})).body;
+ assert.equal(lastExport.priceEntries.length,1);
+ assert.equal(lastExport.priceEntriesPageInfo?.nextPageToken,"");
+ const allPriceEntries=[...firstExport.priceEntries,...secondExport.priceEntries,...lastExport.priceEntries];
+ assert.equal(new Set(allPriceEntries.map(entry=>entry.priceEntryId)).size,5);
+ assert.ok(firstExport.priceBook);
+ const bookTransfer=parsePriceBookProfile(exportPriceBookProfile(firstExport.priceBook,allPriceEntries));
+ assert.deepEqual(bookTransfer.priceEntries,allPriceEntries);
+ const sameBook=await priceBookImportRequests(bookTransfer);
+ assert.equal((await fixtureRpcError(dispatch,rpc.createPriceBook,admin,sameBook.book)).status,409);
  assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,name:"Empty",precondition:{idempotencyKey:key("empty-book")}})).status,200);
  assert.equal((await fixtureRpcError(dispatch,rpc.publishPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1,precondition:{idempotencyKey:key("empty-publish"),expectedVersion:1n}})).status,409);
  assert.equal((await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:emptyBook,versionId:emptyV1})).body.priceBook?.publishedAt,undefined);
@@ -409,5 +429,21 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_item_versions WHERE tenant=? AND item_id=?","tenant-a",target.itemId))[0]?.n),1);
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_receipts WHERE tenant=? AND resource_id=?","tenant-a",target.itemId))[0]?.n),1);
  assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId:target.itemId})).status,404);
+ const historical=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:otherBook,versionId:otherV1,priceEntriesPage:{pageSize:100}})).body;
+ assert.ok(historical.priceBook);
+ const serviceEntry=historical.priceEntries.find(entry=>entry.catalogItemId===serviceId);
+ assert.ok(serviceEntry);
+ const targetBook={...historical.priceBook,priceBookId:"book-transfer-"+randomUUID(),versionId:"book-transfer-v-"+randomUUID()};
+ const targetPrice={...serviceEntry,priceEntryId:"entry-transfer-"+randomUUID(),priceBookId:targetBook.priceBookId,priceBookVersionId:targetBook.versionId};
+ const targetProfile=parsePriceBookProfile(exportPriceBookProfile(targetBook,[targetPrice]));
+ const commands=await priceBookImportRequests(targetProfile);
+ const importedBook=(await fixtureRpc(dispatch,rpc.createPriceBook,admin,commands.book)).body;
+ assert.equal(importedBook.priceBook?.publishedAt,undefined);
+ const importedEntry=(await fixtureRpc(dispatch,rpc.addPriceEntry,admin,commands.entries[0]!)).body;
+ assert.deepEqual(importedEntry.priceEntry,targetPrice);
+ assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,commands.book)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,rpc.addPriceEntry,admin,commands.entries[0]!)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,admin,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,priceEntriesPage:{pageSize:10}})).status,400);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=?","tenant-a",targetBook.priceBookId))[0]?.n),1);
 }
 

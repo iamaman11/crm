@@ -759,9 +759,42 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             }
             None => None,
         };
+        let (price_entries, price_entries_page_info) =
+            if let Some(page) = input.price_entries_page.as_option() {
+                if self.actor.role != "admin" {
+                    return Err(ConnectError::permission_denied("CATALOG_PRICE_EXPORT_FORBIDDEN"));
+                }
+                if version.is_none() || book.published_at_unix_nanos.is_none() {
+                    return Err(ConnectError::invalid_argument("CATALOG_PRICE_EXPORT_PUBLISHED_VERSION_REQUIRED"));
+                }
+                let size = if page.page_size == 0 { 25 } else { page.page_size as usize };
+                if size > 100 {
+                    return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+                }
+                let after = if page.page_token.is_empty() {
+                    String::new()
+                } else {
+                    CatalogV2Service::valid_id(&page.page_token)?
+                };
+                let (entries, next) =
+                    catalog::export_price_entries(&self.d1()?, &self.actor.tenant, &book, &after, size)
+                        .await
+                        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+                (
+                    entries.iter().map(entry_wire).collect(),
+                    Some(core_v2::PageInfo {
+                        next_page_token: next.unwrap_or_default(),
+                        ..Default::default()
+                    }),
+                )
+            } else {
+                (Vec::new(), None)
+            };
         RpcResponse::ok(catalog_wire::GetPriceBookResponse {
             price_book: Some(book_wire(&book)).into(),
             confirmed_mutation: read_evidence(&self.request_id, evidence).into(),
+            price_entries,
+            price_entries_page_info: price_entries_page_info.into(),
             ..Default::default()
         })
     }

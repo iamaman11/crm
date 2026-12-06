@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useMemo,useState} from "react";
 import type {FormEvent} from "react";
-import {CatalogItemKind,CatalogLifecycle,exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest} from "@ultimate-crm/client/cloudflare";
+import {CatalogItemKind,CatalogLifecycle,exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportPriceBookProfile,parsePriceBookProfile,priceBookImportRequests} from "@ultimate-crm/client/cloudflare";
 import type {
   CatalogItem,PriceBook,ResolvedPrice,CatalogConfiguration,
   ConfigurationOptionGroup,ConfigurationBundle,ConfigurationRule,ConfigurationValidation
@@ -112,6 +112,7 @@ export function CatalogScreen() {
   const [lifecycleFilter,setLifecycleFilter]=useState("");
   const [bookSearch,setBookSearch]=useState("");
   const [migrationProfile,setMigrationProfile]=useState("");
+  const [bookProfile,setBookProfile]=useState("");
   const [migrationBusy,setMigrationBusy]=useState(false);
   const [migrationResults,setMigrationResults]=useState<string[]>([]);
 
@@ -311,6 +312,50 @@ export function CatalogScreen() {
       await refresh();
     } catch(cause) {setError(errorText(cause));}
     finally {setMigrationBusy(false);}
+  }
+
+  async function exportBookProfile() {
+    if(!canWrite||!selectedBook?.publishedAt||migrationBusy)return;
+    const book=selectedBook;
+    setMigrationBusy(true);setError("");setMigrationResults([]);
+    try {
+      const entries: NonNullable<Awaited<ReturnType<typeof api.catalog.getPriceBook>>["priceEntries"]>=[];
+      let cursor="";
+      do {
+        const result=await api.catalog.getPriceBook({
+          priceBookId:book.priceBookId,versionId:book.versionId,
+          priceEntriesPage:{pageSize:100,pageToken:cursor}
+        });
+        if(result.priceBook?.versionId!==book.versionId||!result.priceBook.publishedAt||!result.priceEntriesPageInfo)
+          throw Error("Нет подтверждения точной версии прайс-листа.");
+        entries.push(...result.priceEntries);
+        const next=result.priceEntriesPageInfo.nextPageToken;
+        if(next&&next===cursor)throw Error("Курсор экспорта не продвинулся.");
+        cursor=next;
+      }while(cursor);
+      setBookProfile(exportPriceBookProfile(book,entries));
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
+  }
+
+  async function importBookProfile() {
+    if(!canWrite||migrationBusy)return;
+    setMigrationBusy(true);setError("");setNotice("");setMigrationResults([]);
+    try{
+      const requests=await priceBookImportRequests(parsePriceBookProfile(bookProfile));
+      const saved=await api.catalog.createPriceBook(requests.book);
+      if(!saved.priceBook||!saved.receipt)throw Error("Нет подтверждения записи прайс-листа.");
+      setMigrationResults([saved.priceBook.name+" · "+(saved.receipt.replayed?"повтор квитанции":"создан черновик")]);
+      for(const request of requests.entries){
+        try{
+          const result=await api.catalog.addPriceEntry(request);
+          if(!result.priceEntry||!result.receipt)throw Error("Нет подтверждения записи цены.");
+          setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+(result.receipt.replayed?"повтор квитанции":"цена добавлена")+" · "+(result.receipt.originalRequestId??result.receipt.requestId)]);
+        }catch(cause){setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+errorText(cause)]);}
+      }
+      await refresh();
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
   }
 
   async function createItem(event:FormEvent<HTMLFormElement>) {
@@ -573,6 +618,13 @@ export function CatalogScreen() {
           onClick={()=>void exportItemProfile()}>Экспорт выбранной версии</Button>
         <Button type="button" disabled={busy||migrationBusy||!migrationProfile.trim()}
           onClick={()=>void importItemProfile()}>Импорт черновиков</Button>
+      </div>
+      <h3>Перенос прайс-листа</h3>
+      <p>Экспортируется точная опубликованная версия со всеми ценами. Импорт создаёт черновик с исходными идентификаторами; товары должны быть предварительно опубликованы, а указанные клиенты существовать в рабочем пространстве. История не восстанавливается. Каждая запись подтверждается отдельно.</p>
+      <label>Профиль переноса прайс-листа<textarea rows={8} value={bookProfile} disabled={migrationBusy} onChange={event=>setBookProfile(event.target.value)}/></label>
+      <div className={styles.actions}>
+        <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedBook?.publishedAt} onClick={()=>void exportBookProfile()}>Экспорт прайс-листа</Button>
+        <Button type="button" disabled={busy||migrationBusy||!bookProfile.trim()} onClick={()=>void importBookProfile()}>Импорт прайс-листа в черновик</Button>
       </div>
       {migrationResults.length>0&&<div role="status">{migrationResults.map((result,index)=><p key={index}>{result}</p>)}</div>}
     </section>}
