@@ -298,8 +298,7 @@ impl Summary {
     }
 
     pub fn age_mean_seconds(&self) -> Option<f64> {
-        (self.age_samples > 0)
-            .then(|| self.age_total_seconds as f64 / f64::from(self.age_samples))
+        (self.age_samples > 0).then(|| self.age_total_seconds as f64 / f64::from(self.age_samples))
     }
 }
 
@@ -335,18 +334,61 @@ mod tests {
         let range = Interval::new(100, 200, 300).unwrap();
         let mut report = Summary::default();
         for (queue, status, created, response, resolution, reopen, clock) in [
-            ("a", CaseStatus::Open, 80, Some(100), Some(120), true, ClockState::Running),
-            ("a", CaseStatus::InProgress, 150, Some(190), None, false, ClockState::Paused),
-            ("b", CaseStatus::Resolved, 40, Some(90), Some(130), false, ClockState::Completed),
-            ("b", CaseStatus::Open, 210, None, None, false, ClockState::Unknown),
-            ("b", CaseStatus::Open, 50, None, Some(200), false, ClockState::Unknown),
+            (
+                "a",
+                CaseStatus::Open,
+                80,
+                Some(100),
+                Some(120),
+                true,
+                ClockState::Running,
+            ),
+            (
+                "a",
+                CaseStatus::InProgress,
+                150,
+                Some(190),
+                None,
+                false,
+                ClockState::Paused,
+            ),
+            (
+                "b",
+                CaseStatus::Resolved,
+                40,
+                Some(90),
+                Some(130),
+                false,
+                ClockState::Completed,
+            ),
+            (
+                "b",
+                CaseStatus::Open,
+                210,
+                None,
+                None,
+                false,
+                ClockState::Unknown,
+            ),
+            (
+                "b",
+                CaseStatus::Open,
+                50,
+                None,
+                Some(200),
+                false,
+                ClockState::Unknown,
+            ),
         ] {
             let breached = match clock {
                 ClockState::Unknown => None,
                 ClockState::Running => Some(true),
                 _ => Some(false),
             };
-            let observation = ClockObservation { state: clock, breached };
+            let observation = ClockObservation {
+                state: clock,
+                breached,
+            };
             report
                 .record(&CaseFacts {
                     queue_id: queue.to_owned(),
@@ -431,12 +473,21 @@ mod tests {
                 breached: true,
             })
         );
-        snapshot.resolution.pause(&snapshot.policy.calendar, start + 3600).unwrap();
+        snapshot
+            .resolution
+            .pause(&snapshot.policy.calendar, start + 3600)
+            .unwrap();
         let state = observe_clock(&snapshot, &snapshot.resolution, start + 7200);
         assert_eq!(state.state, ClockState::Paused);
         assert_eq!(state.breached, Some(false));
-        snapshot.resolution.resume(&snapshot.policy.calendar, start + 7200).unwrap();
-        snapshot.resolution.complete(&snapshot.policy.calendar, start + 7201).unwrap();
+        snapshot
+            .resolution
+            .resume(&snapshot.policy.calendar, start + 7200)
+            .unwrap();
+        snapshot
+            .resolution
+            .complete(&snapshot.policy.calendar, start + 7201)
+            .unwrap();
         assert_eq!(
             completed_sla(&snapshot, &snapshot.resolution, start + 7201),
             Some(CompletedSla {

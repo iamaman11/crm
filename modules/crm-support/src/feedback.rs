@@ -140,7 +140,17 @@ mod tests {
         assert!(validate(SurveyKind::Ces, Outcome::NoResponse, "ref", "note", "", 1).is_ok());
         assert!(validate(SurveyKind::Ces, Outcome::NoResponse, "ref", "", "", 1).is_err());
         assert!(validate(SurveyKind::Ces, Outcome::NoResponse, "ref", "note", "", 2).is_err());
-        assert!(validate(SurveyKind::Ces, Outcome::NoResponse, "ref", "note", "correction", 2).is_ok());
+        assert!(
+            validate(
+                SurveyKind::Ces,
+                Outcome::NoResponse,
+                "ref",
+                "note",
+                "correction",
+                2
+            )
+            .is_ok()
+        );
         assert!(validate(SurveyKind::Ces, Outcome::NoResponse, " ref", "note", "", 1).is_err());
     }
 }
