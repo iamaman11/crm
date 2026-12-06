@@ -262,7 +262,9 @@ impl CatalogItemVersion {
     /// The caller selects an exact published item version; no currency conversion.
     pub fn resolve_cost(&self, currency: &str, at: i64) -> Option<&CatalogCost> {
         if self.lifecycle != CatalogLifecycle::Active
-            || self.published_at_unix_nanos.is_none_or(|published| at < published)
+            || self
+                .published_at_unix_nanos
+                .is_none_or(|published| at < published)
         {
             return None;
         }
@@ -834,10 +836,17 @@ mod tests {
             effective_to_unix_nanos: None,
             ..zero.clone()
         };
-        let schedule = CatalogCostSchedule { costs: vec![zero.clone(), next.clone()] };
+        let schedule = CatalogCostSchedule {
+            costs: vec![zero.clone(), next.clone()],
+        };
         schedule.validate().unwrap();
-        let overlapping = CatalogCostSchedule { costs: vec![zero.clone(), zero.clone()] };
-        assert_eq!(overlapping.validate().unwrap_err().code, "CATALOG_COST_INTERVAL_OVERLAP");
+        let overlapping = CatalogCostSchedule {
+            costs: vec![zero.clone(), zero.clone()],
+        };
+        assert_eq!(
+            overlapping.validate().unwrap_err().code,
+            "CATALOG_COST_INTERVAL_OVERLAP"
+        );
         value.cost_schedule = Some(schedule);
         assert!(value.resolve_cost("USD", 19).is_none());
         assert_eq!(value.resolve_cost("USD", 20), Some(&zero));
