@@ -84,8 +84,8 @@ export type {
   TelegramAccount, TelegramAccountGrant, TelegramConversation, TelegramMessage,
   TelegramOutboxItem, TelegramConversationEntry, TelegramAttachmentMetadata,
 } from "../gen/crm/communications/v2/telegram_pb";
-export type { EmailAccount, EmailAccountGrant, EmailDraft, EmailObservation } from "../gen/crm/communications/v2/telegram_pb";
-export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission, EmailDraftState, EmailObservationDirection } from "../gen/crm/communications/v2/telegram_pb";
+export type { EmailAccount, EmailAccountGrant, EmailDraft, EmailObservation, EmailThreadMessage } from "../gen/crm/communications/v2/telegram_pb";
+export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission, EmailDraftState, EmailObservationDirection, EmailThreadState } from "../gen/crm/communications/v2/telegram_pb";
 export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb";
 
 export { AccountStatus } from "../gen/crm/accounts/v2/account_pb";
