@@ -4076,7 +4076,10 @@ impl sale_wire::DealService for SalesV2Service {
             catalog_version: timing.catalog_version,
             target_duration_seconds: timing.target_duration_seconds,
             sla_duration_seconds: timing.sla_duration_seconds,
-            entered_at: timing.entered_at.map(ContactPointV2Service::timestamp).into(),
+            entered_at: timing
+                .entered_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
             evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
             elapsed_seconds: timing.value.elapsed_seconds,
             target_due_at: timing

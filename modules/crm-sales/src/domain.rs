@@ -934,9 +934,10 @@ impl Deal {
                 "migration must remap an open deal within its pipeline",
             ));
         }
-        let version = self.version.checked_add(1).ok_or_else(|| {
-            conflict("SALES_DEAL_VERSION_OVERFLOW", "deal version overflow")
-        })?;
+        let version = self
+            .version
+            .checked_add(1)
+            .ok_or_else(|| conflict("SALES_DEAL_VERSION_OVERFLOW", "deal version overflow"))?;
         if matches!(self.probability, ProbabilityEstimate::StageDefault(_)) {
             self.probability = ProbabilityEstimate::StageDefault(probability);
         }

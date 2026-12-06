@@ -224,7 +224,7 @@ pub(super) struct DealTiming {
 
 #[derive(Deserialize)]
 struct DealTimingRow {
-    pipeline_state: String,
+    pipeline_state: Option<String>,
     entered_at: Option<String>,
     evaluated_at: String,
 }
@@ -239,7 +239,7 @@ pub(super) async fn stage_timing(
     if deal.status() != DealStatus::Open {
         return Ok(None);
     }
-    let sql = "SELECT p.state AS pipeline_state,         (SELECT CAST(e.occurred_at_unix_nanos AS TEXT) FROM crm_sales_deal_events e          WHERE e.tenant=d.tenant AND e.deal_id=d.id AND e.action IN ('created','moved')          ORDER BY e.deal_version DESC LIMIT 1) AS entered_at,         CAST(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000 AS TEXT) AS evaluated_at         FROM crm_sales_deal_records d JOIN crm_sales_pipeline_records p           ON p.tenant=d.tenant AND p.id=json_extract(d.state,'$.stage.pipeline_id')         WHERE d.tenant=? AND d.id=? AND d.version=CAST(? AS INTEGER)";
+    let sql = "SELECT p.state AS pipeline_state,         (SELECT CAST(e.occurred_at_unix_nanos AS TEXT) FROM crm_sales_deal_events e          WHERE e.tenant=d.tenant AND e.deal_id=d.id AND e.action IN ('created','moved')          ORDER BY e.deal_version DESC LIMIT 1) AS entered_at,         CAST(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000 AS TEXT) AS evaluated_at         FROM crm_sales_deal_records d LEFT JOIN crm_sales_pipeline_records p           ON p.tenant=d.tenant AND p.id=json_extract(d.state,'$.stage.pipeline_id')         WHERE d.tenant=? AND d.id=? AND d.version=CAST(? AS INTEGER)";
     let row = bind(
         db,
         sql,
@@ -252,11 +252,16 @@ pub(super) async fn stage_timing(
     .first::<DealTimingRow>(None)
     .await?
     .ok_or_else(|| worker::Error::RustError("SALES_STAGE_TIMING_SNAPSHOT_CHANGED".into()))?;
-    let pipeline = crm_sales::SalesPipeline::decode(row.pipeline_state.as_bytes())
+    // A pre-catalog Deal remains readable. Missing catalog evidence cannot
+    // be used to fabricate an SLA or make an unrelated read unavailable.
+    let Some(state) = row.pipeline_state else {
+        return Ok(None);
+    };
+    let pipeline = crm_sales::SalesPipeline::decode(state.as_bytes())
         .map_err(|error| worker::Error::RustError(error.code))?;
-    let stage = pipeline
-        .stage(deal.stage().stage_id().as_str())
-        .ok_or_else(|| worker::Error::RustError("SALES_STAGE_TIMING_STAGE_MISSING".into()))?;
+    let Some(stage) = pipeline.stage(deal.stage().stage_id().as_str()) else {
+        return Ok(None);
+    };
     let Some(rules) = &stage.rules else {
         return Ok(None);
     };

@@ -1989,6 +1989,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Сбросить поиск сделок",exact:true}).click();
    await expect(searchResults).toHaveCount(0);
    checkpoint("M2 Deal search across pipelines, full page→Back without owner catalog refetch, no-results and reset");
+   await page.getByLabel("Воронка продаж",{exact:true}).selectOption(alternatePipelineId);
+   await page.getByRole("button",{name:"Настроить воронку",exact:true}).click();
+   await page.getByRole("button",{name:"Удалить этап 1",exact:true}).click();
+   await page.getByLabel("Новый этап для Первичный контакт",{exact:true}).selectOption({label:"Квалификация"});
+   await page.getByLabel("Причина миграции Первичный контакт",{exact:true}).fill("catalog.reconfigured");
+   await mutation(page.getByRole("button",{name:"Сохранить воронку",exact:true}),DealService.method.updatePipeline);
+   await reloadDocument();
+   await page.getByRole("heading",{name:"Сделки",exact:true}).waitFor();
+   await page.getByLabel("Воронка продаж",{exact:true}).selectOption(alternatePipelineId);
+   const migratedCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Alternate Deal "+runId,exact:true})}).last();
+   await migratedCard.getByRole("button",{name:"Раскрыть карточку",exact:true}).click();
+   await migratedCard.getByText("Воронка: Browser Alternate Pipeline "+runId+" · этап: Квалификация",{exact:true}).last().waitFor();
+   await migratedCard.getByText("Причина: catalog.reconfigured",{exact:true}).waitFor();
+   checkpoint("Approved occupied-stage catalog migration preserves Deal and immutable reason after reload");
 
    // L-08: original typed Party/Account/Deal tenant reads, not a search index.
    const unifiedAuditBefore=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n;

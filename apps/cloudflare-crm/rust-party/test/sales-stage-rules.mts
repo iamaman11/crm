@@ -220,12 +220,37 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(archived.status,200,formatRpcFailure(archived));
   const migrationKey="w8d-catalog-migration";
   const migrationStages=stages.map(s=>s.stageId==="initial"?{...s,archived:true}:s);
-  const newStage={stageId:"new-qualified",name:"New qualified",probabilityBasisPoints:4000};
+  const secondId="w8d-migration-second-deal";
+  const second=await fixtureRpc(dispatch,sales.createDeal,admin,{
+    ...base,dealId:secondId,stage:{pipelineId:copyId,stageId:"initial",ordinal:1},
+    precondition:{idempotencyKey:"w8d-migration-second-create"}
+  });
+  assert.equal(second.status,200,formatRpcFailure(second));
+  const newStage={stageId:"new-qualified",name:"New qualified",probabilityBasisPoints:4000,
+    rules:{entry:{requireAmount:true}}};
   const proposed={pipelineId:copyId,name:"Migrated copy",stages:[...migrationStages,newStage],
     precondition:{expectedVersion:2n,idempotencyKey:migrationKey}};
   assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,proposed)).status,409);
   const migration=[{sourceStageId:"initial",targetStageId:"new-qualified",reasonCode:"catalog.reconfigured"}];
   assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,viewer,{...proposed,migration})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,{...proposed,migration})).status,409,
+    "one Deal failing target entry must prevent the whole catalog migration");
+  assert.equal((await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId:copyId})).body.pipeline?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.deal?.version,8n);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:secondId})).body.deal?.version,1n);
+  const secondReady=await fixtureRpc(dispatch,sales.updateDeal,admin,{
+    dealId:secondId,amount:{operation:{case:"set",value:{currencyCode:"USD",minorUnits:500n}}},
+    precondition:{expectedVersion:1n,idempotencyKey:"w8d-migration-second-ready"}
+  });
+  assert.equal(secondReady.status,200,formatRpcFailure(secondReady));
+  await sql("CREATE TRIGGER fixture_fail_wave8_catalog_migration BEFORE INSERT ON crm_audit WHEN NEW.subject_id='w8d-migration-second-deal' AND NEW.action='sales_deals.advance' BEGIN SELECT RAISE(ABORT,'fixture migration audit failure'); END");
+  try{
+    await fixtureRpcError(dispatch,sales.updatePipeline,admin,{...proposed,migration});
+    assert.equal((await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId:copyId})).body.pipeline?.version,2n);
+    assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.deal?.version,8n);
+    assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:secondId})).body.deal?.version,2n);
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_pipeline_receipts WHERE tenant=? AND key=?","tenant-a",migrationKey))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_fail_wave8_catalog_migration");}
   const migrated=await fixtureRpc(dispatch,sales.updatePipeline,admin,{...proposed,migration});
   assert.equal(migrated.status,200,formatRpcFailure(migrated));
   assert.equal(migrated.body.pipeline?.version,3n);
@@ -234,6 +259,10 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(migratedDeal?.stage?.stageId,"new-qualified");
   assert.equal(migratedDeal?.dealId,dealId);
   assert.deepEqual(migratedDeal?.amount,moved.body.deal?.amount);
+  const migratedSecond=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:secondId})).body.deal;
+  assert.equal(migratedSecond?.version,3n);
+  assert.equal(migratedSecond?.stage?.stageId,"new-qualified");
+  assert.equal((await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId:copyId,stageId:"new-qualified"})).body.totalCount,2n);
   assert.equal((await fixtureRpc(dispatch,sales.updatePipeline,admin,{...proposed,migration})).body.receipt?.replayed,true);
   const migrationEvent=(await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId,page:{pageSize:10}})).body.events[0];
   assert.equal(migrationEvent?.previousStageId,"initial");
@@ -242,5 +271,5 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(migrationEvent?.catalogVersion,3n);
   assert.equal(migrationEvent?.reasonCode,"catalog.reconfigured");
   assert.equal(migrationEvent?.completedExitChecklist,undefined);
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true,catalog_migration:true}));
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true,catalog_migration:true,migration_multi_deal_atomic_rollback:true}));
 }
