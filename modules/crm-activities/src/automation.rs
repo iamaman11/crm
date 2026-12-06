@@ -336,12 +336,18 @@ impl AutomationRule {
         if let Some(conditions) = &self.conditions {
             conditions.validate()?;
             if self.trigger != AutomationTrigger::DealChanged
-                && conditions.any_of.iter().flat_map(|group| &group.all_of).any(|p| {
-                    !matches!(
-                        p.field,
-                        ConditionField::AccountId | ConditionField::DealId | ConditionField::SourceVersion
-                    )
-                })
+                && conditions
+                    .any_of
+                    .iter()
+                    .flat_map(|group| &group.all_of)
+                    .any(|p| {
+                        !matches!(
+                            p.field,
+                            ConditionField::AccountId
+                                | ConditionField::DealId
+                                | ConditionField::SourceVersion
+                        )
+                    })
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_CONDITION_SOURCE_INVALID"));
             }
@@ -486,12 +492,12 @@ impl AutomationRule {
                     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
             })
             .transpose()?;
-        let condition_outcome = self
-            .conditions
-            .as_ref()
-            .map_or(ConditionOutcome::Matched, |conditions| {
-                conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
-            });
+        let condition_outcome =
+            self.conditions
+                .as_ref()
+                .map_or(ConditionOutcome::Matched, |conditions| {
+                    conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
+                });
         Ok(Some(PlannedAutomationTask {
             task_id: RecordId::try_new(format!("automation-{digest}"))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?,
