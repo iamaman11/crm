@@ -1423,7 +1423,11 @@ pub async fn list_observations(
             query.matches(&item.payload.subject)
                 || query.matches(&item.payload.body)
                 || query.matches(&item.payload.sender)
-                || item.payload.recipients.iter().any(|value| query.matches(value))
+                || item
+                    .payload
+                    .recipients
+                    .iter()
+                    .any(|value| query.matches(value))
         }) {
             items.push(item);
         }

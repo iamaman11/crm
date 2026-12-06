@@ -262,9 +262,8 @@ pub async fn list_channel_inbox(
     }
     let db = human_db(env, actor)?;
     let access = read_grant_exists();
-    let email_threads = super::email_inbox::thread_projection(
-        super::email_inbox::ThreadProjectionScope::Tenant,
-    );
+    let email_threads =
+        super::email_inbox::thread_projection(super::email_inbox::ThreadProjectionScope::Tenant);
     let sql = format!(
         "WITH RECURSIVE {email_threads}, candidates AS (\
          SELECT 'telegram' AS kind,c.conversation_id AS record_id,c.account_id,\
