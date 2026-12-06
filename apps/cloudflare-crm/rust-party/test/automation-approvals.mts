@@ -265,7 +265,7 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     })).status,200);
     const input={ruleId:manualRule,interactionId:sourceId,expectedRuleVersion:1n,precondition:key(label+"-run")};
     const saved=await fixtureRpc(dispatch,methods.runInteractionAutomation,token,input);
-    assert.equal(saved.status,200,JSON.stringify(saved.errorBody));
+    assert.equal(saved.status,200,JSON.stringify(saved.body));
     const run=saved.body.run;assert.ok(run?.approvalGate);
     assert.equal(run.approvalGate.status,Gate.WAITING_APPROVAL);
     assert.equal(run.attemptCount,0n);assert.ok(run.waitUntilUnixMillis>0n);
@@ -284,7 +284,7 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     return {run,get,read,input};
   };
   const authorized=await manualSource("manual-authorized",admin);
-  const revoked=await manualSource("manual-revoked",jwt(initiator));
+  const revokedManual=await manualSource("manual-revoked",jwt(initiator));
   assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
     email:initiator,active:false,precondition:key("manual-revoke",1n)
   })).status,200);
@@ -293,19 +293,19 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   await tickAt(Number(authorized.run.waitUntilUnixMillis)-1);
   assert.equal(await count(authorized.run.taskId),0);
   await tickAt(Number(authorized.run.waitUntilUnixMillis));
-  await tickAt(Number(revoked.run.waitUntilUnixMillis)+1);
+  await tickAt(Number(revokedManual.run.waitUntilUnixMillis)+1);
   assert.equal((await authorized.get())?.status,2);assert.equal(await count(authorized.run.taskId),1);
-  assert.equal((await revoked.get())?.disposition,12);assert.equal(await count(revoked.run.taskId),0);
+  assert.equal((await revokedManual.get())?.disposition,12);assert.equal(await count(revokedManual.run.taskId),0);
   assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
     email:initiator,active:true,precondition:key("manual-restore",2n)
   })).status,200);
-  await tickAt(Number(revoked.run.waitUntilUnixMillis)+2);
-  assert.equal((await revoked.get())?.disposition,12);assert.equal(await count(revoked.run.taskId),0);
+  await tickAt(Number(revokedManual.run.waitUntilUnixMillis)+2);
+  assert.equal((await revokedManual.get())?.disposition,12);assert.equal(await count(revokedManual.run.taskId),0);
   assert.equal((await fixtureRpcError(dispatch,methods.runInteractionAutomation,admin,{
-    ...revoked.input,precondition:key("manual-bypass")
+    ...revokedManual.input,precondition:key("manual-bypass")
   })).status,400);
   assert.equal((await fixtureRpc(dispatch,methods.cancelAutomationRun,admin,{
-    ...revoked.read,precondition:key("manual-cancel")
+    ...revokedManual.read,precondition:key("manual-cancel")
   })).status,200);
   assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
     ...manualPut,enabled:false,precondition:key("manual-disable",1n)
