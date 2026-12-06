@@ -546,12 +546,17 @@ pub(super) struct RequestSaved {
 
 fn request_state(value: &EnrichmentRequest) -> Result<String> {
     String::from_utf8(
-        encode_enrichment_request_state(value).map_err(|error| worker::Error::RustError(error.code))?,
+        encode_enrichment_request_state(value)
+            .map_err(|error| worker::Error::RustError(error.code))?,
     )
     .map_err(|_| worker::Error::RustError("ENRICHMENT_REQUEST_ENCODING_INVALID".into()))
 }
 
-async fn request_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<RequestReceipt>> {
+async fn request_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<RequestReceipt>> {
     bind(
         db,
         "SELECT digest,state,version,original_request_id FROM crm_enrichment_request_receipts WHERE tenant=? AND key=?",
@@ -566,7 +571,10 @@ fn replay_request(
     hash: &str,
 ) -> Result<std::result::Result<RequestSaved, Failure>> {
     if row.digest != hash {
-        return Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+        return Ok(Err(Failure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
     let value = decode_enrichment_request_state(row.state.as_bytes())
         .map_err(|error| worker::Error::RustError(error.code))?;
@@ -587,9 +595,9 @@ pub(super) async fn request_by_receipt(
         return Ok(None);
     };
     let hash = row.digest.clone();
-    replay_request(row, &hash)?.map(Some).map_err(|_| {
-        worker::Error::RustError("ENRICHMENT_REQUEST_RECEIPT_INVALID".into())
-    })
+    replay_request(row, &hash)?
+        .map(Some)
+        .map_err(|_| worker::Error::RustError("ENRICHMENT_REQUEST_RECEIPT_INVALID".into()))
 }
 
 pub(super) async fn stored_request(
@@ -713,11 +721,17 @@ pub(super) async fn cancel_request_draft(
         return replay_request(row, &hash);
     }
     let Some(row) = stored_request(db, tenant, id).await? else {
-        return Ok(Err(Failure::domain("ENRICHMENT_REQUEST_NOT_FOUND", ErrorCode::NotFound)));
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REQUEST_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
     let mut value = row.value()?;
     if row.version != expected || value.status() != EnrichmentRequestStatus::Created {
-        return Ok(Err(Failure::domain("ENRICHMENT_REQUEST_VERSION_OR_STATUS_CONFLICT", ErrorCode::Aborted)));
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REQUEST_VERSION_OR_STATUS_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
     if let Err(error) = value.cancel(super::now_nanos() as u64 / 1_000_000) {
         return Ok(Err(Failure::domain(error.code, ErrorCode::Aborted)));
@@ -785,7 +799,10 @@ pub(super) async fn list_request_drafts(
     let next = if rows.len() > size {
         rows.truncate(size);
         rows.last()
-            .map(|row| row.value().map(|value| value.request_id().as_str().to_owned()))
+            .map(|row| {
+                row.value()
+                    .map(|value| value.request_id().as_str().to_owned())
+            })
             .transpose()?
     } else {
         None

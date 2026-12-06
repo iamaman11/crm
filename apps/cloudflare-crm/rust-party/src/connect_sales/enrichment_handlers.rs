@@ -164,9 +164,10 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
     ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let target = input.target.as_option().ok_or_else(|| {
-            ConnectError::invalid_argument("ENRICHMENT_TARGET_REQUIRED")
-        })?;
+        let target = input
+            .target
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("ENRICHMENT_TARGET_REQUIRED"))?;
         let party = PartyV3Service::valid_id(&target.party_id)?;
         Self::id(&target.provider_profile_version_id)?;
         Self::id(&target.mapping_version_id)?;
@@ -175,7 +176,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             || target.purpose_code.len() > 128
             || target.purpose_code.chars().any(char::is_control)
         {
-            return Err(ConnectError::invalid_argument("ENRICHMENT_DRAFT_INPUT_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "ENRICHMENT_DRAFT_INPUT_INVALID",
+            ));
         }
         let saved = owner::create_request_draft(
             &self.d1()?,
@@ -233,12 +236,17 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             owner::request_by_receipt(&db, tenant, key)
                 .await
                 .map_err(|_| ConnectError::unavailable("ENRICHMENT_RECEIPT_READ_FAILED"))?
-                .filter(|saved| input.request_id.is_empty() || saved.value.request_id().as_str() == input.request_id)
+                .filter(|saved| {
+                    input.request_id.is_empty()
+                        || saved.value.request_id().as_str() == input.request_id
+                })
         } else {
             None
         };
         let draft = if input.request_id.is_empty() {
-            let saved = saved.as_ref().ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
+            let saved = saved
+                .as_ref()
+                .ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
             Self::draft_wire(&saved.value, saved.version)?
         } else {
             Self::id(&input.request_id)?;
@@ -247,18 +255,21 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
                 .ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
             Self::draft_wire(
-                &row.value().map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?,
+                &row.value()
+                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?,
                 row.version,
             )?
         };
         RpcResponse::ok(enrichment_wire::GetEnrichmentDraftResponse {
             draft: Some(draft).into(),
-            confirmed_mutation: saved.map(|saved| core_v2::MutationCommitEvidence {
-                request_id: self.request_id.clone(),
-                original_request_id: saved.original_request_id,
-                resource_version: saved.version,
-                ..Default::default()
-            }).into(),
+            confirmed_mutation: saved
+                .map(|saved| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: saved.original_request_id,
+                    resource_version: saved.version,
+                    ..Default::default()
+                })
+                .into(),
             ..Default::default()
         })
     }
@@ -284,7 +295,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         let mut drafts = Vec::with_capacity(rows.len());
         for row in rows {
-            let value = row.value().map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+            let value = row
+                .value()
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
             drafts.push(Self::draft_wire(&value, row.version)?);
         }
         RpcResponse::ok(enrichment_wire::ListEnrichmentDraftsResponse {
@@ -292,7 +305,8 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next.unwrap_or_default(),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }
