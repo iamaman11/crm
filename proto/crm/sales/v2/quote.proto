@@ -118,6 +118,41 @@ message QuoteLineSnapshot {
   crm.core.v2.ExactMoney total_amount = 27;
 }
 
+enum MarginAssessment {
+  MARGIN_ASSESSMENT_UNSPECIFIED = 0;
+  MARGIN_ASSESSMENT_COMPLIANT = 1;
+  MARGIN_ASSESSMENT_BELOW_THRESHOLD = 2;
+  MARGIN_ASSESSMENT_UNKNOWN_COST = 3;
+  MARGIN_ASSESSMENT_ZERO_REVENUE = 4;
+  MARGIN_ASSESSMENT_NO_RULE = 5;
+}
+message QuoteCostSnapshot {
+  string catalog_item_version_id = 1;
+  string unit = 2;
+  crm.core.v2.ExactMoney unit_amount = 3;
+  string source_reference = 4;
+  google.protobuf.Timestamp effective_from = 5;
+  google.protobuf.Timestamp effective_to = 6;
+}
+message QuoteLineEconomics {
+  QuoteCostSnapshot cost = 1;
+  crm.core.v2.ExactMoney revenue_amount = 2;
+  crm.core.v2.ExactMoney cost_amount = 3;
+  crm.core.v2.ExactMoney gross_margin_amount = 4;
+}
+message QuoteEconomics {
+  string price_book_version_id = 1;
+  int64 price_book_version_number = 2;
+  optional uint32 minimum_margin_bps = 3;
+  repeated QuoteLineEconomics lines = 4;
+  // Net line revenue after discount, before separate tax and fee charges.
+  crm.core.v2.ExactMoney revenue_amount = 5;
+  crm.core.v2.ExactMoney cost_amount = 6;
+  crm.core.v2.ExactMoney gross_margin_amount = 7;
+  // Display only, absent when costs are incomplete or revenue is zero.
+  optional string margin_percent = 8;
+  MarginAssessment assessment = 9;
+}
 message QuoteCalculation {
   string currency_code = 1;
   uint32 currency_precision = 2;
@@ -134,6 +169,8 @@ message QuoteCalculation {
   crm.core.v2.ExactMoney charges_amount = 13;
   crm.core.v2.ExactMoney tax_amount = 14;
   crm.core.v2.ExactMoney fee_amount = 15;
+  // Absent for historical revisions created before economics was recorded.
+  QuoteEconomics economics = 16;
 }
 
 message QuoteAcceptanceEvidence {

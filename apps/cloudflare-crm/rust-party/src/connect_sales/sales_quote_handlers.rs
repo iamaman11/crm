@@ -262,6 +262,65 @@ fn line_revision_changes(
     Ok(changes)
 }
 
+fn economics_wire(
+    value: &crm_sales::quotes::QuoteEconomics,
+    currency: &str,
+) -> std::result::Result<wire::QuoteEconomics, ConnectError> {
+    use crm_sales::quotes::MarginAssessment;
+    let assessment = match value.assessment {
+        MarginAssessment::Compliant => wire::MarginAssessment::MARGIN_ASSESSMENT_COMPLIANT,
+        MarginAssessment::BelowThreshold => {
+            wire::MarginAssessment::MARGIN_ASSESSMENT_BELOW_THRESHOLD
+        }
+        MarginAssessment::UnknownCost => wire::MarginAssessment::MARGIN_ASSESSMENT_UNKNOWN_COST,
+        MarginAssessment::ZeroRevenue => wire::MarginAssessment::MARGIN_ASSESSMENT_ZERO_REVENUE,
+        MarginAssessment::NoRule => wire::MarginAssessment::MARGIN_ASSESSMENT_NO_RULE,
+    };
+    let optional_money = |amount: &Option<String>| {
+        amount.as_deref().map(|raw| money(raw, currency)).transpose()
+    };
+    let lines = value
+        .lines
+        .iter()
+        .map(|line| {
+            let cost = line
+                .cost
+                .as_ref()
+                .map(|pin| {
+                    Ok(wire::QuoteCostSnapshot {
+                        catalog_item_version_id: pin.catalog_item_version_id.clone(),
+                        unit: pin.unit.clone(),
+                        unit_amount: Some(money(&pin.unit_minor, &pin.currency_code)?).into(),
+                        source_reference: pin.source_reference.clone(),
+                        effective_from: Some(timestamp(pin.effective_from_unix_nanos)).into(),
+                        effective_to: pin.effective_to_unix_nanos.map(timestamp).into(),
+                        ..Default::default()
+                    })
+                })
+                .transpose()?;
+            Ok(wire::QuoteLineEconomics {
+                cost: cost.into(),
+                revenue_amount: Some(money(&line.revenue_minor, currency)?).into(),
+                cost_amount: optional_money(&line.cost_minor)?.into(),
+                gross_margin_amount: optional_money(&line.gross_margin_minor)?.into(),
+                ..Default::default()
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+    Ok(wire::QuoteEconomics {
+        price_book_version_id: value.rule.price_book_version_id.clone(),
+        price_book_version_number: value.rule.price_book_version_number,
+        minimum_margin_bps: value.rule.minimum_margin_bps,
+        lines,
+        revenue_amount: Some(money(&value.revenue_minor, currency)?).into(),
+        cost_amount: optional_money(&value.cost_minor)?.into(),
+        gross_margin_amount: optional_money(&value.gross_margin_minor)?.into(),
+        margin_percent: value.margin_percent.clone(),
+        assessment: assessment.into(),
+        ..Default::default()
+    })
+}
+
 fn calculation(
     value: QuoteCalculation,
 ) -> std::result::Result<wire::QuoteCalculation, ConnectError> {
@@ -331,6 +390,7 @@ fn calculation(
         charges_amount: Some(money(&value.charges_minor, currency)?).into(),
         tax_amount: Some(money(&value.tax_minor, currency)?).into(),
         fee_amount: Some(money(&value.fee_minor, currency)?).into(),
+        economics: value.economics.as_ref().map(|economics| economics_wire(economics, currency)).transpose()?.into(),
         lines,
         ..Default::default()
     })

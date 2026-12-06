@@ -299,6 +299,162 @@ pub struct QuoteApprovalPolicy {
     pub maximum_discount_bps: u32,
 }
 
+/// Immutable, governed cost input selected by the original Catalog owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteCostSnapshot {
+    pub catalog_item_version_id: String,
+    pub unit: String,
+    pub currency_code: String,
+    pub unit_minor: String,
+    pub source_reference: String,
+    pub effective_from_unix_nanos: i64,
+    pub effective_to_unix_nanos: Option<i64>,
+}
+
+impl QuoteCostSnapshot {
+    fn total(&self, price: &QuotePriceSnapshot) -> Result<i64, SdkError> {
+        if self.catalog_item_version_id != price.catalog_item_version_id
+            || self.unit != price.unit
+            || self.currency_code != price.currency_code
+            || !present(&self.source_reference)
+            || self.source_reference.trim() != self.source_reference
+            || self.source_reference.len() > 240
+            || self.source_reference.chars().any(char::is_control)
+            || self.effective_from_unix_nanos < 0
+            || price.effective_at_unix_nanos < self.effective_from_unix_nanos
+            || self
+                .effective_to_unix_nanos
+                .is_some_and(|end| price.effective_at_unix_nanos >= end)
+        {
+            return Err(invalid("SALES_QUOTE_COST_SNAPSHOT_INVALID"));
+        }
+        let product = i128::from(minor(&self.unit_minor)?) * i128::from(price.quantity_micros);
+        if product % QUOTE_QUANTITY_SCALE != 0 {
+            return Err(invalid("SALES_QUOTE_COST_PRECISION"));
+        }
+        bounded(product / QUOTE_QUANTITY_SCALE)
+    }
+}
+
+/// Minimum margin is governed by the selected published pricing context.
+/// Absence means unconfigured, not a zero threshold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteMarginRule {
+    pub price_book_version_id: String,
+    pub price_book_version_number: i64,
+    pub minimum_margin_bps: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarginAssessment {
+    Compliant,
+    BelowThreshold,
+    UnknownCost,
+    ZeroRevenue,
+    NoRule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteLineEconomics {
+    pub cost: Option<QuoteCostSnapshot>,
+    pub revenue_minor: String,
+    pub cost_minor: Option<String>,
+    pub gross_margin_minor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteEconomics {
+    pub rule: QuoteMarginRule,
+    pub lines: Vec<QuoteLineEconomics>,
+    pub revenue_minor: String,
+    pub cost_minor: Option<String>,
+    pub gross_margin_minor: Option<String>,
+    // Display only; approval compares the exact signed ratio, not this rounding.
+    pub margin_percent: Option<String>,
+    pub assessment: MarginAssessment,
+}
+
+fn display_margin_percent(margin: i64, revenue: i64) -> String {
+    let numerator = i128::from(margin).abs() * 10_000;
+    let denominator = i128::from(revenue);
+    let rounded = (numerator + denominator / 2) / denominator;
+    let sign = if margin < 0 && rounded != 0 { "-" } else { "" };
+    format!("{sign}{}.{:02}", rounded / 100, rounded % 100)
+}
+
+impl QuoteEconomics {
+    fn calculate(
+        lines: &[QuoteLine],
+        rule: QuoteMarginRule,
+        costs: Vec<Option<QuoteCostSnapshot>>,
+    ) -> Result<Self, SdkError> {
+        if lines.len() != costs.len()
+            || lines.is_empty()
+            || rule.minimum_margin_bps.is_some_and(|bps| bps > 10_000)
+        {
+            return Err(invalid("SALES_QUOTE_MARGIN_RULE_INVALID"));
+        }
+        let mut revenue = 0i128;
+        let mut total_cost = 0i128;
+        let mut complete = true;
+        let mut results = Vec::with_capacity(lines.len());
+        for (line, cost) in lines.iter().zip(costs) {
+            if line.price.price_book_version_id != rule.price_book_version_id
+                || line.price.price_book_version_number != rule.price_book_version_number
+            {
+                return Err(invalid("SALES_QUOTE_MARGIN_RULE_LINEAGE"));
+            }
+            // Line net is after discount and BEFORE separate tax and fee charges.
+            let line_revenue = minor(&line.net_minor)?;
+            revenue += i128::from(line_revenue);
+            let line_cost = cost.as_ref().map(|pin| pin.total(&line.price)).transpose()?;
+            if let Some(amount) = line_cost {
+                total_cost += i128::from(amount);
+                bounded(total_cost)?;
+            } else {
+                complete = false;
+            }
+            results.push(QuoteLineEconomics {
+                cost,
+                revenue_minor: line_revenue.to_string(),
+                cost_minor: line_cost.map(|amount| amount.to_string()),
+                gross_margin_minor: line_cost.map(|amount| (line_revenue - amount).to_string()),
+            });
+        }
+        let revenue = bounded(revenue)?;
+        let cost = bounded(total_cost)?;
+        let margin = revenue - cost;
+        let assessment = if !complete {
+            MarginAssessment::UnknownCost
+        } else if revenue == 0 {
+            MarginAssessment::ZeroRevenue
+        } else if let Some(threshold) = rule.minimum_margin_bps {
+            if i128::from(margin) * 10_000 < i128::from(revenue) * i128::from(threshold) {
+                MarginAssessment::BelowThreshold
+            } else {
+                MarginAssessment::Compliant
+            }
+        } else {
+            MarginAssessment::NoRule
+        };
+        Ok(Self {
+            rule,
+            lines: results,
+            revenue_minor: revenue.to_string(),
+            cost_minor: complete.then(|| cost.to_string()),
+            gross_margin_minor: complete.then(|| margin.to_string()),
+            margin_percent: (complete && revenue > 0)
+                .then(|| display_margin_percent(margin, revenue)),
+            assessment,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuoteCalculation {
@@ -318,6 +474,8 @@ pub struct QuoteCalculation {
     #[serde(default = "zero_minor")]
     pub fee_minor: String,
     pub lines: Vec<QuoteLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub economics: Option<QuoteEconomics>,
 }
 
 impl QuoteCalculation {
@@ -431,7 +589,20 @@ impl QuoteCalculation {
             tax_minor: bounded(taxes)?.to_string(),
             fee_minor: bounded(fees)?.to_string(),
             lines,
+            economics: None,
         })
+    }
+
+    /// Called only with the original owner's selected cost versions and rule.
+    pub fn with_economics(
+        mut self,
+        rule: QuoteMarginRule,
+        costs: Vec<Option<QuoteCostSnapshot>>,
+    ) -> Result<Self, SdkError> {
+        let economics = QuoteEconomics::calculate(&self.lines, rule, costs)?;
+        self.review_required |= economics.assessment != MarginAssessment::Compliant;
+        self.economics = Some(economics);
+        Ok(self)
     }
 
     /// Reproduce a stored calculation using only its pinned snapshots.
@@ -441,7 +612,15 @@ impl QuoteCalculation {
             .iter()
             .map(|line| (line.price.clone(), line.discount_bps, line.charges.clone()))
             .collect();
-        if Self::calculate_pinned(self.policy.clone(), inputs, self.currency_precision)? != *self {
+        let mut rebuilt =
+            Self::calculate_pinned(self.policy.clone(), inputs, self.currency_precision)?;
+        if let Some(economics) = &self.economics {
+            rebuilt = rebuilt.with_economics(
+                economics.rule.clone(),
+                economics.lines.iter().map(|line| line.cost.clone()).collect(),
+            )?;
+        }
+        if rebuilt != *self {
             return Err(conflict("SALES_QUOTE_CALCULATION_MISMATCH"));
         }
         Ok(())
