@@ -321,6 +321,39 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     "VALUES('tenant-a',?,?,79,801,'inbound','telegram','received'," +
     "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?)",
     inboundId, conversationId, inboundAt, inboundAt, runtime, randomUUID());
+  // Project the same inbound observation into the shared inbox, then use
+  // the real signed mutation to clear it. A read RPC cannot change the count.
+  await sql("UPDATE crm_telegram_conversations SET unread_count=1,last_message_at=CAST(? AS INTEGER)," +
+    "last_message_id=?,version=version+1,updated_at=updated_at+1,updated_by=?,updated_request_id=?,last_action='inbound_update' " +
+    "WHERE tenant='tenant-a' AND conversation_id=?", inboundAt, inboundId, runtime, randomUUID(), conversationId);
+  const unread = await fixtureRpc(dispatch, inbox.getConversation, viewer, { conversationId });
+  assert.equal(unread.body.conversation?.unreadCount, 1n);
+  const markKey = "telegram-read-" + randomUUID();
+  const markInput = { conversationId, precondition: { expectedVersion: 4n, idempotencyKey: markKey } };
+  assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, tenantB, markInput)).status, 403);
+  const marked = await fixtureRpc(dispatch, inbox.markConversationRead, viewer, markInput);
+  assert.equal(marked.status, 200);
+  receipt(marked.body.receipt, marked, 5n);
+  assert.equal(marked.body.conversation?.unreadCount, 0n);
+  const markReplay = await fixtureRpc(dispatch, inbox.markConversationRead, viewer, markInput);
+  assert.equal(markReplay.body.receipt?.replayed, true);
+  assert.equal(markReplay.body.receipt?.resourceVersion, 5n);
+  const markProof = await fixtureRpc(dispatch, inbox.getConversationMutationReceipt, viewer, {
+    conversationId, receiptIdempotencyKey: markKey,
+  });
+  assert.equal(markProof.body.confirmedMutation?.originalRequestId, marked.headers.get("x-request-id"));
+  assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, viewer, {
+    conversationId, precondition: { expectedVersion: 5n, idempotencyKey: markKey },
+  })).status, 400);
+  assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, viewer, {
+    conversationId, precondition: { expectedVersion: 4n, idempotencyKey: randomUUID() },
+  })).status, 400);
+  assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, viewer, {
+    conversationId, precondition: { expectedVersion: 5n, idempotencyKey: randomUUID() },
+  })).status, 400);
+  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' " +
+    "AND subject_id=? AND action='communications.telegram.conversation.mark_read'", conversationId))[0]?.n), 1);
+  assert.equal((await fixtureRpc(dispatch, inbox.getConversation, viewer, { conversationId })).body.conversation?.unreadCount, 0n);
   const canReply = await fixtureRpc(dispatch, inbox.getConversation, viewer, { conversationId });
   assert.equal(canReply.body.canReply, true, "an established 30-day-old dialog remains replyable");
   const replyKey = "telegram-reply-" + randomUUID();
@@ -425,6 +458,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   receipt(revokeRead.body.receipt, revokeRead, 2n);
   assert.equal((await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
   assert.equal((await fixtureRpcError(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
+  assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, viewer, markInput)).status, 403);
+  assert.equal((await fixtureRpcError(dispatch, inbox.getConversationMutationReceipt, viewer, {
+    conversationId, receiptIdempotencyKey: markKey,
+  })).status, 403);
   const hidden = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(hidden.body.accounts.some(item => item.accountId === activeAccountId), false);
 

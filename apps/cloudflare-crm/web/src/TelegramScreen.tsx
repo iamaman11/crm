@@ -170,6 +170,22 @@ function ConversationAssignment({conversation,refresh}:{conversation:TelegramCon
     <MutationNotice state={mutation}/>
   </section>;
 }
+function MarkConversationRead({conversation,refresh,disabled}:{conversation:TelegramConversation;refresh:()=>Promise<unknown>;disabled:boolean}){
+  const mutation=useMutation({storageKey:"crm.telegram.mark-read.pending.v1:"+conversation.conversationId,
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>(await api.telegramInbox.getConversationMutationReceipt({
+      conversationId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,refresh});
+  return <section aria-label="Непрочитанные сообщения CRM">
+    <p>Непрочитанные в CRM: {conversation.unreadCount.toString()}</p>
+    <Button variant="secondary" disabled={disabled||conversation.unreadCount===0n||mutation.pending||mutation.busy}
+      onClick={()=>void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramInbox.markConversationRead>[0])=>api.telegramInbox.markConversationRead(input),{
+        conversationId:conversation.conversationId,
+        precondition:{idempotencyKey:mutation.key,expectedVersion:conversation.version}
+      },conversation.conversationId),refresh)}>Отметить прочитанным в CRM</Button>
+    <MutationNotice state={mutation}/>
+  </section>;
+}
 // Foreground read polling only. An unfinished read is not restarted by a
 // timer; writes and provider synchronization remain server-owned.
 function useForegroundRefresh(enabled:boolean,reload:()=>Promise<unknown>){
@@ -217,6 +233,9 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
         onClick={()=>void reload().catch(()=>{})}>Обновить</Button>
     </div>
     <QueryNotice query={conversation}/>
+    {current&&<MarkConversationRead key={current.conversationId} conversation={current}
+      disabled={conversation.busy||conversation.stale||history.busy||!!history.error||!!cursor}
+      refresh={async()=>{await Promise.all([conversation.reload(),onChanged()]);}}/>}
     {current&&<LinkParty key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
     {current&&<ConversationAssignment key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
     <QueryNotice query={history}/>

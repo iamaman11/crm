@@ -1242,6 +1242,35 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
     }
 
     #[worker::send]
+    async fn mark_conversation_read(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::MarkConversationReadRequest>,
+    ) -> ServiceResult<telegram_wire::MarkConversationReadResponse> {
+        let input = req.to_owned_message();
+        let id = conversation_id(&input.conversation_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = telegram_inbox::mark_conversation_read(
+            &self.env,
+            &self.actor,
+            &id,
+            version.unwrap_or_default(),
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(owner_error)?;
+        let item = telegram_inbox::get_conversation(&self.env, &self.actor, &id)
+            .await
+            .map_err(owner_error)?;
+        RpcResponse::ok(telegram_wire::MarkConversationReadResponse {
+            conversation: Some(conversation(item)?).into(),
+            receipt: Some(receipt(&saved, &self.request_id)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_conversation_mutation_receipt(
         &self,
         _ctx: RequestContext,

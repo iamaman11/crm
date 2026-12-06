@@ -2563,6 +2563,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramInboxService/MarkConversationRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramInboxService/GetConversationMutationReceipt",
         RpcPolicy {
             permission: RpcPermission::Read,

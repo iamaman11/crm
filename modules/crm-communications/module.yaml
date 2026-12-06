@@ -99,6 +99,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.LinkConversationToParty
+    - id: communications.telegram.inbox.mark-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.MarkConversationRead
     - id: communications.telegram.inbox.get-conversation-mutation-receipt
       version: 1.0.0
       binding:

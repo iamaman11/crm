@@ -395,6 +395,18 @@ message AssignConversationResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Mark the CRM inbox conversation read at the observed version. This is
+// not an acknowledgement to the external provider.
+message MarkConversationReadRequest {
+  string conversation_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message MarkConversationReadResponse {
+  TelegramConversation conversation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message GetConversationMutationReceiptRequest {
   string conversation_id = 1;
   string receipt_idempotency_key = 2;
@@ -497,6 +509,9 @@ service TelegramInboxService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc LinkConversationToParty(LinkConversationToPartyRequest) returns (LinkConversationToPartyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc MarkConversationRead(MarkConversationReadRequest) returns (MarkConversationReadResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetConversationMutationReceipt(GetConversationMutationReceiptRequest) returns (GetConversationMutationReceiptResponse) {
