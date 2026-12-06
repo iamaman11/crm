@@ -1876,6 +1876,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const skipStageRule=()=>page.getByRole("checkbox",{name:"Разрешать пропуск последующих этапов",exact:true}).first();
    await exitStageRule().check();
    await skipStageRule().uncheck();
+   await page.getByLabel("Целевое время этапа 1 (сек.)",{exact:true}).fill("3600");
+   await page.getByLabel("SLA этапа 1 (сек.)",{exact:true}).fill("7200");
+   await page.getByRole("button",{name:"Добавить пункт этапа 1",exact:true}).click();
+   await page.getByLabel("Пункт 1 этапа 1",{exact:true}).fill("Confirm budget");
    await mutation(page.getByRole("button",{name:"Сохранить воронку",exact:true}),DealService.method.createPipeline);
    const alternatePipelineId=await firstId("crm_sales_pipeline_records","name",
      "Browser Alternate Pipeline "+runId);
@@ -1888,6 +1892,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Настроить воронку",exact:true}).click();
    await expect(exitStageRule()).toBeChecked();
    await expect(skipStageRule()).not.toBeChecked();
+   await expect(page.getByLabel("Целевое время этапа 1 (сек.)",{exact:true})).toHaveValue("3600");
+   await expect(page.getByLabel("SLA этапа 1 (сек.)",{exact:true})).toHaveValue("7200");
+   await expect(page.getByLabel("Пункт 1 этапа 1",{exact:true})).toHaveValue("Confirm budget");
    const stageRuleViewport=await page.evaluate(()=>({
      viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth
    }));
@@ -1905,6 +1912,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Настроить воронку",exact:true}).click();
    await expect(exitStageRule()).toBeChecked();
    await expect(skipStageRule()).not.toBeChecked();
+   await expect(page.getByLabel("SLA этапа 1 (сек.)",{exact:true})).toHaveValue("7200");
+   await expect(page.getByLabel("Пункт 1 этапа 1",{exact:true})).toHaveValue("Confirm budget");
    await page.getByLabel("Название этапа 1",{exact:true}).fill("Independent stage");
    await mutation(page.getByRole("button",{name:"Сохранить воронку",exact:true}),DealService.method.updatePipeline);
    await page.getByLabel("Воронка продаж",{exact:true}).selectOption(alternatePipelineId);

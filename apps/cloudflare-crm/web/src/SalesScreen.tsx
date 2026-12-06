@@ -22,7 +22,7 @@ import {RoutingExplanation} from "./SalesRouting";
 
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
 type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
-type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean;targetSeconds:string;slaSeconds:string};
+type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean;targetSeconds:string;slaSeconds:string;exitChecklist:{itemId:string;label:string}[]};
 const emptyStageCriteria=():StageCriteriaDraft=>({requireAmount:false,requirePrimaryContact:false,requireExpectedCloseDate:false,adminOnly:false});
 const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>=[
   {key:"requireAmount",label:"Сумма сделки"},
@@ -31,7 +31,7 @@ const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>
   {key:"adminOnly",label:"Только администратор"}
 ];
 const newStageDraft=(name:string,probability:string):StageDraft=>({
-  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true,allowRegression:false,requireSkipReason:false,targetSeconds:"",slaSeconds:""
+  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true,allowRegression:false,requireSkipReason:false,targetSeconds:"",slaSeconds:"",exitChecklist:[]
 });
 function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraft{
   return value?{
@@ -50,11 +50,12 @@ function stageRulesWire(stage:StageDraft){
   if(target!==undefined&&sla!==undefined&&target>sla)throw Error("Целевое время не может превышать SLA");
   const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
   const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
-  return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason||target!==undefined||sla!==undefined?{
+  return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason||target!==undefined||sla!==undefined||stage.exitChecklist.length>0?{
     ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE}:{}),
     ...(stage.allowRegression?{backwardMode:PipelineStageBackwardMode.WITH_REASON}:{}),
     ...(stage.requireSkipReason?{requireSkipReason:true}:{}),
-    ...(target!==undefined?{targetDurationSeconds:target}:{}),...(sla!==undefined?{slaDurationSeconds:sla}:{})
+    ...(target!==undefined?{targetDurationSeconds:target}:{}),...(sla!==undefined?{slaDurationSeconds:sla}:{}),
+    ...(stage.exitChecklist.length?{exitChecklist:stage.exitChecklist.map(item=>({itemId:item.itemId,label:item.label.trim()}))}:{})
   }:undefined;
 }
 // A no-op cursor reset must retain referential identity so useQuery does not
@@ -70,7 +71,8 @@ function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
     allowRegression:stage.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON,
     requireSkipReason:stage.rules?.requireSkipReason??false,
     targetSeconds:stage.rules?.targetDurationSeconds?.toString()??"",
-    slaSeconds:stage.rules?.slaDurationSeconds?.toString()??""
+    slaSeconds:stage.rules?.slaDurationSeconds?.toString()??"",
+    exitChecklist:stage.rules?.exitChecklist.map(item=>({itemId:item.itemId,label:item.label}))??[]
   }))??[
     newStageDraft("Первичный контакт","10"),
     newStageDraft("Квалификация","40")
@@ -869,6 +871,15 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           <TextField label={"SLA этапа "+(index+1)+" (сек.)"} type="number" value={stage.slaSeconds}
             onChange={event=>changeStage(index,{slaSeconds:event.target.value})}/>
           <p>Пустое поле — срок не установлен. 3600 секунд = час, 86400 = сутки.</p>
+          <fieldset>
+            <legend>Обязательный чек-лист выхода из этапа {index+1}</legend>
+            {stage.exitChecklist.map((item,itemIndex)=><div key={item.itemId}>
+              <TextField label={"Пункт "+(itemIndex+1)+" этапа "+(index+1)} value={item.label} required
+                onChange={event=>changeStage(index,{exitChecklist:stage.exitChecklist.map(value=>value.itemId===item.itemId?{...value,label:event.target.value}:value)})}/>
+              <Button type="button" variant="secondary" onClick={()=>changeStage(index,{exitChecklist:stage.exitChecklist.filter(value=>value.itemId!==item.itemId)})}>Удалить пункт {itemIndex+1}</Button>
+            </div>)}
+            <Button type="button" variant="secondary" onClick={()=>changeStage(index,{exitChecklist:[...stage.exitChecklist,{itemId:newId(),label:""}]})}>Добавить пункт этапа {index+1}</Button>
+          </fieldset>
           <Button type="button" variant="secondary" disabled={index===0}
             onClick={()=>shiftStage(index,-1)}>Выше</Button>{" "}
           <Button type="button" variant="secondary" disabled={index===stageEdits.length-1}
@@ -909,6 +920,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               dealId:advance.dealId,reasonCode:field(data,"reason"),...(owner?{owner}:{}),precondition
             },advance.dealId);
           }
+          const items=sourceStage?.rules?.exitChecklist??[];
+          const checked=items.filter(item=>data.get("stageChecklist:"+item.itemId)==="on");
+          if(items.length&&(!advancePipeline||checked.length!==items.length))throw Error("Подтвердите все обязательные пункты этапа");
+          const checklist=items.length&&advancePipeline?{exitChecklist:{
+            catalogVersion:advancePipeline.version,completedItemIds:checked.map(item=>item.itemId)
+          }}:{};
           if(editorMode==="close"){
             if(!creditReady||!closeCredit)throw Error("Обновите коммерческую атрибуцию");
             return prepareMutation(api.deals.closeDeal,{
@@ -917,7 +934,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 [DealStatus.WON,DealStatus.LOST],"Результат сделки"),
               reasonCode:field(data,"reason"),precondition,
               creditSelection:closeCredit.selection,
-              expectedCreditDecision:closeCredit.response.expectedDecision
+              expectedCreditDecision:closeCredit.response.expectedDecision,...checklist
             },advance.dealId);
           }
           const currentStage=advance.stage;
@@ -935,7 +952,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               pipelineId:transferPipeline?.pipelineId??currentStage.pipelineId,stageId:next.stageId,
               ordinal:next.ordinal
             },
-            targetStatus:DealStatus.OPEN,precondition,
+            targetStatus:DealStatus.OPEN,precondition,...checklist,
             ...(transitionReason?{transitionReasonCode:transitionReason}:{}),
             ...(transferPipeline&&advancePipeline?{transfer:{
               sourceCatalogVersion:advancePipeline.version,targetCatalogVersion:transferPipeline.version
@@ -996,7 +1013,14 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         <TextField label="Причина перехода" name="transitionReason"/>
         <p>Причина обязательна при переносе в другую воронку, возврате к предыдущему этапу и при настроенном требовании для пропуска. Используйте код без пробелов, например customer.reconsidered.</p>
         {nextStages.length===0&&<p>Доступных переходов нет. Сделку можно завершить на текущем этапе.</p>}
-      </>}</FormGrid></fieldset>
+      </>}
+      {editorMode!=="reopen"&&!!sourceStage?.rules?.exitChecklist.length&&<fieldset>
+        <legend>Обязательные пункты выхода из этапа</legend>
+        {sourceStage.rules.exitChecklist.map(item=><label key={item.itemId}>
+          <input type="checkbox" name={"stageChecklist:"+item.itemId} required/> {item.label}
+        </label>)}
+      </fieldset>}
+      </FormGrid></fieldset>
         <Button type="submit" disabled={mutation.busy||mutation.pending||editorMode==="advance"&&nextStages.length===0||editorMode==="close"&&!creditReady}>
           {editorMode==="close"?"Завершить сделку":
              editorMode==="reopen"?"Открыть повторно":"Сохранить этап"}

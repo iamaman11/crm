@@ -84,6 +84,8 @@ pub(super) struct StageInput {
     pub(super) transition_reason_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) transfer: Option<TransferInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exit_checklist: Option<crm_sales::StageChecklistCompletion>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +103,8 @@ pub(super) struct CloseInput {
     pub(super) credit_selection: Option<crm_sales::CloseCreditSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) expected_credit_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exit_checklist: Option<crm_sales::StageChecklistCompletion>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1726,6 +1730,19 @@ async fn stage_mutation(
     if let Err(error) = source_stage.check_exit(&deal, admin) {
         return Ok(rejected_sdk(error));
     }
+    let completion = match &input {
+        StageMutation::Move(value) => value.exit_checklist.as_ref(),
+        StageMutation::Close(value) => value.exit_checklist.as_ref(),
+    };
+    let evidence = match source_stage.check_exit_checklist(pipeline.version, completion) {
+        Ok(value) => value,
+        Err(error) => return Ok(rejected_sdk(error)),
+    };
+    let evidence_json = evidence
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
     let mut transition_reason = None;
     let mut target_catalog = None;
     let outcome = match input {
@@ -1900,7 +1917,7 @@ async fn stage_mutation(
         }
     };
     let mut update_sql = String::from(
-        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action=?,last_reason_code=? WHERE tenant=? AND id=? AND version=?",
+        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action=?,last_reason_code=?,last_stage_checklist=? WHERE tenant=? AND id=? AND version=?",
     );
     let mut update_values = vec![
         JsValue::from_str(&saved),
@@ -1913,6 +1930,9 @@ async fn stage_mutation(
         transition_reason
             .as_ref()
             .map_or(JsValue::NULL, |reason| JsValue::from_str(reason.as_str())),
+        evidence_json
+            .as_deref()
+            .map_or(JsValue::NULL, JsValue::from_str),
         JsValue::from_str(tenant),
         JsValue::from_str(id),
         JsValue::from_f64(expected_version as f64),
@@ -2158,6 +2178,7 @@ pub(super) struct DealEventRow {
     pub(super) previous_stage_id: Option<String>,
     pub(super) previous_pipeline_id: Option<String>,
     pub(super) previous_catalog_version: Option<i64>,
+    pub(super) completed_exit_checklist: Option<String>,
     pub(super) stage_id: String,
     pub(super) previous_status: Option<String>,
     pub(super) status: String,
@@ -2183,7 +2204,7 @@ pub(super) async fn list_events(
     size: usize,
 ) -> Result<(Vec<DealEventRow>, Option<String>)> {
     let mut rows=bind(db,
-        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.previous_pipeline_id,e.previous_catalog_version,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
+        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.previous_pipeline_id,e.previous_catalog_version,e.completed_exit_checklist,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(id),

@@ -179,6 +179,7 @@ message AdvanceStageRequest {
   optional string transition_reason_code = 6;
   // Explicit administrator transfer; absent means same-pipeline move only.
   PipelineTransfer transfer = 7;
+  StageChecklistCompletion exit_checklist = 8;
 }
 
 message AdvanceStageResponse {
@@ -214,6 +215,7 @@ message CloseDealRequest {
   crm.core.v2.MutationPrecondition precondition = 4;
   CloseCreditSelection credit_selection = 5;
   optional string expected_credit_decision = 6;
+  StageChecklistCompletion exit_checklist = 7;
 }
 message CloseDealResponse {
   Deal deal = 1;
@@ -263,6 +265,7 @@ message DealEvent {
   OpportunityTeamSnapshot opportunity_team_after = 16;
   optional string previous_pipeline_id = 17;
   optional int64 previous_catalog_version = 18;
+  StageChecklistEvidence completed_exit_checklist = 19;
 }
 message ListDealEventsRequest {
   string deal_id = 1;
@@ -350,6 +353,21 @@ enum PipelineStageBackwardMode {
   PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON = 2;
 }
 
+message StageChecklistItem {
+  string item_id = 1;
+  string label = 2;
+}
+
+message StageChecklistCompletion {
+  int64 catalog_version = 1;
+  repeated string completed_item_ids = 2;
+}
+
+message StageChecklistEvidence {
+  int64 catalog_version = 1;
+  repeated StageChecklistItem items = 2;
+}
+
 message PipelineStageRules {
   PipelineStageCriteria entry = 1;
   PipelineStageCriteria exit = 2;
@@ -358,6 +376,7 @@ message PipelineStageRules {
   optional bool require_skip_reason = 5;
   optional uint32 target_duration_seconds = 6;
   optional uint32 sla_duration_seconds = 7;
+  repeated StageChecklistItem exit_checklist = 8;
 }
 
 // User-managed tenant pipeline. Stage rank is assigned only by the Rust owner.

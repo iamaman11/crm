@@ -105,6 +105,30 @@ pub struct StageRules {
     pub target_duration_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sla_duration_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_checklist: Vec<StageChecklistItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageChecklistItem {
+    pub item_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageChecklistCompletion {
+    pub catalog_version: i64,
+    pub completed_item_ids: Vec<String>,
+}
+
+/// The server snapshots the exact labels/IDs; callers attest only the IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageChecklistEvidence {
+    pub catalog_version: i64,
+    pub items: Vec<StageChecklistItem>,
 }
 
 /// Derived read evidence, not a second mutable timer. The entry instant is
@@ -119,6 +143,16 @@ pub struct StageTiming {
 }
 
 impl StageRules {
+    fn validate_checklist(&self) -> Result<(), SdkError> {
+        let mut ids = BTreeSet::new();
+        if self.exit_checklist.iter().any(|item| {
+            !identifier(&item.item_id) || !title(&item.label) || !ids.insert(&item.item_id)
+        }) {
+            return Err(invalid("SALES_STAGE_CHECKLIST_INVALID"));
+        }
+        Ok(())
+    }
+
     fn validate_timing(&self) -> Result<(), SdkError> {
         if self.target_duration_seconds == Some(0)
             || self.sla_duration_seconds == Some(0)
@@ -167,6 +201,43 @@ impl StageRules {
 }
 
 impl PipelineStage {
+    pub fn check_exit_checklist(
+        &self,
+        catalog_version: i64,
+        completion: Option<&StageChecklistCompletion>,
+    ) -> Result<Option<StageChecklistEvidence>, SdkError> {
+        let items = self
+            .rules
+            .as_ref()
+            .map_or(&[][..], |rules| rules.exit_checklist.as_slice());
+        if items.is_empty() {
+            if completion.is_some() {
+                return Err(invalid("SALES_STAGE_CHECKLIST_NOT_CONFIGURED"));
+            }
+            return Ok(None);
+        }
+        let completion = completion.ok_or_else(|| conflict("SALES_STAGE_CHECKLIST_INCOMPLETE"))?;
+        if completion.catalog_version != catalog_version {
+            return Err(conflict("SALES_STAGE_CHECKLIST_CATALOG_STALE"));
+        }
+        let expected: BTreeSet<&str> = items.iter().map(|item| item.item_id.as_str()).collect();
+        let actual: BTreeSet<&str> = completion
+            .completed_item_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if actual.len() != completion.completed_item_ids.len() || !actual.is_subset(&expected) {
+            return Err(invalid("SALES_STAGE_CHECKLIST_ITEM_INVALID"));
+        }
+        if actual != expected {
+            return Err(conflict("SALES_STAGE_CHECKLIST_INCOMPLETE"));
+        }
+        Ok(Some(StageChecklistEvidence {
+            catalog_version,
+            items: items.to_vec(),
+        }))
+    }
+
     pub fn check_entry(&self, deal: &Deal, admin: bool) -> Result<(), SdkError> {
         self.rules
             .as_ref()
@@ -320,6 +391,7 @@ impl SalesPipeline {
                 }
                 if let Some(rules) = &stage.rules {
                     rules.validate_timing()?;
+                    rules.validate_checklist()?;
                 }
                 Ok(PipelineStage {
                     stage_id: stage.stage_id,
@@ -481,6 +553,7 @@ mod tests {
             require_skip_reason: None,
             target_duration_seconds: None,
             sla_duration_seconds: None,
+            exit_checklist: Vec::new(),
         });
         stages[1].archived = true;
         stages.push(PipelineStageInput {
@@ -524,6 +597,7 @@ mod tests {
             require_skip_reason: Some(true),
             target_duration_seconds: None,
             sla_duration_seconds: None,
+            exit_checklist: Vec::new(),
         });
         stages[1].rules = Some(StageRules {
             entry: None,
@@ -533,6 +607,7 @@ mod tests {
             require_skip_reason: None,
             target_duration_seconds: None,
             sla_duration_seconds: None,
+            exit_checklist: Vec::new(),
         });
         stages.push(PipelineStageInput {
             stage_id: "proposal".into(),
@@ -589,6 +664,7 @@ mod tests {
             require_skip_reason: None,
             target_duration_seconds: Some(60),
             sla_duration_seconds: Some(120),
+            exit_checklist: Vec::new(),
         };
         let entered = 1_000_000_000;
         let equal = rules.timing(Some(entered), 61_000_000_000).unwrap();
@@ -612,6 +688,64 @@ mod tests {
         );
         stages[0].rules.as_mut().unwrap().sla_duration_seconds = Some(30);
         assert!(SalesPipeline::create("bad".into(), "Bad".into(), stages).is_err());
+    }
+
+    #[test]
+    fn checklist_requires_exact_current_catalog_and_all_unique_items() {
+        let mut stages = draft();
+        let items = vec![
+            StageChecklistItem {
+                item_id: "budget".into(),
+                label: "Budget confirmed".into(),
+            },
+            StageChecklistItem {
+                item_id: "decision".into(),
+                label: "Decision maker confirmed".into(),
+            },
+        ];
+        stages[0].rules = Some(StageRules {
+            entry: None,
+            exit: None,
+            allow_skip: None,
+            allow_regression: None,
+            require_skip_reason: None,
+            target_duration_seconds: None,
+            sla_duration_seconds: None,
+            exit_checklist: items.clone(),
+        });
+        let value = SalesPipeline::create("checklist".into(), "Checklist".into(), stages).unwrap();
+        let stage = value.stage("lead").unwrap();
+        let completion = |version, ids: &[&str]| StageChecklistCompletion {
+            catalog_version: version,
+            completed_item_ids: ids.iter().map(|id| (*id).into()).collect(),
+        };
+        assert!(stage.check_exit_checklist(1, None).is_err());
+        assert!(
+            stage
+                .check_exit_checklist(1, Some(&completion(1, &["budget"])))
+                .is_err()
+        );
+        assert!(
+            stage
+                .check_exit_checklist(1, Some(&completion(1, &["budget", "budget"])))
+                .is_err()
+        );
+        assert!(
+            stage
+                .check_exit_checklist(1, Some(&completion(1, &["budget", "other"])))
+                .is_err()
+        );
+        assert!(
+            stage
+                .check_exit_checklist(1, Some(&completion(2, &["budget", "decision"])))
+                .is_err()
+        );
+        let evidence = stage
+            .check_exit_checklist(1, Some(&completion(1, &["decision", "budget"])))
+            .unwrap()
+            .unwrap();
+        assert_eq!(evidence.items, items);
+        assert_eq!(evidence.catalog_version, 1);
     }
 
     #[test]

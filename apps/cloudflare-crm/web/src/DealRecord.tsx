@@ -185,6 +185,8 @@ export function DealHistory({dealId,accountId,pipeline,pipelines=[],currencies,c
         {event.previousPipelineId&&event.previousPipelineId!==event.pipelineId&&<p>Перенос: {catalog(event.previousPipelineId)?.name??event.previousPipelineId} → {catalog(event.pipelineId)?.name??event.pipelineId}</p>}
         <p>Этап: {event.previousStageId?stageLabel(catalog(event.previousPipelineId??event.pipelineId),event.previousStageId)+" → ":""}{stageLabel(catalog(event.pipelineId),event.stageId)}</p>
         {event.reasonCode&&<p>Причина: {event.reasonCode}</p>}
+        {event.completedExitChecklist&&<><p>Подтверждённый чек-лист (версия {event.completedExitChecklist.catalogVersion.toString()}):</p>
+          <ul>{event.completedExitChecklist.items.map(item=><li key={item.itemId}>{item.label}</li>)}</ul></>}
         {event.initialRouting&&<RoutingExplanation decision={event.initialRouting} choices={choices}/>}
         {event.commercialCloseFact?<CommercialAttribution fact={event.commercialCloseFact} currencies={currencies} reversal={event.kind===DealEventKind.REOPENED}/>:((event.kind===DealEventKind.CLOSED||event.kind===DealEventKind.REOPENED)&&<p>Историческая коммерческая атрибуция неизвестна.</p>)}
         {event.opportunityTeamAfter&&<><p>Изменение команды сделки:</p><ul>{event.opportunityTeamAfter.participants.map(member=><li key={member.email}>{member.email} — {opportunityRoleText(member.role)} · версия {member.memberVersion.toString()}</li>)}</ul>{event.opportunityTeamAfter.participants.length===0&&<p>Все делегированные права отозваны.</p>}</>}

@@ -19,7 +19,7 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const stages=[
     {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE,exit:{requireAmount:true},targetDurationSeconds:3600,slaDurationSeconds:7200}},
     {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000,rules:{entry:{requireExpectedCloseDate:true},targetDurationSeconds:1800,slaDurationSeconds:3600}},
-    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true},backwardMode:PipelineStageBackwardMode.WITH_REASON}}
+    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true},backwardMode:PipelineStageBackwardMode.WITH_REASON,exitChecklist:[{itemId:"budget",label:"Budget checked"},{itemId:"decision",label:"Decision maker checked"}]}}
   ];
   const created=await fixtureRpc(dispatch,sales.createPipeline,admin,{
     pipelineId,name:"Stage criteria",stages,precondition:{idempotencyKey:"w8d-stage-rules-create"}
@@ -113,8 +113,21 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(adminApplied.status,200,formatRpcFailure(adminApplied));
   assert.equal(adminApplied.body.deal?.stage?.stageId,"final");
   const back=move(stage("qualified",2),6n,"w8d-stage-back");
-  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,back)).status,409);
-  const withReason={...back,transitionReasonCode:"customer.reconsidered"};
+  const exitChecklist={catalogVersion:1n,completedItemIds:["budget","decision"]};
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{...back,exitChecklist})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
+    ...back,transitionReasonCode:"customer.reconsidered"
+  })).status,409,"required checklist cannot be omitted");
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
+    ...back,transitionReasonCode:"customer.reconsidered",exitChecklist:{...exitChecklist,completedItemIds:["budget"]}
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
+    ...back,transitionReasonCode:"customer.reconsidered",exitChecklist:{...exitChecklist,catalogVersion:2n}
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,sales.closeDeal,admin,{
+    dealId,outcome:3,reasonCode:"lost",precondition:{expectedVersion:6n,idempotencyKey:"w8d-stage-checklist-close-denied"}
+  })).status,409,"closing must obey the same checklist");
+  const withReason={...back,transitionReasonCode:"customer.reconsidered",exitChecklist};
   const regressed=await fixtureRpc(dispatch,sales.advanceStage,admin,withReason);
   assert.equal(regressed.status,200,formatRpcFailure(regressed));
   assert.equal(regressed.body.deal?.stage?.stageId,"qualified");
@@ -126,6 +139,8 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(backEvent?.previousStageId,"final");
   assert.equal(backEvent?.stageId,"qualified");
   assert.equal(backEvent?.reasonCode,"customer.reconsidered");
+  assert.equal(backEvent?.completedExitChecklist?.catalogVersion,1n);
+  assert.deepEqual(backEvent?.completedExitChecklist?.items.map(item=>item.label),["Budget checked","Decision maker checked"]);
   assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
     ...move(stage("initial",1),7n,"w8d-stage-back-forbidden"),transitionReasonCode:"customer.reconsidered"
   })).status,409,"a reason cannot override a forbidden regression");
@@ -203,5 +218,5 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     precondition:{expectedVersion:2n,idempotencyKey:"w8d-stage-source-archive"}
   });
   assert.equal(archived.status,200,formatRpcFailure(archived));
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true}));
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true}));
 }

@@ -3616,6 +3616,10 @@ impl sale_wire::DealService for SalesV2Service {
                         source_catalog_version: value.source_catalog_version,
                         target_catalog_version: value.target_catalog_version,
                     }),
+                exit_checklist: input
+                    .exit_checklist
+                    .as_option()
+                    .map(Self::checklist_completion),
             },
             &key,
             &self.d1()?,
@@ -3734,6 +3738,10 @@ impl sale_wire::DealService for SalesV2Service {
                     }
                 }),
                 expected_credit_decision: input.expected_credit_decision,
+                exit_checklist: input
+                    .exit_checklist
+                    .as_option()
+                    .map(Self::checklist_completion),
             },
             &key,
             &self.d1()?,
@@ -3895,6 +3903,26 @@ impl sale_wire::DealService for SalesV2Service {
                     previous_stage_id: row.previous_stage_id.unwrap_or_default(),
                     previous_pipeline_id: row.previous_pipeline_id,
                     previous_catalog_version: row.previous_catalog_version,
+                    completed_exit_checklist: row
+                        .completed_exit_checklist
+                        .as_deref()
+                        .map(|raw| {
+                            let evidence: crm_sales::StageChecklistEvidence =
+                                serde_json::from_str(raw).map_err(|_| {
+                                    ConnectError::internal("SALES_CHECKLIST_EVENT_INVALID")
+                                })?;
+                            Ok::<_, ConnectError>(sale_wire::StageChecklistEvidence {
+                                catalog_version: evidence.catalog_version,
+                                items: evidence
+                                    .items
+                                    .iter()
+                                    .map(Self::checklist_item_wire)
+                                    .collect(),
+                                ..Default::default()
+                            })
+                        })
+                        .transpose()?
+                        .into(),
                     stage_id: row.stage_id,
                     previous_status: previous_status.into(),
                     status: status(&row.status)?.into(),

@@ -1583,7 +1583,32 @@ impl SalesV2Service {
             require_skip_reason: rules.require_skip_reason,
             target_duration_seconds: rules.target_duration_seconds,
             sla_duration_seconds: rules.sla_duration_seconds,
+            exit_checklist: rules
+                .exit_checklist
+                .iter()
+                .map(|item| crm_sales::StageChecklistItem {
+                    item_id: item.item_id.clone(),
+                    label: item.label.clone(),
+                })
+                .collect(),
         })
+    }
+
+    fn checklist_item_wire(item: &crm_sales::StageChecklistItem) -> sale_wire::StageChecklistItem {
+        sale_wire::StageChecklistItem {
+            item_id: item.item_id.clone(),
+            label: item.label.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn checklist_completion(
+        value: &sale_wire::StageChecklistCompletion,
+    ) -> crm_sales::StageChecklistCompletion {
+        crm_sales::StageChecklistCompletion {
+            catalog_version: value.catalog_version,
+            completed_item_ids: value.completed_item_ids.clone(),
+        }
     }
 
     fn stage_inputs(
@@ -1650,6 +1675,11 @@ impl SalesV2Service {
                             require_skip_reason: rules.require_skip_reason,
                             target_duration_seconds: rules.target_duration_seconds,
                             sla_duration_seconds: rules.sla_duration_seconds,
+                            exit_checklist: rules
+                                .exit_checklist
+                                .iter()
+                                .map(Self::checklist_item_wire)
+                                .collect(),
                             ..Default::default()
                         })
                         .into(),
