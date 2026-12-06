@@ -2397,7 +2397,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;
    assert.equal(afterScopeReads,beforeScopeReads,"Privacy preview must be read-only in real Chromium");
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
-   checkpoint("R4a own-scope preview: current 3/10 owner contributions, seven explicitly missing, D1 read-only");
+   checkpoint("R4a own-scope preview: current 5/10 owner contributions, five explicitly missing, D1 read-only");
 
    }else{
      checkpoint("R4a human-only positive verification reserved for signed human browser; service principal cannot verify");

@@ -985,7 +985,10 @@ pub(super) async fn validate_import_rows(
     actor: &access::Actor,
     input: ValidateImportRowsInput<'_>,
 ) -> Result<
-    std::result::Result<(ImportJob, Vec<ImportRowReadback>, bool, String), parties::MutationFailure>,
+    std::result::Result<
+        (ImportJob, Vec<ImportRowReadback>, bool, String),
+        parties::MutationFailure,
+    >,
 > {
     let ValidateImportRowsInput {
         job_id,

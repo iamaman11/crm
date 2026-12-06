@@ -42,7 +42,7 @@ function scope(data:FormData) {
 function ConsentDecision({data}:{data:Awaited<ReturnType<typeof api.consents.evaluateConsent>>}) {
   return <FeedbackPanel tone={data.allowed?"success":"warning"}
     title={data.allowed?"Контакт разрешён":"Контакт не разрешён"}>
-    {reasonLabels[data.reason]??"Неизвестная причина"}
+    <p>{reasonLabels[data.reason]??"Неизвестная причина"}</p>
     {data.determiningAuthorizationIds.length>0&&<p>Записи, определившие решение: {data.determiningAuthorizationIds.join(", ")}</p>}
   </FeedbackPanel>;
 }

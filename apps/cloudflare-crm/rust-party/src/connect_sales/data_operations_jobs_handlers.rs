@@ -4,8 +4,8 @@ use super::super::customer_data_operations_jobs as owner;
 use super::*;
 use crm_customer_data_operations::{
     ImportJob, ImportJobStatus, ImportParserProfile, ImportRowStatus, PartialExecutionPolicy,
-    PartyExportJob, PartyExportJobStatus, PartyExportKindFilter, PartyImportKind, PartyImportMapping,
-    RowIdentitySource,
+    PartyExportJob, PartyExportJobStatus, PartyExportKindFilter, PartyImportKind,
+    PartyImportMapping, RowIdentitySource,
 };
 
 pub(super) struct CustomerDataOperationsJobsV2Service {
@@ -78,7 +78,8 @@ impl CustomerDataOperationsJobsV2Service {
                 encoding: csv_wire::ImportTextEncoding::IMPORT_TEXT_ENCODING_UTF8.into(),
                 delimiter_ascii: u32::from(profile.delimiter()),
                 quote_ascii: u32::from(profile.quote()),
-                header_mode: csv_wire::ImportHeaderMode::IMPORT_HEADER_MODE_REQUIRED_FIRST_ROW.into(),
+                header_mode: csv_wire::ImportHeaderMode::IMPORT_HEADER_MODE_REQUIRED_FIRST_ROW
+                    .into(),
                 parser_version: csv_wire::ImportParserVersion::IMPORT_PARSER_VERSION_CSV_V1.into(),
                 canonicalization_version:
                     csv_wire::ImportCanonicalizationVersion::IMPORT_CANONICALIZATION_VERSION_V1
