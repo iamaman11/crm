@@ -947,6 +947,11 @@ impl ConsentV2Service {
             status: status.into(),
             jurisdiction: item.jurisdiction().as_str().to_owned(),
             version: item.version(),
+            source_code: item.source().as_str().to_owned(),
+            legal_basis_code: item.legal_basis().as_str().to_owned(),
+            effective_from_unix_nanos: item.effective_from_unix_nanos(),
+            expires_at_unix_nanos: item.expires_at_unix_nanos(),
+            withdrawn_at_unix_nanos: item.withdrawn_at_unix_nanos(),
             ..Default::default()
         }
     }

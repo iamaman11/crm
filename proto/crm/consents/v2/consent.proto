@@ -46,6 +46,12 @@ message ConsentAuthorization {
   ConsentStatus status = 7;
   string jurisdiction = 8;
   int64 version = 9;
+  // Original owner provenance; never exposes raw evidence or Access tokens.
+  string source_code = 10;
+  string legal_basis_code = 11;
+  int64 effective_from_unix_nanos = 12;
+  optional int64 expires_at_unix_nanos = 13;
+  optional int64 withdrawn_at_unix_nanos = 14;
 }
 
 message EvaluateConsentRequest {
@@ -58,6 +64,8 @@ message EvaluateConsentRequest {
 message EvaluateConsentResponse {
   bool allowed = 1;
   EvaluationReason reason = 2;
+  // Tenant-scoped authorizations that determined the original owner's decision.
+  repeated string determining_authorization_ids = 3;
 }
 
 message SuppressCommunicationRequest {

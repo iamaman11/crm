@@ -44,6 +44,7 @@ const noGrant=await fixtureRpc(dispatch, consent.evaluateConsent, viewer, consen
 assert.equal(noGrant.status,200,formatRpcFailure(noGrant));
 assert.equal(noGrant.body.allowed,false,"no source-backed GRANT is available");
 assert.equal(noGrant.body.reason,4,"NO_APPLICABLE_GRANT");
+assert.deepEqual(noGrant.body.determiningAuthorizationIds,[]);
 const denyInput={authorizationId:"consent-mid-"+randomUUID(),
   ...consentScope,jurisdiction:"eu",
   precondition:{idempotencyKey:"connect-consent-deny-mid"}};
@@ -58,6 +59,9 @@ assert.equal(suppressed.status,200,formatRpcFailure(suppressed));
 assert.equal(suppressed.body.authorization?.effect,2,"DENY only");
 assert.equal(suppressed.body.authorization?.status,1,"ACTIVE");
 assert.equal(suppressed.body.authorization?.partyId,id);
+assert.equal(suppressed.body.authorization?.sourceCode,"crm.access.operator");
+assert.equal(suppressed.body.authorization?.legalBasisCode,"operational.suppression");
+assert.ok((suppressed.body.authorization?.effectiveFromUnixNanos??0n)>0n);
 assert.equal(suppressed.body.receipt?.resourceVersion,1n);
 assert.equal(suppressed.body.receipt?.replayed,false);
 assert.equal(suppressed.body.receipt?.requestId,suppressed.headers.get("x-request-id"));
@@ -70,6 +74,7 @@ const consentDenied=await fixtureRpc(dispatch, consent.evaluateConsent, viewer, 
 assert.equal(consentDenied.status,200,formatRpcFailure(consentDenied));
 assert.equal(consentDenied.body.allowed,false);
 assert.equal(consentDenied.body.reason,2,"ACTIVE_DENY");
+assert.deepEqual(consentDenied.body.determiningAuthorizationIds,[denyInput.authorizationId]);
 const otherScope=await fixtureRpc(dispatch, consent.evaluateConsent, admin, {
   ...consentScope,purpose:"marketing.unrelated"});
 assert.equal(otherScope.status,200);
@@ -148,6 +153,9 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const granted=await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, admin, r3Grant);
  assert.equal(granted.status,200,formatRpcFailure(granted));
  assert.equal(granted.body.authorization?.effect,1);
+ assert.equal(granted.body.authorization?.sourceCode,"cloudflare.access.email");
+ assert.equal(granted.body.authorization?.legalBasisCode,"consent.affirmative");
+ assert.ok((granted.body.authorization?.effectiveFromUnixNanos??0n)>0n);
  assert.equal((await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, admin, r3Grant)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch, consent.evaluateConsent, viewer, r3Scope)).body.allowed,true);
  const r3Withdraw={authorizationId:r3Id,
@@ -156,6 +164,8 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const revoked=await fixtureRpc(dispatch, consent.withdrawConsentAuthorization, knownService, r3Withdraw);
  assert.equal(revoked.status,200,formatRpcFailure(revoked));
  assert.equal(revoked.body.authorization?.status,2);
+ assert.equal(revoked.body.authorization?.sourceCode,granted.body.authorization?.sourceCode);
+ assert.ok((revoked.body.authorization?.withdrawnAtUnixNanos??0n)>0n);
  assert.equal((await fixtureRpc(dispatch, consent.withdrawConsentAuthorization, knownService, r3Withdraw)).body.receipt?.replayed,true);
  assert.equal((await sendFixtureRpc(dispatch, consent.withdrawConsentAuthorization, admin, {
    ...r3Withdraw,precondition:{expectedVersion:1n,
@@ -164,6 +174,7 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const deniedAfter=await fixtureRpc(dispatch, consent.evaluateConsent, viewer, r3Scope);
  assert.equal(deniedAfter.body.allowed,false);
  assert.equal(deniedAfter.body.reason,3);
+ assert.deepEqual(deniedAfter.body.determiningAuthorizationIds,[r3Id]);
  const secondId="r3-consent-renew-"+randomUUID();
  const second={...r3Grant,authorizationId:secondId,
    precondition:{idempotencyKey:"r3-grant2-"+secondId}};
@@ -302,6 +313,8 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const agentGranted=await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, knownService, agentGrant);
  assert.equal(agentGranted.status,200,formatRpcFailure(agentGranted));
  assert.equal(agentGranted.body.authorization?.effect,1);
+ assert.equal(agentGranted.body.authorization?.sourceCode,"crm.dev.agent");
+ assert.equal(agentGranted.body.authorization?.legalBasisCode,"consent.test.agent");
  assert.equal((await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, knownService, agentGrant)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch, consent.evaluateConsent, viewer, agentScope)).body.allowed,true);
  const agentState=string((await sql("SELECT state FROM crm_consent_records WHERE id=?",agentId))[0]?.state);

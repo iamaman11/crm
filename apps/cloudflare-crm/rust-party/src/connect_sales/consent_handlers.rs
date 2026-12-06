@@ -40,6 +40,7 @@ impl consent_wire::ConsentAuthorizationService for ConsentV2Service {
         RpcResponse::ok(consent_wire::EvaluateConsentResponse {
             allowed: decision.allowed,
             reason: reason.into(),
+            determining_authorization_ids: decision.determining_ids,
             ..Default::default()
         })
     }

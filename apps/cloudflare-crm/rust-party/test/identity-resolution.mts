@@ -251,7 +251,7 @@ export async function verifyIdentityResolution(
  // Names alone must not create candidate evidence. With 16 shared-email
  // contacts there are 120 pairs, exceeding the former 100-pair cap.
  const scalePrefix="w8-identity-scale-"+randomUUID()+"-";
- const scaleParties=Array.from({length:16},(_,i)=>scalePrefix+i);
+ const scaleParties=Array.from({length:16},(_,i)=>scalePrefix+String(i).padStart(2,"0"));
  for(const partyId of scaleParties){
    await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
      partyId,kind:PartyKind.PERSON,displayName:"Same name fixture",
@@ -272,7 +272,7 @@ export async function verifyIdentityResolution(
  for(const [index,partyId] of scaleParties.entries()){
    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
      contactPointId:scalePrefix+"contact-"+index,partyId,kind:ContactPointKind.EMAIL,
-     value:"w8-shared-"+scalePrefix+"@example.test",preferred:false,
+     value:scalePrefix+"@example.test",preferred:false,
      precondition:{idempotencyKey:"w8-scale-contact-"+partyId}});
  }
  // Disposable D1-only scale padding cloned from a real typed owner snapshot.
@@ -299,7 +299,11 @@ export async function verifyIdentityResolution(
  const scalePairs=scaled.map(c=>[c.firstParty?.partyId,c.secondParty?.partyId].join("|"));
  assert.equal(scalePairs.length,matches.length+120);
  assert.equal(new Set(scalePairs).size,scalePairs.length);
- assert.deepEqual(scalePairs,[...scalePairs].sort());
+ const pairKeys=scaled.map(c=>[c.firstParty?.partyId??"",c.secondParty?.partyId??""] as const);
+ for(let k=1;k<pairKeys.length;k++){
+   const [a,b]=pairKeys[k-1]!,[c,d]=pairKeys[k]!;
+   assert.ok(a<c||(a===c&&b<d),"candidate pages follow strict pair order");
+ }
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),scaleAudit);
  assert.equal((await fixtureRpc(dispatch,methods.findSharedEmailCandidates,tenantB,
    {page:{pageSize:25}})).body.candidates.length,0);
