@@ -1,6 +1,7 @@
 //! D1 operations for the original PrivacyCase domain. No HTTP/JSON business API.
-//! Verification and privacy execution remain outside this intake capability.
-use super::{access, bind, contact_points, now_nanos, parties};
+//! Signed own-scope preview is reference-only, not an execution authorization.
+use super::{access, bind, consents, contact_points, now_nanos, parties, party_relationships};
+use crm_consents::CONSENT_AUTHORIZATION_STATE_RETENTION_POLICY_ID;
 use crm_contact_points::{
     CONTACT_POINT_STATE_RETENTION_POLICY_ID, ContactPointKind, ContactPointStatus,
     VerificationState,
@@ -12,6 +13,7 @@ use crm_customer_privacy::{
 };
 use crm_module_sdk::{ActorId, DataClass, RecordId, RetentionPolicyId, SchemaVersion, TenantId};
 use crm_parties::{PARTY_STATE_RETENTION_POLICY_ID, PartyKind};
+use crm_party_relationships::PARTY_RELATIONSHIP_STATE_RETENTION_POLICY_ID;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -439,44 +441,62 @@ pub(super) async fn preview_own_scope(
             ErrorCode::PermissionDenied,
         )));
     }
-    // Indexed, owner-owned D1 list filters by tenant+party BEFORE LIMIT.
-    // Never silently truncate an incomplete subject inventory.
-    let (contacts, next) = contact_points::list_page_typed(
-        db,
-        tenant,
-        "",
-        100,
-        contact_points::ContactListFilters {
-            party: Some(id),
-            kind: None,
-            status: None,
-        },
-    )
-    .await?;
-    if next.is_some() {
-        return Ok(Err(Failure::domain(
-            "PRIVACY_SCOPE_CONTACT_BOUND_EXCEEDED",
-            ErrorCode::FailedPrecondition,
-        )));
+    // Each original owner filters by the verified tenant and exact Party
+    // before paging. The preview does not authorize or mutate any resource.
+    let mut contacts = Vec::new();
+    let mut contact_pages = 0u32;
+    let mut after = String::new();
+    loop {
+        let (page, next) = contact_points::list_page_typed(
+            db,
+            tenant,
+            &after,
+            100,
+            contact_points::ContactListFilters {
+                party: Some(id),
+                kind: None,
+                status: None,
+            },
+        )
+        .await?;
+        contact_pages += 1;
+        if page.iter().any(|point| point.party_ref().as_str() != id) {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CONTACT_OWNER_MISMATCH".into(),
+            ));
+        }
+        contacts.extend(page);
+        let Some(next) = next else { break };
+        if next <= after {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CURSOR_INVALID".into(),
+            ));
+        }
+        after = next;
     }
     let now = now_nanos();
-    let currently_owned = contacts.iter().any(|point| {
-        point.kind() == ContactPointKind::Email
+    let owned_contact = |point: &crm_contact_points::ContactPoint, at: i64| {
+        point.party_ref().as_str() == id
+            && point.kind() == ContactPointKind::Email
             && point.status() == ContactPointStatus::Active
             && point.normalized_value() == email
-            && point.is_valid_at(now)
+            && point.is_valid_at(at)
             && matches!(
                 point.verification(),
                 VerificationState::Verified(evidence)
                     if evidence.evidence_ref().starts_with("access-email:")
             )
-    });
-    if !currently_owned {
+    };
+    let Some(ownership_contact_id) = contacts
+        .iter()
+        .find(|point| owned_contact(point, now))
+        .map(|point| point.contact_point_id().as_str().to_owned())
+    else {
         return Ok(Err(Failure::domain(
             "PRIVACY_SUBJECT_OWNERSHIP_REQUIRED",
             ErrorCode::PermissionDenied,
         )));
-    }
+    };
     let as_scope_error = |error: crm_customer_privacy::PrivacyScopeError| {
         worker::Error::RustError(error.code().into())
     };
@@ -519,12 +539,84 @@ pub(super) async fn preview_own_scope(
             .map_err(as_scope_error)?,
         );
     }
+    // Consent evidence is retained, including withdrawals; no raw evidence
+    // token or communication permission is projected into the privacy response.
+    let mut consent_resources = Vec::new();
+    let mut consent_pages = 0u32;
+    let mut after = String::new();
+    loop {
+        let (page, next) =
+            consents::list_page_typed(db, tenant, &after, 100, Some(id)).await?;
+        consent_pages += 1;
+        for authorization in &page {
+            if authorization.party_ref().as_str() != id {
+                return Err(worker::Error::RustError(
+                    "PRIVACY_SCOPE_CONSENT_OWNER_MISMATCH".into(),
+                ));
+            }
+            consent_resources.push(
+                ScopeResource::new(
+                    "crm.consents.authorization",
+                    id_as_record(authorization.authorization_id().as_str())?,
+                    version(authorization.version())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention(CONSENT_AUTHORIZATION_STATE_RETENTION_POLICY_ID)?,
+                )
+                .map_err(as_scope_error)?,
+            );
+        }
+        let Some(next) = next else { break };
+        if next <= after {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CURSOR_INVALID".into(),
+            ));
+        }
+        after = next;
+    }
+    // Both endpoints are authoritative original-owner references. Expose the
+    // relationship ID/version only, never the counterparty's personal data.
+    let mut relationship_resources = Vec::new();
+    let mut relationship_pages = 0u32;
+    let mut after = String::new();
+    loop {
+        let (page, next) =
+            party_relationships::list_page_typed(db, tenant, &after, 100, Some(id), None).await?;
+        relationship_pages += 1;
+        for relationship in &page {
+            if relationship.from_party_ref().as_str() != id
+                && relationship.to_party_ref().as_str() != id
+            {
+                return Err(worker::Error::RustError(
+                    "PRIVACY_SCOPE_RELATIONSHIP_OWNER_MISMATCH".into(),
+                ));
+            }
+            relationship_resources.push(
+                ScopeResource::new(
+                    "crm.party-relationships.party-relationship",
+                    id_as_record(relationship.party_relationship_id().as_str())?,
+                    version(relationship.version())?,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    retention(PARTY_RELATIONSHIP_STATE_RETENTION_POLICY_ID)?,
+                )
+                .map_err(as_scope_error)?,
+            );
+        }
+        let Some(next) = next else { break };
+        if next <= after {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CURSOR_INVALID".into(),
+            ));
+        }
+        after = next;
+    }
     let registry = OwnerScopeRegistry::canonical_v2().map_err(as_scope_error)?;
     let communications = super::telegram_privacy::inventory(db, tenant, id).await?;
     let tenant_id = TenantId::try_new(tenant.to_owned())
         .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_TENANT_INVALID".into()))?;
     let cursor_digest: [u8; 32] = Sha256::digest(b"").into();
-    let mut contributions = Vec::with_capacity(3);
+    let mut contributions = Vec::with_capacity(5);
     let mut missing_owner_module_ids = Vec::new();
     for contract in registry.contracts() {
         let owner = contract.owner_module_id().as_str();
@@ -543,16 +635,18 @@ pub(super) async fn preview_own_scope(
             continue;
         }
         let resources = match owner {
-            "crm.parties" => Some(party_resources.clone()),
-            "crm.contact-points" => Some(contact_resources.clone()),
+            "crm.parties" => Some((party_resources.clone(), 1)),
+            "crm.contact-points" => Some((contact_resources.clone(), contact_pages)),
+            "crm.consents" => Some((consent_resources.clone(), consent_pages)),
+            "crm.party-relationships" => Some((relationship_resources.clone(), relationship_pages)),
             _ => None,
         };
-        let Some(resources) = resources else {
+        let Some((resources, pages)) = resources else {
             missing_owner_module_ids.push(owner.to_owned());
             continue;
         };
         let count = resources.len() as u64;
-        let proof = ContributionCompletenessProof::new(true, 1, count, count, cursor_digest)
+        let proof = ContributionCompletenessProof::new(true, pages, count, count, cursor_digest)
             .map_err(as_scope_error)?;
         contributions.push(
             OwnerScopeContribution::new(
@@ -571,6 +665,25 @@ pub(super) async fn preview_own_scope(
     if super::identity_resolution::has_active_lineage(db, tenant, id).await? {
         return Ok(Err(Failure::domain(
             "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let current_contact = contact_points::load(db, tenant, &ownership_contact_id).await?;
+    if current_contact
+        .as_ref()
+        .is_none_or(|point| !owned_contact(point, now_nanos()))
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SUBJECT_OWNERSHIP_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    if stored(db, tenant, case_id)
+        .await?
+        .is_none_or(|current| current.version() != case.version())
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SCOPE_CASE_CHANGED",
             ErrorCode::FailedPrecondition,
         )));
     }

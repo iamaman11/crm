@@ -32,6 +32,13 @@ const statuses:Partial<Record<PrivacyCaseStatus,string>>={
   [PrivacyCaseStatus.CANCELLED]:"Отменено",
   [PrivacyCaseStatus.FAILED_TERMINAL]:"Окончательная ошибка",
 };
+const evidenceLabels:Record<string,string>={
+  destroyable_subject_data:"Данные субъекта",
+  retain_minimized_evidence:"Сохраняемое минимальное доказательство",
+  immutable_required_evidence:"Обязательное неизменяемое доказательство",
+  derived_rebuildable_state:"Восстанавливаемая проекция",
+  crypto_shreddable_data:"Данные с уничтожаемым ключом"
+};
 export function PrivacyScreen() {
   const [cursor,setCursor]=useState("");
   const [selected,setSelected]=useState<PrivacyCase>();
@@ -90,10 +97,16 @@ export function PrivacyScreen() {
               До охвата всех владельцев экспорт и исполнение запрещены.</p>
             <p>Проверено владельцев: {scope.data.owners.length} из {scope.data.owners.length+scope.data.missingOwnerModuleIds.length}.
               Данных: {scope.data.resources.length}.</p>
+            <ul>{scope.data.owners.map(owner=><li key={owner.ownerModuleId}>
+              {owner.ownerModuleId}: {owner.resourceCount} · страниц {owner.pageCount}
+            </li>)}</ul>
             <ul>{scope.data.resources.map(r=>
-              <li key={r.ownerModuleId+":"+r.resourceId}>
+              <li key={r.ownerModuleId+":"+r.resourceType+":"+r.resourceId}>
                 {r.resourceType}: {r.resourceId} · версия {r.resourceVersion.toString()}
+                <p>{evidenceLabels[r.evidenceClass]??"Класс доказательства неизвестен"}
+                  {" · Политика хранения: "}{r.retentionPolicyId||"Не определена"}</p>
               </li>)}</ul>
+            <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
             <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.join(", ")}.</p>
           </Card>}
       </>}

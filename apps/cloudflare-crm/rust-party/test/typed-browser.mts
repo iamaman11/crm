@@ -2391,7 +2391,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      name:"Посмотреть предварительный состав моих данных",exact:true
    }).click();
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
-   await page.getByText(/Проверено владельцев: 3 из 10/).waitFor();
+   await page.getByText(/Проверено владельцев: 5 из 10/).waitFor();
    await expect(page.getByText(/Ещё не охвачены: crm\./)).toBeVisible();
    const afterScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;

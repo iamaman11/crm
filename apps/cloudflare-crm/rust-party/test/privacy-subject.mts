@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -97,9 +98,22 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
    ...ownProof,precondition:{expectedVersion:2n,idempotencyKey:"r4-privacy-verify-stale"}
  })).body.code,"failed_precondition");
- // R4a phase 2: the exact original canonical registry contains nine owners.
- // Only Parties and ContactPoints have current read-through contributions.
- // No durable ScopeSnapshot can be finalized from these two.
+ // Scope includes the original retained consent authorization, even after
+ // withdrawal. The preview is still incomplete and cannot execute erasure.
+ const ownConsentId="privacy-consent-"+randomUUID();
+ const consent=ConsentAuthorizationService.method;
+ await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,{
+   authorizationId:ownConsentId,partyId:pagingPersonId,contactPointId:r4Contact,
+   purpose:"privacy.fixture",jurisdiction:"eu",precondition:{idempotencyKey:"privacy-grant-"+randomUUID()}});
+ await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
+   authorizationId:ownConsentId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-withdraw-"+randomUUID()}});
+ const expectedRelationships=await sql(
+   "SELECT id,version FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?) ORDER BY id",
+   "tenant-a",pagingPersonId,pagingPersonId);
+ const expectedConsents=await sql(
+   "SELECT id,version FROM crm_consent_records WHERE tenant=? AND party_id=? ORDER BY id",
+   "tenant-a",pagingPersonId);
+ const allAuditBefore=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n;
  const previewAuditBefore=(await sql("SELECT COUNT(*) AS n FROM crm_audit "+
    "WHERE tenant_id='tenant-a' AND subject_id='"+ownCaseId+"'"))[0]?.n;
  assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,viewer,{caseId:ownCaseId}))
@@ -118,12 +132,21 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(preview.body.canonicalPartyId,pagingPersonId);
  assert.equal(preview.body.registryDigest?.length,32);
  assert.deepEqual(preview.body.owners.map(o=>o.ownerModuleId),
-   ["crm.communications","crm.contact-points","crm.parties"],"Use the current canonical owner registry order");
- assert.equal(preview.body.owners.length,3);
+   ["crm.communications","crm.consents","crm.contact-points","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
+ assert.equal(preview.body.owners.length,5);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.communications")?.resourceCount,0,
    "A verified subject with no linked Telegram identity has an empty Communications inventory");
- assert.equal(preview.body.missingOwnerModuleIds.length,7);
- assert.ok(preview.body.missingOwnerModuleIds.includes("crm.consents"));
+ assert.equal(preview.body.missingOwnerModuleIds.length,5);
+ assert.ok(!preview.body.missingOwnerModuleIds.includes("crm.consents"));
+ assert.ok(preview.body.owners.every(o=>o.pageCount>=1));
+ const scopedConsents=preview.body.resources.filter(x=>x.ownerModuleId==="crm.consents");
+ assert.deepEqual(scopedConsents.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedConsents);
+ assert.ok(scopedConsents.some(x=>x.resourceId===ownConsentId&&x.resourceVersion===2n));
+ assert.ok(scopedConsents.every(x=>x.evidenceClass==="immutable_required_evidence"&&
+   x.retentionPolicyId==="crm.consents.authorization_evidence"));
+ const scopedRelationships=preview.body.resources.filter(x=>x.ownerModuleId==="crm.party-relationships");
+ assert.deepEqual(scopedRelationships.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedRelationships);
+ assert.ok(scopedRelationships.every(x=>x.evidenceClass==="retain_minimized_evidence"));
  assert.ok(preview.body.missingOwnerModuleIds.includes("crm.identity-resolution"));
  assert.ok(preview.body.owners.every(o=>o.contributionDigest?.length===32));
  assert.ok(preview.body.resources.some(x=>x.resourceId===pagingPersonId
@@ -137,6 +160,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
    "WHERE tenant_id='tenant-a' AND subject_id='"+ownCaseId+"'"))[0]?.n,
    previewAuditBefore,"Read-only preview must never create an audit write");
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n,
+   allAuditBefore,"Owner scope reads must not write any audit");
  // A canonical link does not authorize disclosure of an unrelated Party.
  // Both current preview and replay of the old proof must fail closed while
  // the topology is active; unmerge retains the original verified binding.
@@ -204,7 +229,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
-   scope_complete:false,covered_owners:3,missing_owners:7,
+   scope_complete:false,covered_owners:5,missing_owners:5,
    versioned_owner_registry:true,owner_digests:true,tenant_isolation:true,
    unauthorized_denied:true,read_only_no_audit:true,not_export_eligible:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-signed-subject",result:"PASS",

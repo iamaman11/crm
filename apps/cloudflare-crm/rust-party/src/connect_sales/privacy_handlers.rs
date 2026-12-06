@@ -275,6 +275,8 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     resource_id: resource.resource_id().as_str().to_owned(),
                     resource_version: i64::try_from(resource.resource_version())
                         .map_err(|_| ConnectError::internal("Privacy scope version overflow"))?,
+                    evidence_class: resource.evidence_class().label().to_owned(),
+                    retention_policy_id: resource.retention_policy_id().as_str().to_owned(),
                     ..Default::default()
                 })
             })
@@ -288,6 +290,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     resource_count: u32::try_from(owner.resources().len())
                         .map_err(|_| ConnectError::internal("Privacy scope owner size overflow"))?,
                     contribution_digest: owner.digest().to_vec(),
+                    page_count: owner.completeness().page_count(),
                     ..Default::default()
                 })
             })
