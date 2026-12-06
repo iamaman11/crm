@@ -99,7 +99,7 @@ export {
   TelegramAccountMode, TelegramAccountStatus, TelegramAccountPermission,
   TelegramAccountGrantStatus, TelegramConnectionPhase,
   TelegramConversationStatus, TelegramConversationLinkSource,
-  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramOutboxStatus,
+  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramMediaKind, TelegramOutboxStatus,
 } from "../gen/crm/communications/v2/telegram_pb";
 export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";

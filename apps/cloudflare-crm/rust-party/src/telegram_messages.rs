@@ -1099,7 +1099,21 @@ async fn upsert_runtime_message(
     .first::<OutboxMessageLink>(None)
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
-    let text = message.text.take().map(Zeroizing::new);
+    use crate::telegram_runtime_contract::RuntimeMediaKind;
+    let media_kind = if message.deleted {
+        None
+    } else {
+        message.media_kind.map(|kind| match kind {
+            RuntimeMediaKind::Photo => "photo",
+            RuntimeMediaKind::Document => "document",
+            RuntimeMediaKind::Unsupported => "unsupported",
+        })
+    };
+    let text = message
+        .text
+        .take()
+        .or_else(|| media_kind.map(|_| String::new()))
+        .map(Zeroizing::new);
     if text.is_none() && !message.deleted && outbox.is_none() {
         return Ok(());
     }
@@ -1242,9 +1256,9 @@ async fn upsert_runtime_message(
                 "INSERT INTO crm_telegram_messages \
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
-                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id) \
+                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id,media_kind) \
                  SELECT ?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
-                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,? \
+                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?,? \
                  WHERE EXISTS (SELECT 1 FROM crm_telegram_accounts a \
                    WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
                    AND a.status IN ('active','sync_gap'))",
@@ -1269,6 +1283,7 @@ async fn upsert_runtime_message(
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(&recorded_by),
                     JsValue::from_str(&stored_request_id),
+                    media_kind.map_or(JsValue::NULL, JsValue::from_str),
                     JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&account.generation),
@@ -1309,7 +1324,7 @@ async fn upsert_runtime_message(
         Some(existing) if message.deleted && existing.state != "tombstoned" => {
             let update = bind(
                 db,
-                "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL,\
+                "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL,media_kind=NULL,\
                  encryption_key_version=NULL,deleted_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
                  WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
@@ -1358,7 +1373,7 @@ async fn upsert_runtime_message(
                 .unwrap_or((None, None, None));
             let update = bind(
                 db,
-                "UPDATE crm_telegram_messages SET state='edited',body_ciphertext=?,body_nonce=?,\
+                "UPDATE crm_telegram_messages SET state='edited',body_ciphertext=?,body_nonce=?,media_kind=?,\
                  encryption_key_version=CAST(? AS INTEGER),edited_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
                  WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
@@ -1368,6 +1383,7 @@ async fn upsert_runtime_message(
                 &[
                     ciphertext.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
                     nonce.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
+                    media_kind.map_or(JsValue::NULL, JsValue::from_str),
                     version.map_or(JsValue::NULL, |value| JsValue::from_f64(f64::from(value))),
                     JsValue::from_str(&edited_at.unwrap_or(now).to_string()),
                     JsValue::from_str(request_id),
@@ -2789,6 +2805,7 @@ mod tests {
             sent_at: 100,
             edited_at: None,
             text: None,
+            media_kind: None,
             deleted: true,
         }];
         assert!(validate_page_cursor(Some(previous), &items, Some(next), true, 2).is_ok());

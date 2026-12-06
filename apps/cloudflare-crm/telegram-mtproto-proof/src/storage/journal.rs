@@ -24,6 +24,8 @@ pub(super) struct MessageRecord {
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archived_text_hash: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_kind: Option<crate::runtime_contract::RuntimeMediaKind>,
     deleted: bool,
 }
 
@@ -101,7 +103,8 @@ impl IndexPartition {
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
                 || message.text.is_some()
-                || (message.deleted && message.archived_text_hash.is_some())
+                || (message.deleted
+                    && (message.archived_text_hash.is_some() || message.media_kind.is_some()))
             {
                 return Err(StoreError::Corrupt);
             }
@@ -277,7 +280,9 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
                 || (message.deleted
-                    && (message.text.is_some() || message.archived_text_hash.is_some()))
+                    && (message.text.is_some()
+                        || message.archived_text_hash.is_some()
+                        || message.media_kind.is_some()))
                 || (message.text.is_some() && message.archived_text_hash.is_some())
                 || (message.archived_text_hash.is_some()
                     && !snapshot
@@ -421,7 +426,9 @@ impl ProofJournal {
                     .filter(|(_, message)| {
                         !message.outgoing
                             && !message.deleted
-                            && (message.text.is_some() || message.archived_text_hash.is_some())
+                            && (message.text.is_some()
+                                || message.archived_text_hash.is_some()
+                                || message.media_kind.is_some())
                     })
                     .map(|(_, message)| InboundIdentity {
                         peer_user_id: message.peer_user_id,
@@ -492,6 +499,7 @@ impl ProofJournal {
                         sent_at: message.sent_at,
                         edited_at: message.edited_at,
                         text: message.text.clone(),
+                        media_kind: message.media_kind,
                         deleted: message.deleted,
                     })
                     .collect::<Vec<_>>();
@@ -828,7 +836,7 @@ impl ProofJournal {
                         .messages
                         .get(&message_key(inbound.peer_user_id, inbound.message_id))
                         .is_some_and(|message| {
-                            !message.outgoing && (message.deleted || message.text.is_some() || message.archived_text_hash.is_some())
+                            !message.outgoing && (message.deleted || message.text.is_some() || message.archived_text_hash.is_some() || message.media_kind.is_some())
                         })
                     || snapshot.replies.values().any(|reply| match reply.state {
                         ReplyState::Accepted { .. } | ReplyState::Sending | ReplyState::Unknown => false,
@@ -943,6 +951,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 edited_at: *edited_at,
                 text: Some(text.to_string()),
                 archived_text_hash: None,
+                media_kind: None,
                 deleted: false,
             },
         ),
@@ -952,6 +961,8 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             outgoing,
             sent_at,
             edited_at,
+            media_kind,
+            caption,
         } => upsert_message(
             snapshot,
             *peer_user_id,
@@ -963,8 +974,9 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 outgoing: *outgoing,
                 sent_at: *sent_at,
                 edited_at: *edited_at,
-                text: None,
+                text: caption.as_ref().map(|value| value.to_string()),
                 archived_text_hash: None,
+                media_kind: Some(*media_kind),
                 deleted: false,
             },
         ),
@@ -980,6 +992,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 text.zeroize();
             }
             message.archived_text_hash = None;
+            message.media_kind = None;
             if !message.deleted {
                 message.change_revision = snapshot
                     .revision
@@ -1048,10 +1061,17 @@ fn upsert_message(
         if current.deleted || current.edited_at > next.edited_at {
             return Ok(());
         }
-        if current.edited_at == next.edited_at {
+        // Older journals recorded unsupported content without metadata.
+        // Enrich only that empty, non-deleted legacy observation on replay.
+        let legacy_unsupported = current.media_kind.is_none()
+            && current.text.is_none()
+            && current.archived_text_hash.is_none()
+            && next.media_kind.is_some();
+        if current.edited_at == next.edited_at && !legacy_unsupported {
             if let Some(hash) = current.archived_text_hash {
-                return if next
-                    .text
+                return if current.media_kind == next.media_kind
+                    && next
+                        .text
                     .as_deref()
                     .is_some_and(|text| text_hash(text) == hash)
                 {
@@ -1367,6 +1387,60 @@ mod tests {
         journal
             .mark_sending_at(10, next_inbound, &next, 133)
             .unwrap();
+    }
+
+    #[test]
+    fn unavailable_media_caption_survives_projection_and_delete() {
+        use crate::runtime_contract::RuntimeMediaKind;
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (_session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        let event = || RecoveryEvent::UnsupportedMessage {
+            peer_user_id: 20,
+            message_id: 17,
+            outgoing: false,
+            sent_at: 101,
+            edited_at: None,
+            media_kind: RuntimeMediaKind::Document,
+            caption: Some(Zeroizing::new("caption".into())),
+        };
+        journal
+            .0
+            .change(|snapshot| apply_event(snapshot, &event()))
+            .unwrap();
+        let (items, cursor, _, _) = journal.messages_after(None, 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].media_kind, Some(RuntimeMediaKind::Document));
+        assert_eq!(items[0].text.as_deref(), Some("caption"));
+        journal.acknowledge_messages(cursor.unwrap()).unwrap();
+        journal
+            .0
+            .change(|snapshot| apply_event(snapshot, &event()))
+            .unwrap();
+        assert!(journal.messages_after(cursor, 10).unwrap().0.is_empty());
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Deleted {
+                        peer_user_id: 20,
+                        message_id: 17,
+                    },
+                )
+            })
+            .unwrap();
+        let (items, _, _, _) = journal.messages_after(cursor, 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].deleted);
+        assert!(items[0].media_kind.is_none());
+        assert!(items[0].text.is_none());
     }
 
     #[test]

@@ -171,6 +171,15 @@ pub struct MessageCursor {
     pub message_id: i32,
 }
 
+/// Provider-observed media metadata only; no bytes or download authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMediaKind {
+    Photo,
+    Document,
+    Unsupported,
+}
+
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeMessage {
@@ -180,6 +189,8 @@ pub struct RuntimeMessage {
     pub sent_at: i32,
     pub edited_at: Option<i32>,
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<RuntimeMediaKind>,
     pub deleted: bool,
 }
 

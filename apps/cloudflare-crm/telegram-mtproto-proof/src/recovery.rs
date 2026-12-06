@@ -1,7 +1,7 @@
 //! Provider catch-up with one authoritative, caller-owned durable cursor.
 //! The proof never asks Grammers to advance session update state automatically.
 
-use crate::{NativeTransport, ProviderError, auth::IdentitySession};
+use crate::{NativeTransport, ProviderError, auth::IdentitySession, runtime_contract::RuntimeMediaKind};
 use grammers_client::peer::{Peer, User};
 use grammers_session::{Session, types::PeerInfo};
 use grammers_tl_types as tl;
@@ -109,6 +109,8 @@ pub enum RecoveryEvent {
         outgoing: bool,
         sent_at: i32,
         edited_at: Option<i32>,
+        media_kind: RuntimeMediaKind,
+        caption: Option<Zeroizing<String>>,
     },
     Deleted {
         peer_user_id: i64,
@@ -567,14 +569,21 @@ fn append_message(
         return Err(ProviderError::RecoveryPeerUnresolved);
     }
     seen.entry(message_id).or_default().insert(peer_user_id);
+    let media_kind = message.media.as_ref().map(|media| match media {
+        tl::enums::MessageMedia::Photo(_) => RuntimeMediaKind::Photo,
+        tl::enums::MessageMedia::Document(_) => RuntimeMediaKind::Document,
+        _ => RuntimeMediaKind::Unsupported,
+    });
     let text = Zeroizing::new(message.message);
-    if text.trim().is_empty() || message.media.is_some() {
+    if text.trim().is_empty() || media_kind.is_some() {
         page.events.push(RecoveryEvent::UnsupportedMessage {
             peer_user_id,
             message_id,
             outgoing: message.out,
             sent_at: message.date,
             edited_at: message.edit_date,
+            media_kind: media_kind.unwrap_or(RuntimeMediaKind::Unsupported),
+            caption: (!text.trim().is_empty()).then_some(text),
         });
     } else {
         page.events.push(RecoveryEvent::Text {

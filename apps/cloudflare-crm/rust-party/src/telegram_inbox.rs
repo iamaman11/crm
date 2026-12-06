@@ -254,6 +254,7 @@ pub struct TimelineRow {
     pub actor_membership_version: Option<String>,
     pub reply_permit_id: Option<String>,
     pub message_state: Option<MessageState>,
+    pub media_kind: Option<String>,
     pub outbox_state: Option<OutboxState>,
     pub recorded_at: Option<String>,
     pub edited_at: Option<String>,
@@ -323,7 +324,7 @@ pub async fn list_messages(
            NULL AS outbox_state,CAST(m.recorded_at AS TEXT) AS recorded_at,\
            CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
            NULL AS error_code,NULL AS retry_after,NULL AS updated_at,\
-           m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version \
+           m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version,m.media_kind \
            FROM crm_telegram_messages m JOIN accessible c \
            ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
            LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant \
@@ -336,7 +337,7 @@ pub async fn list_messages(
            o.actor_identity,CAST(o.actor_membership_version AS TEXT),o.reply_permit_id,\
            NULL,o.state,NULL,NULL,NULL,o.error_code,CAST(o.retry_after AS TEXT),\
            CAST(o.updated_at AS TEXT),o.body_ciphertext,o.body_nonce,o.encryption_key_version,\
-           CAST(o.version AS TEXT) FROM crm_telegram_outbox o JOIN accessible c \
+           CAST(o.version AS TEXT),NULL FROM crm_telegram_outbox o JOIN accessible c \
            ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
            WHERE NOT EXISTS (SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
              AND m.conversation_id=o.conversation_id AND m.provider_message_id=o.provider_message_id \
@@ -425,7 +426,7 @@ pub async fn get_outbox(
          NULL AS message_state,o.state AS outbox_state,NULL AS recorded_at,NULL AS edited_at,\
          NULL AS deleted_at,o.error_code,CAST(o.retry_after AS TEXT) AS retry_after,\
          CAST(o.updated_at AS TEXT) AS updated_at,o.body_ciphertext,o.body_nonce,\
-         o.encryption_key_version,CAST(o.version AS TEXT) AS version \
+         o.encryption_key_version,CAST(o.version AS TEXT) AS version,NULL AS media_kind \
          FROM crm_telegram_outbox o JOIN crm_telegram_accounts a \
            ON a.tenant=o.tenant AND a.account_id=o.account_id \
          WHERE o.tenant=? AND o.conversation_id=? AND o.outbox_id=? AND {access}"

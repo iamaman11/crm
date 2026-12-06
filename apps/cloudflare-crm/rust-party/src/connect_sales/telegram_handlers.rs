@@ -987,6 +987,14 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                 MessageState::Edited => S::TELEGRAM_MESSAGE_STATUS_EDITED,
                 MessageState::Tombstoned => S::TELEGRAM_MESSAGE_STATUS_TOMBSTONED,
             };
+            use telegram_wire::TelegramMediaKind as M;
+            let media_kind = match row.media_kind.as_deref() {
+                None => M::TELEGRAM_MEDIA_KIND_UNSPECIFIED,
+                Some("photo") => M::TELEGRAM_MEDIA_KIND_PHOTO,
+                Some("document") => M::TELEGRAM_MEDIA_KIND_DOCUMENT,
+                Some("unsupported") => M::TELEGRAM_MEDIA_KIND_UNSUPPORTED,
+                _ => return Err(ConnectError::internal("TELEGRAM_MEDIA_KIND_INVALID")),
+            };
             Entry::Message(
                 telegram_wire::TelegramMessage {
                     message_id: row.id,
@@ -1002,6 +1010,7 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                     reply_permit_id: row.reply_permit_id,
                     body_text,
                     status: status.into(),
+                    media_kind: media_kind.into(),
                     occurred_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
                     recorded_at: Some(required(
                         row.recorded_at.as_deref().and_then(timestamp_nanos),

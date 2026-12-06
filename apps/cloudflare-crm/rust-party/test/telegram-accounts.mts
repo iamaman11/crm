@@ -317,10 +317,15 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     cipher.final(), cipher.getAuthTag()]);
   await sql("INSERT INTO crm_telegram_messages " +
     "(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state," +
-    "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id) " +
+    "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id,media_kind) " +
     "VALUES('tenant-a',?,?,79,801,'inbound','telegram','received'," +
-    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?)",
+    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?,'document')",
     inboundId, conversationId, inboundAt, inboundAt, runtime, randomUUID());
+  const mediaTimeline = await fixtureRpc(dispatch, inbox.listMessages, viewer, {conversationId, page:{pageSize:50}});
+  const media = mediaTimeline.body.entries.find(({entry}) => entry.case === "message" && entry.value.messageId === inboundId);
+  assert.ok(media && media.entry.case === "message");
+  assert.equal(media.entry.value.mediaKind, 2);
+  assert.equal(media.entry.value.bodyText, "Synthetic Telegram inbound");
   // Project the same inbound observation into the shared inbox, then use
   // the real signed mutation to clear it. A read RPC cannot change the count.
   await sql("UPDATE crm_telegram_conversations SET unread_count=1,last_message_at=CAST(? AS INTEGER)," +

@@ -84,6 +84,14 @@ enum TelegramMessageOrigin {
   TELEGRAM_MESSAGE_ORIGIN_CRM_REPLY = 2;
 }
 
+// Metadata observed by the provider adapter; no attachment bytes are available.
+enum TelegramMediaKind {
+  TELEGRAM_MEDIA_KIND_UNSPECIFIED = 0;
+  TELEGRAM_MEDIA_KIND_PHOTO = 1;
+  TELEGRAM_MEDIA_KIND_DOCUMENT = 2;
+  TELEGRAM_MEDIA_KIND_UNSUPPORTED = 3;
+}
+
 enum TelegramMessageStatus {
   TELEGRAM_MESSAGE_STATUS_UNSPECIFIED = 0;
   TELEGRAM_MESSAGE_STATUS_RECEIVED = 1;
@@ -174,6 +182,7 @@ message TelegramMessage {
   google.protobuf.Timestamp edited_at = 14;
   google.protobuf.Timestamp deleted_at = 15;
   int64 version = 16;
+  TelegramMediaKind media_kind = 17;
 }
 
 message TelegramOutboxItem {

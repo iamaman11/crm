@@ -1,7 +1,7 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
-  TelegramMessageDirection,TelegramMessageStatus,TelegramOutboxStatus,
+  TelegramMessageDirection,TelegramMessageStatus,TelegramMediaKind,TelegramOutboxStatus,
   MemberRole,ContactPointKind,ContactPointStatus,TelegramAccountGrantStatus,
   type TelegramConversationEntry,type TelegramConversation,
 } from "@ultimate-crm/client/cloudflare";
@@ -51,6 +51,11 @@ function Message({item}:{item:TelegramConversationEntry}){
     return <li className={outgoing?styles.outgoing:styles.incoming}>
       <div className={styles.bubble}>
         <p>{value.status===TelegramMessageStatus.TOMBSTONED?"Сообщение удалено":value.bodyText}</p>
+        {value.mediaKind!==TelegramMediaKind.UNSPECIFIED&&<small>{
+          value.mediaKind===TelegramMediaKind.PHOTO?"Фото: файл недоступен в CRM":
+          value.mediaKind===TelegramMediaKind.DOCUMENT?"Документ: файл недоступен в CRM":
+          "Содержимое недоступно в CRM"
+        }</small>}
         <small>{dateText(value.occurredAt)}{value.status===TelegramMessageStatus.EDITED?" · изменено":""}
           {value.actorIdentity?" · "+value.actorIdentity:""}</small>
       </div>
