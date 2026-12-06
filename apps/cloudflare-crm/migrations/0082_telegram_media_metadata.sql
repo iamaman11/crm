@@ -186,6 +186,11 @@ CREATE TABLE crm_email_drafts (
   draft_id TEXT NOT NULL CHECK(length(draft_id) BETWEEN 1 AND 128),
   thread_id TEXT NOT NULL,
   parent_draft_id TEXT,
+  party_id TEXT,
+  contact_point_id TEXT,
+  contact_point_version INTEGER,
+  customer_account_id TEXT,
+  customer_account_version INTEGER,
   ciphertext BLOB NOT NULL CHECK(length(ciphertext)>=16),
   nonce BLOB NOT NULL CHECK(length(nonce)=12),
   key_version INTEGER NOT NULL CHECK(key_version>0),
@@ -197,6 +202,12 @@ CREATE TABLE crm_email_drafts (
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
   payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
   PRIMARY KEY(tenant,account_id,draft_id),
+  UNIQUE(tenant,draft_id),
+  CHECK((party_id IS NULL AND contact_point_id IS NULL AND contact_point_version IS NULL
+    AND customer_account_id IS NULL AND customer_account_version IS NULL)
+    OR (party_id IS NOT NULL AND contact_point_id IS NOT NULL AND contact_point_version>0
+    AND ((customer_account_id IS NULL AND customer_account_version IS NULL)
+      OR (customer_account_id IS NOT NULL AND customer_account_version>0)))),
   FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id),
   FOREIGN KEY(tenant,account_id,thread_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
   FOREIGN KEY(tenant,account_id,parent_draft_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
@@ -205,7 +216,19 @@ CREATE TABLE crm_email_drafts (
 );
 CREATE INDEX crm_email_draft_timeline ON crm_email_drafts(tenant,account_id,created_at DESC,draft_id DESC);
 CREATE INDEX crm_email_draft_thread ON crm_email_drafts(tenant,account_id,thread_id,created_at DESC,draft_id DESC);
+CREATE INDEX crm_email_draft_party ON crm_email_drafts(tenant,party_id,draft_id) WHERE party_id IS NOT NULL;
 CREATE TRIGGER crm_email_draft_insert_guard BEFORE INSERT ON crm_email_drafts BEGIN
+ SELECT CASE WHEN NEW.party_id IS NOT NULL AND NOT (
+  EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+    AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+  AND EXISTS (SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
+  AND EXISTS (SELECT 1 FROM crm_contact_point_records cp WHERE cp.tenant=NEW.tenant
+    AND cp.id=NEW.contact_point_id AND cp.party_id=NEW.party_id AND cp.version=NEW.contact_point_version
+    AND json_extract(cp.state,'$.kind')='email' AND json_extract(cp.state,'$.status')='active')
+  AND (NEW.customer_account_id IS NULL OR EXISTS (SELECT 1 FROM crm_account_records a
+    WHERE a.tenant=NEW.tenant AND a.id=NEW.customer_account_id AND a.primary_party=NEW.party_id
+      AND a.version=NEW.customer_account_version AND json_extract(a.state,'$.status')='active'))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_PARTY_LINK_INVALID') END;
  SELECT CASE WHEN EXISTS (SELECT 1 FROM crm_email_mutation_receipts r
   WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
  THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;

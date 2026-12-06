@@ -141,6 +141,41 @@ impl EmailDraftId {
     }
 }
 
+/// A reviewed reference to existing CRM owners, not automatic identity
+/// resolution or proof of mailbox ownership.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EmailDraftPartyLink {
+    party: crate::PartyReference,
+    contact: crate::ContactPointReference,
+    account: Option<RecordId>,
+}
+
+impl EmailDraftPartyLink {
+    pub fn try_new(
+        party: &str,
+        contact: &str,
+        account: Option<&str>,
+    ) -> Result<Self, SdkError> {
+        Ok(Self {
+            party: crate::PartyReference::try_new(party)?,
+            contact: crate::ContactPointReference::try_new(contact)?,
+            account: account.map(RecordId::try_new).transpose()?,
+        })
+    }
+
+    pub fn party(&self) -> &str {
+        self.party.as_str()
+    }
+
+    pub fn contact(&self) -> &str {
+        self.contact.as_str()
+    }
+
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_ref().map(RecordId::as_str)
+    }
+}
+
 /// A bounded local composition; not an outbound transport command.
 /// The body bound is in bytes to bound encrypted D1 rows and request memory.
 #[derive(Clone, PartialEq, Eq)]

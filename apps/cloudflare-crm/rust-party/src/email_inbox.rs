@@ -3,7 +3,7 @@
 use super::{access::Actor, bind, now_nanos, telegram_inbox::Page};
 use crm_communications::{
     AccountMode, ActorIdentity, EmailAccountId, EmailAddress, EmailDraftContent, EmailDraftId,
-    GrantId, GrantPermission, GrantSubject,
+    GrantId, GrantPermission, GrantSubject, EmailDraftPartyLink,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -419,6 +419,53 @@ pub struct CreateDraft {
     pub id: EmailDraftId,
     pub parent: Option<EmailDraftId>,
     pub content: EmailDraftContent,
+    pub party_link: Option<EmailDraftPartyLink>,
+}
+
+// Resolve the explicit review against the original ContactPoint and Account
+// owners. Version predicates in the write guard fence concurrent changes.
+async fn validate_draft_link(
+    db: &D1Database,
+    actor: &Actor,
+    link: &EmailDraftPartyLink,
+    recipient: &EmailAddress,
+) -> Result<(i64, Option<i64>)> {
+    use crm_contact_points::{ContactPointKind, ContactPointStatus};
+    use crm_customer_accounts::{AccountPartyRole, AccountStatus};
+
+    admin(db, actor).await?;
+    let point = super::contact_points::load(db, &actor.tenant, link.contact())
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::Invalid)?;
+    let now = now_nanos();
+    if point.party_ref().as_str() != link.party()
+        || point.kind() != ContactPointKind::Email
+        || point.status() != ContactPointStatus::Active
+        || point.normalized_value() != recipient.as_str()
+        || point.valid_from_unix_nanos().is_some_and(|time| time > now)
+        || point.valid_until_unix_nanos().is_some_and(|time| time <= now)
+    {
+        return Err(Error::Invalid);
+    }
+    let account_version = if let Some(id) = link.account() {
+        let account = super::accounts::load(db, &actor.tenant, id)
+            .await
+            .map_err(|_| Error::Storage)?
+            .ok_or(Error::Invalid)?;
+        if account.status() != AccountStatus::Active
+            || !account.party_associations().iter().any(|association| {
+                association.role() == AccountPartyRole::Primary
+                    && association.party().as_str() == link.party()
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        Some(account.version())
+    } else {
+        None
+    };
+    Ok((point.version(), account_version))
 }
 
 pub async fn create_draft(
@@ -441,8 +488,11 @@ pub async fn create_draft(
         input.content.body(),
     );
     let payload = Zeroizing::new(serde_json::to_string(&content).map_err(|_| Error::Storage)?);
-    let intent =
-        Zeroizing::new(serde_json::to_string(&(id, parent, &content)).map_err(|_| Error::Storage)?);
+    let link = input.party_link.as_ref();
+    let link_intent = link.map(|link| (link.party(), link.contact(), link.account()));
+    let intent = Zeroizing::new(
+        serde_json::to_string(&(id, parent, &content, link_intent)).map_err(|_| Error::Storage)?,
+    );
     let hash = email_draft_digest(env, &op.actor.tenant, account, &intent)
         .await
         .map_err(|_| Error::Storage)?;
@@ -456,6 +506,13 @@ pub async fn create_draft(
     if let Some(saved) = lookup(&db, op.actor, op.key).await? {
         return validate(saved);
     }
+    let (point_version, account_version) = if let Some(link) = link {
+        let (point, account) =
+            validate_draft_link(&db, op.actor, link, input.content.recipient()).await?;
+        (Some(point.to_string()), account.map(|version| version.to_string()))
+    } else {
+        (None, None)
+    };
     let (ciphertext, nonce, version) =
         encrypt_email_draft(env, &op.actor.tenant, account, id, &payload)
             .await
@@ -463,9 +520,9 @@ pub async fn create_draft(
     let result = bind(
         &db,
         "INSERT INTO crm_email_drafts(tenant,account_id,draft_id,thread_id,parent_draft_id,\
-         ciphertext,nonce,key_version,created_at,actor_identity,request_id,idempotency_key,payload_digest) \
+         ciphertext,nonce,key_version,created_at,actor_identity,request_id,idempotency_key,payload_digest,party_id,contact_point_id,contact_point_version,customer_account_id,customer_account_version) \
          SELECT ?1,?2,?3,COALESCE((SELECT thread_id FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4),?3),?4, \
-         ?5,?6,?7,CAST(?8 AS INTEGER),?9,?10,?11,?12 \
+         ?5,?6,?7,CAST(?8 AS INTEGER),?9,?10,?11,?12,?13,?14,CAST(?15 AS INTEGER),?16,CAST(?17 AS INTEGER) \
          WHERE EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=?1 AND x.account_id=?2 AND x.identity=?9 AND x.can_reply=1) \
          AND (?4 IS NULL OR EXISTS(SELECT 1 FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4)) \
          ON CONFLICT DO NOTHING",
@@ -482,6 +539,11 @@ pub async fn create_draft(
             j(op.request_id),
             j(op.key),
             j(&hash),
+            link.map_or(JsValue::NULL, |link| j(link.party())),
+            link.map_or(JsValue::NULL, |link| j(link.contact())),
+            point_version.as_deref().map_or(JsValue::NULL, j),
+            link.and_then(EmailDraftPartyLink::account).map_or(JsValue::NULL, j),
+            account_version.as_deref().map_or(JsValue::NULL, j),
         ],
     )
     .map_err(|_| Error::Storage)?
@@ -502,6 +564,9 @@ struct DraftRow {
     draft_id: String,
     thread_id: String,
     parent_draft_id: Option<String>,
+    party_id: Option<String>,
+    contact_point_id: Option<String>,
+    customer_account_id: Option<String>,
     actor_identity: String,
     created_at: String,
     ciphertext: Vec<u8>,
@@ -514,12 +579,13 @@ pub struct DraftView {
     pub draft_id: String,
     pub thread_id: String,
     pub parent_draft_id: Option<String>,
+    pub party_link: Option<EmailDraftPartyLink>,
     pub actor_identity: String,
     pub created_at: String,
     pub content: EmailDraftContent,
 }
 
-const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.actor_identity,\
+const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.party_id,d.contact_point_id,d.customer_account_id,d.actor_identity,\
     CAST(d.created_at AS TEXT) AS created_at,d.ciphertext,d.nonce,d.key_version";
 
 async fn decode_draft(
@@ -547,11 +613,20 @@ async fn decode_draft(
         body,
     )
     .map_err(|_| Error::Storage)?;
+    let party_link = match (row.party_id.as_deref(), row.contact_point_id.as_deref()) {
+        (Some(party), Some(contact)) => Some(
+            EmailDraftPartyLink::try_new(party, contact, row.customer_account_id.as_deref())
+                .map_err(|_| Error::Storage)?,
+        ),
+        (None, None) if row.customer_account_id.is_none() => None,
+        _ => return Err(Error::Storage),
+    };
     Ok(DraftView {
         account_id: account.as_str().to_owned(),
         draft_id: row.draft_id,
         thread_id: row.thread_id,
         parent_draft_id: row.parent_draft_id,
+        party_link,
         actor_identity: row.actor_identity,
         created_at: row.created_at,
         content,

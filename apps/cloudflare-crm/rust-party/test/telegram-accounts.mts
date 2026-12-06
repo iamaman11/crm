@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {
   EmailAccountMode,
@@ -177,6 +178,51 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   ]);
   const emailReceipts = await sql("SELECT count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND account_id=?", emailId);
   assert.equal(Number(emailReceipts[0]?.n), 5);
+  // A local draft can be associated only through explicit manual review and
+  // a current exact ContactPoint and optional primary Account.
+  const linkedPartyId = "party-email-" + randomUUID();
+  const linkedContactId = "contact-email-" + randomUUID();
+  const linkedAccountId = "customer-email-" + randomUUID();
+  await fixtureRpc(dispatch, PartyService.method.createParty, admin, {
+    partyId: linkedPartyId, kind: 2, displayName: "Email reviewed customer",
+    precondition: {idempotencyKey: randomUUID()},
+  });
+  await fixtureRpc(dispatch, ContactPointService.method.createContactPoint, admin, {
+    partyId: linkedPartyId, contactPointId: linkedContactId, kind: 1,
+    value: "Contact+tag@example.test", preferred: false, precondition: {idempotencyKey: randomUUID()},
+  });
+  await fixtureRpc(dispatch, AccountService.method.createAccount, admin, {
+    accountId: linkedAccountId, primaryPartyId: linkedPartyId, name: "Email reviewed account",
+    precondition: {idempotencyKey: randomUUID()},
+  });
+  const linkInput = {
+    ...draftInput, draftId: "email-draft-" + randomUUID(),
+    partyLink: {partyId: linkedPartyId, contactPointId: linkedContactId, customerAccountId: linkedAccountId},
+    precondition: {idempotencyKey: randomUUID()},
+  };
+  assert.equal((await fixtureRpcError(dispatch, emailRpc.createEmailDraft, owner, linkInput)).status,403);
+  await fixtureRpc(dispatch, emailRpc.createEmailGrant, admin, {
+    accountId: emailId, grantId: "email-grant-" + randomUUID(),
+    subject: {owner:{case:"assigneeIdentity",value:"native-a@example.test"}},
+    permission: EmailGrantPermission.REPLY, precondition: {idempotencyKey: randomUUID()},
+  });
+  const wrongLink = await fixtureRpcError(dispatch, emailRpc.createEmailDraft, admin, {
+    ...linkInput, recipient: "unrelated@example.test", precondition: {idempotencyKey: randomUUID()},
+  });
+  assert.equal(wrongLink.status,400);
+  const linkedDraft = await fixtureRpc(dispatch, emailRpc.createEmailDraft, admin, linkInput);
+  receipt(linkedDraft.body.receipt, linkedDraft, 1n);
+  const linkedRead = await fixtureRpc(dispatch, emailRpc.getEmailDraft, owner, {
+    accountId: emailId, draftId: linkInput.draftId,
+  });
+  assert.equal(linkedRead.body.draft?.partyLink?.partyId,linkedPartyId);
+  assert.equal(linkedRead.body.draft?.partyLink?.contactPointId,linkedContactId);
+  assert.equal(linkedRead.body.draft?.partyLink?.customerAccountId,linkedAccountId);
+  const linkedRow = (await sql("SELECT party_id,contact_point_id,contact_point_version,customer_account_id,customer_account_version FROM crm_email_drafts WHERE tenant='tenant-a' AND draft_id=?",linkInput.draftId))[0];
+  assert.equal(linkedRow?.party_id,linkedPartyId);
+  assert.equal(linkedRow?.customer_account_id,linkedAccountId);
+  assert.equal(Number(linkedRow?.contact_point_version),1);
+  assert.equal(Number(linkedRow?.customer_account_version),1);
   const accountId = "telegram-account-" + randomUUID();
   const activeAccountId = "telegram-account-" + randomUUID();
   const create = async (id: string, expectedId: bigint) => {

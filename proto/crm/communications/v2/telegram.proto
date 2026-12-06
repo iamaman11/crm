@@ -673,6 +673,13 @@ enum EmailDraftState {
   EMAIL_DRAFT_STATE_LOCAL_ONLY = 1;
 }
 
+// Explicit CRM reference selected after manual review of the recipient.
+message EmailDraftPartyLink {
+  string party_id = 1;
+  string contact_point_id = 2;
+  optional string customer_account_id = 3;
+}
+
 // A local draft has no RFC Message-ID, provider receipt or delivery attempt.
 message EmailDraft {
   string account_id = 1;
@@ -685,6 +692,7 @@ message EmailDraft {
   google.protobuf.Timestamp created_at = 8;
   EmailDraftState state = 9;
   int64 version = 10;
+  EmailDraftPartyLink party_link = 11;
 }
 
 message CreateEmailDraftRequest {
@@ -695,6 +703,7 @@ message CreateEmailDraftRequest {
   string subject = 5;
   string body = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
+  EmailDraftPartyLink party_link = 8;
 }
 
 message CreateEmailDraftResponse {

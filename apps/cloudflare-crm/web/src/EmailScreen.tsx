@@ -1,12 +1,13 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
 import {EmailAccountMode,EmailDraftState,EmailGrantPermission,MemberRole,
-  type EmailAccount,type EmailDraft} from "@ultimate-crm/client/cloudflare";
+  ContactPointKind,ContactPointStatus,type EmailAccount,type EmailDraft} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allOwners,ownerLabel,ownerWire} from "./ownerCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
+import {AccountPicker,PartyName,PartyPicker} from "./Pickers";
 import {emailHref,type EmailSelection} from "./routes";
 import styles from "./TelegramScreen.module.css";
 
@@ -104,40 +105,72 @@ function GrantCatalog({account,refresh}:{account:EmailAccount;refresh:Refresh}){
   </Card>;
 }
 
-function DraftComposer({account,parent,refresh}:{account:EmailAccount;parent:EmailDraft|undefined;refresh:Refresh}){
+function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;parent:EmailDraft|undefined;refresh:Refresh;admin:boolean}){
   const accountId=account.accountId;
   const [id,setId]=useState(newId);
   const [recipient,setRecipient]=useState(parent?.recipient??"");
   const [subject,setSubject]=useState(parent?.subject??"");
   const [body,setBody]=useState("");
+  const [link,setLink]=useState(false);
+  const [partyId,setPartyId]=useState("");
+  const [contactId,setContactId]=useState("");
+  const [customerAccountId,setCustomerAccountId]=useState("");
+  const [contactCursor,setContactCursor]=useState("");
+  const contacts=useQuery(useCallback((signal:AbortSignal)=>admin&&link&&partyId?
+    api.contactPoints.listContactPoints({partyId,kind:ContactPointKind.EMAIL,status:ContactPointStatus.ACTIVE,
+      page:{pageSize:100,pageToken:contactCursor}},{signal}):Promise.resolve(undefined),
+  [admin,link,partyId,contactCursor]));
   const mutation=useMutation({storageKey:"crm.email.draft.pending.v1:"+accountId,readOnlyRecovery:true,
     lookup:lookupEmailReceipt,refresh});
   const disabled=mutation.pending||mutation.busy||!account.canReply;
   const subjectBytes=new TextEncoder().encode(subject).length,bodyBytes=new TextEncoder().encode(body).length;
+  const canonicalRecipient=recipient.trim().replace(/@([^@]+)$/,(_match,domain:string)=>"@"+domain.toLowerCase());
+  const matches=contacts.data?.contactPoints.filter(point=>point.normalizedValue===canonicalRecipient)??[];
+  const validLink=!link||(admin&&!!partyId&&!!contactId&&!contacts.stale&&!contacts.busy&&
+    matches.some(point=>point.contactPointId===contactId));
   return <Card title={parent?"Продолжить локальную цепочку":"Новый черновик Email"}>
     <p>Сохранение не отправляет письмо. Внешний транспорт недоступен.</p>
     <form className={styles.composer+" "+styles.settingsForm} onSubmit={event=>{
       event.preventDefault();
-      if(disabled||!recipient.trim()||(!subject.trim()&&!body.trim())||subjectBytes>998||bodyBytes>65_536)return;
+      if(disabled||!validLink||!recipient.trim()||(!subject.trim()&&!body.trim())||subjectBytes>998||bodyBytes>65_536)return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.createEmailDraft>[0])=>api.emailInbox.createEmailDraft(input),{
         accountId,draftId:id,recipient:recipient.trim(),subject,body,
-        ...(parent?{parentDraftId:parent.draftId}:{}),precondition:{idempotencyKey:mutation.key}
+        ...(parent?{parentDraftId:parent.draftId}:{}),
+        ...(link?{partyLink:{partyId,contactPointId:contactId,...(customerAccountId?{customerAccountId}:{})}}:{}),
+        precondition:{idempotencyKey:mutation.key}
       },id),async()=>{const savedId=id;setId(newId());setBody("");await refresh();navigateTo(emailHref({accountId,draftId:savedId}));});
     }}>
       <label>Кому<input type="email" maxLength={254} required value={recipient} disabled={disabled}
-        onChange={event=>{setRecipient(event.target.value);mutation.changed();}}/></label>
+        onChange={event=>{setRecipient(event.target.value);setContactId("");mutation.changed();}}/></label>
       <label>Тема<input maxLength={998} value={subject} disabled={disabled}
         onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>
       <label>Текст письма<textarea rows={5} value={body} disabled={disabled}
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
+      {admin&&<label><input type="checkbox" checked={link} disabled={disabled}
+        onChange={event=>{setLink(event.target.checked);mutation.changed();}}/> Привязать клиента после ручной проверки</label>}
+      {admin&&link&&<>
+        <PartyPicker label="Участник Email" value={partyId} onSelect={id=>{setPartyId(id);setContactId("");setCustomerAccountId("");setContactCursor("");mutation.changed();}}/>
+        <QueryNotice query={contacts}/>
+        <label>Контакт Email<select required value={contactId} disabled={disabled||contacts.busy||contacts.stale}
+          onChange={event=>{setContactId(event.target.value);mutation.changed();}}>
+          <option value="">Выберите совпадающий адрес</option>
+          {matches.map(point=><option key={point.contactPointId} value={point.contactPointId}>{point.displayValue}</option>)}
+        </select></label>
+        {partyId&&(contactCursor||contacts.data?.pageInfo?.nextPageToken)&&<Paging busy={contacts.busy}
+          next={contacts.data?.pageInfo?.nextPageToken??""} onFirst={()=>{setContactCursor("");setContactId("");}}
+          onNext={()=>{setContactCursor(contacts.data?.pageInfo?.nextPageToken??"");setContactId("");}}/>}
+        <AccountPicker label="Клиент Email (необязательно)" value={customerAccountId} required={false}
+          onSelect={id=>{setCustomerAccountId(id);mutation.changed();}}/>
+        <small>Адрес должен совпадать с действующим контактом участника. Выбранный клиент должен быть связан с этим участником.</small>
+      </>}
       <small>{bodyBytes}/65536 байт · Только локальное хранение</small>
-      <Button type="submit" disabled={disabled||!recipient.trim()||(!subject.trim()&&!body.trim())||subjectBytes>998||bodyBytes>65_536}>Сохранить черновик</Button>
+      <Button type="submit" disabled={disabled||!validLink||!recipient.trim()||(!subject.trim()&&!body.trim())||subjectBytes>998||bodyBytes>65_536}>Сохранить черновик</Button>
     </form>
     <MutationNotice state={mutation}/>
   </Card>;
 }
 
-function DraftInbox({account,draftId,refresh}:{account:EmailAccount;draftId:string;refresh:Refresh}){
+function DraftInbox({account,draftId,refresh,admin}:{account:EmailAccount;draftId:string;refresh:Refresh;admin:boolean}){
   const accountId=account.accountId;
   const [cursor,setCursor]=useState("");
   const [thread,setThread]=useState("");
@@ -174,6 +207,9 @@ function DraftInbox({account,draftId,refresh}:{account:EmailAccount;draftId:stri
       {selected&&<>
         <p><strong>{selected.subject||"(без темы)"}</strong></p>
         <p>Кому: {selected.recipient}</p>
+        {selected.partyLink&&<p>Участник: <PartyName partyId={selected.partyLink.partyId}/> · ручная привязка
+          {selected.partyLink.customerAccountId&&<> · <a href={"#accounts/"+encodeURIComponent(selected.partyLink.customerAccountId)}>Карточка клиента</a></>}
+        </p>}
         <p>Автор CRM: {selected.authorIdentity} · {dateText(selected.createdAt)}</p>
         <p role="status">{selected.state===EmailDraftState.LOCAL_ONLY?"Локальный черновик — не отправлено":"Неизвестный статус"}</p>
         <div className={styles.bubble}><p>{detail.data?.body}</p></div>
@@ -184,7 +220,7 @@ function DraftInbox({account,draftId,refresh}:{account:EmailAccount;draftId:stri
       </>}
     </Card>}
     {account.canReply&&<>{parent&&<Button variant="secondary" onClick={()=>setParent(undefined)}>Новый отдельный черновик</Button>}
-      <DraftComposer key={parent?.draftId??"new"} account={account} parent={parent} refresh={reload}/>
+      <DraftComposer key={parent?.draftId??"new"} account={account} parent={parent} refresh={reload} admin={admin}/>
     </>}
     {!account.canReply&&<p>Доступ только для чтения.</p>}
   </>;
@@ -244,7 +280,7 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         {!accountId&&<FeedbackPanel tone="warning" title="Выберите Email-аккаунт"/>}
         {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
         {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={refresh}/>}
-        {account&&!manage&&account.canRead&&<DraftInbox key={account.accountId} account={account} draftId={draftId} refresh={refresh}/>}
+        {account&&!manage&&account.canRead&&<DraftInbox key={account.accountId} account={account} draftId={draftId} refresh={refresh} admin={!!admin}/>}
       </div>
     </div>}
   </>;
