@@ -292,12 +292,12 @@ impl ConditionPredicate {
                     Field::CurrentQueueId => case_queue.and_then(|f| f.current),
                     Field::PreviousOwnerKind => task_owner.and_then(|f| f.previous),
                     Field::CurrentOwnerKind => task_owner.and_then(|f| f.current),
-                    Field::PreviousAssigneeId => case_queue
-                        .or(task_owner)
-                        .and_then(|f| f.previous_assignee),
-                    Field::CurrentAssigneeId => case_queue
-                        .or(task_owner)
-                        .and_then(|f| f.current_assignee),
+                    Field::PreviousAssigneeId => {
+                        case_queue.or(task_owner).and_then(|f| f.previous_assignee)
+                    }
+                    Field::CurrentAssigneeId => {
+                        case_queue.or(task_owner).and_then(|f| f.current_assignee)
+                    }
                     Field::PreviousTeamId => {
                         case_queue.or(task_owner).and_then(|f| f.previous_team)
                     }
