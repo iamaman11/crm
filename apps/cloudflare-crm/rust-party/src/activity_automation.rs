@@ -229,7 +229,9 @@ impl RunRow {
             "committed" => Ok(RunDisposition::Committed),
             "pending" if self.cancel_request_id.is_some() => Ok(RunDisposition::Cancelled),
             "pending" if self.condition_outcome == "false" => Ok(RunDisposition::ConditionFalse),
-            "pending" if self.condition_outcome == "unknown" => Ok(RunDisposition::ConditionUnknown),
+            "pending" if self.condition_outcome == "unknown" => {
+                Ok(RunDisposition::ConditionUnknown)
+            }
             "pending" if self.receipt_exists == 1 => Ok(RunDisposition::ReconcileReceipt),
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
@@ -243,7 +245,9 @@ impl RunRow {
             {
                 Ok(RunDisposition::ApprovalBlocked)
             }
-            "pending" if self.wait_until_unix_millis > 0 && self.wait_released_at_unix_millis == 0 => {
+            "pending"
+                if self.wait_until_unix_millis > 0 && self.wait_released_at_unix_millis == 0 =>
+            {
                 Ok(RunDisposition::WaitingTime)
             }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
@@ -1132,7 +1136,12 @@ async fn execute_claimed(
             }
         }
         acquire_attempt(
-            db, context.tenant, &row, context.actor, context.request_id, context.now,
+            db,
+            context.tenant,
+            &row,
+            context.actor,
+            context.request_id,
+            context.now,
         )
         .await?;
     }
@@ -1399,12 +1408,16 @@ pub(super) async fn dispatch_scheduled(
     db: &D1Database,
     now: i64,
 ) -> Result<ScheduledSummary, ConnectError> {
-    let cursor = bind(db, "SELECT after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1", &[])
-        .map_err(|_| storage())?
-        .first::<ScheduledCursor>(None)
-        .await
-        .map_err(|_| storage())?
-        .ok_or_else(storage)?;
+    let cursor = bind(
+        db,
+        "SELECT after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1",
+        &[],
+    )
+    .map_err(|_| storage())?
+    .first::<ScheduledCursor>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(storage)?;
     let mut after = cursor.after_tenant;
     let mut tenants = scheduled_tenants(db, &after).await?;
     if tenants.is_empty() && !after.is_empty() {
@@ -1444,15 +1457,20 @@ pub(super) async fn dispatch_scheduled(
 }
 
 async fn scheduled_tenants(db: &D1Database, after: &str) -> Result<Vec<TenantRef>, ConnectError> {
-    bind(db, "SELECT id FROM crm_tenants WHERE id>? ORDER BY id LIMIT ?", &[
-        JsValue::from_str(after), JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
-    ])
-        .map_err(|_| storage())?
-        .all()
-        .await
-        .map_err(|_| storage())?
-        .results::<TenantRef>()
-        .map_err(|_| storage())
+    bind(
+        db,
+        "SELECT id FROM crm_tenants WHERE id>? ORDER BY id LIMIT ?",
+        &[
+            JsValue::from_str(after),
+            JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<TenantRef>()
+    .map_err(|_| storage())
 }
 
 async fn dispatch_tenant(
@@ -1862,8 +1880,14 @@ fn task_failure_kind(error: &activity_tasks::MutationFailure) -> &'static str {
             }
             _ => "rejected",
         },
-        activity_tasks::MutationFailure::Write(super::diagnostics::MutationFailure::Rejected(error)) => {
-            if error.retryable { "retryable" } else { "rejected" }
+        activity_tasks::MutationFailure::Write(super::diagnostics::MutationFailure::Rejected(
+            error,
+        )) => {
+            if error.retryable {
+                "retryable"
+            } else {
+                "rejected"
+            }
         }
         activity_tasks::MutationFailure::Write(
             super::diagnostics::MutationFailure::CommitUnconfirmed { .. },
@@ -2052,10 +2076,15 @@ pub(super) async fn decide_approval(
     let delegating = input.decision == "delegate";
     if input.rule_version < 1
         || !matches!(input.decision, "approve" | "reject" | "delegate")
-        || (delegating && (input.delegate_email.len() < 3 || input.delegate_email.len() > 254
-            || input.delegate_email.trim() != input.delegate_email
-            || input.delegate_email.to_ascii_lowercase().starts_with("service:")
-            || input.delegate_email.chars().any(char::is_control)))
+        || (delegating
+            && (input.delegate_email.len() < 3
+                || input.delegate_email.len() > 254
+                || input.delegate_email.trim() != input.delegate_email
+                || input
+                    .delegate_email
+                    .to_ascii_lowercase()
+                    .starts_with("service:")
+                || input.delegate_email.chars().any(char::is_control)))
         || (!delegating && !input.delegate_email.is_empty())
     {
         return Err(invalid("ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID"));
@@ -2120,7 +2149,10 @@ pub(super) async fn decide_approval(
         input.decision
     ]);
     if delegating {
-        intent.as_array_mut().ok_or_else(storage)?.push(json!(input.delegate_email));
+        intent
+            .as_array_mut()
+            .ok_or_else(storage)?
+            .push(json!(input.delegate_email));
     }
     let digest = format!(
         "{:x}",
@@ -2146,8 +2178,9 @@ pub(super) async fn decide_approval(
         });
     }
     if gate.gate_status != "waiting_approval"
-        || (delegating && ((slot == 1 && !gate.first_delegate.is_empty())
-            || (slot == 2 && !gate.second_delegate.is_empty())))
+        || (delegating
+            && ((slot == 1 && !gate.first_delegate.is_empty())
+                || (slot == 2 && !gate.second_delegate.is_empty())))
         || (slot == 1 && gate.first_decision.is_some())
         || (slot == 2
             && (gate.second_decision.is_some()
@@ -2244,8 +2277,9 @@ pub(super) async fn decide_approval(
         .ok_or_else(storage)?;
     let gate = fresh.approval_gate()?.ok_or_else(storage)?;
     if gate.gate_status != "waiting_approval"
-        || (delegating && ((slot == 1 && !gate.first_delegate.is_empty())
-            || (slot == 2 && !gate.second_delegate.is_empty())))
+        || (delegating
+            && ((slot == 1 && !gate.first_delegate.is_empty())
+                || (slot == 2 && !gate.second_delegate.is_empty())))
         || (slot == 1 && gate.first_decision.is_some())
         || (slot == 2 && gate.second_decision.is_some())
     {
