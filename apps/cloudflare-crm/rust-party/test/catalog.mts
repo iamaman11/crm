@@ -45,6 +45,17 @@ async function verifyCatalogBrowser(input:{
     "the UI must not silently choose a default Price Book version");
    assert.equal(await page.getByRole("button",{name:"Рассчитать",exact:true}).isDisabled(),true);
    await itemCard.click();
+   const exported=page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/GetCatalogItem")&&response.request().method()==="POST");
+   await page.getByRole("button",{name:"Экспорт выбранной версии",exact:true}).click();
+   const exportResponse=await exported;
+   assert.equal(exportResponse.status(),200);
+   assert.equal(exportResponse.headers()["x-crm-source-sha"],input.sourceSha);
+   const migrationField=page.getByLabel("Профиль переноса каталога",{exact:true});
+   await page.waitForFunction(()=>Array.from(document.querySelectorAll("textarea")).some(value=>value.value.includes('"profileVersion"')));
+   const migrationItems=parseCatalogItemProfile(await migrationField.inputValue());
+   assert.equal(migrationItems.length,1);
+   assert.equal(migrationItems[0]?.itemId,input.itemId);
+   assert.equal(migrationItems[0]?.sku,input.sku);
    const bookCard=page.getByRole("button",{name:new RegExp(input.bookVersionId)});
    await bookCard.click();
    await page.getByRole("button",{name:"Создать и опубликовать версию",exact:true}).waitFor({state:"visible",timeout:30000});
@@ -98,7 +109,7 @@ async function verifyCatalogBrowser(input:{
    await viewerBookCard.click();
    for(const label of [
     "Создать и опубликовать","Создать и опубликовать версию","Опубликовать черновую версию",
-    "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену"
+    "Создать прайс-лист","Создать новую версию","Опубликовать выбранную версию","Добавить цену","Экспорт выбранной версии","Импорт черновиков"
    ]){
     assert.equal(await viewerPage.getByRole("button",{name:label,exact:true}).count(),0,
      "Viewer must not see the catalog write action: "+label);
