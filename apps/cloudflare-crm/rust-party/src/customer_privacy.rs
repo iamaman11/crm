@@ -535,7 +535,8 @@ pub(super) async fn preview_own_scope(
         )
         .map_err(as_scope_error)?,
     ];
-    let (source_resources, source_pages) = parties::privacy_source_inventory(db, tenant, id).await?;
+    let (source_resources, source_pages) =
+        parties::privacy_source_inventory(db, tenant, id).await?;
     party_resources.extend(source_resources);
     let party_pages = source_pages
         .checked_add(1)

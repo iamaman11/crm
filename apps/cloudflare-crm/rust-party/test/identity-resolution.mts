@@ -517,6 +517,13 @@ export async function verifyIdentityCandidateScale(
  const rejected=await sendFixtureRpc(dispatch,methods.mergeParty,admin,overLimit,409);
  const rejectedDetail=decodeFixtureDetail(DomainErrorDetailSchema,records(record(await rejected.json()).details));
  assert.equal(rejectedDetail.domainCode,"IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED");
+ assert.equal(rejectedDetail.commitOutcome,MutationCommitOutcome.REJECTED);
+ assert.ok(rejectedDetail.requestId);
+ assert.equal(rejectedDetail.requestId,rejected.headers.get("x-request-id"));
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND id=?",
+   overLimit.operationId),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_reference_snapshots WHERE tenant='tenant-identity-scale' AND operation_id=?",
+   overLimit.operationId),0);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",
    overLimit.precondition.idempotencyKey),0);
  // Bypass application preflight in the disposable D1 fixture to prove

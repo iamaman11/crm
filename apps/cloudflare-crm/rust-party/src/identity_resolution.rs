@@ -745,10 +745,12 @@ pub(super) async fn create_merge_typed(
         return Ok(Err(MergeFault::domain(e.code, ErrorCode::Aborted)));
     }
     if incoming_path_at_limit(db, tenant, &source_party_id).await? {
-        return Ok(Err(MergeFault::domain(
+        // This is a confirmed pre-write domain rejection, not an uncertain
+        // D1 write. Preserve the owner code in the typed outcome detail.
+        return Ok(Err(MergeFault::Write(super::d1_write::rejected(
             "IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED",
-            ErrorCode::Aborted,
-        )));
+            crm_module_sdk::ErrorCategory::Conflict,
+        ))));
     }
     let state = merge_encode(&operation)?;
     // The native BEFORE INSERT trigger guards both Party versions and roots
