@@ -567,7 +567,8 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       assert.equal(exportConfigResponse.status(),200);
       assert.equal(exportConfigResponse.headers()["x-crm-source-sha"],f.sourceSha);
       const configField=catalogPage.getByLabel("Профиль переноса конфигураций",{exact:true});
-      await catalogPage.waitForFunction(()=>Array.from(document.querySelectorAll("textarea")).some(value=>value.value.includes('"profileVersion"')));
+      await catalogPage.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>("#catalog-configuration-profile")?.value.includes('"profileVersion"'));
+      assert.equal(await configField.count(),1,"The accessible configuration field name remains stable after export");
       const configs=parseConfigurationProfile(await configField.inputValue());
       assert.equal(configs[0]?.versionId,catalog.configurationVersionId);
       assert.ok(configs[0]);

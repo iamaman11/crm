@@ -102,7 +102,8 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.deepEqual(nextPeriod?.revisions.slice(0,2),after.body.contract?.revisions);
   const renewalReplay=await fixtureRpc(dispatch,rpc.amendContract,admin,renewal);
   assert.equal(renewalReplay.body.receipt?.replayed,true);
-  assert.equal(renewalReplay.body.receipt?.originalRequestId,renewed.body.receipt?.originalRequestId);
+  assert.ok(renewed.body.receipt?.requestId);
+  assert.equal(renewalReplay.body.receipt?.originalRequestId,renewed.body.receipt.requestId);
   assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,renewFromRevision:undefined})).status,409);
   const terminate={contractId,effectiveAt:ts(stop),reason:"Contract ending",precondition:pre(4n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,viewer,terminate)).status,403);

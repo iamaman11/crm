@@ -284,13 +284,16 @@ export function CatalogScreen() {
   }
 
   async function exportItemProfile() {
-    if(!selectedItem)return;
-    setError("");setMigrationResults([]);
+    if(!canWrite||!selectedItem||migrationBusy)return;
+    const item=selectedItem;
+    setMigrationBusy(true);setError("");setMigrationResults([]);
     try {
-      const result=await api.catalog.getCatalogItem({itemId:selectedItem.itemId,versionId:selectedItem.versionId});
-      if(!result.item)throw Error("Сервер не вернул выбранную версию.");
+      const result=await api.catalog.getCatalogItem({itemId:item.itemId,versionId:item.versionId});
+      if(result.item?.itemId!==item.itemId||result.item.versionId!==item.versionId)
+        throw Error("Сервер не подтвердил точную выбранную версию.");
       setMigrationProfile(exportCatalogItemProfile([result.item]));
     } catch(cause) {setError(errorText(cause));}
+    finally {setMigrationBusy(false);}
   }
 
   async function importItemProfile() {
@@ -652,8 +655,11 @@ export function CatalogScreen() {
     {canWrite&&<section className={styles.section}>
       <h2>Перенос позиций каталога</h2>
       <p>Профиль версии 1: экспорт выбранной точной версии, импорт позиций как новых черновиков в текущем рабочем пространстве. История и внешние доказательства не переносятся. Прайс-листы и конфигурации переносятся отдельно. Повтор того же профиля возвращает исходные квитанции; существующие позиции не перезаписываются. Каждая позиция подтверждается отдельно.</p>
-      <label>Профиль переноса каталога<textarea rows={8} value={migrationProfile}
-        disabled={migrationBusy} onChange={event=>setMigrationProfile(event.target.value)}/></label>
+      <div className={styles.profileField}>
+        <label htmlFor="catalog-item-profile">Профиль переноса каталога</label>
+        <textarea id="catalog-item-profile" rows={8} value={migrationProfile}
+          disabled={busy||migrationBusy} onChange={event=>setMigrationProfile(event.target.value)}/>
+      </div>
       <div className={styles.actions}>
         <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedItem}
           onClick={()=>void exportItemProfile()}>Экспорт выбранной версии</Button>
@@ -662,14 +668,22 @@ export function CatalogScreen() {
       </div>
       <h3>Перенос прайс-листа</h3>
       <p>Экспортируется точная опубликованная версия со всеми ценами. Импорт создаёт черновик с исходными идентификаторами; товары должны быть предварительно опубликованы, а указанные клиенты существовать в рабочем пространстве. История не восстанавливается. Каждая запись подтверждается отдельно.</p>
-      <label>Профиль переноса прайс-листа<textarea rows={8} value={bookProfile} disabled={migrationBusy} onChange={event=>setBookProfile(event.target.value)}/></label>
+      <div className={styles.profileField}>
+        <label htmlFor="catalog-price-book-profile">Профиль переноса прайс-листа</label>
+        <textarea id="catalog-price-book-profile" rows={8} value={bookProfile}
+          disabled={busy||migrationBusy} onChange={event=>setBookProfile(event.target.value)}/>
+      </div>
       <div className={styles.actions}>
         <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedBook?.publishedAt} onClick={()=>void exportBookProfile()}>Экспорт прайс-листа</Button>
         <Button type="button" disabled={busy||migrationBusy||!bookProfile.trim()} onClick={()=>void importBookProfile()}>Импорт прайс-листа в черновик</Button>
       </div>
       <h3>Перенос конфигураций</h3>
       <p>Точная опубликованная конфигурация: группы, варианты, комплекты и правила совместимости. Импорт создаёт черновики для уже опубликованных версий товаров, без перезаписи или автоматической публикации.</p>
-      <label>Профиль переноса конфигураций<textarea rows={8} value={configurationProfile} disabled={migrationBusy} onChange={event=>setConfigurationProfile(event.target.value)}/></label>
+      <div className={styles.profileField}>
+        <label htmlFor="catalog-configuration-profile">Профиль переноса конфигураций</label>
+        <textarea id="catalog-configuration-profile" rows={8} value={configurationProfile}
+          disabled={busy||migrationBusy} onChange={event=>setConfigurationProfile(event.target.value)}/>
+      </div>
       <div className={styles.actions}>
         <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedConfiguration?.publishedAt} onClick={()=>void exportSelectedConfiguration()}>Экспорт конфигурации</Button>
         <Button type="button" disabled={busy||migrationBusy||!configurationProfile.trim()} onClick={()=>void importConfigurations()}>Импорт конфигураций в черновики</Button>

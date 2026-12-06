@@ -51,7 +51,8 @@ async function verifyCatalogBrowser(input:{
    assert.equal(exportResponse.status(),200);
    assert.equal(exportResponse.headers()["x-crm-source-sha"],input.sourceSha);
    const migrationField=page.getByLabel("Профиль переноса каталога",{exact:true});
-   await page.waitForFunction(()=>Array.from(document.querySelectorAll("textarea")).some(value=>value.value.includes('"profileVersion"')));
+   await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>("#catalog-item-profile")?.value.includes('"profileVersion"'));
+   assert.equal(await migrationField.count(),1,"The accessible field name remains stable after export");
    const migrationItems=parseCatalogItemProfile(await migrationField.inputValue());
    assert.equal(migrationItems.length,1);
    assert.equal(migrationItems[0]?.itemId,input.itemId);
@@ -64,7 +65,8 @@ async function verifyCatalogBrowser(input:{
    assert.equal(exportedBook.status(),200);
    assert.equal(exportedBook.headers()["x-crm-source-sha"],input.sourceSha);
    const bookField=page.getByLabel("Профиль переноса прайс-листа",{exact:true});
-   await page.waitForFunction(()=>Array.from(document.querySelectorAll("textarea")).some(value=>value.value.includes('"priceEntries"')));
+   await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>("#catalog-price-book-profile")?.value.includes('"priceEntries"'));
+   assert.equal(await bookField.count(),1,"The accessible price-book field name remains stable after export");
    const exportedPrices=parsePriceBookProfile(await bookField.inputValue());
    assert.equal(exportedPrices.priceBook?.versionId,input.bookVersionId);
    assert.equal(exportedPrices.priceEntries.length,5);
