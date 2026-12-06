@@ -1637,10 +1637,18 @@ fn email_observation(
         observed_at: Some(required(timestamp_nanos(&item.observed_at))?).into(),
         root_message_id: item.root_message_id.clone(),
         thread_state: match item.thread_state {
-            Some(crate::email_inbox::ObservationThreadState::Root) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_ROOT.into(),
-            Some(crate::email_inbox::ObservationThreadState::Resolved) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_RESOLVED.into(),
-            Some(crate::email_inbox::ObservationThreadState::PendingReference) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_PENDING_REFERENCE.into(),
-            Some(crate::email_inbox::ObservationThreadState::Ambiguous) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_AMBIGUOUS.into(),
+            Some(crate::email_inbox::ObservationThreadState::Root) => {
+                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_ROOT.into()
+            }
+            Some(crate::email_inbox::ObservationThreadState::Resolved) => {
+                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_RESOLVED.into()
+            }
+            Some(crate::email_inbox::ObservationThreadState::PendingReference) => {
+                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_PENDING_REFERENCE.into()
+            }
+            Some(crate::email_inbox::ObservationThreadState::Ambiguous) => {
+                telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_AMBIGUOUS.into()
+            }
             None => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_UNSPECIFIED.into(),
         },
         ..Default::default()
@@ -1649,25 +1657,32 @@ fn email_observation(
 
 fn email_attachment_metadata(
     item: &crate::email_inbox::ObservationView,
-) -> std::result::Result<(bool, Vec<telegram_wire::EmailObservationAttachmentMetadata>), ConnectError> {
+) -> std::result::Result<(bool, Vec<telegram_wire::EmailObservationAttachmentMetadata>), ConnectError>
+{
     use crm_communications::AttachmentAvailability as A;
     use telegram_wire::AttachmentAvailability as W;
     let observed = item.attachments.is_some();
-    let attachments = item.attachments.as_deref().unwrap_or_default().iter().map(|attachment| {
-        let availability = match attachment.metadata.availability() {
-            A::MetadataOnly => W::ATTACHMENT_AVAILABILITY_METADATA_ONLY,
-            A::Quarantined => W::ATTACHMENT_AVAILABILITY_QUARANTINED,
-            A::Deleted => return Err(email_error(crate::email_inbox::Error::Storage)),
-        };
-        Ok(telegram_wire::EmailObservationAttachmentMetadata {
-            attachment_id: attachment.attachment_id.clone(),
-            source_observation_id: item.message_key.clone(),
-            media_type: attachment.metadata.media_type().to_owned(),
-            size_bytes: attachment.metadata.size_bytes(),
-            availability: availability.into(),
-            ..Default::default()
+    let attachments = item
+        .attachments
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|attachment| {
+            let availability = match attachment.metadata.availability() {
+                A::MetadataOnly => W::ATTACHMENT_AVAILABILITY_METADATA_ONLY,
+                A::Quarantined => W::ATTACHMENT_AVAILABILITY_QUARANTINED,
+                A::Deleted => return Err(email_error(crate::email_inbox::Error::Storage)),
+            };
+            Ok(telegram_wire::EmailObservationAttachmentMetadata {
+                attachment_id: attachment.attachment_id.clone(),
+                source_observation_id: item.message_key.clone(),
+                media_type: attachment.metadata.media_type().to_owned(),
+                size_bytes: attachment.metadata.size_bytes(),
+                availability: availability.into(),
+                ..Default::default()
+            })
         })
-    }).collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
     Ok((observed, attachments))
 }
 

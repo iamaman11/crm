@@ -1280,7 +1280,11 @@ pub async fn get_observation_thread(
     actor: &Actor,
     account: &EmailAccountId,
     message_key: &str,
-) -> Result<(ObservationView, crm_communications::EmailThreadResolution, Vec<ObservationView>)> {
+) -> Result<(
+    ObservationView,
+    crm_communications::EmailThreadResolution,
+    Vec<ObservationView>,
+)> {
     use crm_communications::{EmailThreadGraph, EmailThreadResolution as R};
     if !valid_observation_key(message_key) {
         return Err(Error::Invalid);
