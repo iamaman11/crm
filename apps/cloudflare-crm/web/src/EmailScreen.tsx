@@ -175,15 +175,16 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   const [cursor,setCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
   const [exactMessageId,setExactMessageId]=useState("");
+  const [contentQuery,setContentQuery]=useState("");
   const accountId=account.accountId;
   const list=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(exactMessageId){
+    if(exactMessageId||contentQuery){
       const result=await api.emailInbox.listEmailObservations({
-        accountId,exactMessageId,page:{pageSize:50,pageToken:cursor}
+        accountId,exactMessageId,contentQuery,page:{pageSize:50,pageToken:cursor}
       },{signal});
       return {
         items:result.observations.map(item=>({
-          threadId:item.rootMessageId??item.observationId,
+          threadId:item.observationId,
           state:item.threadState,
           messageCount:1n,
           latestObservation:item,
@@ -201,7 +202,7 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
       })),
       pageInfo:result.pageInfo,
     };
-  },[accountId,cursor,exactMessageId]));
+  },[accountId,cursor,exactMessageId,contentQuery]));
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
   [accountId,selected]));
@@ -218,12 +219,15 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   };
   return <><Card title="Почтовые цепочки и наблюдения">
     <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
-    <form className={styles.search} onSubmit={event=>{event.preventDefault();setExactMessageId(searchDraft.trim());setCursor("");}}>
-      <input aria-label="Точный Message-ID" placeholder="&lt;id@example.test&gt;" maxLength={998} value={searchDraft}
+    <form className={styles.search} onSubmit={event=>{event.preventDefault();setContentQuery("");setExactMessageId(searchDraft.trim());setCursor("");}}>
+      <input aria-label="Поиск писем" placeholder="Message-ID, тема, текст или участник" maxLength={998} value={searchDraft}
         onChange={event=>setSearchDraft(event.target.value)}/>
-      <Button type="submit" disabled={list.busy}>Найти письмо</Button>
-      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setExactMessageId("");setCursor("");}}>Сбросить</Button>
+      <Button type="submit" disabled={list.busy||!searchDraft.trim()}>Найти по Message-ID</Button>
+      <Button type="button" variant="secondary" disabled={list.busy||!searchDraft.trim()||Array.from(searchDraft.trim()).length>120}
+        onClick={()=>{setExactMessageId("");setContentQuery(searchDraft.trim());setCursor("");}}>Найти по содержимому</Button>
+      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setExactMessageId("");setContentQuery("");setCursor("");}}>Сбросить</Button>
     </form>
+    {contentQuery&&<p>Поиск в доступном почтовом аккаунте, по страницам сообщений. Даже на странице без совпадений могут быть следующие результаты.</p>}
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>
     <ul className={styles.dialogs}>{!list.busy&&!list.error&&list.data?.items.map(item=><li key={item.threadId}>
@@ -231,10 +235,12 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
         onClick={()=>navigateTo(emailHref({accountId,observationId:item.latestObservation.observationId}))}>
         <strong>{item.latestObservation.subject||"(без темы)"}</strong>
         <small>{item.latestObservation.sender} · {dateText(item.latestObservation.occurredAt)} · {
-          exactMessageId?"Точное совпадение по Message-ID":threadLabel(item.state,item.messageCount)}</small>
+          exactMessageId?"Точное совпадение по Message-ID":contentQuery?"Совпадение по содержимому":threadLabel(item.state,item.messageCount)}</small>
       </button>
     </li>)}</ul>
-    {!list.busy&&!list.error&&list.data?.items.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":"Сохранённых цепочек нет."}</p>}
+    {!list.busy&&!list.error&&list.data?.items.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":contentQuery?
+      (list.data?.pageInfo?.nextPageToken?"На этой странице совпадений нет. Продолжите поиск.":"На этой странице совпадений нет. Поиск завершён."):
+      "Сохранённых цепочек нет."}</p>}
     <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")}
       onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
     {selected&&<><QueryNotice query={detail}/>{!detail.busy&&!detail.error&&detail.data?.observation&&<>

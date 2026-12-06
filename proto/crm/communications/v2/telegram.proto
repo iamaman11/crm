@@ -837,6 +837,10 @@ message ListEmailObservationsRequest {
   // Exact case-sensitive RFC Message-ID, including angle brackets.
   // Empty selects ordinary timeline; exact search cannot use a page token.
   string exact_message_id = 3;
+  // Literal case-insensitive subject/body/participant search. Exclusive with
+  // exact_message_id. page_size bounds candidate inspection, not hit count;
+  // an empty response may have a next_page_token.
+  string content_query = 4;
 }
 
 message ListEmailObservationsResponse {

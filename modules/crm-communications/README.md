@@ -136,8 +136,11 @@ subjects never merge. The common channel Inbox uses the same scoped thread
 projection, one representative per resolved RFC thread; a search for an older
 member's opaque ID opens its thread. Local drafts remain distinct unsent records.
 The mailbox Inbox supports exact, case-sensitive Message-ID
-search using the mailbox-scoped keyed index after live access checks. No
-subject/body search or plaintext search index is provided. A local reply may
+search using the mailbox-scoped keyed index after live access checks. Literal
+case-insensitive subject/body/sender/recipient search decrypts only an authorized
+candidate page, advances the cursor even when no matches occur, and rechecks
+access before returning results. No plaintext search index or query persistence
+is introduced; the UI distinguishes candidate-page search from exact lookup. A local reply may
 refer to a stored inbound observation but remains unsent. Optional attachment
 metadata distinguishes unknown inventory from observed empty inventory, uses
 opaque message-scoped identifiers, and never claims file bytes, scanning,

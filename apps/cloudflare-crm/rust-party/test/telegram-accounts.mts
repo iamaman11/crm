@@ -264,6 +264,33 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(observedNext.body.observations[0]?.observationId,parentObservation);
   assert.equal(observedNext.body.observations[0]?.rootMessageId,parentMessageId);
   assert.equal(observedNext.body.observations[0]?.threadState,1);
+  // A bounded encrypted-content search can return an empty page with a
+  // continuation. It must not skip the older matching candidate.
+  const contentSearch={accountId:emailId,contentQuery:"PARENT BODY"};
+  const emptyContentPage=await fixtureRpc(dispatch,emailRpc.listEmailObservations,emailReaderJwt,{
+    ...contentSearch,page:{pageSize:1},
+  });
+  assert.deepEqual(emptyContentPage.body.observations,[]);
+  const contentToken=emptyContentPage.body.pageInfo?.nextPageToken;
+  assert.ok(contentToken,"the cursor advances over inspected rows, not matches");
+  const contentPage=await fixtureRpc(dispatch,emailRpc.listEmailObservations,emailReaderJwt,{
+    ...contentSearch,page:{pageSize:1,pageToken:contentToken},
+  });
+  assert.deepEqual(contentPage.body.observations.map(item=>item.observationId),[parentObservation]);
+  assert.ok(!contentPage.body.pageInfo?.nextPageToken);
+  const subjectSearch=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{
+    accountId:emailId,contentQuery:"OBSERVED TEST EMAIL",page:{pageSize:10},
+  });
+  assert.equal(subjectSearch.body.observations.length,2);
+  for(const token of [tenantB,admin]){
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,token,contentSearch)).status,403);
+  }
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,owner,{
+    ...contentSearch,exactMessageId:childMessageId,
+  })).status,400);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,owner,{
+    ...contentSearch,contentQuery:" ",
+  })).status,400);
   const searchObservation={accountId:emailId,exactMessageId:childMessageId};
   const searched=await fixtureRpc(dispatch,emailRpc.listEmailObservations,emailReaderJwt,searchObservation);
   assert.deepEqual(searched.body.observations.map(item=>item.observationId),[childObservation]);
@@ -415,6 +442,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,emailReaderJwt,{accountId:emailId,observationId:childObservation})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,emailReaderJwt,searchObservation)).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailThreads,emailReaderJwt,{accountId:emailId})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,emailReaderJwt,contentSearch)).status,403);
   const emailAudit = await sql("SELECT action FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?) ORDER BY action", emailId, emailGrantId);
   assert.deepEqual(emailAudit.map(row => row.action), [
     "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",

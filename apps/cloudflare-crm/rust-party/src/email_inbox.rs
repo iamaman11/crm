@@ -1302,14 +1302,23 @@ pub async fn list_observations(
     actor: &Actor,
     account: &EmailAccountId,
     message_id: &str,
+    content_query: &str,
     token: &str,
     limit: u32,
 ) -> Result<Page<ObservationView>> {
     if !(1..=100).contains(&limit) || token.len() > 160 {
         return Err(Error::Invalid);
     }
+    let query = if content_query.is_empty() {
+        None
+    } else {
+        Some(
+            crm_communications::EmailContentQuery::try_new(content_query)
+                .map_err(|_| Error::Invalid)?,
+        )
+    };
     if !message_id.is_empty() {
-        if !token.is_empty() {
+        if !token.is_empty() || query.is_some() {
             return Err(Error::Invalid);
         }
         let message =
@@ -1406,8 +1415,18 @@ pub async fn list_observations(
         None
     };
     let mut items = Vec::with_capacity(rows.len());
+    // The cursor advances over the inspected candidate page, not just hits.
+    // Even an empty result page can have a continuation. No plaintext index.
     for row in rows {
-        items.push(decode_observation(env, actor, account, row).await?);
+        let item = decode_observation(env, actor, account, row).await?;
+        if query.as_ref().is_none_or(|query| {
+            query.matches(&item.payload.subject)
+                || query.matches(&item.payload.body)
+                || query.matches(&item.payload.sender)
+                || item.payload.recipients.iter().any(|value| query.matches(value))
+        }) {
+            items.push(item);
+        }
     }
     resolve_page_threads(env, actor, account, &db, &mut items).await?;
     draft_access(&db, actor, account, false).await?;
