@@ -116,6 +116,22 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,any.input("second"))).status,200);
   await tick();await tick();assert.equal(await count(any.run.taskId),1);
   await any.disable();
+  const anyRejected=await scenario("any-both-reject",Mode.PARALLEL,0n,3600n,true);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,anyRejected.input("first",Decision.REJECT))).status,200);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,anyRejected.input("second",Decision.REJECT))).status,200);
+  await tick();assert.equal((await anyRejected.get()).run?.approvalGate?.status,Gate.REJECTED);
+  assert.equal(await count(anyRejected.run.taskId),0);await anyRejected.disable();
+  // Concurrent signed cancellation must fence the effect whether the vote
+  // is recorded just before cancellation or rejected because cancellation won.
+  const cancelRace=await scenario("cancel-race",Mode.SINGLE);
+  const [vote,cancelled]=await Promise.all([
+    fixtureRpcRace(dispatch,methods.decideAutomationApproval,admin,cancelRace.input("vote")),
+    fixtureRpcRace(dispatch,methods.cancelAutomationRun,admin,{...cancelRace.read,precondition:key("cancel-race-run")})
+  ]);
+  assert.ok([200,400].includes(vote.status),JSON.stringify(vote.errorBody));
+  assert.equal(cancelled.status,200,JSON.stringify(cancelled.errorBody));
+  await tick();assert.equal((await cancelRace.get()).run?.approvalGate?.status,Gate.CANCELLED);
+  assert.equal(await count(cancelRace.run.taskId),0);await cancelRace.disable();
   // One-hop run-specific transfer: the original human must sign; the delegate
   // already has active admin rights and cannot transfer the slot further.
   const delegated=await scenario("delegate",Mode.SINGLE);
@@ -126,10 +142,34 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   assert.equal(transferred.status,200);assert.equal(transferred.body.evidence?.delegateEmail,second);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,transfer)).body.receipt?.replayed,true);
   assert.equal((await delegated.get(transfer.precondition.idempotencyKey)).confirmedApproval?.delegateEmail,second);
+  assert.equal((await any.get(transfer.precondition.idempotencyKey)).confirmedApproval,undefined);
+  assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,admin,{
+    ...any.input("cross-run",Decision.DELEGATE),delegateEmail:second,precondition:transfer.precondition
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,reviewer,{
+    ...delegated.input("second-hop",Decision.DELEGATE),delegateEmail:first
+  })).status,403);
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,admin,delegated.input("original"))).status,403);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,delegated.input("delegate-vote"))).status,200);
   await tick();await tick();assert.equal(await count(delegated.run.taskId),1);
   await delegated.disable();
+  const delegateRevoked=await scenario("delegate-revoked",Mode.SINGLE);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,{
+    ...delegateRevoked.input("transfer",Decision.DELEGATE),delegateEmail:second
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,delegateRevoked.input("vote"))).status,200);
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+    email:second,active:false,precondition:key("delegate-revoke",3n)
+  })).status,200);
+  await tick();assert.equal((await delegateRevoked.get()).run?.approvalGate?.status,Gate.AUTHORITY_MISSING);
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+    email:second,active:true,precondition:key("delegate-restore",4n)
+  })).status,200);
+  await tick();assert.equal((await delegateRevoked.get()).run?.approvalGate?.status,Gate.AUTHORITY_MISSING);
+  assert.equal(await count(delegateRevoked.run.taskId),0);
+  await delegateRevoked.disable();
+  console.log(JSON.stringify({event:"crm.native-w8-automation-join-delegation",result:"PASS",any_single_approval:true,
+    any_both_reject:true,cancel_vote_race:true,cross_run_receipt_fenced:true,second_hop_denied:true,delegate_revocation_fenced:true}));
   // A separate human published the rule. Approval by a still-authorized
   // administrator must not grant the revoked publisher authority to execute.
   const publisher="w8-publisher-"+suffix+"@example.test";
@@ -171,6 +211,12 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     "tenant-a",pinned.taskId))[0]?.n,0);
   assert.equal((await fixtureRpc(dispatch,methods.cancelAutomationRun,admin,{
     ...publisherRead,precondition:key("publisher-cancel")
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+    ruleId:publisherRule,trigger:AutomationTrigger.DEAL_CREATED,enabled:false,
+    taskSubject:"W8 authority fence",assigneeEmail:first,dueAfterSeconds:0n,
+    approvalPolicy:{mode:Mode.SINGLE,firstApprover:first,secondApprover:"",delaySeconds:0n,expirySeconds:3600n},
+    precondition:key("publisher-disable",1n)
   })).status,200);
   console.log(JSON.stringify({event:"crm.native-w8-automation-publisher-fence",result:"PASS",revoked:true,
     restored_does_not_revive:true,zero_effect:true,closed_ui:true}));

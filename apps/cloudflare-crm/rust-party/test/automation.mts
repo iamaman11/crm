@@ -6,7 +6,7 @@ import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/t
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import { fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
 import { verifyAutomationUpgrade } from "./automation-upgrade.mts";
@@ -764,6 +764,73 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(read.body.confirmedMutation?.originalRequestId,unknown.body.receipt?.originalRequestId);
    console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",typed_operands:true,
      durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
+
+   // Cross a real scheduler tenant-page boundary. All extra tenants are empty
+   // isolated fixtures; the effect in tenant-a still uses its signed Deal/Task owners.
+   const prefix="000-w8-cursor-"+suffix+"-";
+   const dummyTenants=Array.from({length:51},(_,index)=>prefix+String(index).padStart(3,"0"));
+   const cursor=async()=>String((await sql("SELECT after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1"))[0]?.after_tenant);
+   assert.equal(await cursor(),"","previous fixture traversal must have wrapped");
+   await sql("INSERT INTO crm_tenants(id,name) VALUES "+dummyTenants.map(()=>"(?, 'W8 scheduler cursor fixture')").join(","),...dummyTenants);
+   const elapsed:number[]=[];
+   try {
+     const ordered=(await sql("SELECT id FROM crm_tenants ORDER BY id")).map(row=>String(row.id));
+     const targetIndex=ordered.indexOf("tenant-a");
+     assert.ok(targetIndex>=51,"target must be beyond the first scheduler page");
+     const scaledDeal="w8-cursor-deal-"+suffix;
+     assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+       ...dealCreationInput(scaledDeal,accountId,contactId),name:"W8 cursor source",precondition:key("cursor-deal")
+     })).status,200);
+     const readPhysical=()=>sql("SELECT task_id,status,attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",yes,scaledDeal);
+     const pageSize=50;
+     for(let offset=0;offset<ordered.length;offset+=pageSize){
+       const started=performance.now();
+       await tick();
+       elapsed.push(Math.round(performance.now()-started));
+       const end=Math.min(offset+pageSize,ordered.length);
+       assert.equal(await cursor(),end===ordered.length?"":ordered[end-1]);
+       const rows=await readPhysical();
+       if(end<=targetIndex)assert.deepEqual(rows,[],"no effect before its tenant is reached");
+       else{
+         assert.equal(rows.length,1);assert.equal(rows[0]?.status,"committed");
+         assert.equal(rows[0]?.attempt_count,1);
+       }
+     }
+     const persisted=(await readPhysical())[0];
+     assert.ok(persisted);
+     await tick();
+     assert.deepEqual(await readPhysical(),[persisted]);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(persisted.task_id)))[0]?.n,1);
+     // A repeat page traversal or a signed read cannot create another effect.
+     const auditBefore=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",String(persisted.task_id)))[0]?.n;
+     const paged=await collectFixturePages(async pageToken=>{
+       const {body}=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:yes,page:{pageSize:1,pageToken}});
+       return {items:body.runs,nextPageToken:body.pageInfo?.nextPageToken};
+     });
+     assert.equal(paged.length,2);
+     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,2);
+     assert.ok(paged.some(run=>run.taskId===persisted.task_id));
+     assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId:yes,page:{pageSize:1}})).body.runs.length,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",String(persisted.task_id)))[0]?.n,auditBefore);
+     console.log(JSON.stringify({event:"crm.native-w8-automation-tenant-continuation",result:"PASS",
+       tenants:ordered.length,batch:pageSize,ticks:elapsed.length,elapsed_ms:elapsed,
+       later_tenant_effect_once:true,filtered_pagination:true,read_only:true,tenant_isolation:true}));
+   } finally {
+     await sql("DELETE FROM crm_tenants WHERE id LIKE ?",prefix+"%");
+   }
+   // The next actual Cron wraps the cursor even after the disposable page is removed.
+   await tick();
+   assert.equal(await cursor(),"");
+   for(const [ruleId,textOperand,label] of [[yes,accountId,"yes"],[no,"different-account","no"]] as const){
+     assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+       ...baseRule,ruleId,enabled:false,conditions:{anyOf:[{allOf:[{...predicate,textOperand}]}]},
+       precondition:{...key("disable-"+label),expectedVersion:1n}
+     })).status,200);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,trigger:1,ruleId:unknownRule,enabled:false,conditions:{anyOf:[{allOf:[{field:2,operator:1,textOperand:dealId,negate:true}]}]},
+     precondition:{...key("disable-unknown"),expectedVersion:1n}
+   })).status,200);
  }
 
  // A native wait is independent of approval and persists across rule revisions.
@@ -805,8 +872,38 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(completed?.stepHistory.map(step=>step.kind),[1,2,3,4,9]);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
    assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId))[0]?.subject,baseRule.taskSubject);
+   // A new waiting v3 run is irrevocably fenced by explicit disable, unlike
+   // an ordinary enabled revision. Re-enable starts only newly eligible sources.
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,precondition:{...key("waiting-revision"),expectedVersion:2n}
+   })).status,200);
+   const fencedDeal="w8-wait-fenced-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(fencedDeal,accountId,contactId),name:"W8 disable fence",precondition:key("fenced-deal")
+   })).status,200);
+   await tick(due+60_000);
+   const fencedRead={ruleId,sourceType:3,sourceId:fencedDeal,expectedRuleVersion:3n};
+   const fenced=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,fencedRead)).body.run;
+   assert.ok(fenced);assert.equal(fenced.disposition,15);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,enabled:false,precondition:{...key("disable"),expectedVersion:3n}
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,precondition:{...key("reenable"),expectedVersion:4n}
+   })).status,200);
+   await tick(Number(fenced.waitUntilUnixMillis));await tick(Number(fenced.waitUntilUnixMillis)+1);
+   const afterFence=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,fencedRead)).body.run;
+   assert.equal(afterFence?.disposition,4);assert.equal(afterFence?.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",fenced.taskId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",ruleId,fencedDeal))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{
+     ...fencedRead,precondition:key("cancel-fenced")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,enabled:false,precondition:{...key("disable-final"),expectedVersion:5n}
+   })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,
-     pinned_version:true,at_due_once:true,duplicate_tick:true}));
+     pinned_version:true,at_due_once:true,duplicate_tick:true,disable_reenable_fence:true}));
  }
 
 }
