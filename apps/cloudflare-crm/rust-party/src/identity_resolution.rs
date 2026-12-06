@@ -393,7 +393,8 @@ pub(super) async fn compare_typed(
     .await?;
     let mut source_field_observations =
         parties::source_field_observations(db, tenant, &first).await?;
-    source_field_observations.extend(parties::source_field_observations(db, tenant, &second).await?);
+    source_field_observations
+        .extend(parties::source_field_observations(db, tenant, &second).await?);
     Ok(Some(PartyComparison {
         first,
         second,

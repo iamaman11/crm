@@ -429,13 +429,17 @@ export async function verifyIdentityCandidateScale(
      "lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor,r.search_name "+
      "FROM ids CROSS JOIN crm_party_records r WHERE r.tenant='tenant-identity-scale' AND r.id=?",
      prefix,seedSource);
-   await sql("INSERT INTO crm_identity_merge_records(tenant,id,source_party,survivor_party,state,version,status,idem_key,idem_digest,request_id,actor) "+
+   // Use exact generated IDs, not a long LIKE pattern: workerd SQLite has
+   // a deliberately small LIKE/GLOB pattern-complexity limit.
+   await sql("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<250), "+
+     "ids(id) AS (SELECT ?||i FROM seq) "+
+     "INSERT INTO crm_identity_merge_records(tenant,id,source_party,survivor_party,state,version,status,idem_key,idem_digest,request_id,actor) "+
      "SELECT r.tenant,p.id||'-merge',p.id,r.survivor_party,"+
      "json_set(r.state,'$.operation_id',p.id||'-merge','$.source_party_id',p.id,'$.decision_ref',p.id||'-merge'),"+
      "r.version,r.status,p.id||'-merge-key',lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor "+
-     "FROM crm_party_records p JOIN crm_identity_merge_records r ON r.tenant=p.tenant "+
-     "WHERE p.tenant='tenant-identity-scale' AND p.id LIKE ? AND r.id=?",
-     prefix+"%",seedMerge);
+     "FROM ids JOIN crm_party_records p ON p.tenant='tenant-identity-scale' AND p.id=ids.id "+
+     "JOIN crm_identity_merge_records r ON r.tenant=p.tenant AND r.id=?",
+     prefix,seedMerge);
  }
  const activeCount=await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND status='active'");
  assert.equal(activeCount,1001);
