@@ -1903,6 +1903,51 @@ async fn reconcile_dispatch(
     Ok(None)
 }
 
+#[derive(Deserialize)]
+struct RecheckReceipt {
+    outbox_id: String,
+    actor_identity: String,
+    version: String,
+    request_id: String,
+}
+
+async fn recheck_receipt(
+    db: &D1Database,
+    actor: &Actor,
+    outbox_id: &str,
+    version: &str,
+    key: &str,
+    replayed: bool,
+) -> Result<Option<super::telegram_accounts::Confirmation>, OwnerConnectionError> {
+    let row = bind(
+        db,
+        "SELECT outbox_id,actor_identity,CAST(expected_version AS TEXT) AS version,request_id \
+         FROM crm_telegram_recheck_requests WHERE tenant=? AND idempotency_key=?",
+        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<RecheckReceipt>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    row.map(|row| {
+        if row.outbox_id != outbox_id
+            || row.actor_identity != actor.identity
+            || row.version != version
+        {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        Ok(super::telegram_accounts::Confirmation {
+            version: row
+                .version
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
+            original_request_id: row.request_id,
+            replayed,
+        })
+    })
+    .transpose()
+}
+
 /// Reconcile exactly one already-committed unknown intent through the
 /// native journal. This path never invokes send_reply or creates an intent.
 pub async fn recheck_reply_outcome(
@@ -1911,10 +1956,14 @@ pub async fn recheck_reply_outcome(
     conversation_id: &crm_communications::ConversationId,
     outbox_id: &str,
     expected_version: i64,
+    key: &str,
     request_id: &str,
-) -> Result<(), OwnerConnectionError> {
+) -> Result<super::telegram_accounts::Confirmation, OwnerConnectionError> {
     use crm_communications::OutboxState;
-    if expected_version <= 0 {
+    if expected_version <= 0
+        || !(8..=120).contains(&key.len())
+        || !key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
         return Err(OwnerConnectionError::InvalidInput);
     }
     let view = super::telegram_inbox::get_outbox(env, actor, conversation_id, outbox_id).await?;
@@ -1923,9 +1972,50 @@ pub async fn recheck_reply_outcome(
         return Err(OwnerConnectionError::NotAuthorized);
     }
     let version = expected_version.to_string();
-    // A replay of a completed check is a current read, not another mutation.
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let saved = if let Some(saved) =
+        recheck_receipt(&db, actor, outbox_id, &version, key, true).await?
+    {
+        saved
+    } else {
+        if view.row.version != version {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        let result = bind(
+            &db,
+            "INSERT INTO crm_telegram_recheck_requests(tenant,idempotency_key,outbox_id,expected_version,actor_identity,request_id) \
+             VALUES(?,?,?,CAST(? AS INTEGER),?,?) ON CONFLICT DO NOTHING",
+            &[
+                JsValue::from_str(&actor.tenant),
+                JsValue::from_str(key),
+                JsValue::from_str(outbox_id),
+                JsValue::from_str(&version),
+                JsValue::from_str(&actor.identity),
+                JsValue::from_str(request_id),
+            ],
+        )
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .run()
+        .await;
+        let saved = recheck_receipt(&db, actor, outbox_id, &version, key, false).await?;
+        if let Some(mut saved) = saved {
+            saved.replayed = saved.original_request_id != request_id;
+            saved
+        } else {
+            if !account_access(env, actor, account_id).await?.reply {
+                return Err(OwnerConnectionError::NotAuthorized);
+            }
+            return Err(if result.is_ok() {
+                OwnerConnectionError::VersionConflict
+            } else {
+                OwnerConnectionError::CommitUnconfirmed
+            });
+        }
+    };
+    // A replay may re-read the journal but cannot append another request.
+    // The receipt describes the committed request, not the provider result.
     if view.row.outbox_state != Some(OutboxState::Unknown) || view.row.version != version {
-        return Ok(());
+        return Ok(saved);
     }
     let (account, runtime, db) = load_runtime(env, &actor.tenant, account_id).await?;
     if account.status != "active" {
@@ -1951,7 +2041,7 @@ pub async fn recheck_reply_outcome(
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
     let Some(pending) = pending else {
-        return Ok(());
+        return Ok(saved);
     };
     let random_id = pending
         .random_id
@@ -1974,7 +2064,7 @@ pub async fn recheck_reply_outcome(
         )
         .await?;
     }
-    Ok(())
+    Ok(saved)
 }
 
 async fn cancel_unsent_intent(

@@ -780,13 +780,20 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(exhausted.entry.value.dispatchAttempts,5);
   assert.equal(exhausted.entry.value.status,7);
   assert.equal(exhausted.entry.value.errorCode,"retry_exhausted");
-  const checkInput={conversationId,outboxId:boundedId,expectedVersion:exhausted.entry.value.version};
+  const checkInput={conversationId,outboxId:boundedId,precondition:{idempotencyKey:randomUUID(),expectedVersion:exhausted.entry.value.version}};
   const beforeCheckAudit=Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=?",boundedId))[0]?.n);
   const checked=await fixtureRpc(dispatch,inbox.recheckReplyOutcome,viewer,checkInput);
   assert.equal(checked.body.outboxItem?.status,7);
-  assert.equal(checked.body.outboxItem?.version,checkInput.expectedVersion);
-  assert.equal((await fixtureRpc(dispatch,inbox.recheckReplyOutcome,viewer,checkInput)).body.outboxItem?.dispatchAttempts,5);
-  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=?",boundedId))[0]?.n),beforeCheckAudit);
+  assert.equal(checked.body.outboxItem?.version,checkInput.precondition.expectedVersion);
+  receipt(checked.body.receipt,checked,checkInput.precondition.expectedVersion);
+  const checkReplay=await fixtureRpc(dispatch,inbox.recheckReplyOutcome,viewer,checkInput);
+  assert.equal(checkReplay.body.outboxItem?.dispatchAttempts,5);
+  assert.equal(checkReplay.body.receipt?.replayed,true);
+  assert.equal(checkReplay.body.receipt?.originalRequestId,checked.body.receipt?.requestId);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=?",boundedId))[0]?.n),beforeCheckAudit+1);
+  assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,viewer,{
+    ...checkInput,precondition:{...checkInput.precondition,expectedVersion:1n},
+  })).status,400);
   assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,tenantB,checkInput)).status,403);
   await sql("UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
     "version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? " +

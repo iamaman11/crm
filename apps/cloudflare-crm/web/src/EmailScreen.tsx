@@ -67,7 +67,7 @@ function GrantCatalog({account,refresh}:{account:EmailAccount;refresh:Refresh}){
   const reload=async()=>{await Promise.all([grants.reload(),refresh()]);};
   const mutation=useMutation({storageKey:"crm.email.grants.pending.v1:"+accountId,readOnlyRecovery:true,lookup:lookupEmailReceipt,refresh:reload});
   const disabled=mutation.busy||mutation.pending||grants.stale;
-  return <Card title="Разрешения Email">
+  return <div aria-label="Управление разрешениями Email"><Card title="Разрешения Email">
     {account.mode===EmailAccountMode.PERSONAL?<p>Персональный аккаунт доступен только владельцу.</p>:<>
       <QueryNotice query={owners}/>
       <form className={styles.settingsForm} onSubmit={event=>{
@@ -102,7 +102,7 @@ function GrantCatalog({account,refresh}:{account:EmailAccount;refresh:Refresh}){
     <Paging next={grants.data?.pageInfo?.nextPageToken??""} busy={grants.busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(grants.data?.pageInfo?.nextPageToken??"")}/>
     <MutationNotice state={mutation}/>
-  </Card>;
+  </Card></div>;
 }
 
 function DraftComposer({account,parent,observation,refresh,admin}:{account:EmailAccount;parent:EmailDraft|undefined;observation?:EmailObservation;refresh:Refresh;admin:boolean}){

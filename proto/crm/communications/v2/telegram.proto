@@ -485,11 +485,13 @@ message LinkConversationToPartyResponse {
 message RecheckReplyOutcomeRequest {
   string conversation_id = 1;
   string outbox_id = 2;
-  int64 expected_version = 3;
+  crm.core.v2.MutationPrecondition precondition = 3;
 }
 
 message RecheckReplyOutcomeResponse {
   TelegramOutboxItem outbox_item = 1;
+  // Receipt of the reconciliation request, not of external delivery.
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 
 message QueueReplyRequest {

@@ -48,10 +48,15 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await recipient.selectOption({value:"actor:native-viewer@example.test"});
   checkpoint("W8A Email grant form ready");
   await save("Выдать право Email",methods.createEmailGrant);
-  await expect(page.getByRole("button",{name:"Отозвать право Email",exact:true})).toBeEnabled();
-  await page.getByRole("heading",{name:/^Сохранено\./}).waitFor();
+  checkpoint("W8A Email grant RPC and audit confirmed");
+  const grantPanel=page.locator('[aria-label="Управление разрешениями Email"]');
+  await grantPanel.getByRole("heading",{name:/^Сохранено\./}).waitFor();
+  checkpoint("W8A Email grant scoped receipt rendered");
+  await expect(grantPanel.getByRole("button",{name:"Отозвать право Email",exact:true})).toBeEnabled();
   checkpoint("W8A Email read grant persisted");
   await navigate(accountHash,"Email");
+  await expect(page).toHaveURL(new RegExp("#"+accountHash.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"$"));
+  checkpoint("W8A Email account route committed");
   await page.getByRole("heading",{name:"Новый черновик Email",exact:true}).waitFor();
   checkpoint("W8A Email draft composer mounted");
   const to=page.getByRole("textbox",{name:"Кому",exact:true});

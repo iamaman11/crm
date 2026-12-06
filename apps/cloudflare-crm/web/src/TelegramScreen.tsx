@@ -5,7 +5,7 @@ import {
   MemberRole,ContactPointKind,ContactPointStatus,TelegramAccountGrantStatus,
   type TelegramConversationEntry,type TelegramConversation,
 } from "@ultimate-crm/client/cloudflare";
-import {api,dateText} from "./api";
+import {api,dateText,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
@@ -49,13 +49,16 @@ function entryKey(value:TelegramConversationEntry):string{
 function ReplyRecheck({conversationId,outboxId,version,refresh}:{conversationId:string;outboxId:string;version:bigint;refresh:()=>Promise<unknown>}){
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
+  const [key,setKey]=useState(newId);
   return <>
     <Button variant="secondary" disabled={busy} onClick={()=>{
       if(busy)return;
       setBusy(true);setNotice("");
       void (async()=>{
         try {
-          const result=await api.telegramInbox.recheckReplyOutcome({conversationId,outboxId,expectedVersion:version});
+          const result=await api.telegramInbox.recheckReplyOutcome({conversationId,outboxId,precondition:{idempotencyKey:key,expectedVersion:version}});
+          if(!result.receipt)throw Error("Запрос сверки не подтверждён.");
+          setKey(newId());
           setNotice(result.outboxItem?.status===TelegramOutboxStatus.UNKNOWN?
             "Подтверждение пока отсутствует. Повторная отправка не выполнялась.":"Состояние сверено; обновите переписку при необходимости.");
           await refresh();

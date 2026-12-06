@@ -350,3 +350,42 @@ CREATE TRIGGER crm_telegram_dispatch_attempt_no_update BEFORE UPDATE ON crm_tele
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_ATTEMPT_IMMUTABLE'); END;
 CREATE TRIGGER crm_telegram_dispatch_attempt_no_delete BEFORE DELETE ON crm_telegram_dispatch_attempts
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_ATTEMPT_IMMUTABLE'); END;
+
+-- A manual reconciliation request is durable and audited independently of
+-- the provider outcome. Its receipt proves the request, never delivery.
+CREATE TABLE crm_telegram_recheck_requests (
+  tenant TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+  outbox_id TEXT NOT NULL,
+  expected_version INTEGER NOT NULL CHECK(expected_version>0),
+  actor_identity TEXT NOT NULL CHECK(actor_identity NOT LIKE 'service:%'),
+  request_id TEXT NOT NULL CHECK(length(request_id)>0),
+  PRIMARY KEY(tenant,idempotency_key),
+  FOREIGN KEY(tenant,outbox_id) REFERENCES crm_telegram_outbox(tenant,outbox_id)
+);
+CREATE TRIGGER crm_telegram_recheck_request_guard BEFORE INSERT ON crm_telegram_recheck_requests
+BEGIN
+ SELECT CASE WHEN NOT EXISTS (
+   SELECT 1 FROM crm_telegram_outbox o JOIN crm_telegram_accounts a
+    ON a.tenant=o.tenant AND a.account_id=o.account_id
+   JOIN crm_telegram_account_grants g ON g.tenant=a.tenant AND g.account_id=a.account_id
+   JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=NEW.actor_identity
+   WHERE o.tenant=NEW.tenant AND o.outbox_id=NEW.outbox_id AND o.version=NEW.expected_version
+    AND a.status='active' AND g.status='active' AND g.permission='reply' AND u.active=1
+    AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id))
+    AND ((g.subject_kind='employee' AND g.subject_id=u.email)
+      OR (g.subject_kind='team' AND EXISTS (
+       SELECT 1 FROM crm_access_teams tm JOIN json_each(tm.state,'$.member_emails') m
+       WHERE tm.tenant=a.tenant AND tm.id=g.subject_id AND json_extract(tm.state,'$.active')=1 AND m.value=u.email)))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_RECHECK_SCOPE_OR_VERSION_INVALID') END;
+END;
+CREATE TRIGGER crm_telegram_recheck_request_audit AFTER INSERT ON crm_telegram_recheck_requests
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.telegram.outbox.recheck',
+  NEW.outbox_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_telegram_recheck_request_no_update BEFORE UPDATE ON crm_telegram_recheck_requests
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_RECHECK_REQUEST_IMMUTABLE'); END;
+CREATE TRIGGER crm_telegram_recheck_request_no_delete BEFORE DELETE ON crm_telegram_recheck_requests
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_RECHECK_REQUEST_IMMUTABLE'); END;

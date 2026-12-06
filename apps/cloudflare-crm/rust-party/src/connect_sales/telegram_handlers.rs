@@ -1137,18 +1137,21 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, telegram_wire::RecheckReplyOutcomeRequest>,
     ) -> ServiceResult<telegram_wire::RecheckReplyOutcomeResponse> {
-        let id = conversation_id(req.conversation_id)?;
-        telegram_messages::recheck_reply_outcome(
+        let input = req.to_owned_message();
+        let id = conversation_id(&input.conversation_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = telegram_messages::recheck_reply_outcome(
             &self.env,
             &self.actor,
             &id,
-            req.outbox_id,
-            req.expected_version,
+            &input.outbox_id,
+            version,
+            &key,
             &self.request_id,
         )
         .await
         .map_err(owner_error)?;
-        let view = telegram_inbox::get_outbox(&self.env, &self.actor, &id, req.outbox_id)
+        let view = telegram_inbox::get_outbox(&self.env, &self.actor, &id, &input.outbox_id)
             .await
             .map_err(owner_error)?;
         use telegram_wire::telegram_conversation_entry::Entry;
@@ -1157,6 +1160,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
         };
         RpcResponse::ok(telegram_wire::RecheckReplyOutcomeResponse {
             outbox_item: Some(*item).into(),
+            receipt: Some(receipt(&saved, &self.request_id)).into(),
             ..Default::default()
         })
     }
