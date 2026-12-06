@@ -353,5 +353,5 @@ BEFORE INSERT ON crm_sales_link_delivery_records BEGIN
       AND d.request_id=NEW.request_id AND d.actor=NEW.actor
       AND e.request_id=NEW.request_id AND e.actor=NEW.actor
       AND e.action IN ('moved','closed')
-  ) THEN RAISE(ABORT,'SALES_LINK_SOURCE_MUTATION_CONFLICT') END;
+  ) THEN RAISE(ABORT,'SALES_LINK_SOURCE_COMMIT_MISMATCH') END;
 END;

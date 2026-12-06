@@ -681,7 +681,8 @@ mod tests {
         assert!(rules.timing(Some(entered), 0).is_err());
         assert!(rules.timing(Some(i64::MAX - 1), i64::MAX).is_err());
         stages[0].rules = Some(rules.clone());
-        let pipeline = SalesPipeline::create("timed".into(), "Timed".into(), stages.clone()).unwrap();
+        let pipeline =
+            SalesPipeline::create("timed".into(), "Timed".into(), stages.clone()).unwrap();
         assert_eq!(
             SalesPipeline::decode(pipeline.encode().unwrap().as_bytes()).unwrap(),
             pipeline
