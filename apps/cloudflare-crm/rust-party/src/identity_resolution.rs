@@ -1189,12 +1189,12 @@ pub(super) async fn review_candidate(
         )));
     }
     let old = row.as_ref().map(CandidateCaseRow::case).transpose()?;
-    if let Some(case) = &old {
-        if expected_version != Some(case.version()) || candidate_status(case) != "open" {
-            return Ok(Err(candidate_conflict(
-                "IDENTITY_CANDIDATE_VERSION_OR_STATUS_CONFLICT",
-            )));
-        }
+    if let Some(case) = &old
+        && (expected_version != Some(case.version()) || candidate_status(case) != "open")
+    {
+        return Ok(Err(candidate_conflict(
+            "IDENTITY_CANDIDATE_VERSION_OR_STATUS_CONFLICT",
+        )));
     }
     let now = now_nanos();
     let occurred = old.as_ref().map_or(now, |case| {
