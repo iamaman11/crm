@@ -4,6 +4,7 @@ import { AutomationService } from "../../../../packages/client/gen/crm/activitie
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import { SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -906,4 +907,72 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      pinned_version:true,at_due_once:true,duplicate_tick:true,disable_reenable_fence:true}));
  }
 
+ // The accepted versioned Support calendar, not a second timezone engine.
+ {
+   const suffix=randomUUID(),calendarId="w8-calendar-"+suffix,ruleId="w8-calendar-rule-"+suffix;
+   const key=(label:string)=>({idempotencyKey:"w8-calendar-"+label+"-"+suffix});
+   const start=new Date(Date.UTC(new Date().getUTCFullYear()+1,0,1,15,30));
+   while(start.getUTCDay()!==5)start.setUTCDate(start.getUTCDate()+1);
+   const holiday=new Date(start);holiday.setUTCDate(holiday.getUTCDate()+3);
+   const due=new Date(start);due.setUTCDate(due.getUTCDate()+4);due.setUTCHours(8,30,0,0);
+   const calendar={calendarId,active:true,timezone:"Europe/Warsaw",weekly:Array.from({length:5},(_,i)=>({
+     weekday:i+1,windows:[{startMinute:540,endMinute:1020}]
+   })),exceptions:[{localDate:holiday.toISOString().slice(0,10),windows:[]}],precondition:key("calendar")};
+   const s=SlaService.method;
+   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,calendar)).body.calendar?.version,1n);
+   const foreignId="w8-foreign-calendar-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,tenantB,{
+     ...calendar,calendarId:foreignId,precondition:key("foreign")
+   })).body.calendar?.version,1n);
+   const person="w8-calendar-person-"+suffix+"@example.test";
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const put={ruleId,trigger:3,enabled:true,taskSubject:"W8 business calendar wait",assigneeEmail:person,dueAfterSeconds:0n,
+     waitAfterSeconds:3600n,waitCalendarId:calendarId,waitCalendarVersion:1n,precondition:key("rule")};
+   for(const [label,patch] of [
+     ["foreign",{waitCalendarId:foreignId}],["missing",{waitCalendarVersion:999n}],
+     ["incompatible",{waitAfterSeconds:0n}],["no-version",{waitCalendarVersion:0n}]
+   ] as const){
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+       ...put,...patch,precondition:key(label)
+     })).status,400);
+   }
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,put)).status,403);
+   const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).body;
+   assert.equal(published.rule?.waitCalendarId,calendarId);
+   assert.equal(published.rule?.waitCalendarVersion,1n);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).body.receipt?.replayed,true);
+   // New Support revision changes both timezone and schedule BEFORE the event
+   // is claimed; the rule must still use its explicitly pinned v1.
+   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{
+     ...calendar,timezone:"UTC",weekly:Array.from({length:7},(_,i)=>({weekday:i+1,windows:[{startMinute:0,endMinute:1440}]})),
+     exceptions:[],precondition:{...key("calendar-v2"),expectedVersion:1n}
+   })).body.calendar?.version,2n);
+   const dealId="w8-calendar-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),name:"W8 business calendar source",precondition:key("deal")
+   })).status,200);
+   const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   const read={ruleId,sourceType:3,sourceId:dealId,expectedRuleVersion:1n};
+   const get=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;
+   await tick(start.getTime());
+   const pending=await get();assert.ok(pending);
+   assert.equal(pending.disposition,15);assert.equal(pending.attemptCount,0n);
+   assert.equal(pending.waitUntilUnixMillis,BigInt(due.getTime()));
+   assert.equal(pending.waitCalendarId,calendarId);assert.equal(pending.waitCalendarVersion,1n);
+   await tick(due.getTime()-1);
+   assert.equal((await get())?.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,0);
+   await tick(due.getTime());await tick(due.getTime()+1);
+   assert.equal((await get())?.status,2);
+   assert.equal((await get())?.waitReleasedAtUnixMillis,BigInt(due.getTime()));
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:{...key("disable"),expectedVersion:1n}
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-business-calendar",result:"PASS",pinned_support_revision:true,
+     iana_timezone:true,weekend_holiday:true,before_at_after:true,one_receipt:true,foreign_calendar_denied:true}));
+ }
 }

@@ -60,6 +60,10 @@ pub(super) struct RuleRow {
     pub retry_attempt_limit: i64,
     #[serde(default)]
     pub retry_delay_seconds: i64,
+    #[serde(default)]
+    pub wait_calendar_id: String,
+    #[serde(default)]
+    pub wait_calendar_version: i64,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct RuleInput {
@@ -90,6 +94,10 @@ pub(super) struct RuleInput {
     pub retry_attempt_limit: i64,
     #[serde(skip_serializing_if = "zero")]
     pub retry_delay_seconds: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub wait_calendar_id: String,
+    #[serde(skip_serializing_if = "zero")]
+    pub wait_calendar_version: i64,
 }
 pub(super) struct RuleSaved {
     pub rule: RuleRow,
@@ -146,6 +154,8 @@ pub(super) struct RunRow {
     pub condition_outcome: String,
     pub wait_until_unix_millis: i64,
     pub wait_released_at_unix_millis: i64,
+    pub wait_calendar_id: String,
+    pub wait_calendar_version: i64,
     pub attempt_limit: i64,
     retry_delay_seconds: i64,
     pub failure_kind: String,
@@ -233,6 +243,7 @@ impl RunRow {
                 Ok(RunDisposition::ConditionUnknown)
             }
             "pending" if self.receipt_exists == 1 => Ok(RunDisposition::ReconcileReceipt),
+            "pending" if self.failure_kind == "rejected" => Ok(RunDisposition::Failed),
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
             "pending" if self.publisher_authorized != 1 => Ok(RunDisposition::AuthorityMissing),
@@ -251,7 +262,6 @@ impl RunRow {
                 Ok(RunDisposition::WaitingTime)
             }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
-            "pending" if self.failure_kind == "rejected" => Ok(RunDisposition::Failed),
             "pending" if self.attempt_count >= self.attempt_limit => {
                 Ok(RunDisposition::AttemptsExhausted)
             }
@@ -299,6 +309,12 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         || !(0..=1).contains(&input.approval_join_any)
         || !(0..=3600).contains(&input.retry_delay_seconds)
         || (input.wait_after_seconds > 0 && trigger == AutomationTrigger::InteractionCreated)
+        || (input.wait_calendar_id.is_empty() != (input.wait_calendar_version == 0))
+        || input.wait_calendar_version < 0
+        || (!input.wait_calendar_id.is_empty() && input.wait_after_seconds == 0)
+        || input.wait_calendar_id.trim() != input.wait_calendar_id
+        || input.wait_calendar_id.len() > 200
+        || input.wait_calendar_id.chars().any(char::is_control)
         || input.assignee_email.starts_with("service:")
         || input.assignee_email.trim() != input.assignee_email
     {
@@ -356,6 +372,8 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         wait_after_seconds: row.wait_after_seconds,
         retry_attempt_limit: row.retry_attempt_limit,
         retry_delay_seconds: row.retry_delay_seconds,
+        wait_calendar_id: row.wait_calendar_id.clone(),
+        wait_calendar_version: row.wait_calendar_version,
     }
 }
 fn digest(input: &RuleInput, version: Option<i64>) -> Result<String, ConnectError> {
@@ -402,7 +420,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -446,6 +464,25 @@ pub(super) async fn put(
     {
         return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_NOT_ACTIVE"));
     }
+    // Resolve only the exact immutable revision through the existing Support
+    // calendar owner. Never rebind a published rule to a later calendar.
+    if !input.wait_calendar_id.is_empty() {
+        let calendar = super::support_sla::get_calendar(
+            db,
+            tenant,
+            &input.wait_calendar_id,
+            Some(input.wait_calendar_version),
+        )
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(|| invalid("AUTOMATION_WAIT_CALENDAR_NOT_FOUND"))?;
+        if (input.enabled && !calendar.calendar.active)
+            || calendar.calculation_version != crm_support::sla::CALCULATION_VERSION
+            || calendar.calendar.validate().is_err()
+        {
+            return Err(invalid("AUTOMATION_WAIT_CALENDAR_INVALID"));
+        }
+    }
     if input.enabled && input.approval_mode != "none" {
         for email in [&input.first_approver, &input.second_approver] {
             if !email.is_empty()
@@ -464,9 +501,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,published_at_unix_nanos,published_after_deal_event_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),?,?,?,?)",
@@ -477,7 +514,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -504,6 +541,8 @@ pub(super) async fn put(
             JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
             JsValue::from_f64(input.retry_delay_seconds as f64),
+            JsValue::from_str(&input.wait_calendar_id),
+            JsValue::from_f64(input.wait_calendar_version as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -527,6 +566,8 @@ pub(super) async fn put(
             JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
             JsValue::from_f64(input.retry_delay_seconds as f64),
+            JsValue::from_str(&input.wait_calendar_id),
+            JsValue::from_f64(input.wait_calendar_version as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -572,7 +613,7 @@ pub(super) async fn list_rules(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[
@@ -615,6 +656,10 @@ const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,a.source_type,a.source_id,",
     "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
+    "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),'') AS wait_calendar_id,",
+    "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_version') FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS wait_calendar_version,",
     "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS attempt_limit,",
     "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0) FROM crm_activity_automation_rule_versions v",
@@ -1315,6 +1360,49 @@ fn scheduled_event_id(
     Ok(format!("crm.activities.a1:{:x}", Sha256::digest(identity)))
 }
 
+// The accepted Support calendar calculates business seconds across weekends,
+// holidays and DST. Activities only pins its result in the existing run.
+async fn scheduled_wait(
+    db: &D1Database,
+    tenant: &str,
+    rule: &RuleRow,
+    now: i64,
+    outcome: ConditionOutcome,
+) -> Result<(i64, Option<&'static str>), ConnectError> {
+    if rule.wait_after_seconds == 0 || outcome != ConditionOutcome::Matched {
+        return Ok((0, None));
+    }
+    if rule.wait_calendar_id.is_empty() {
+        return Ok((now / 1_000_000 + rule.wait_after_seconds * 1000, None));
+    }
+    let calendar = super::support_sla::get_calendar(
+        db,
+        tenant,
+        &rule.wait_calendar_id,
+        Some(rule.wait_calendar_version),
+    )
+    .await
+    .map_err(|_| storage())?;
+    let Some(calendar) = calendar else {
+        return Ok((0, Some("AUTOMATION_WAIT_CALENDAR_NOT_FOUND")));
+    };
+    if calendar.calculation_version != crm_support::sla::CALCULATION_VERSION {
+        return Ok((0, Some("AUTOMATION_WAIT_CALENDAR_INVALID")));
+    }
+    // Round up to the accepted calendar's second precision, never earlier
+    // than the original scheduled instant.
+    let start = now.div_euclid(1_000_000_000) + i64::from(now.rem_euclid(1_000_000_000) != 0);
+    match calendar
+        .calendar
+        .deadline(start, rule.wait_after_seconds)
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1000))
+    {
+        Some(deadline) => Ok((deadline, None)),
+        None => Ok((0, Some("AUTOMATION_WAIT_CALENDAR_DEADLINE_INVALID"))),
+    }
+}
+
 async fn claim_scheduled_run(
     db: &D1Database,
     principal: &AutomationSystemActor,
@@ -1331,6 +1419,8 @@ async fn claim_scheduled_run(
     } = source;
     let tenant = principal.tenant();
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
+    let (wait_until, scheduling_error) =
+        scheduled_wait(db, tenant, rule, now, condition_outcome).await?;
     let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
     let request_key_digest = format!("{:x}", Sha256::digest(event_id.as_bytes()));
     let request_key = format!("automation-scheduled-{}", &request_key_digest[..48]);
@@ -1355,9 +1445,8 @@ async fn claim_scheduled_run(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
             "source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
-            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis)",
-            " SELECT ?,r.id,r.version,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,",
-            " CASE WHEN r.wait_after_seconds>0 THEN ?+r.wait_after_seconds*1000 ELSE 0 END",
+            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code)",
+            " SELECT ?,r.id,r.version,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?",
             " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.id=?",
             " AND r.version=? AND r.trigger_kind=? AND r.enabled=1 ON CONFLICT DO NOTHING"
         ),
@@ -1376,7 +1465,15 @@ async fn claim_scheduled_run(
             JsValue::from_str(principal.identity()),
             JsValue::from_str(&original_request_id),
             JsValue::from_f64(js_sys::Date::now()),
-            JsValue::from_f64((now / 1_000_000) as f64),
+            JsValue::from_f64(wait_until as f64),
+            JsValue::from_str(if scheduling_error.is_some() {
+                "rejected"
+            } else {
+                ""
+            }),
+            scheduling_error
+                .map(JsValue::from_str)
+                .unwrap_or(JsValue::NULL),
             JsValue::from_str(tenant),
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),

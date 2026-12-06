@@ -14,6 +14,13 @@ ALTER TABLE crm_activity_automation_approval_gates
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN wait_after_seconds INTEGER NOT NULL DEFAULT 0 CHECK(wait_after_seconds BETWEEN 0 AND 31536000);
 ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN wait_calendar_id TEXT NOT NULL DEFAULT ''
+ CHECK(wait_calendar_id=trim(wait_calendar_id) AND length(wait_calendar_id)<=200);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN wait_calendar_version INTEGER NOT NULL DEFAULT 0
+ CHECK((wait_calendar_id='' AND wait_calendar_version=0) OR
+       (wait_calendar_id<>'' AND wait_calendar_version>0 AND wait_after_seconds>0));
+ALTER TABLE crm_activity_automation_rules
  ADD COLUMN retry_attempt_limit INTEGER NOT NULL DEFAULT 0 CHECK(retry_attempt_limit BETWEEN 0 AND 5);
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN retry_delay_seconds INTEGER NOT NULL DEFAULT 0 CHECK(retry_delay_seconds BETWEEN 0 AND 3600);
@@ -73,7 +80,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -85,7 +92,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -105,7 +112,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -117,7 +124,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.update',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -147,7 +154,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_PUBLISHER_AUTHORITY_MISSING'); END;
 DROP TRIGGER crm_activity_automation_approval_gate_claim;
 CREATE TRIGGER crm_activity_automation_approval_gate_claim
 AFTER INSERT ON crm_activity_automation_runs
-WHEN NEW.condition_outcome='matched' AND EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=NEW.tenant
+WHEN NEW.condition_outcome='matched' AND NEW.failure_kind<>'rejected' AND EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=NEW.tenant
  AND r.id=NEW.rule_id AND r.version=NEW.rule_version AND r.approval_mode<>'none')
 BEGIN
  INSERT INTO crm_activity_automation_approval_gates
@@ -211,6 +218,14 @@ WHEN NEW.wait_until_unix_millis IS NOT OLD.wait_until_unix_millis
   OR NEW.wait_released_at_unix_millis<OLD.wait_until_unix_millis
   OR NEW.attempt_count<>OLD.attempt_count+1 OR OLD.condition_outcome<>'matched'))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_WAIT_IMMUTABLE'); END;
+
+-- A rejected scheduling intent has no executable lease and cannot be revived
+-- by any later rule edit. A receipt-bearing run is reconciled, never reinserted.
+CREATE TRIGGER crm_activity_automation_rejected_task_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.failure_kind='rejected')
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_INTENT_REJECTED'); END;
 
 CREATE TRIGGER crm_activity_automation_wait_task_guard
 BEFORE INSERT ON crm_activity_task_records
@@ -338,6 +353,9 @@ BEGIN
  WHEN 'false' THEN 'condition_false' WHEN 'unknown' THEN 'condition_unknown' ELSE 'waiting_time' END,
  NEW.original_request_id,NEW.created_at_unix_millis
  WHERE NEW.condition_outcome<>'matched' OR NEW.wait_until_unix_millis>0;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,error_code)
+ SELECT NEW.tenant,NEW.seq,0,'rejected',NEW.original_request_id,NEW.created_at_unix_millis,COALESCE(NEW.last_error_code,'')
+ WHERE NEW.failure_kind='rejected';
 END;
 
 CREATE TRIGGER crm_activity_automation_step_attempt

@@ -113,6 +113,10 @@ message AutomationRule {
   // Zero preserves the existing five attempts and five-second base backoff.
   int64 retry_attempt_limit = 11;
   int64 retry_delay_seconds = 12;
+  // Empty/zero means elapsed UTC seconds. Otherwise pin the existing
+  // Support BusinessCalendar revision and count its business seconds.
+  string wait_calendar_id = 13;
+  int64 wait_calendar_version = 14;
 }
 
 message PutAutomationRuleRequest {
@@ -131,6 +135,10 @@ message PutAutomationRuleRequest {
   // Zero preserves the existing five attempts and five-second base backoff.
   int64 retry_attempt_limit = 11;
   int64 retry_delay_seconds = 12;
+  // Empty/zero means elapsed UTC seconds. Otherwise pin the existing
+  // Support BusinessCalendar revision and count its business seconds.
+  string wait_calendar_id = 13;
+  int64 wait_calendar_version = 14;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -253,6 +261,8 @@ message AutomationRun {
   int64 wait_until_unix_millis = 26;
   int64 wait_released_at_unix_millis = 27;
   repeated AutomationStepEvent step_history = 28;
+  string wait_calendar_id = 29;
+  int64 wait_calendar_version = 30;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

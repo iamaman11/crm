@@ -89,6 +89,10 @@ function triggerLabel(trigger:AutomationTrigger) {
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "AUTOMATION_WAIT_CALENDAR_NOT_FOUND":
+    case "AUTOMATION_WAIT_CALENDAR_INVALID":
+    case "AUTOMATION_WAIT_CALENDAR_DEADLINE_INVALID":
+      return "Закреплённый рабочий календарь недоступен или срок вне его расчётного горизонта. Проверьте версию календаря; этот запуск не будет выполнен.";
     case "AUTOMATION_TASK_SOURCE_STALE":
       return "Исходная задача завершена или перенесена до создания результата.";
     case "AUTOMATION_TASK_OWNER_UNAVAILABLE":
@@ -145,6 +149,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
   const [executionWait,setExecutionWait]=useState("0");
+  const [waitCalendar,setWaitCalendar]=useState<{id:string;version:bigint}>();
+  const [calendarCursor,setCalendarCursor]=useState("");
   const [attemptLimit,setAttemptLimit]=useState("0");
   const [retryDelay,setRetryDelay]=useState("0");
   const [enabled,setEnabled]=useState(false);
@@ -165,6 +171,11 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const members=useQuery(useCallback(allMembers,[]));
   const eligible=members.data?.filter(m=>m.active&&humanMember(m.email))??[];
   const approvers=eligible.filter(m=>m.role===MemberRole.ADMIN);
+  const calendars=useQuery(useCallback(async(signal:AbortSignal)=>
+    api.supportSla.listBusinessCalendars({page:{pageSize:25,pageToken:calendarCursor}},{signal}),[calendarCursor]));
+  const calendarOptions=calendars.data?.calendars.filter(calendar=>calendar.active)??[];
+  const calendarKey=(id:string,version:bigint)=>JSON.stringify([id,version.toString()]);
+  const selectedCalendar=waitCalendar?calendarKey(waitCalendar.id,waitCalendar.version):"";
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>
     api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal}),
   [ruleCursor]));
@@ -224,13 +235,14 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
-    setDelay("0");setExecutionWait("0");setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
+    setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
     setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
     setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
+    setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
     setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
@@ -273,7 +285,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
-        {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.</p>}
+        {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
+          {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
         {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
@@ -336,6 +349,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             taskSubject:subject.trim(),assigneeEmail:assignee,
             dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
+            ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
               ...(presence(predicate.operator)?{}:predicate.field===Field.SOURCE_VERSION?
@@ -357,7 +371,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             Деактивация правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
-              if(next!==AutomationTrigger.DEAL_CREATED)resetApproval();ruleMutation.changed();}}>
+              if(next!==AutomationTrigger.DEAL_CREATED)resetApproval();
+              if(next===AutomationTrigger.INTERACTION_CREATED)setWaitCalendar(undefined);
+              ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
@@ -376,6 +392,24 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {trigger!==AutomationTrigger.INTERACTION_CREATED&&<TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
             type="number" value={executionWait} required
             onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>}
+          {trigger!==AutomationTrigger.INTERACTION_CREATED&&Number(executionWait)>0&&<>
+            <SelectField label="Рабочий календарь ожидания" value={selectedCalendar}
+              onChange={event=>{
+                const selected=calendarOptions.find(calendar=>calendarKey(calendar.calendarId,calendar.version)===event.target.value);
+                setWaitCalendar(selected?{id:selected.calendarId,version:selected.version}:undefined);
+                ruleMutation.changed();
+              }}>
+              <option value="">Обычные секунды (UTC)</option>
+              {waitCalendar&&!calendarOptions.some(calendar=>calendarKey(calendar.calendarId,calendar.version)===selectedCalendar)&&
+                <option value={selectedCalendar}>Закреплённая версия: {waitCalendar.id} · {waitCalendar.version.toString()}</option>}
+              {calendarOptions.map(calendar=><option key={calendarKey(calendar.calendarId,calendar.version)}
+                value={calendarKey(calendar.calendarId,calendar.version)}>{calendar.calendarId} · {calendar.timezone} · v{calendar.version.toString()}</option>)}
+            </SelectField>
+            <QueryNotice query={calendars}/>
+            <Paging next={calendars.data?.pageInfo?.nextPageToken??""} busy={calendars.busy}
+              onFirst={()=>setCalendarCursor("")}
+              onNext={()=>setCalendarCursor(calendars.data?.pageInfo?.nextPageToken??"")}/>
+          </>}
           <TextField label="Число попыток (0 — стандартные 5)" type="number" value={attemptLimit} required
             onChange={e=>{setAttemptLimit(e.target.value);ruleMutation.changed();}}/>
           <TextField label="Начальная задержка повтора (секунды, 0 — стандартные 5)" type="number" value={retryDelay} required
@@ -514,6 +548,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           </>}
         </section>}
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
+        {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
         {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
           {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}
         {run.stepHistory.length>0&&<details><summary>История шагов и попыток</summary>

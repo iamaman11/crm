@@ -78,6 +78,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             wait_after_seconds: input.wait_after_seconds,
             retry_attempt_limit: input.retry_attempt_limit,
             retry_delay_seconds: input.retry_delay_seconds,
+            wait_calendar_id: input.wait_calendar_id,
+            wait_calendar_version: input.wait_calendar_version,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -665,6 +667,8 @@ impl AutomationV2Service {
             wait_after_seconds: row.wait_after_seconds,
             retry_attempt_limit: row.retry_attempt_limit,
             retry_delay_seconds: row.retry_delay_seconds,
+            wait_calendar_id: row.wait_calendar_id.clone(),
+            wait_calendar_version: row.wait_calendar_version,
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
@@ -801,6 +805,8 @@ impl AutomationV2Service {
             attempt_count: row.attempt_count,
             wait_until_unix_millis: row.wait_until_unix_millis,
             wait_released_at_unix_millis: row.wait_released_at_unix_millis,
+            wait_calendar_id: row.wait_calendar_id.clone(),
+            wait_calendar_version: row.wait_calendar_version,
             step_history: row
                 .step_history()?
                 .iter()
