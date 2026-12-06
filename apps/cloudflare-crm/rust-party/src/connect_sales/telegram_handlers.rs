@@ -1081,6 +1081,7 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                     status: status.into(),
                     provider_message_id: optional_number(row.provider_message_id.as_deref())?,
                     error_code: row.error_code,
+                    dispatch_attempts: required(row.dispatch_attempts)?,
                     retry_after: row.retry_after.as_deref().and_then(timestamp_nanos).into(),
                     body_text,
                     created_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),

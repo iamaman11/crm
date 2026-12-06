@@ -683,6 +683,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.ok(outboxId);
   assert.equal(queued.body.outboxItem?.actorIdentity, "native-viewer@example.test");
   assert.equal(queued.body.outboxItem?.bodyText, replyInput.text);
+  assert.equal(queued.body.outboxItem?.dispatchAttempts,0);
   const repeated = await fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput);
   assert.equal(repeated.body.outboxItem?.outboxId, outboxId);
   assert.equal(repeated.body.receipt?.replayed, true);
@@ -734,12 +735,51 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     leaseExpiry, lease, outboxId);
   await sql("UPDATE crm_telegram_outbox SET state='sending',version=version+1,updated_at=updated_at+1 " +
     "WHERE tenant='tenant-a' AND outbox_id=?", outboxId);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_dispatch_attempts WHERE tenant='tenant-a' AND outbox_id=?",outboxId))[0]?.n),1);
   await sql("UPDATE crm_telegram_outbox SET state='unknown',lease_expires_at=NULL," +
     "error_code='provider_outcome_unknown',version=version+1,updated_at=updated_at+1 " +
     "WHERE tenant='tenant-a' AND outbox_id=?", outboxId);
+  const unknownAttempt=(await observed()).find(({entry})=>entry.case==="outboxItem"&&entry.value.outboxId===outboxId);
+  assert.ok(unknownAttempt&&unknownAttempt.entry.case==="outboxItem");
+  assert.equal(unknownAttempt.entry.value.dispatchAttempts,1);
+  assert.equal(unknownAttempt.entry.value.status,6);
   await sql("UPDATE crm_telegram_outbox SET state='accepted_by_telegram',provider_message_id=80," +
     "error_code=NULL,version=version+1,updated_at=updated_at+1 " +
     "WHERE tenant='tenant-a' AND outbox_id=?", outboxId);
+  // Separate intent: D1 budget counts SENDING fences, not the read/replay.
+  // Synthetic confirmed FloodWait transitions do not claim a provider effect.
+  const bounded=await fixtureRpc(dispatch,inbox.queueReply,viewer,{
+    conversationId,text:"Bounded fixture reply",precondition:{idempotencyKey:randomUUID()},
+  });
+  const boundedId=bounded.body.outboxItem?.outboxId;
+  assert.ok(boundedId);
+  for(let attempt=1;attempt<=5;attempt++){
+    await sql("UPDATE crm_telegram_outbox SET state='claimed',lease_generation=lease_generation+1,"+
+      "lease_expires_at=CAST(? AS INTEGER),session_lease_owner=?,session_lease_generation=1,retry_after=NULL,"+
+      "version=version+1,updated_at=MAX(updated_at+1,COALESCE(retry_after,0)) WHERE tenant='tenant-a' AND outbox_id=?",
+      leaseExpiry,lease,boundedId);
+    await sql("UPDATE crm_telegram_outbox SET state='sending',version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",boundedId);
+    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_dispatch_attempts WHERE tenant='tenant-a' AND outbox_id=?",boundedId))[0]?.n),attempt);
+    if(attempt<5){
+      await sql("UPDATE crm_telegram_outbox SET state='retry_scheduled',lease_expires_at=NULL,error_code='flood_wait',"+
+        "retry_after=updated_at+2,version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",boundedId);
+    }
+  }
+  await assert.rejects(()=>sql("UPDATE crm_telegram_outbox SET state='retry_scheduled',lease_expires_at=NULL,error_code='flood_wait',"+
+    "retry_after=updated_at+2,version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",boundedId));
+  await sql("UPDATE crm_telegram_outbox SET state='unknown',lease_expires_at=NULL,error_code='provider_outcome_unknown',"+
+    "version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",boundedId);
+  const boundedUnknown=(await observed()).find(({entry})=>entry.case==="outboxItem"&&entry.value.outboxId===boundedId);
+  assert.ok(boundedUnknown&&boundedUnknown.entry.case==="outboxItem");
+  assert.equal(boundedUnknown.entry.value.dispatchAttempts,5);
+  assert.equal(boundedUnknown.entry.value.status,6,"Budget exhaustion is not proof of failure");
+  await sql("UPDATE crm_telegram_outbox SET state='failed',error_code='retry_exhausted',"+
+    "version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",boundedId);
+  const exhausted=(await observed()).find(({entry})=>entry.case==="outboxItem"&&entry.value.outboxId===boundedId);
+  assert.ok(exhausted&&exhausted.entry.case==="outboxItem");
+  assert.equal(exhausted.entry.value.dispatchAttempts,5);
+  assert.equal(exhausted.entry.value.status,7);
+  assert.equal(exhausted.entry.value.errorCode,"retry_exhausted");
   await sql("UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
     "version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? " +
     "WHERE tenant='tenant-a' AND account_id=?", runtime, randomUUID(), activeAccountId);

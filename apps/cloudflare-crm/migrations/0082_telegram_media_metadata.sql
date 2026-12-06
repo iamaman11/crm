@@ -311,3 +311,42 @@ BEGIN
 END;
 CREATE TRIGGER crm_email_observation_no_update BEFORE UPDATE ON crm_email_observations
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_OBSERVATION_IMMUTABLE'); END;
+
+-- Count durable SENDING fences, not claims, reads or guesses about delivery.
+-- Five post-upgrade fences per intent. Legacy pre-0082 attempts cannot be
+-- reconstructed from lease generations and are not fabricated.
+CREATE TABLE crm_telegram_dispatch_attempts (
+  tenant TEXT NOT NULL,
+  outbox_id TEXT NOT NULL,
+  lease_generation INTEGER NOT NULL CHECK(lease_generation>0),
+  sending_version INTEGER NOT NULL CHECK(sending_version>1),
+  fenced_at INTEGER NOT NULL CHECK(fenced_at>=0),
+  PRIMARY KEY(tenant,outbox_id,lease_generation),
+  UNIQUE(tenant,outbox_id,sending_version),
+  FOREIGN KEY(tenant,outbox_id) REFERENCES crm_telegram_outbox(tenant,outbox_id)
+);
+CREATE TRIGGER crm_telegram_dispatch_attempt_guard BEFORE UPDATE ON crm_telegram_outbox
+WHEN NEW.state IN ('sending','retry_scheduled')
+BEGIN
+ SELECT CASE WHEN (SELECT count(*) FROM crm_telegram_dispatch_attempts a
+  WHERE a.tenant=NEW.tenant AND a.outbox_id=NEW.outbox_id)>=5
+ THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_ATTEMPTS_EXHAUSTED') END;
+END;
+CREATE TRIGGER crm_telegram_dispatch_attempt_record AFTER UPDATE ON crm_telegram_outbox
+WHEN NEW.state='sending'
+BEGIN
+ INSERT INTO crm_telegram_dispatch_attempts(tenant,outbox_id,lease_generation,sending_version,fenced_at)
+ VALUES(NEW.tenant,NEW.outbox_id,NEW.lease_generation,NEW.version,NEW.updated_at);
+END;
+CREATE TRIGGER crm_telegram_dispatch_attempt_insert_guard BEFORE INSERT ON crm_telegram_dispatch_attempts
+BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_telegram_outbox o
+  WHERE o.tenant=NEW.tenant AND o.outbox_id=NEW.outbox_id AND o.state='sending'
+    AND o.lease_generation=NEW.lease_generation AND o.version=NEW.sending_version
+    AND o.updated_at=NEW.fenced_at)
+ THEN RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_ATTEMPT_FENCE_INVALID') END;
+END;
+CREATE TRIGGER crm_telegram_dispatch_attempt_no_update BEFORE UPDATE ON crm_telegram_dispatch_attempts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_ATTEMPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_telegram_dispatch_attempt_no_delete BEFORE DELETE ON crm_telegram_dispatch_attempts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_TELEGRAM_ATTEMPT_IMMUTABLE'); END;

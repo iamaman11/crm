@@ -32,6 +32,7 @@ function replyFailure(code:string|undefined):string{
     case "reauth_required":return "Требуется повторная авторизация аккаунта";
     case "peer_suppressed":return "Клиент запретил сообщения";
     case "provider_held":return "Telegram отклонил отправку";
+    case "retry_exhausted":return "Лимит подтверждённых повторов исчерпан; проверьте сообщение перед новым действием";
     default:return code?"Операция не подтверждена":"";
   }
 }
@@ -73,6 +74,7 @@ function Message({item}:{item:TelegramConversationEntry}){
       <p>{value.bodyText}</p>
       <small>{dateText(value.createdAt)} · {replyLabels[value.status]??"Неизвестный статус"}
         {value.actorIdentity?" · "+value.actorIdentity:""}
+        {" · Попыток обработки: "+value.dispatchAttempts}
         {value.retryAfter?" · Повтор не ранее "+dateText(value.retryAfter):""}</small>
       {value.status===TelegramOutboxStatus.UNKNOWN?
         <small>Проверьте исходное сообщение в официальном Telegram. Не отправляйте его повторно до сверки.</small>:

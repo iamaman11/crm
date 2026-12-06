@@ -217,6 +217,8 @@ message TelegramOutboxItem {
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
   int64 version = 13;
+  // Durable SENDING fences since the 0082 upgrade, not delivery evidence.
+  uint32 dispatch_attempts = 14;
 }
 
 // A conversation timeline contains either a persisted Telegram message or a

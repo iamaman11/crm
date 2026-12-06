@@ -1694,28 +1694,32 @@ async fn finish_dispatch(
             JsValue::NULL,
         ),
     };
-    // Only an exact random-id outcome is passed here. An unknown may
-    // advance to acceptance or a confirmed timed rejection, never a guess.
+    // Only exact, confirmed FloodWait may exhaust the retry budget. An
+    // unknown remains unknown even at the last fence; reconciliation is
+    // still allowed. Read the durable budget in the transition itself.
     bind(
         db,
-        "UPDATE crm_telegram_outbox SET state=?,provider_message_id=CAST(? AS INTEGER),\
-         error_code=?,lease_expires_at=NULL,\
-         retry_after=CASE WHEN ? IS NULL THEN NULL ELSE MAX(CAST(? AS INTEGER),updated_at+2) END,\
-         version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
-         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
-         AND outbox_id=? AND (state='sending' OR (state='unknown' AND ? IN ('accepted_by_telegram','retry_scheduled','failed')))",
+        "WITH exhausted(value) AS (SELECT count(*)>=5 FROM crm_telegram_dispatch_attempts \
+           WHERE tenant=?6 AND outbox_id=?9) \
+         UPDATE crm_telegram_outbox SET \
+         state=CASE WHEN ?1='retry_scheduled' AND (SELECT value FROM exhausted) THEN 'failed' ELSE ?1 END,\
+         provider_message_id=CAST(?2 AS INTEGER),\
+         error_code=CASE WHEN ?1='retry_scheduled' AND (SELECT value FROM exhausted) THEN 'retry_exhausted' ELSE ?3 END,\
+         lease_expires_at=NULL,\
+         retry_after=CASE WHEN ?4 IS NULL OR (SELECT value FROM exhausted) THEN NULL ELSE MAX(CAST(?4 AS INTEGER),updated_at+2) END,\
+         version=version+1,updated_at=MAX(updated_at+1,CAST(?5 AS INTEGER)) \
+         WHERE tenant=?6 AND account_id=?7 AND session_generation=CAST(?8 AS INTEGER) \
+         AND outbox_id=?9 AND (state='sending' OR (state='unknown' AND ?1 IN ('accepted_by_telegram','retry_scheduled','failed')))",
         &[
             JsValue::from_str(state),
             provider_id,
             error,
-            retry_after.clone(),
             retry_after,
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(tenant),
             JsValue::from_str(account_id),
             JsValue::from_str(generation),
             JsValue::from_str(outbox_id),
-            JsValue::from_str(state),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
