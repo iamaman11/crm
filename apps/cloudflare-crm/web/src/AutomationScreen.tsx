@@ -25,11 +25,13 @@ function runDisposition(value:AutomationRunDisposition) {
     case AutomationRunDisposition.WAITING_ASSIGNEE:
       return {title:"Ожидает ответственного",detail:"Ответственный неактивен. Восстановите доступ и обновите историю.",retry:false};
     case AutomationRunDisposition.RULE_SUPERSEDED:
-      return {title:"Исполнение прекращено",detail:"Версия правила отключена или заменена. Новая задача по этому запуску запрещена.",retry:false};
+      return {title:"Исполнение прекращено",detail:"Правило было отключено после запуска. Новая задача по этому запуску запрещена.",retry:false};
     case AutomationRunDisposition.RECONCILE_RECEIPT:
       return {title:"Требуется сверка подтверждения",detail:"Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.",retry:true};
     case AutomationRunDisposition.EXECUTING:
       return {title:"Выполняется",detail:"Другой запрос владеет временным правом исполнения.",retry:false};
+    case AutomationRunDisposition.WAITING_TIME:
+      return {title:"Ожидает срока",detail:"Сохранённое намерение продолжится по Cron после указанного срока.",retry:false};
     case AutomationRunDisposition.BACKOFF:
       return {title:"Пауза перед повтором",detail:"Обновите историю после наступления срока следующей попытки.",retry:false};
     case AutomationRunDisposition.ATTEMPTS_EXHAUSTED:
@@ -140,6 +142,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [subject,setSubject]=useState("");
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
+  const [executionWait,setExecutionWait]=useState("0");
   const [enabled,setEnabled]=useState(false);
   const [approvalMode,setApprovalMode]=useState(AutomationApprovalMode.UNSPECIFIED);
   const [firstApprover,setFirstApprover]=useState("");
@@ -215,12 +218,13 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
-    setDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
+    setDelay("0");setExecutionWait("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
     setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
     setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
+    setExecutionWait(String(rule.waitAfterSeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
     setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
       field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
@@ -261,6 +265,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
+        {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
         {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
@@ -291,6 +296,11 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Срок должен быть от 0 до 31536000 секунд"));
             return;
           }
+          const executionSeconds=trigger===AutomationTrigger.INTERACTION_CREATED?0:Number(executionWait);
+          if(!Number.isSafeInteger(executionSeconds)||executionSeconds<0||executionSeconds>31_536_000){
+            void ruleMutation.reportError(new Error("Ожидание должно быть от 0 до 31536000 секунд"));
+            return;
+          }
           const gated=trigger===AutomationTrigger.DEAL_CREATED&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
@@ -310,7 +320,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
-            dueAfterSeconds:BigInt(seconds),
+            dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
               ...(presence(predicate.operator)?{}:predicate.field===Field.SOURCE_VERSION?
@@ -348,6 +358,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <TextField label="Срок после выполнения (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
+          {trigger!==AutomationTrigger.INTERACTION_CREATED&&<TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
+            type="number" value={executionWait} required
+            onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>}
           <fieldset>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
@@ -469,6 +482,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           </>}
         </section>}
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
+        {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
+          {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}
         {run.lastErrorCode&&<p>Причина последней попытки: {automationErrorLabel(run.lastErrorCode)}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
           <p>Следующая попытка: {new Date(Number(run.nextAttemptAtUnixMillis)).toLocaleString("ru-RU")}</p>}

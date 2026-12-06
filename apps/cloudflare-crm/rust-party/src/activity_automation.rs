@@ -52,6 +52,8 @@ pub(super) struct RuleRow {
     pub approval_expiry_seconds: i64,
     #[serde(default)]
     pub conditions_json: String,
+    #[serde(default)]
+    pub wait_after_seconds: i64,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct RuleInput {
@@ -74,6 +76,8 @@ pub(super) struct RuleInput {
     pub approval_expiry_seconds: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub conditions_json: String,
+    #[serde(skip_serializing_if = "zero")]
+    pub wait_after_seconds: i64,
 }
 pub(super) struct RuleSaved {
     pub rule: RuleRow,
@@ -124,6 +128,8 @@ pub(super) struct RunRow {
     pub interaction_id: String,
     pub source_stale: i64,
     pub condition_outcome: String,
+    pub wait_until_unix_millis: i64,
+    pub wait_released_at_unix_millis: i64,
     pub last_error_code: Option<String>,
     pub task_id: String,
     pub task_intent: String,
@@ -167,6 +173,7 @@ pub(super) enum RunDisposition {
     Cancelled,
     SourceStale,
     ApprovalBlocked,
+    WaitingTime,
 }
 impl RunRow {
     pub(super) fn approval_gate(&self) -> Result<Option<ApprovalGateRow>, ConnectError> {
@@ -202,6 +209,9 @@ impl RunRow {
                     .is_some_and(|status| status != "ready") =>
             {
                 Ok(RunDisposition::ApprovalBlocked)
+            }
+            "pending" if self.wait_until_unix_millis > 0 && self.wait_released_at_unix_millis == 0 => {
+                Ok(RunDisposition::WaitingTime)
             }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
             "pending" if self.attempt_count >= MAX_ATTEMPTS => {
@@ -246,6 +256,8 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
     if version <= 0
         || input.due_after_seconds < 0
         || input.due_after_seconds > 31_536_000
+        || !(0..=31_536_000).contains(&input.wait_after_seconds)
+        || (input.wait_after_seconds > 0 && trigger == AutomationTrigger::InteractionCreated)
         || input.assignee_email.starts_with("service:")
         || input.assignee_email.trim() != input.assignee_email
     {
@@ -298,6 +310,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         approval_delay_seconds: row.approval_delay_seconds,
         approval_expiry_seconds: row.approval_expiry_seconds,
         conditions_json: row.conditions_json.clone(),
+        wait_after_seconds: row.wait_after_seconds,
     }
 }
 fn digest(input: &RuleInput, version: Option<i64>) -> Result<String, ConnectError> {
@@ -344,7 +357,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -406,9 +419,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,published_at_unix_nanos,published_after_deal_event_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),?,?,?,?)",
@@ -419,7 +432,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,conditions_json=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,conditions_json=?,wait_after_seconds=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -442,6 +455,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_delay_seconds as f64),
             JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_str(&input.conditions_json),
+            JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -461,6 +475,7 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_delay_seconds as f64),
             JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_str(&input.conditions_json),
+            JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -506,7 +521,7 @@ pub(super) async fn list_rules(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[
@@ -547,14 +562,14 @@ async fn source(
 // original Task owner may validate its digest and reconcile the actual commit.
 const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,a.source_type,a.source_id,",
-    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,",
+    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.task_id,a.task_intent,a.status,a.requested_by,",
     "a.original_request_id,a.task_request_id,",
     "a.created_at_unix_millis,a.completed_at_unix_millis,",
     "EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant",
     " AND t.key=a.task_id) AS receipt_exists,",
-    "EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=a.tenant",
-    " AND r.id=a.rule_id AND r.version=a.rule_version AND r.enabled=1) AS rule_current,",
+    "EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant",
+    " AND r.rule_id=a.rule_id AND r.version=a.rule_version) AS rule_current,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version) AS publisher_authorized,",
     "EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant",
@@ -893,6 +908,14 @@ async fn execute_claimed(
                 "AUTOMATION_RULE_DISABLED",
             ));
         }
+        RunDisposition::WaitingTime if context.now / 1_000_000 < row.wait_until_unix_millis => {
+            return Ok(RunSaved {
+                original_request_id: Some(row.original_request_id.clone()),
+                run: row,
+                replayed: true,
+            });
+        }
+        RunDisposition::WaitingTime => {}
         RunDisposition::ConditionFalse | RunDisposition::ConditionUnknown => {
             return Ok(RunSaved {
                 original_request_id: Some(row.original_request_id.clone()),
@@ -1049,15 +1072,10 @@ async fn execute_claimed(
                 });
             }
         }
-        let current = get(db, context.tenant, &row.rule_id)
-            .await?
-            .ok_or_else(|| ConnectError::failed_precondition("AUTOMATION_RULE_DISABLED"))?;
-        if current.enabled != 1 || current.version != row.rule_version {
-            return Err(ConnectError::failed_precondition(
-                "AUTOMATION_RULE_DISABLED",
-            ));
-        }
-        acquire_attempt(db, context.tenant, &row, context.actor, context.request_id).await?;
+        acquire_attempt(
+            db, context.tenant, &row, context.actor, context.request_id, context.now,
+        )
+        .await?;
     }
     let result = if context.system_actor {
         activity_tasks::create_automation_typed(
@@ -1263,8 +1281,9 @@ async fn claim_scheduled_run(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
             "source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,",
-            "requested_by,original_request_id,created_at_unix_millis)",
-            " SELECT ?,r.id,r.version,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?",
+            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis)",
+            " SELECT ?,r.id,r.version,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,",
+            " CASE WHEN r.wait_after_seconds>0 THEN ?+r.wait_after_seconds*1000 ELSE 0 END",
             " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.id=?",
             " AND r.version=? AND r.trigger_kind=? AND r.enabled=1 ON CONFLICT DO NOTHING"
         ),
@@ -1283,6 +1302,7 @@ async fn claim_scheduled_run(
             JsValue::from_str(principal.identity()),
             JsValue::from_str(&original_request_id),
             JsValue::from_f64(js_sys::Date::now()),
+            JsValue::from_f64((now / 1_000_000) as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),
@@ -1361,19 +1381,21 @@ async fn dispatch_tenant(
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
-            " AND EXISTS(SELECT 1 FROM crm_activity_automation_rules r",
+            " AND wait_until_unix_millis<=?",
+            " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r",
             "  WHERE r.tenant=crm_activity_automation_runs.tenant",
-            "   AND r.id=crm_activity_automation_runs.rule_id",
-            "   AND r.version=crm_activity_automation_runs.rule_version AND r.enabled=1",
+            "   AND r.rule_id=crm_activity_automation_runs.rule_id",
+            "   AND r.version=crm_activity_automation_runs.rule_version",
             "   AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
-            "    WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)",
+            "    WHERE v.tenant=r.tenant AND v.rule_id=r.rule_id AND v.version=r.version)",
             "   AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=r.tenant",
-            "    AND u.email=r.assignee_email AND u.active=1))))",
+            "    AND u.email=json_extract(crm_activity_automation_runs.task_intent,'$.assignee_email') AND u.active=1))))",
             " ORDER BY seq LIMIT ?"
         ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_f64(MAX_ATTEMPTS as f64),
+            JsValue::from_f64((now / 1_000_000) as f64),
             JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
         ],
     )
@@ -1639,15 +1661,21 @@ async fn acquire_attempt(
     row: &RunRow,
     actor: &str,
     request_id: &str,
+    now: i64,
 ) -> Result<(), ConnectError> {
     let _write = bind(
         db,
         concat!(
             "UPDATE crm_activity_automation_runs SET attempt_count=attempt_count+1,",
+            "wait_released_at_unix_millis=CASE WHEN wait_until_unix_millis>0 AND wait_released_at_unix_millis=0 THEN ? ELSE wait_released_at_unix_millis END,",
             "lease_request_id=?,lease_actor=?,lease_until_unix_millis=unixepoch('now')*1000+60000,",
             "next_attempt_at_unix_millis=unixepoch('now')*1000+60000+(5000<<attempt_count)",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND cancel_request_id IS NULL AND condition_outcome='matched' AND attempt_count<?",
+            " AND wait_until_unix_millis<=?",
+            " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r",
+            " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.rule_id=crm_activity_automation_runs.rule_id",
+            " AND r.version=crm_activity_automation_runs.rule_version)",
             " AND lease_until_unix_millis<=unixepoch('now')*1000",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000 AND source_stale=0",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
@@ -1662,12 +1690,14 @@ async fn acquire_attempt(
             " AND t.key=crm_activity_automation_runs.task_id)"
         ),
         &[
+            JsValue::from_f64((now / 1_000_000) as f64),
             JsValue::from_str(request_id),
             JsValue::from_str(actor),
             JsValue::from_str(tenant),
             JsValue::from_str(&row.rule_id),
             JsValue::from_str(&row.source_event_id),
             JsValue::from_f64(MAX_ATTEMPTS as f64),
+            JsValue::from_f64((now / 1_000_000) as f64),
         ],
     )
     .map_err(|_| storage())?

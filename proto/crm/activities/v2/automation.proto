@@ -101,6 +101,8 @@ message AutomationRule {
   int64 due_after_seconds = 7;
   AutomationApprovalPolicy approval_policy = 8;
   AutomationConditions conditions = 9;
+  // Durable independent wait for native scheduled triggers; zero means no wait.
+  int64 wait_after_seconds = 10;
 }
 
 message PutAutomationRuleRequest {
@@ -114,6 +116,8 @@ message PutAutomationRuleRequest {
   crm.core.v2.MutationPrecondition precondition = 7;
   AutomationApprovalPolicy approval_policy = 8;
   AutomationConditions conditions = 9;
+  // Durable independent wait for native scheduled triggers; zero means no wait.
+  int64 wait_after_seconds = 10;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -175,6 +179,7 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING = 12;
   AUTOMATION_RUN_DISPOSITION_CONDITION_FALSE = 13;
   AUTOMATION_RUN_DISPOSITION_CONDITION_UNKNOWN = 14;
+  AUTOMATION_RUN_DISPOSITION_WAITING_TIME = 15;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -205,6 +210,8 @@ message AutomationRun {
   // Last safe error code from an attempt; never contains raw provider text.
   string last_error_code = 24;
   AutomationApprovalGate approval_gate = 25;
+  int64 wait_until_unix_millis = 26;
+  int64 wait_released_at_unix_millis = 27;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

@@ -70,6 +70,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
             approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
             conditions_json: Self::conditions_input(input.conditions.as_option())?,
+            wait_after_seconds: input.wait_after_seconds,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -596,6 +597,7 @@ impl AutomationV2Service {
             assignee_email: row.assignee_email.clone(),
             due_after_seconds: row.due_after_seconds,
             conditions: Self::conditions(&row.conditions_json)?.into(),
+            wait_after_seconds: row.wait_after_seconds,
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
@@ -649,6 +651,7 @@ impl AutomationV2Service {
             RunDisposition::ReconcileReceipt => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_RECONCILE_RECEIPT
             }
+            RunDisposition::WaitingTime => WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_TIME,
             RunDisposition::Executing => WireDisposition::AUTOMATION_RUN_DISPOSITION_EXECUTING,
             RunDisposition::Backoff => WireDisposition::AUTOMATION_RUN_DISPOSITION_BACKOFF,
             RunDisposition::AttemptsExhausted => {
@@ -690,6 +693,8 @@ impl AutomationV2Service {
             completed_at_unix_millis: row.completed_at_unix_millis.unwrap_or_default(),
             disposition: disposition.into(),
             attempt_count: row.attempt_count,
+            wait_until_unix_millis: row.wait_until_unix_millis,
+            wait_released_at_unix_millis: row.wait_released_at_unix_millis,
             attempt_limit: automation::MAX_ATTEMPTS,
             next_attempt_at_unix_millis: row.next_attempt_at_unix_millis,
             lease_until_unix_millis: row.lease_until_unix_millis,

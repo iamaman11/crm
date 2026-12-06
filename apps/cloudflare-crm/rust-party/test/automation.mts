@@ -762,4 +762,46 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
  }
 
+ // A native wait is independent of approval and persists across rule revisions.
+ {
+   const suffix=randomUUID(),person="w8-wait-"+suffix+"@example.test";
+   const key=(label:string)=>({idempotencyKey:"w8-wait-"+label+"-"+suffix});
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const ruleId="w8-wait-rule-"+suffix;
+   const baseRule={ruleId,trigger:3,enabled:true,taskSubject:"Pinned wait "+suffix,
+     assigneeEmail:person,dueAfterSeconds:0n,waitAfterSeconds:120n};
+   const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...baseRule,precondition:key("rule")});
+   assert.equal(saved.status,200,formatRpcFailure(saved));
+   const dealId="w8-wait-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),name:"W8 native wait",precondition:key("deal")
+   })).status,200);
+   const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   const start=Date.now()+60_000;
+   await tick(start);
+   const get=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,sourceType:3,sourceId:dealId,expectedRuleVersion:1n});
+   const pending=(await get()).body.run;
+   assert.ok(pending);assert.equal(pending.disposition,15);assert.equal(pending.attemptCount,0n);
+   const due=Number(pending.waitUntilUnixMillis);
+   assert.equal(due,start+120_000);
+   const revision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,taskSubject:"New version "+suffix,waitAfterSeconds:0n,
+     precondition:{...key("revision"),expectedVersion:1n}
+   });
+   assert.equal(revision.status,200,formatRpcFailure(revision));
+   await tick(due-1);
+   assert.equal((await get()).body.run?.disposition,15);
+   await tick(due);await tick(due+1);
+   const completed=(await get()).body.run;
+   assert.equal(completed?.status,2);assert.equal(completed?.ruleVersion,1n);
+   assert.equal(completed?.waitReleasedAtUnixMillis,BigInt(due));
+   assert.equal(completed?.attemptCount,1n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
+   assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId))[0]?.subject,baseRule.taskSubject);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,
+     pinned_version:true,at_due_once:true,duplicate_tick:true}));
+ }
+
 }
