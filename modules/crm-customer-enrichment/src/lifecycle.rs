@@ -249,6 +249,15 @@ struct RequestIdentity<'a> {
 
 impl EnrichmentRequest {
     pub fn create(draft: EnrichmentRequestDraft) -> Result<Self, SdkError> {
+        if draft.policy_evidence.legal_basis_code == "not_assessed"
+            && draft.policy_evidence.consent_evidence_reference.is_some()
+        {
+            return Err(invalid(
+                "CUSTOMER_ENRICHMENT_UNASSESSED_CONSENT_INVALID",
+                "request.policy_evidence",
+                "an unassessed draft cannot claim consent evidence",
+            ));
+        }
         if draft.created_at_unix_ms >= draft.deadline_at_unix_ms {
             return Err(invalid(
                 "CUSTOMER_ENRICHMENT_REQUEST_DEADLINE_INVALID",
@@ -454,6 +463,12 @@ impl EnrichmentRequest {
         at_unix_ms: u64,
     ) -> Result<(), SdkError> {
         self.require_time(at_unix_ms)?;
+        if self.policy_evidence.legal_basis_code == "not_assessed" {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_POLICY_NOT_ASSESSED",
+                "an unassessed review draft cannot record provider failure",
+            ));
+        }
         if self.status.is_terminal() {
             return Err(invalid_transition(self.status, "failed"));
         }
@@ -1798,6 +1813,8 @@ mod tests {
         draft.policy_evidence.consent_evidence_reference = None;
         assert!(draft.queue(110).is_err());
         assert!(draft.mark_dispatched(120).is_err());
+        assert!(draft.fail_retryable("provider_unavailable", 120).is_err());
+        assert!(draft.fail_terminal("provider_unavailable", 120).is_err());
         assert_eq!(draft.status(), EnrichmentRequestStatus::Created);
         draft.cancel(130).unwrap();
         assert_eq!(draft.status(), EnrichmentRequestStatus::Cancelled);

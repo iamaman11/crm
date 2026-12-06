@@ -308,6 +308,19 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  await sendFixtureRpc(dispatch,methods.createEnrichmentDraft,admin,{
    ...draftInput,target:{...draftInput.target,expectedPartyVersion:2n}
  },400);
+ const draftCounts=async()=>await sql("SELECT "+
+   "(SELECT COUNT(*) FROM crm_enrichment_requests) AS drafts,"+
+   "(SELECT COUNT(*) FROM crm_enrichment_request_receipts) AS receipts,"+
+   "(SELECT COUNT(*) FROM crm_audit) AS audits");
+ const beforeDraftFailure=await draftCounts();
+ await sql("CREATE TRIGGER fixture_fail_draft_create BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.request.draft_create' "+
+   "BEGIN SELECT RAISE(ABORT,'fixture draft audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput,503),
+     "ENRICHMENT_REQUEST_WRITE_UNCONFIRMED");
+   assert.deepEqual(await draftCounts(),beforeDraftFailure);
+ }finally{await sql("DROP TRIGGER fixture_fail_draft_create");}
  const draft=(await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body;
  assert.ok(draft.draft);
  assert.equal(draft.draft.status,"created");
@@ -320,12 +333,32 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{enrichmentRequestId:id},404);
  const cancel={enrichmentRequestId:id,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-local-draft-cancel"}};
  await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,viewer,cancel,403);
+ const beforeCancelFailure=await draftCounts();
+ await sql("CREATE TRIGGER fixture_fail_draft_cancel BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.request.draft_cancel' "+
+   "BEGIN SELECT RAISE(ABORT,'fixture draft audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel,503),
+     "ENRICHMENT_REQUEST_WRITE_UNCONFIRMED");
+   assert.deepEqual(await draftCounts(),beforeCancelFailure);
+   assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:id})).body.draft?.status,"created");
+ }finally{await sql("DROP TRIGGER fixture_fail_draft_cancel");}
  const cancelled=(await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel)).body;
  assert.equal(cancelled.draft?.status,"cancelled");
  assert.equal(cancelled.draft?.version,2n);
  assert.equal((await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body.draft?.status,"created");
  assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:id})).body.draft?.status,"cancelled");
+ const createProof=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:"",receiptIdempotencyKey:draftInput.precondition.idempotencyKey
+ })).body;
+ assert.equal(createProof.draft?.status,"created");
+ assert.equal(createProof.confirmedMutation?.resourceVersion,1n);
+ const cancelProof=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:"",receiptIdempotencyKey:cancel.precondition.idempotencyKey
+ })).body;
+ assert.equal(cancelProof.draft?.status,"cancelled");
+ assert.equal(cancelProof.confirmedMutation?.resourceVersion,2n);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant='tenant-a'"),2);
  // Subject scope includes the current version of both active and cancelled
  // drafts, not the shared provider configuration or unrelated Party drafts.
@@ -382,7 +415,8 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-scope",result:"PASS",
    active_and_cancelled:true,exact_versions:true,other_subject_excluded:true,partial:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-draft",result:"PASS",
-   original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,policy_unassessed:true}));
+   original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,
+   audit_failure_atomic:true,receipt_recovery:true,policy_unassessed:true}));
  console.log(JSON.stringify({event:"crm.native-enrichment-v2",result:"PASS",
    original_owner:"crm.customer-enrichment",immutable:true,tenant_ab:true,replay:true,
    page_bounds:true,d1_audit:true,timestamp_precision:true,provider_execution:"NOT_CONNECTED"}));

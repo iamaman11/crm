@@ -261,6 +261,21 @@ impl EnrichmentRequestStateV1 {
             ));
         }
         validate_policy_evidence(&self.policy_evidence)?;
+        if self.policy_evidence.legal_basis_code == "not_assessed"
+            && (!matches!(
+                self.status,
+                EnrichmentRequestStatus::Created
+                    | EnrichmentRequestStatus::Cancelled
+                    | EnrichmentRequestStatus::Expired
+            ) || self.policy_evidence.consent_evidence_reference.is_some()
+                || self.response_receipt_id.is_some()
+                || self.last_safe_failure_code.is_some()
+                || self.retry_generation != 0)
+        {
+            return Err(persisted_error(
+                "unassessed request contains provider execution or consent evidence",
+            ));
+        }
         if self.created_at_unix_ms >= self.deadline_at_unix_ms
             || self.deadline_at_unix_ms > self.expires_at_unix_ms
             || self.updated_at_unix_ms < self.created_at_unix_ms
@@ -1105,6 +1120,41 @@ mod tests {
             decode_application_attempt_state(&application).unwrap(),
             values.application
         );
+    }
+
+    #[test]
+    fn unassessed_draft_cannot_rehydrate_provider_execution_state() {
+        let values = fixture();
+        let draft = EnrichmentRequest::create(EnrichmentRequestDraft {
+            tenant_id: TenantId::try_new("tenant-a").unwrap(),
+            requested_by: ActorId::try_new("reviewer-1").unwrap(),
+            idempotency_key: IdempotencyKey::try_new("draft-key-1").unwrap(),
+            target: values.request.target().clone(),
+            provider_profile_version_id: values.request.provider_profile_version_id().clone(),
+            mapping_version_id: values.request.mapping_version_id().clone(),
+            requested_fields: vec![TargetField::PartyDisplayName],
+            policy_evidence: RequestPolicyEvidence::try_new(
+                "customer_profile_enrichment",
+                "not_assessed",
+                None,
+                "1.0.0",
+            )
+            .unwrap(),
+            created_at_unix_ms: 100,
+            deadline_at_unix_ms: 500,
+            expires_at_unix_ms: 1_000,
+        })
+        .unwrap();
+        let bytes = encode_enrichment_request_state(&draft).unwrap();
+        assert_eq!(decode_enrichment_request_state(&bytes).unwrap(), draft);
+        // Keep the genuine derived identity unchanged and alter only status.
+        let mut state: EnrichmentRequestStateV1 = serde_json::from_slice(&bytes).unwrap();
+        state.status = EnrichmentRequestStatus::Queued;
+        assert!(state.validate().is_err());
+        state.status = EnrichmentRequestStatus::Cancelled;
+        assert!(state.validate().is_ok());
+        state.retry_generation = 1;
+        assert!(state.validate().is_err());
     }
 
     #[test]

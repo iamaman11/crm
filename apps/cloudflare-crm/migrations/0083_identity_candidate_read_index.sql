@@ -459,6 +459,11 @@ CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichme
   OR json_extract(NEW.state,'$.policy_evidence.legal_basis_code') IS NOT 'not_assessed'
   OR json_extract(NEW.state,'$.policy_evidence.consent_evidence_reference') IS NOT NULL
   OR json_extract(NEW.state,'$.response_receipt_id') IS NOT NULL
+  OR json_extract(NEW.state,'$.last_safe_failure_code') IS NOT NULL
+  OR json_extract(NEW.state,'$.retry_generation') IS NOT 0
+  OR json_extract(NEW.state,'$.target.target_field') IS NOT 'party_display_name'
+  OR json_extract(NEW.state,'$.requested_fields') IS NOT '["party_display_name"]'
+  OR json_extract(NEW.state,'$.created_at_unix_ms') IS NOT json_extract(NEW.state,'$.updated_at_unix_ms')
   OR json_extract(NEW.state,'$.requested_by') IS NOT NEW.actor
   OR json_extract(NEW.state,'$.idempotency_key') IS NOT NEW.idem_key
   OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id
@@ -469,6 +474,11 @@ CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichme
     WHERE p.tenant=NEW.tenant AND p.id=json_extract(NEW.state,'$.provider_profile_version_id')
     AND m.id=json_extract(NEW.state,'$.mapping_version_id')
     AND json_extract(m.state,'$.provider_profile_version_id')=p.id
+    AND json_extract(m.state,'$.target_field')=json_extract(NEW.state,'$.target.target_field')
+    AND json_extract(p.state,'$.effective_at_unix_ms')<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
+    AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR
+      json_extract(p.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))
+    AND EXISTS(SELECT 1 FROM json_each(p.state,'$.supported_target_fields') WHERE value=json_extract(NEW.state,'$.target.target_field'))
     AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(NEW.state,'$.policy_evidence.purpose_code')))
  THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
 END;
