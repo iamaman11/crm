@@ -1132,6 +1132,36 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
     }
 
     #[worker::send]
+    async fn recheck_reply_outcome(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::RecheckReplyOutcomeRequest>,
+    ) -> ServiceResult<telegram_wire::RecheckReplyOutcomeResponse> {
+        let id = conversation_id(req.conversation_id)?;
+        telegram_messages::recheck_reply_outcome(
+            &self.env,
+            &self.actor,
+            &id,
+            req.outbox_id,
+            req.expected_version,
+            &self.request_id,
+        )
+        .await
+        .map_err(owner_error)?;
+        let view = telegram_inbox::get_outbox(&self.env, &self.actor, &id, req.outbox_id)
+            .await
+            .map_err(owner_error)?;
+        use telegram_wire::telegram_conversation_entry::Entry;
+        let Some(Entry::OutboxItem(item)) = timeline_entry(view)?.entry else {
+            return Err(invalid_inbox_record());
+        };
+        RpcResponse::ok(telegram_wire::RecheckReplyOutcomeResponse {
+            outbox_item: Some(*item).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn queue_reply(
         &self,
         _ctx: RequestContext,

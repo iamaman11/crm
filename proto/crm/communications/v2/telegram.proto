@@ -481,6 +481,17 @@ message LinkConversationToPartyResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Check the original durable random-id journal only. Never resend.
+message RecheckReplyOutcomeRequest {
+  string conversation_id = 1;
+  string outbox_id = 2;
+  int64 expected_version = 3;
+}
+
+message RecheckReplyOutcomeResponse {
+  TelegramOutboxItem outbox_item = 1;
+}
+
 message QueueReplyRequest {
   string conversation_id = 1;
   string text = 2;
@@ -575,6 +586,9 @@ service TelegramInboxService {
   }
   rpc GetReplyReceipt(GetReplyReceiptRequest) returns (GetReplyReceiptResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RecheckReplyOutcome(RecheckReplyOutcomeRequest) returns (RecheckReplyOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
   }
   rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
     option idempotency_level = IDEMPOTENT;

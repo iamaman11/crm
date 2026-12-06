@@ -2649,6 +2649,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramInboxService/RecheckReplyOutcome",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramInboxService/QueueReply",
         RpcPolicy {
             permission: RpcPermission::SelfWrite,

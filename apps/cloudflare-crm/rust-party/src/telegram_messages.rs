@@ -1614,6 +1614,7 @@ struct DispatchIntent {
 struct UncertainIntent {
     outbox_id: String,
     random_id: String,
+    version: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1652,6 +1653,7 @@ async fn finish_dispatch(
     generation: &str,
     outbox_id: &str,
     outcome: DispatchResult,
+    expected_version: Option<&str>,
 ) -> Result<(), OwnerConnectionError> {
     let now = now_nanos();
     let (state, provider_id, error, retry_after) = match outcome {
@@ -1709,7 +1711,8 @@ async fn finish_dispatch(
          retry_after=CASE WHEN ?4 IS NULL OR (SELECT value FROM exhausted) THEN NULL ELSE MAX(CAST(?4 AS INTEGER),updated_at+2) END,\
          version=version+1,updated_at=MAX(updated_at+1,CAST(?5 AS INTEGER)) \
          WHERE tenant=?6 AND account_id=?7 AND session_generation=CAST(?8 AS INTEGER) \
-         AND outbox_id=?9 AND (state='sending' OR (state='unknown' AND ?1 IN ('accepted_by_telegram','retry_scheduled','failed')))",
+         AND outbox_id=?9 AND (state='sending' OR (state='unknown' AND ?1 IN ('accepted_by_telegram','retry_scheduled','failed'))) \
+         AND (?10 IS NULL OR version=CAST(?10 AS INTEGER))",
         &[
             JsValue::from_str(state),
             provider_id,
@@ -1720,6 +1723,7 @@ async fn finish_dispatch(
             JsValue::from_str(account_id),
             JsValue::from_str(generation),
             JsValue::from_str(outbox_id),
+            expected_version.map_or(JsValue::NULL, JsValue::from_str),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
@@ -1857,7 +1861,7 @@ async fn reconcile_dispatch(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let pending = bind(
         db,
-        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id FROM crm_telegram_outbox \
+        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id,CAST(version AS TEXT) AS version FROM crm_telegram_outbox \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
          AND state='unknown' ORDER BY created_at DESC,outbox_id DESC LIMIT 1",
         &[
@@ -1887,6 +1891,7 @@ async fn reconcile_dispatch(
                 &account.generation,
                 &pending.outbox_id,
                 outcome,
+                Some(&pending.version),
             )
             .await?;
         }
@@ -1896,6 +1901,80 @@ async fn reconcile_dispatch(
         return Ok((outcome != DispatchResult::Unknown).then_some(outcome));
     }
     Ok(None)
+}
+
+/// Reconcile exactly one already-committed unknown intent through the
+/// native journal. This path never invokes send_reply or creates an intent.
+pub async fn recheck_reply_outcome(
+    env: &Env,
+    actor: &Actor,
+    conversation_id: &crm_communications::ConversationId,
+    outbox_id: &str,
+    expected_version: i64,
+    request_id: &str,
+) -> Result<(), OwnerConnectionError> {
+    use crm_communications::OutboxState;
+    if expected_version <= 0 {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let view = super::telegram_inbox::get_outbox(env, actor, conversation_id, outbox_id).await?;
+    let account_id = &view.row.account_id;
+    if !account_access(env, actor, account_id).await?.reply {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let version = expected_version.to_string();
+    // A replay of a completed check is a current read, not another mutation.
+    if view.row.outbox_state != Some(OutboxState::Unknown) || view.row.version != version {
+        return Ok(());
+    }
+    let (account, runtime, db) = load_runtime(env, &actor.tenant, account_id).await?;
+    if account.status != "active" {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let pending = bind(
+        &db,
+        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id,CAST(version AS TEXT) AS version \
+         FROM crm_telegram_outbox WHERE tenant=?1 AND account_id=?2 AND conversation_id=?3 \
+         AND outbox_id=?4 AND session_generation=CAST(?5 AS INTEGER) \
+         AND state='unknown' AND version=CAST(?6 AS INTEGER)",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(conversation_id.as_str()),
+            JsValue::from_str(outbox_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&version),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<UncertainIntent>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let Some(pending) = pending else {
+        return Ok(());
+    };
+    let random_id = pending
+        .random_id
+        .parse::<i64>()
+        .map_err(|_| OwnerConnectionError::Storage)?;
+    let result = runtime.reply_outcome(request_id, random_id).await?;
+    if !account_access(env, actor, account_id).await?.reply {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let outcome = classify_dispatch_result(&result, random_id);
+    if outcome != DispatchResult::Unknown {
+        finish_dispatch(
+            &db,
+            &actor.tenant,
+            account_id,
+            &account.generation,
+            outbox_id,
+            outcome,
+            Some(&version),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn cancel_unsent_intent(
@@ -2076,6 +2155,7 @@ async fn dispatch_claimed_intent(
         &account.generation,
         &intent.outbox_id,
         outcome,
+        None,
     )
     .await?;
     worker::console_log!(

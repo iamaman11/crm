@@ -780,6 +780,14 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(exhausted.entry.value.dispatchAttempts,5);
   assert.equal(exhausted.entry.value.status,7);
   assert.equal(exhausted.entry.value.errorCode,"retry_exhausted");
+  const checkInput={conversationId,outboxId:boundedId,expectedVersion:exhausted.entry.value.version};
+  const beforeCheckAudit=Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=?",boundedId))[0]?.n);
+  const checked=await fixtureRpc(dispatch,inbox.recheckReplyOutcome,viewer,checkInput);
+  assert.equal(checked.body.outboxItem?.status,7);
+  assert.equal(checked.body.outboxItem?.version,checkInput.expectedVersion);
+  assert.equal((await fixtureRpc(dispatch,inbox.recheckReplyOutcome,viewer,checkInput)).body.outboxItem?.dispatchAttempts,5);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=?",boundedId))[0]?.n),beforeCheckAudit);
+  assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,tenantB,checkInput)).status,403);
   await sql("UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
     "version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? " +
     "WHERE tenant='tenant-a' AND account_id=?", runtime, randomUUID(), activeAccountId);
@@ -802,6 +810,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   });
   assert.equal(revokeReply.status, 200);
   assert.equal(revokeReply.body.grant?.status, 2);
+  assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,viewer,checkInput)).status,403);
   receipt(revokeReply.body.receipt, revokeReply, 2n);
   assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 200,
     "READ remains after REPLY is revoked");

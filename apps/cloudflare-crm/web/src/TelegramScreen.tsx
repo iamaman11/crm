@@ -46,7 +46,27 @@ function entryKey(value:TelegramConversationEntry):string{
     default:return "";
   }
 }
-function Message({item}:{item:TelegramConversationEntry}){
+function ReplyRecheck({conversationId,outboxId,version,refresh}:{conversationId:string;outboxId:string;version:bigint;refresh:()=>Promise<unknown>}){
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  return <>
+    <Button variant="secondary" disabled={busy} onClick={()=>{
+      if(busy)return;
+      setBusy(true);setNotice("");
+      void (async()=>{
+        try {
+          const result=await api.telegramInbox.recheckReplyOutcome({conversationId,outboxId,expectedVersion:version});
+          setNotice(result.outboxItem?.status===TelegramOutboxStatus.UNKNOWN?
+            "Подтверждение пока отсутствует. Повторная отправка не выполнялась.":"Состояние сверено; обновите переписку при необходимости.");
+          await refresh();
+        }catch(error){setNotice(api.describeError(error));}
+        finally{setBusy(false);}
+      })();
+    }}>Сверить результат отправки</Button>
+    {notice&&<p role="status">{notice}</p>}
+  </>;
+}
+function Message({item,canReply,refresh}:{item:TelegramConversationEntry;canReply:boolean;refresh:()=>Promise<unknown>}){
   if(item.entry.case==="message"){
     const value=item.entry.value;
     const outgoing=value.direction===TelegramMessageDirection.OUTBOUND;
@@ -77,7 +97,9 @@ function Message({item}:{item:TelegramConversationEntry}){
         {" · Попыток обработки: "+value.dispatchAttempts}
         {value.retryAfter?" · Повтор не ранее "+dateText(value.retryAfter):""}</small>
       {value.status===TelegramOutboxStatus.UNKNOWN?
-        <small>Проверьте исходное сообщение в официальном Telegram. Не отправляйте его повторно до сверки.</small>:
+        <><small>Проверьте исходное сообщение в официальном Telegram. Не отправляйте его повторно до сверки.</small>
+          {canReply&&<ReplyRecheck conversationId={value.conversationId} outboxId={value.outboxId} version={value.version} refresh={refresh}/>}
+        </>:
         value.errorCode&&<small>{replyFailure(value.errorCode)} · {value.errorCode}</small>}
     </div></li>;
   }
@@ -255,7 +277,7 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
     {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={history.busy}
       onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>К последним сообщениям</Button>}
-    <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item}/>)}</ol>
+    <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item} canReply={canReply} refresh={reload}/>)}</ol>
     {current&&!history.busy&&!history.error&&entries.length===0&&<p>Нет сообщений на этой странице.</p>}
     <form className={styles.composer} onSubmit={event=>{
       event.preventDefault();

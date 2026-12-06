@@ -109,6 +109,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.GetConversationMutationReceipt
+    - id: communications.telegram.inbox.recheck-reply-outcome
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.RecheckReplyOutcome
     - id: communications.telegram.inbox.queue-reply
       version: 1.0.0
       binding:
