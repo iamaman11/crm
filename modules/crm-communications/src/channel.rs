@@ -82,8 +82,7 @@ fn dot_atom(value: &str) -> bool {
         && value.split('.').all(|atom| {
             !atom.is_empty()
                 && atom.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric()
-                        || b"!#$%&'*+-/=?^_`{|}~".contains(&byte)
+                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&byte)
                 })
         })
 }
@@ -216,7 +215,11 @@ pub struct EmailObservationKey {
 }
 
 impl EmailObservationKey {
-    pub const fn new(tenant: TenantId, account: EmailAccountId, message_id: EmailMessageId) -> Self {
+    pub const fn new(
+        tenant: TenantId,
+        account: EmailAccountId,
+        message_id: EmailMessageId,
+    ) -> Self {
         Self {
             tenant,
             account,
@@ -282,10 +285,7 @@ pub struct KnownEmailThread {
 }
 
 impl KnownEmailThread {
-    pub fn try_new(
-        message: EmailObservationKey,
-        thread: EmailThreadKey,
-    ) -> Result<Self, SdkError> {
+    pub fn try_new(message: EmailObservationKey, thread: EmailThreadKey) -> Result<Self, SdkError> {
         if message.scope() != thread.scope {
             return Err(invalid("COMMUNICATIONS_EMAIL_THREAD_SCOPE_CONFLICT"));
         }
@@ -390,7 +390,9 @@ impl UnavailableAttachment {
         // References are identifiers, never URLs, paths or access tokens.
         RecordId::try_new(source_reference.to_owned())
             .map_err(|_| invalid("COMMUNICATIONS_ATTACHMENT_SOURCE_INVALID"))?;
-        if source_reference.contains(['/', '\\', ':']) || source_reference.trim() != source_reference {
+        if source_reference.contains(['/', '\\', ':'])
+            || source_reference.trim() != source_reference
+        {
             return Err(invalid("COMMUNICATIONS_ATTACHMENT_SOURCE_INVALID"));
         }
         let (kind, subtype) = media_type
@@ -427,8 +429,14 @@ impl UnavailableAttachment {
         self.availability
     }
 
-    pub fn may_disclose_metadata(&self, message: &ChannelMessageIdentity, current_read: bool) -> bool {
-        current_read && message == &self.owner && self.availability != AttachmentAvailability::Deleted
+    pub fn may_disclose_metadata(
+        &self,
+        message: &ChannelMessageIdentity,
+        current_read: bool,
+    ) -> bool {
+        current_read
+            && message == &self.owner
+            && self.availability != AttachmentAvailability::Deleted
     }
 
     pub fn mark_deleted(&mut self) {
@@ -490,8 +498,7 @@ mod tests {
         let headers = header(child, &["<parent@example.test>"]);
         let parent_thread = root(parent.clone());
         assert!(
-            headers.resolve(&[])
-                == EmailThreadResolution::PendingReference(parent_thread.clone())
+            headers.resolve(&[]) == EmailThreadResolution::PendingReference(parent_thread.clone())
         );
         let other_tenant = email("tenant-b", "mail-a", "<parent@example.test>");
         let other_account = email("tenant-a", "mail-b", "<parent@example.test>");
@@ -504,10 +511,7 @@ mod tests {
                 == EmailThreadResolution::PendingReference(parent_thread.clone())
         );
         let committed = KnownEmailThread::try_new(parent, parent_thread.clone()).unwrap();
-        assert!(
-            headers.resolve(&[committed])
-                == EmailThreadResolution::Resolved(parent_thread)
-        );
+        assert!(headers.resolve(&[committed]) == EmailThreadResolution::Resolved(parent_thread));
     }
 
     #[test]
@@ -523,9 +527,7 @@ mod tests {
                 == EmailThreadResolution::Ambiguous
         );
         let headers = header(child.clone(), &["<a@example.test>"]);
-        assert!(
-            headers.resolve(std::slice::from_ref(&known_a)) == headers.resolve(&[known_a])
-        );
+        assert!(headers.resolve(std::slice::from_ref(&known_a)) == headers.resolve(&[known_a]));
         assert!(
             EmailThreadHeaders::try_new(
                 child.clone(),
@@ -548,18 +550,25 @@ mod tests {
         assert!(owner != foreign);
         assert!(owner != key("tenant-a", "account-b", 1));
         assert!(owner != key("tenant-a", "account-a", 2));
-        let mut attachment =
-            UnavailableAttachment::try_new(owner.clone(), "file-1", "application/pdf", Some(101), 100)
-                .unwrap();
-        assert_eq!(attachment.availability(), AttachmentAvailability::Quarantined);
+        let mut attachment = UnavailableAttachment::try_new(
+            owner.clone(),
+            "file-1",
+            "application/pdf",
+            Some(101),
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            attachment.availability(),
+            AttachmentAvailability::Quarantined
+        );
         assert!(!attachment.may_disclose_metadata(&foreign, true));
         assert!(!attachment.may_disclose_metadata(&owner, false));
         assert!(attachment.may_disclose_metadata(&owner, true));
         attachment.mark_deleted();
         assert!(!attachment.may_disclose_metadata(&owner, true));
         assert!(
-            UnavailableAttachment::try_new(owner, "../file", "application/pdf", None, 100)
-                .is_err()
+            UnavailableAttachment::try_new(owner, "../file", "application/pdf", None, 100).is_err()
         );
     }
 }
