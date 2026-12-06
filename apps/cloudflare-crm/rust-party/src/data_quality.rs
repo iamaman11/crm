@@ -1235,8 +1235,126 @@ pub(super) struct RuleCheck {
     pub(super) passed: bool,
     pub(super) reason_code: String,
 }
+pub(super) struct ContactCoverage {
+    pub(super) kind: &'static str,
+    pub(super) recorded: u64,
+    pub(super) usable: u64,
+    pub(super) verified: u64,
+}
+impl ContactCoverage {
+    pub(super) fn status(&self) -> &'static str {
+        if self.recorded == 0 {
+            "missing"
+        } else if self.usable == 0 {
+            "not_current"
+        } else if self.verified == 0 {
+            "unverified"
+        } else {
+            "verified_available"
+        }
+    }
+}
+
+pub(super) struct CustomerCoverage {
+    pub(super) contacts: Vec<ContactCoverage>,
+    pub(super) name_provenance: &'static str,
+    pub(super) name_source_ids: Vec<String>,
+    pub(super) evaluated_at_unix_nanos: i64,
+}
+
+/// Advisory source coverage, not the persisted completeness score. The
+/// original contact owner decodes and filters tenant/Party before every page.
+/// No missing field is inferred from a truncated page or preferred flag.
+async fn customer_coverage(
+    db: &D1Database,
+    tenant: &str,
+    party: &Party,
+) -> Result<CustomerCoverage> {
+    use crm_contact_points::{ContactPointKind, ContactPointStatus};
+
+    let now = super::now_nanos();
+    let mut contacts: Vec<_> = ["email", "phone", "postal", "web", "messaging"]
+        .into_iter()
+        .map(|kind| ContactCoverage {
+            kind,
+            recorded: 0,
+            usable: 0,
+            verified: 0,
+        })
+        .collect();
+    let mut cursor = String::new();
+    loop {
+        let (page, next) = super::contact_points::list_page_typed(
+            db,
+            tenant,
+            &cursor,
+            100,
+            super::contact_points::ContactListFilters {
+                party: Some(party.party_id().as_str()),
+                kind: None,
+                status: None,
+            },
+        )
+        .await?;
+        for point in page {
+            let index = match point.kind() {
+                ContactPointKind::Email => 0,
+                ContactPointKind::Phone => 1,
+                ContactPointKind::Postal => 2,
+                ContactPointKind::Web => 3,
+                ContactPointKind::Messaging => 4,
+            };
+            let count = &mut contacts[index];
+            count.recorded += 1;
+            if point.status() == ContactPointStatus::Active && point.is_valid_at(now) {
+                count.usable += 1;
+                if point.verification().is_verified() {
+                    count.verified += 1;
+                }
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        cursor = next;
+    }
+    let observations = parties::source_field_observations(db, tenant, party).await?;
+    let name_provenance = if observations
+        .iter()
+        .any(|row| row.current_value_created_from_source == 1)
+    {
+        "authored"
+    } else if observations.iter().any(|row| row.current_value_observed == 1) {
+        "observed"
+    } else {
+        "unknown"
+    };
+    let name_source_ids = observations
+        .into_iter()
+        .filter(|row| row.current_value_observed == 1)
+        .map(|row| row.source_id)
+        .collect();
+    // Reject a Party mutation during a multi-owner read rather than present
+    // old evidence as current. Contact coverage remains a read-time advisory.
+    if parties::stored(db, tenant, party.party_id().as_str())
+        .await?
+        .is_none_or(|current| current.version() != party.version())
+    {
+        return Err(worker::Error::RustError(
+            "DATA_QUALITY_COVERAGE_SOURCE_CHANGED".into(),
+        ));
+    }
+    Ok(CustomerCoverage {
+        contacts,
+        name_provenance,
+        name_source_ids,
+        evaluated_at_unix_nanos: now,
+    })
+}
+
 pub(super) struct Evaluation {
     pub(super) party: Party,
+    pub(super) coverage: CustomerCoverage,
     pub(super) rule_set_version: String,
     pub(super) checks: Vec<RuleCheck>,
     pub(super) failed_count: u32,
@@ -1277,8 +1395,10 @@ pub(super) async fn evaluate_typed(
             reason_code: result.reason_code().to_owned(),
         })
         .collect();
+    let coverage = customer_coverage(db, tenant, &party).await?;
     Ok(Some(Evaluation {
         party,
+        coverage,
         rule_set_version: rules.version_id().as_str().to_owned(),
         checks,
         failed_count,

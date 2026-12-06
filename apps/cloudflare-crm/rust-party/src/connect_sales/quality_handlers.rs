@@ -35,6 +35,26 @@ impl quality_wire::DataQualityService for DataQualityV2Service {
             rule_set_version: evaluation.rule_set_version,
             checks,
             failed_count: evaluation.failed_count,
+            coverage: Some(quality_wire::CustomerDataCoverage {
+                contacts: evaluation
+                    .coverage
+                    .contacts
+                    .iter()
+                    .map(|row| quality_wire::ContactCoverage {
+                        kind: row.kind.to_owned(),
+                        recorded_count: row.recorded,
+                        usable_count: row.usable,
+                        verified_count: row.verified,
+                        status: row.status().to_owned(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                name_provenance: evaluation.coverage.name_provenance.to_owned(),
+                name_source_ids: evaluation.coverage.name_source_ids,
+                evaluated_at_unix_nanos: evaluation.coverage.evaluated_at_unix_nanos,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }
