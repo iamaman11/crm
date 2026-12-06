@@ -1447,7 +1447,7 @@ pub(super) async fn dispatch_scheduled(
             .await;
         after = tenant.id;
     }
-    if after != "" {
+    if !after.is_empty() {
         let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant='' WHERE id=1 AND after_tenant=? AND NOT EXISTS(SELECT 1 FROM crm_tenants WHERE id>?)", &[JsValue::from_str(&after), JsValue::from_str(&after)])
             .map_err(|_| storage())?
             .run()
