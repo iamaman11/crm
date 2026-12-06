@@ -74,6 +74,28 @@ fn inventory_failure(phase: &'static str, error: Option<&worker::Error>) -> work
 /// working accounts in this tenant, including conversations not yet linked.
 /// Do not infer identity from username or phone, and do not enumerate the
 /// working account's session or other customers.
+async fn resource_rows(
+    db: &D1Database,
+    phase: &'static str,
+    sql: &str,
+    values: &[JsValue],
+) -> Result<Vec<ResourceRow>> {
+    let statement = bind(db, sql, values)
+        .map_err(|error| inventory_failure("bind", Some(&error)))?;
+    let response = statement
+        .all()
+        .await
+        .map_err(|error| inventory_failure(phase, Some(&error)))?;
+    response
+        .results::<ResourceRow>()
+        .map_err(|error| inventory_failure("decode", Some(&error)))
+}
+
+/// The verified Party is supplied by the existing Customer Privacy owner.
+/// Expand its explicitly linked provider identity to the same peer across
+/// working accounts in this tenant, including conversations not yet linked.
+/// Do not infer identity from username or phone, and do not enumerate the
+/// working account's session or other customers.
 pub(super) async fn inventory(
     db: &D1Database,
     tenant: &str,
@@ -81,46 +103,206 @@ pub(super) async fn inventory(
 ) -> Result<ScopeInventory> {
     let mut resources = Vec::new();
     let mut pages = 0u32;
+    let mut scanned = 0u64;
     let mut after_kind = String::new();
     let mut after_id = String::new();
     let retention =
         RetentionPolicyId::try_new(crm_communications::PRIVACY_RECORD_RETENTION_POLICY_ID)
             .map_err(|_| inventory_failure("retention", None))?;
+    let limit = f64::from(PAGE_SIZE + 1);
+
+    // Keep each owner table query independent. This avoids a large mixed
+    // UNION/CTE at the D1 boundary while preserving one deterministic global
+    // keyset. Fetching N+1 per fixed resource kind is sufficient to determine
+    // the first N global rows without silently truncating any owner table.
     loop {
-        // One statement per page, exact stable key ordering. No message
-        // ciphertext, provider username or customer content is selected.
-        let statement=bind(db,
-            "WITH peers AS (SELECT DISTINCT peer_user_id FROM crm_telegram_conversations WHERE tenant=? AND party_id=?),\
-             conversations AS (SELECT c.* FROM crm_telegram_conversations c JOIN peers p ON p.peer_user_id=c.peer_user_id \
-               WHERE c.tenant=? AND (c.party_id IS NULL OR c.party_id=?)),\
-             resources AS (\
-               SELECT 'conversation' AS kind,c.conversation_id AS id,c.version AS version FROM conversations c \
-               UNION ALL SELECT 'message',m.message_id,m.version FROM crm_telegram_messages m JOIN conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
-               UNION ALL SELECT 'outbox',o.outbox_id,o.version FROM crm_telegram_outbox o JOIN conversations c ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id \
-               UNION ALL SELECT 'reply_permit',p.permit_id,p.version FROM crm_telegram_reply_permits p JOIN conversations c ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id \
-               UNION ALL SELECT 'email_draft',d.draft_id,d.version FROM crm_email_drafts d WHERE d.tenant=? AND d.party_id=? \
-               UNION ALL SELECT DISTINCT 'email_observation',o.message_key,1 FROM crm_email_observations o \
-                 JOIN crm_email_drafts d ON d.tenant=o.tenant AND d.account_id=o.account_id AND d.parent_observation_id=o.message_key \
-                 WHERE d.tenant=? AND d.party_id=?) \
-             SELECT kind,id,CAST(version AS TEXT) AS version FROM resources \
-             WHERE kind>? OR (kind=? AND id>?) ORDER BY kind,id LIMIT ?",
-            &[JsValue::from_str(tenant),JsValue::from_str(party),JsValue::from_str(tenant),JsValue::from_str(party),
-              JsValue::from_str(tenant),JsValue::from_str(party),
-              JsValue::from_str(tenant),JsValue::from_str(party),
-              JsValue::from_str(&after_kind),JsValue::from_str(&after_kind),JsValue::from_str(&after_id),
-              JsValue::from_f64(f64::from(PAGE_SIZE))])
-            .map_err(|error| inventory_failure("bind", Some(&error)))?;
-        let response = statement
-            .all()
-            .await
-            .map_err(|error| inventory_failure("query", Some(&error)))?;
-        let rows = response
-            .results::<ResourceRow>()
-            .map_err(|error| inventory_failure("decode", Some(&error)))?;
+        let mut rows = Vec::new();
+        if "conversation" >= after_kind.as_str() {
+            let cursor = if after_kind == "conversation" {
+                j(&after_id)
+            } else {
+                JsValue::NULL
+            };
+            rows.extend(
+                resource_rows(
+                    db,
+                    "conversation_query",
+                    concat!(
+                        "SELECT 'conversation' AS kind,c.conversation_id AS id,CAST(c.version AS TEXT) AS version ",
+                        "FROM crm_telegram_conversations c ",
+                        "WHERE c.tenant=?1 AND (c.party_id IS NULL OR c.party_id=?2) ",
+                        "AND EXISTS(SELECT 1 FROM crm_telegram_conversations p ",
+                        "WHERE p.tenant=c.tenant AND p.party_id=?2 AND p.peer_user_id=c.peer_user_id) ",
+                        "AND (?3 IS NULL OR c.conversation_id>?3) ",
+                        "ORDER BY c.conversation_id LIMIT ?4"
+                    ),
+                    &[
+                        j(tenant),
+                        j(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
+                )
+                .await?,
+            );
+        }
+        if "email_draft" >= after_kind.as_str() {
+            let cursor = if after_kind == "email_draft" {
+                j(&after_id)
+            } else {
+                JsValue::NULL
+            };
+            rows.extend(
+                resource_rows(
+                    db,
+                    "email_draft_query",
+                    concat!(
+                        "SELECT 'email_draft' AS kind,d.draft_id AS id,CAST(d.version AS TEXT) AS version ",
+                        "FROM crm_email_drafts d WHERE d.tenant=?1 AND d.party_id=?2 ",
+                        "AND (?3 IS NULL OR d.draft_id>?3) ORDER BY d.draft_id LIMIT ?4"
+                    ),
+                    &[
+                        j(tenant),
+                        j(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
+                )
+                .await?,
+            );
+        }
+        if "email_observation" >= after_kind.as_str() {
+            let cursor = if after_kind == "email_observation" {
+                j(&after_id)
+            } else {
+                JsValue::NULL
+            };
+            rows.extend(
+                resource_rows(
+                    db,
+                    "email_observation_query",
+                    concat!(
+                        "SELECT 'email_observation' AS kind,o.message_key AS id,'1' AS version ",
+                        "FROM crm_email_observations o WHERE o.tenant=?1 AND EXISTS(",
+                        "SELECT 1 FROM crm_email_drafts d WHERE d.tenant=o.tenant ",
+                        "AND d.account_id=o.account_id AND d.parent_observation_id=o.message_key ",
+                        "AND d.party_id=?2) AND (?3 IS NULL OR o.message_key>?3) ",
+                        "ORDER BY o.message_key LIMIT ?4"
+                    ),
+                    &[
+                        j(tenant),
+                        j(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
+                )
+                .await?,
+            );
+        }
+        if "message" >= after_kind.as_str() {
+            let cursor = if after_kind == "message" {
+                j(&after_id)
+            } else {
+                JsValue::NULL
+            };
+            rows.extend(
+                resource_rows(
+                    db,
+                    "message_query",
+                    concat!(
+                        "SELECT 'message' AS kind,m.message_id AS id,CAST(m.version AS TEXT) AS version ",
+                        "FROM crm_telegram_messages m WHERE m.tenant=?1 AND EXISTS(",
+                        "SELECT 1 FROM crm_telegram_conversations c WHERE c.tenant=m.tenant ",
+                        "AND c.conversation_id=m.conversation_id AND (c.party_id IS NULL OR c.party_id=?2) ",
+                        "AND EXISTS(SELECT 1 FROM crm_telegram_conversations p ",
+                        "WHERE p.tenant=c.tenant AND p.party_id=?2 AND p.peer_user_id=c.peer_user_id)) ",
+                        "AND (?3 IS NULL OR m.message_id>?3) ORDER BY m.message_id LIMIT ?4"
+                    ),
+                    &[
+                        j(tenant),
+                        j(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
+                )
+                .await?,
+            );
+        }
+        if "outbox" >= after_kind.as_str() {
+            let cursor = if after_kind == "outbox" {
+                j(&after_id)
+            } else {
+                JsValue::NULL
+            };
+            rows.extend(
+                resource_rows(
+                    db,
+                    "outbox_query",
+                    concat!(
+                        "SELECT 'outbox' AS kind,o.outbox_id AS id,CAST(o.version AS TEXT) AS version ",
+                        "FROM crm_telegram_outbox o WHERE o.tenant=?1 AND EXISTS(",
+                        "SELECT 1 FROM crm_telegram_conversations c WHERE c.tenant=o.tenant ",
+                        "AND c.conversation_id=o.conversation_id AND (c.party_id IS NULL OR c.party_id=?2) ",
+                        "AND EXISTS(SELECT 1 FROM crm_telegram_conversations p ",
+                        "WHERE p.tenant=c.tenant AND p.party_id=?2 AND p.peer_user_id=c.peer_user_id)) ",
+                        "AND (?3 IS NULL OR o.outbox_id>?3) ORDER BY o.outbox_id LIMIT ?4"
+                    ),
+                    &[
+                        j(tenant),
+                        j(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
+                )
+                .await?,
+            );
+        }
+        if "reply_permit" >= after_kind.as_str() {
+            let cursor = if after_kind == "reply_permit" {
+                j(&after_id)
+            } else {
+                JsValue::NULL
+            };
+            rows.extend(
+                resource_rows(
+                    db,
+                    "reply_permit_query",
+                    concat!(
+                        "SELECT 'reply_permit' AS kind,p.permit_id AS id,CAST(p.version AS TEXT) AS version ",
+                        "FROM crm_telegram_reply_permits p WHERE p.tenant=?1 AND EXISTS(",
+                        "SELECT 1 FROM crm_telegram_conversations c WHERE c.tenant=p.tenant ",
+                        "AND c.conversation_id=p.conversation_id AND (c.party_id IS NULL OR c.party_id=?2) ",
+                        "AND EXISTS(SELECT 1 FROM crm_telegram_conversations peer ",
+                        "WHERE peer.tenant=c.tenant AND peer.party_id=?2 AND peer.peer_user_id=c.peer_user_id)) ",
+                        "AND (?3 IS NULL OR p.permit_id>?3) ORDER BY p.permit_id LIMIT ?4"
+                    ),
+                    &[
+                        j(tenant),
+                        j(party),
+                        cursor,
+                        JsValue::from_f64(limit),
+                    ],
+                )
+                .await?,
+            );
+        }
+
+        rows.sort_by(|left, right| {
+            left.kind
+                .cmp(&right.kind)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let scanned_page = u64::try_from(rows.len()).map_err(|_| invalid())?;
+        scanned = scanned.checked_add(scanned_page).ok_or_else(invalid)?;
         pages = pages.checked_add(1).ok_or_else(invalid)?;
-        let terminal = rows.len() < PAGE_SIZE as usize;
+        let terminal = rows.len() <= PAGE_SIZE as usize;
+        if !terminal {
+            rows.truncate(PAGE_SIZE as usize);
+        }
         for row in rows {
-            if (row.kind.as_str(), row.id.as_str()) <= (after_kind.as_str(), after_id.as_str()) {
+            if (row.kind.as_str(), row.id.as_str())
+                <= (after_kind.as_str(), after_id.as_str())
+            {
                 return Err(invalid());
             }
             let (record_type, data_class, evidence) = match row.kind.as_str() {
@@ -174,7 +356,7 @@ pub(super) async fn inventory(
             break;
         }
     }
-    let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let emitted = u64::try_from(resources.len()).map_err(|_| invalid())?;
     // This is a current D1 inventory, not durable export authorization.
     // The existing Privacy owner must still finalize and approve a scope.
     let digest: [u8; 32] = Sha256::digest(
@@ -185,13 +367,15 @@ pub(super) async fn inventory(
             &after_kind,
             &after_id,
             pages,
-            count,
+            scanned,
+            emitted,
         ))
         .map_err(|_| invalid())?,
     )
     .into();
-    let proof = ContributionCompletenessProof::new(true, pages, count, count, digest)
-        .map_err(|_| invalid())?;
+    let proof =
+        ContributionCompletenessProof::new(true, pages, scanned, emitted, digest)
+            .map_err(|_| invalid())?;
     worker::console_log!("COMMUNICATIONS_PRIVACY_INVENTORY_COMPLETE");
     Ok(ScopeInventory { resources, proof })
 }
