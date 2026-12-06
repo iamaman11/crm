@@ -193,6 +193,13 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(pendingObservation.body.body,"Child body");
   assert.equal(pendingObservation.body.threadMessages.length,1,
     "a missing RFC ancestor cannot be presented as a complete thread");
+  const pendingThreads=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+    accountId:emailId,page:{pageSize:10},
+  });
+  assert.equal(pendingThreads.body.threads.length,1);
+  assert.equal(pendingThreads.body.threads[0]?.state,3);
+  assert.equal(String(pendingThreads.body.threads[0]?.messageCount),"1",
+    "a pending reference is a separate one-message thread");
   assert.equal(pendingObservation.body.attachmentMetadataObserved,true);
   assert.deepEqual(pendingObservation.body.attachments.map(item=>[
     item.sourceObservationId,item.mediaType,item.sizeBytes,item.availability,
@@ -212,6 +219,17 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(parentDetails.body.attachmentMetadataObserved,false);
   assert.deepEqual(parentDetails.body.attachments,[]);
   assert.equal(parentDetails.body.threadMessages.length,2);
+  assert.deepEqual(resolvedObservation.body.threadMessages[1]?.attachments,
+    pendingObservation.body.attachments,
+    "thread detail preserves per-message attachment metadata");
+  const resolvedThreads=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+    accountId:emailId,page:{pageSize:10},
+  });
+  assert.equal(resolvedThreads.body.threads.length,1);
+  assert.equal(resolvedThreads.body.threads[0]?.threadId,observationHash("message",parentMessageId));
+  assert.equal(resolvedThreads.body.threads[0]?.state,2);
+  assert.equal(String(resolvedThreads.body.threads[0]?.messageCount),"2");
+  assert.equal(resolvedThreads.body.threads[0]?.latestObservation?.observationId,childObservation);
   const referenceProjection=await sql(
     "SELECT referenced_message_key,message_key FROM crm_email_observation_references WHERE tenant='tenant-a' AND account_id=?",
     emailId);
@@ -261,6 +279,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   })).status,400);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{accountId:emailId,observationId:childObservation})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,admin,{accountId:emailId})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailThreads,admin,{accountId:emailId})).status,403);
   const sameSubjectMessageId="<same-subject-"+randomUUID()+"@example.test>";
   const sameSubjectObservation=await seedObservation(sameSubjectMessageId,[],"300","Independent body");
   const sameSubjectDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
@@ -269,6 +288,20 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(sameSubjectDetail.body.rootMessageId,sameSubjectMessageId);
   assert.equal(sameSubjectDetail.body.threadMessages.length,1,
     "identical subjects never merge independent RFC roots");
+  const firstThreadPage=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+    accountId:emailId,page:{pageSize:1},
+  });
+  assert.equal(firstThreadPage.body.threads.length,1);
+  assert.equal(firstThreadPage.body.threads[0]?.threadId,observationHash("message",sameSubjectMessageId));
+  assert.equal(String(firstThreadPage.body.threads[0]?.messageCount),"1");
+  const threadPageToken=firstThreadPage.body.pageInfo?.nextPageToken;
+  assert.ok(threadPageToken,"thread pagination returns a stable keyset cursor");
+  const secondThreadPage=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+    accountId:emailId,page:{pageSize:1,pageToken:threadPageToken},
+  });
+  assert.equal(secondThreadPage.body.threads[0]?.threadId,observationHash("message",parentMessageId));
+  assert.equal(String(secondThreadPage.body.threads[0]?.messageCount),"2");
+  assert.ok(!secondThreadPage.body.pageInfo?.nextPageToken);
   const ambiguousMessageId="<ambiguous-"+randomUUID()+"@example.test>";
   const ambiguousObservation=await seedObservation(ambiguousMessageId,
     [parentMessageId,sameSubjectMessageId],"400","Ambiguous body");
@@ -285,6 +318,15 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.deepEqual(parentAfterAmbiguity.body.threadMessages.map(item=>item.observation?.observationId),
     [parentObservation,childObservation],
     "an ambiguous cross-root message cannot contaminate an otherwise resolved thread");
+  const allThreads=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+    accountId:emailId,page:{pageSize:10},
+  });
+  assert.equal(allThreads.body.threads.length,3);
+  const threadById=new Map(allThreads.body.threads.map(thread=>[thread.threadId,thread]));
+  assert.equal(String(threadById.get(ambiguousObservation)?.messageCount),"1");
+  assert.equal(threadById.get(ambiguousObservation)?.state,4);
+  assert.equal(String(threadById.get(observationHash("message",sameSubjectMessageId))?.messageCount),"1");
+  assert.equal(String(threadById.get(observationHash("message",parentMessageId))?.messageCount),"2");
 
   // A local reply preserves the original observed message, never transport success.
   const observedReplyInput = {

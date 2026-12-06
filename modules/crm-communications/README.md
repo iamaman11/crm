@@ -128,8 +128,8 @@ record references to the existing verified Privacy scope.
 Stored Email observations are distinct from local drafts. Their encrypted
 headers resolve RFC Message-ID/References within the exact mailbox; an
 immutable, indexed reference projection supports ancestor and descendant
-traversal without scanning plaintext or matching subjects. Inbox pages expose
-the resolved root/state for thread grouping, and a detail read returns the
+traversal without scanning plaintext or matching subjects. The Inbox pages one summary per resolved RFC thread with a stable keyset
+cursor; pending/ambiguous messages remain separate. A detail read returns the
 complete chronologically ordered set of messages that resolve to that root.
 Missing ancestors and conflicting roots remain explicit and isolated; identical
 subjects never merge. The Inbox supports exact, case-sensitive Message-ID

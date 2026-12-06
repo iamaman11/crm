@@ -88,7 +88,7 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await expect(page).toHaveURL(new RegExp("#"+accountHash.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"$"));
   checkpoint("W8A Email account route committed");
   const threadButton=page.getByRole("button",{name:/Browser RFC thread/});
-  await expect(threadButton).toContainText("Цепочка · 2 письма на странице");
+  await expect(threadButton).toContainText("Цепочка · 2 письма");
   await threadButton.click();
   await page.getByText(rootBody,{exact:true}).waitFor();
   await page.getByText(childBody,{exact:true}).waitFor();

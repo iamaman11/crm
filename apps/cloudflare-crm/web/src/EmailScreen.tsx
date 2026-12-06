@@ -176,23 +176,42 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   const [searchDraft,setSearchDraft]=useState("");
   const [exactMessageId,setExactMessageId]=useState("");
   const accountId=account.accountId;
-  const list=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailObservations({
-    accountId,exactMessageId,page:{pageSize:50,pageToken:cursor}
-  },{signal}),[accountId,cursor,exactMessageId]));
+  const list=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(exactMessageId){
+      const result=await api.emailInbox.listEmailObservations({
+        accountId,exactMessageId,page:{pageSize:50,pageToken:cursor}
+      },{signal});
+      return {
+        items:result.observations.map(item=>({
+          threadId:item.rootMessageId??item.observationId,
+          state:item.threadState,
+          messageCount:1n,
+          latestObservation:item,
+        })),
+        pageInfo:result.pageInfo,
+      };
+    }
+    const result=await api.emailInbox.listEmailThreads({accountId,page:{pageSize:50,pageToken:cursor}},{signal});
+    return {
+      items:result.threads.map(thread=>({
+        threadId:thread.threadId,
+        state:thread.state,
+        messageCount:thread.messageCount,
+        latestObservation:thread.latestObservation!,
+      })),
+      pageInfo:result.pageInfo,
+    };
+  },[accountId,cursor,exactMessageId]));
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
   [accountId,selected]));
-  const grouped=new Map<string,{latest:EmailObservation;count:number;resolved:boolean}>();
-  for(const item of list.data?.observations??[]){
-    const resolved=!!item.rootMessageId&&
-      (item.threadState===EmailThreadState.ROOT||item.threadState===EmailThreadState.RESOLVED);
-    const key=resolved?"thread:"+item.rootMessageId:"message:"+item.observationId;
-    const existing=grouped.get(key);
-    if(existing)existing.count++;
-    else grouped.set(key,{latest:item,count:1,resolved});
-  }
-  const threadLabel=(state:EmailThreadState,resolved:boolean,count:number)=>{
-    if(resolved)return "Цепочка · "+count+" письма на странице";
+  const threadLabel=(state:EmailThreadState,count:bigint)=>{
+    if(state===EmailThreadState.ROOT||state===EmailThreadState.RESOLVED){
+      const lastTwo=count%100n,last=count%10n;
+      const noun=lastTwo>=11n&&lastTwo<=14n?"писем":
+        last===1n?"письмо":last>=2n&&last<=4n?"письма":"писем";
+      return "Цепочка · "+count.toString()+" "+noun;
+    }
     if(state===EmailThreadState.PENDING_REFERENCE)return "Ожидает исходное письмо";
     if(state===EmailThreadState.AMBIGUOUS)return "Неоднозначная связь · отдельно";
     return "Отдельное письмо";
@@ -207,15 +226,15 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
     </form>
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>
-    <ul className={styles.dialogs}>{!list.busy&&!list.error&&Array.from(grouped.entries()).map(([key,group])=><li key={key}>
-      <button type="button" aria-current={selected===group.latest.observationId?"page":undefined}
-        onClick={()=>navigateTo(emailHref({accountId,observationId:group.latest.observationId}))}>
-        <strong>{group.latest.subject||"(без темы)"}</strong>
-        <small>{group.latest.sender} · {dateText(group.latest.occurredAt)} · {
-          threadLabel(group.latest.threadState,group.resolved,group.count)}</small>
+    <ul className={styles.dialogs}>{!list.busy&&!list.error&&list.data?.items.map(item=><li key={item.threadId}>
+      <button type="button" aria-current={selected===item.latestObservation.observationId?"page":undefined}
+        onClick={()=>navigateTo(emailHref({accountId,observationId:item.latestObservation.observationId}))}>
+        <strong>{item.latestObservation.subject||"(без темы)"}</strong>
+        <small>{item.latestObservation.sender} · {dateText(item.latestObservation.occurredAt)} · {
+          exactMessageId?"Точное совпадение по Message-ID":threadLabel(item.state,item.messageCount)}</small>
       </button>
     </li>)}</ul>
-    {!list.busy&&!list.error&&list.data?.observations.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":"Сохранённых наблюдений нет."}</p>}
+    {!list.busy&&!list.error&&list.data?.items.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":"Сохранённых цепочек нет."}</p>}
     <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")}
       onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
     {selected&&<><QueryNotice query={detail}/>{!detail.busy&&!detail.error&&detail.data?.observation&&<>
