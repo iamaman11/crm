@@ -174,6 +174,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.GetEmailDraft
+    - id: communications.email.list-observations
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailObservations
+    - id: communications.email.get-observation
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.GetEmailObservation
     - id: communications.email.list-drafts
       version: 1.0.0
       binding:
@@ -191,6 +201,7 @@ provides:
     - communications.email_account
     - communications.email_account_grant
     - communications.email_draft
+    - communications.email_observation
   ui_extensions: []
 consumes:
   capabilities: []
@@ -207,6 +218,7 @@ storage:
     - communications.email_account
     - communications.email_account_grant
     - communications.email_draft
+    - communications.email_observation
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -233,3 +245,4 @@ lifecycle:
     - communications.email_account
     - communications.email_account_grant
     - communications.email_draft
+    - communications.email_observation

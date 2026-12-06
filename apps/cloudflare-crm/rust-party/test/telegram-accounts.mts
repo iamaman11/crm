@@ -156,6 +156,48 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(draftStorage.length, 2);
   assert.ok(draftStorage.every(row => row.state === "local_only" && row.thread_id === draftId));
   assert.ok(draftStorage.every(row => !String(row.cipher).toLowerCase().includes(Buffer.from(draftInput.body).toString("hex"))));
+  // Seed the encrypted storage boundary only: no authorized Email adapter
+  // is present in this fixture or deployed runtime. Prove real owner reads.
+  const observationDomain = "crm-email-observation-v1";
+  const observationIndex = "crm-email-observation-index-v1";
+  const deriveObservationKey = (domain: string) => createHmac("sha256", Buffer.from("47".repeat(32), "hex"))
+    .update([domain, "tenant-a", emailId, "1"].join("\0")).digest();
+  const observationHash = (kind: string, value: string) => createHmac("sha256", deriveObservationKey(observationIndex))
+    .update([kind,value].join("\0")).digest("hex");
+  const parentMessageId = "<parent-"+randomUUID()+"@example.test>";
+  const childMessageId = "<child-"+randomUUID()+"@example.test>";
+  const seedObservation = async (messageId: string, references: string[], at: string) => {
+    const sourceId = "test-observation-"+randomUUID();
+    const key = observationHash("message",messageId);
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm",deriveObservationKey(observationDomain),nonce);
+    cipher.setAAD(Buffer.from([observationDomain,"tenant-a",emailId,key].join("\0")));
+    const content = {message_id:messageId,source_id:sourceId,sender:"sender@example.test",recipients:["recipient@example.test"],
+      subject:"Observed test email",body:"Encrypted observation body",in_reply_to:[],references};
+    const bytes=Buffer.concat([cipher.update(JSON.stringify(content),"utf8"),cipher.final(),cipher.getAuthTag()]);
+    await sql("INSERT INTO crm_email_observations(tenant,account_id,message_key,source_key,direction,occurred_at,observed_at,reference_keys,ciphertext,nonce,key_version) "+
+      "VALUES('tenant-a',?,?,?,'inbound',CAST(? AS INTEGER),CAST(? AS INTEGER),?,X'"+bytes.toString("hex")+"',X'"+nonce.toString("hex")+"',1)",
+      emailId,key,observationHash("source",sourceId),at,at,JSON.stringify(references.map(id=>observationHash("message",id))));
+    return key;
+  };
+  const childObservation=await seedObservation(childMessageId,[parentMessageId],"200");
+  const pendingObservation=await fixtureRpc(dispatch,emailRpc.getEmailObservation,emailReaderJwt,{accountId:emailId,observationId:childObservation});
+  assert.equal(pendingObservation.body.threadState,3);
+  assert.equal(pendingObservation.body.rootMessageId,undefined);
+  assert.equal(pendingObservation.body.body,"Encrypted observation body");
+  const parentObservation=await seedObservation(parentMessageId,[],"100");
+  const resolvedObservation=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:childObservation});
+  assert.equal(resolvedObservation.body.threadState,2);
+  assert.equal(resolvedObservation.body.rootMessageId,parentMessageId);
+  const observedPage=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{accountId:emailId,page:{pageSize:1}});
+  assert.equal(observedPage.body.observations[0]?.observationId,childObservation);
+  const observedToken=observedPage.body.pageInfo?.nextPageToken;
+  assert.ok(observedToken);
+  const observedNext=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{accountId:emailId,page:{pageSize:1,pageToken:observedToken}});
+  assert.equal(observedNext.body.observations[0]?.observationId,parentObservation);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{accountId:emailId,observationId:childObservation})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,admin,{accountId:emailId})).status,403);
+
   const revokeEmailInput = {
     accountId: emailId, grantId: emailGrantId,
     precondition: { idempotencyKey: randomUUID(), expectedVersion: 1n },
@@ -172,6 +214,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(revokedEmailRead.body.accounts.length, 0);
   const revokedDraftRead = await fixtureRpcError(dispatch, emailRpc.getEmailDraft, emailReaderJwt, { accountId: emailId, draftId });
   assert.equal(revokedDraftRead.status, 403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,emailReaderJwt,{accountId:emailId,observationId:childObservation})).status,403);
   const emailAudit = await sql("SELECT action FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN (?,?) ORDER BY action", emailId, emailGrantId);
   assert.deepEqual(emailAudit.map(row => row.action), [
     "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",

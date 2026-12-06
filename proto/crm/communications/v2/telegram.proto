@@ -759,7 +759,65 @@ message ListEmailDraftsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+enum EmailObservationDirection {
+  EMAIL_OBSERVATION_DIRECTION_UNSPECIFIED = 0;
+  EMAIL_OBSERVATION_DIRECTION_INBOUND = 1;
+  EMAIL_OBSERVATION_DIRECTION_OUTBOUND = 2;
+}
+
+enum EmailThreadState {
+  EMAIL_THREAD_STATE_UNSPECIFIED = 0;
+  EMAIL_THREAD_STATE_ROOT = 1;
+  EMAIL_THREAD_STATE_RESOLVED = 2;
+  EMAIL_THREAD_STATE_PENDING_REFERENCE = 3;
+  EMAIL_THREAD_STATE_AMBIGUOUS = 4;
+}
+
+// Stored observations are separate from drafts. An observation does not
+// prove delivery, mailbox ownership, or a new external transport effect.
+message EmailObservation {
+  string observation_id = 1;
+  string account_id = 2;
+  string message_id = 3;
+  string sender = 4;
+  repeated string recipients = 5;
+  string subject = 6;
+  EmailObservationDirection direction = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  google.protobuf.Timestamp observed_at = 9;
+}
+
+message ListEmailObservationsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListEmailObservationsResponse {
+  repeated EmailObservation observations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetEmailObservationRequest {
+  string account_id = 1;
+  string observation_id = 2;
+}
+
+message GetEmailObservationResponse {
+  EmailObservation observation = 1;
+  string body = 2;
+  repeated string in_reply_to = 3;
+  repeated string references = 4;
+  EmailThreadState thread_state = 5;
+  optional string root_message_id = 6;
+}
+
 service EmailInboxService {
+  rpc ListEmailObservations(ListEmailObservationsRequest) returns (ListEmailObservationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetEmailObservation(GetEmailObservationRequest) returns (GetEmailObservationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreateEmailDraft(CreateEmailDraftRequest) returns (CreateEmailDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }

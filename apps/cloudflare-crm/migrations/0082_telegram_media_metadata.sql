@@ -274,3 +274,35 @@ CREATE TRIGGER crm_email_receipt_insert_guard BEFORE INSERT ON crm_email_mutatio
       AND d.request_id=NEW.original_request_id))
  ) THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_RECEIPT_RESOURCE_MISMATCH') END;
 END;
+
+-- Immutable external observations are deliberately separate from local drafts.
+-- No public mutation or configured provider is introduced by this migration.
+-- Adapter-supplied identity and reference keys are mailbox-scoped keyed hashes;
+-- original headers, source identifiers, participants and content are encrypted.
+CREATE TABLE crm_email_observations (
+  tenant TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  message_key TEXT NOT NULL CHECK(length(message_key)=64 AND message_key NOT GLOB '*[^0-9a-f]*'),
+  source_key TEXT NOT NULL CHECK(length(source_key)=64 AND source_key NOT GLOB '*[^0-9a-f]*'),
+  direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
+  occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
+  observed_at INTEGER NOT NULL CHECK(observed_at>=0),
+  reference_keys TEXT NOT NULL CHECK(json_valid(reference_keys) AND json_type(reference_keys)='array'),
+  ciphertext BLOB NOT NULL CHECK(length(ciphertext)>=16),
+  nonce BLOB NOT NULL CHECK(length(nonce)=12),
+  key_version INTEGER NOT NULL CHECK(key_version>0),
+  PRIMARY KEY(tenant,account_id,message_key),
+  UNIQUE(tenant,account_id,source_key),
+  FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id)
+);
+CREATE INDEX crm_email_observation_timeline
+ ON crm_email_observations(tenant,account_id,occurred_at DESC,message_key DESC);
+CREATE TRIGGER crm_email_observation_insert_guard BEFORE INSERT ON crm_email_observations
+BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reference_keys) r
+   WHERE r.type<>'text' OR length(r.value)<>64 OR r.value GLOB '*[^0-9a-f]*'
+     OR r.value=NEW.message_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_REFERENCE_INVALID') END;
+END;
+CREATE TRIGGER crm_email_observation_no_update BEFORE UPDATE ON crm_email_observations
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_OBSERVATION_IMMUTABLE'); END;

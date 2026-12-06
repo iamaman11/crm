@@ -1578,7 +1578,97 @@ fn email_draft(
     })
 }
 
+fn email_observation(
+    item: &crate::email_inbox::ObservationView,
+    account: &crm_communications::EmailAccountId,
+) -> std::result::Result<telegram_wire::EmailObservation, ConnectError> {
+    use telegram_wire::EmailObservationDirection as D;
+    let direction = match item.direction.as_str() {
+        "inbound" => D::EMAIL_OBSERVATION_DIRECTION_INBOUND,
+        "outbound" => D::EMAIL_OBSERVATION_DIRECTION_OUTBOUND,
+        _ => return Err(email_error(crate::email_inbox::Error::Storage)),
+    };
+    Ok(telegram_wire::EmailObservation {
+        observation_id: item.message_key.clone(),
+        account_id: account.as_str().to_owned(),
+        message_id: item.payload.message_id.clone(),
+        sender: item.payload.sender.clone(),
+        recipients: item.payload.recipients.clone(),
+        subject: item.payload.subject.clone(),
+        direction: direction.into(),
+        occurred_at: Some(required(timestamp_nanos(&item.occurred_at))?).into(),
+        observed_at: Some(required(timestamp_nanos(&item.observed_at))?).into(),
+        ..Default::default()
+    })
+}
+
 impl telegram_wire::EmailInboxService for EmailInboxV2Service {
+    #[worker::send]
+    async fn list_email_observations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListEmailObservationsRequest>,
+    ) -> ServiceResult<telegram_wire::ListEmailObservationsResponse> {
+        let account = email_id(req.account_id)?;
+        let limit = inbox_page_size(req.page.page_size)?;
+        let page = crate::email_inbox::list_observations(
+            &self.env,
+            &self.actor,
+            &account,
+            req.page.page_token,
+            limit,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::ListEmailObservationsResponse {
+            observations: page
+                .items
+                .iter()
+                .map(|item| email_observation(item, &account))
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_email_observation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::GetEmailObservationRequest>,
+    ) -> ServiceResult<telegram_wire::GetEmailObservationResponse> {
+        use crm_communications::EmailThreadResolution as R;
+        use telegram_wire::EmailThreadState as S;
+        let account = email_id(req.account_id)?;
+        let (item, resolution) = crate::email_inbox::get_observation(
+            &self.env,
+            &self.actor,
+            &account,
+            req.observation_id,
+        )
+        .await
+        .map_err(email_error)?;
+        let (state, root) = match resolution {
+            R::Root(key) => (S::EMAIL_THREAD_STATE_ROOT, Some(key)),
+            R::Resolved(key) => (S::EMAIL_THREAD_STATE_RESOLVED, Some(key)),
+            R::PendingReference(_) => (S::EMAIL_THREAD_STATE_PENDING_REFERENCE, None),
+            R::Ambiguous => (S::EMAIL_THREAD_STATE_AMBIGUOUS, None),
+        };
+        RpcResponse::ok(telegram_wire::GetEmailObservationResponse {
+            observation: Some(email_observation(&item, &account)?).into(),
+            body: item.payload.body,
+            in_reply_to: item.payload.in_reply_to,
+            references: item.payload.references,
+            thread_state: state.into(),
+            root_message_id: root.map(|key| key.root_message().as_str().to_owned()),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_email_draft(
         &self,

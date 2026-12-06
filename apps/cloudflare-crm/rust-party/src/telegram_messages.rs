@@ -434,6 +434,47 @@ pub(crate) async fn email_draft_digest(
     Ok(result)
 }
 
+const EMAIL_OBSERVATION_DOMAIN: &str = "crm-email-observation-v1";
+
+pub(crate) async fn decrypt_email_observation(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    message_key: &str,
+    version: u32,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<String>, OwnerConnectionError> {
+    let key = message_key_for(env, tenant, account, version, EMAIL_OBSERVATION_DOMAIN).await?;
+    let aad = format!("{EMAIL_OBSERVATION_DOMAIN}\0{tenant}\0{account}\0{message_key}");
+    aes_gcm_decrypt(&key, nonce, aad.as_bytes(), ciphertext).await
+}
+
+pub(crate) async fn email_observation_fingerprint(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    kind: &str,
+    value: &str,
+) -> Result<String, OwnerConnectionError> {
+    use std::fmt::Write as _;
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        "crm-email-observation-index-v1",
+    )
+    .await?;
+    let payload = Zeroizing::new(format!("{kind}\0{value}"));
+    let hash = hmac_sha256(key.as_ref(), payload.as_bytes());
+    let mut result = String::with_capacity(64);
+    for byte in hash {
+        write!(&mut result, "{byte:02x}").map_err(|_| OwnerConnectionError::Storage)?;
+    }
+    Ok(result)
+}
+
 pub(crate) fn stable_id(prefix: &str, parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {

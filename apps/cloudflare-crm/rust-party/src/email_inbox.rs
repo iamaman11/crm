@@ -737,3 +737,259 @@ pub async fn list_drafts(
         next_page_token,
     })
 }
+
+#[derive(Deserialize)]
+struct ObservationRow {
+    message_key: String,
+    source_key: String,
+    direction: String,
+    occurred_at: String,
+    observed_at: String,
+    reference_keys: String,
+    ciphertext: Vec<u8>,
+    nonce: Vec<u8>,
+    key_version: u32,
+}
+
+#[derive(Deserialize)]
+pub struct ObservationPayload {
+    pub message_id: String,
+    pub source_id: String,
+    pub sender: String,
+    pub recipients: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+}
+
+pub struct ObservationView {
+    pub message_key: String,
+    pub direction: String,
+    pub occurred_at: String,
+    pub observed_at: String,
+    pub payload: ObservationPayload,
+}
+
+const OBSERVATION_COLUMNS: &str = "o.message_key,o.source_key,o.direction,CAST(o.occurred_at AS TEXT) AS occurred_at,CAST(o.observed_at AS TEXT) AS observed_at,o.reference_keys,o.ciphertext,o.nonce,o.key_version";
+
+fn valid_observation_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn observation_headers(
+    actor: &Actor,
+    account: &EmailAccountId,
+    payload: &ObservationPayload,
+) -> Result<(crm_communications::EmailObservationKey, crm_communications::EmailThreadHeaders)> {
+    use crm_communications::{EmailMessageId, EmailObservationKey, EmailThreadHeaders, TenantId};
+    let parse = |value: &String| EmailMessageId::try_new(value).map_err(|_| Error::Storage);
+    let key = EmailObservationKey::new(
+        TenantId::try_new(&actor.tenant).map_err(|_| Error::Storage)?,
+        account.clone(),
+        parse(&payload.message_id)?,
+    );
+    let headers = EmailThreadHeaders::try_new(
+        key.clone(),
+        payload.in_reply_to.iter().map(parse).collect::<Result<Vec<_>>>()?,
+        payload.references.iter().map(parse).collect::<Result<Vec<_>>>()?,
+    )
+    .map_err(|_| Error::Storage)?;
+    Ok((key, headers))
+}
+
+async fn decode_observation(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    row: ObservationRow,
+) -> Result<ObservationView> {
+    use super::telegram_messages::{decrypt_email_observation, email_observation_fingerprint};
+    let plaintext = decrypt_email_observation(
+        env,
+        &actor.tenant,
+        account.as_str(),
+        &row.message_key,
+        row.key_version,
+        &row.nonce,
+        &row.ciphertext,
+    )
+    .await
+    .map_err(|_| Error::Storage)?;
+    let payload: ObservationPayload = serde_json::from_str(&plaintext).map_err(|_| Error::Storage)?;
+    observation_headers(actor, account, &payload)?;
+    if payload.source_id.is_empty() || payload.source_id.chars().any(char::is_control) {
+        return Err(Error::Storage);
+    }
+    EmailAddress::try_new(&payload.sender).map_err(|_| Error::Storage)?;
+    for recipient in &payload.recipients {
+        EmailAddress::try_new(recipient).map_err(|_| Error::Storage)?;
+    }
+    let fingerprint = |kind, value| {
+        email_observation_fingerprint(env, &actor.tenant, account.as_str(), kind, value)
+    };
+    if fingerprint("message", &payload.message_id).await.map_err(|_| Error::Storage)?
+        != row.message_key
+        || fingerprint("source", &payload.source_id).await.map_err(|_| Error::Storage)?
+            != row.source_key
+    {
+        return Err(Error::Storage);
+    }
+    let persisted: Vec<String> =
+        serde_json::from_str(&row.reference_keys).map_err(|_| Error::Storage)?;
+    let mut expected = Vec::new();
+    for reference in payload.references.iter().chain(&payload.in_reply_to) {
+        expected.push(
+            fingerprint("message", reference)
+                .await
+                .map_err(|_| Error::Storage)?,
+        );
+    }
+    if persisted != expected {
+        return Err(Error::Storage);
+    }
+    Ok(ObservationView {
+        message_key: row.message_key,
+        direction: row.direction,
+        occurred_at: row.occurred_at,
+        observed_at: row.observed_at,
+        payload,
+    })
+}
+
+pub async fn list_observations(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    token: &str,
+    limit: u32,
+) -> Result<Page<ObservationView>> {
+    if !(1..=100).contains(&limit) || token.len() > 160 {
+        return Err(Error::Invalid);
+    }
+    let (time, key) = if token.is_empty() {
+        (JsValue::NULL, JsValue::NULL)
+    } else {
+        let (time, key) = token.split_once(':').ok_or(Error::Invalid)?;
+        if !valid_observation_key(key)
+            || time
+                .parse::<i64>()
+                .ok()
+                .is_none_or(|value| value < 0 || value.to_string() != time)
+        {
+            return Err(Error::Invalid);
+        }
+        (j(time), j(key))
+    };
+    let db = human_db(env, actor)?;
+    draft_access(&db, actor, account, false).await?;
+    let sql = format!(
+        "SELECT {OBSERVATION_COLUMNS} FROM crm_email_observations o \
+         WHERE o.tenant=?1 AND o.account_id=?2 \
+         AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?3) \
+         AND (?4 IS NULL OR o.occurred_at<CAST(?4 AS INTEGER) OR (o.occurred_at=CAST(?4 AS INTEGER) AND o.message_key<?5)) \
+         ORDER BY o.occurred_at DESC,o.message_key DESC LIMIT ?6"
+    );
+    let mut rows = bind(
+        &db,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            j(&actor.identity),
+            time,
+            key,
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .all()
+    .await
+    .map_err(|_| Error::Storage)?
+    .results::<ObservationRow>()
+    .map_err(|_| Error::Storage)?;
+    let next_page_token = if rows.len() > limit as usize {
+        rows.truncate(limit as usize);
+        rows.last()
+            .map(|row| format!("{}:{}", row.occurred_at, row.message_key))
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(decode_observation(env, actor, account, row).await?);
+    }
+    draft_access(&db, actor, account, false).await?;
+    Ok(Page {
+        items,
+        next_page_token,
+    })
+}
+
+pub async fn get_observation(
+    env: &Env,
+    actor: &Actor,
+    account: &EmailAccountId,
+    message_key: &str,
+) -> Result<(ObservationView, crm_communications::EmailThreadResolution)> {
+    use crm_communications::EmailThreadGraph;
+    if !valid_observation_key(message_key) {
+        return Err(Error::Invalid);
+    }
+    let db = human_db(env, actor)?;
+    draft_access(&db, actor, account, false).await?;
+    // UNION, not UNION ALL: cycles terminate without arbitrary depth limits.
+    // The Rust owner detects cycles and ambiguity from authenticated headers.
+    let sql = format!(
+        "WITH RECURSIVE ancestors(key) AS (SELECT ?3 UNION \
+         SELECT r.value FROM ancestors a JOIN crm_email_observations o \
+           ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key \
+         JOIN json_each(o.reference_keys) r) \
+         SELECT {OBSERVATION_COLUMNS} FROM ancestors a JOIN crm_email_observations o \
+           ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key \
+         WHERE EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?4)"
+    );
+    let rows = bind(
+        &db,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            j(message_key),
+            j(&actor.identity),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .all()
+    .await
+    .map_err(|_| Error::Storage)?
+    .results::<ObservationRow>()
+    .map_err(|_| Error::Storage)?;
+    let mut graph = None;
+    let mut target = None;
+    for row in rows {
+        let view = decode_observation(env, actor, account, row).await?;
+        let (key, headers) = observation_headers(actor, account, &view.payload)?;
+        if graph.is_none() {
+            graph = Some(EmailThreadGraph::try_new(key.scope()).map_err(|_| Error::Storage)?);
+        }
+        graph
+            .as_mut()
+            .ok_or(Error::Storage)?
+            .observe(headers)
+            .map_err(|_| Error::Storage)?;
+        if view.message_key == message_key {
+            target = Some((view, key));
+        }
+    }
+    let (view, key) = target.ok_or(Error::Forbidden)?;
+    let resolution = graph
+        .ok_or(Error::Storage)?
+        .resolve(&key)
+        .map_err(|_| Error::Storage)?;
+    draft_access(&db, actor, account, false).await?;
+    Ok((view, resolution))
+}

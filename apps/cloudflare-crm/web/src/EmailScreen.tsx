@@ -170,6 +170,38 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
   </Card>;
 }
 
+function ObservedEmail({account}:{account:EmailAccount}){
+  const [cursor,setCursor]=useState("");
+  const [selected,setSelected]=useState("");
+  const accountId=account.accountId;
+  const list=useQuery(useCallback((signal:AbortSignal)=>api.emailInbox.listEmailObservations({
+    accountId,page:{pageSize:50,pageToken:cursor}
+  },{signal}),[accountId,cursor]));
+  const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
+    api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
+  [accountId,selected]));
+  return <Card title="Сохранённые наблюдения Email">
+    <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
+    <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
+    <QueryNotice query={list}/>
+    <ul className={styles.dialogs}>{!list.busy&&!list.error&&list.data?.observations.map(item=><li key={item.observationId}>
+      <button type="button" aria-current={selected===item.observationId?"page":undefined} onClick={()=>setSelected(item.observationId)}>
+        <strong>{item.subject||"(без темы)"}</strong><small>{item.sender} · {dateText(item.occurredAt)}</small>
+      </button>
+    </li>)}</ul>
+    {!list.busy&&!list.error&&list.data?.observations.length===0&&<p>Сохранённых наблюдений нет.</p>}
+    <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")}
+      onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
+    {selected&&<><QueryNotice query={detail}/>{!detail.busy&&!detail.error&&detail.data?.observation&&<>
+      <h3>{detail.data.observation.subject||"(без темы)"}</h3>
+      <p>От: {detail.data.observation.sender}</p>
+      <p>Message-ID: {detail.data.observation.messageId}</p>
+      <p>{detail.data.rootMessageId?"Корень цепочки: "+detail.data.rootMessageId:"Связь цепочки не подтверждена"}</p>
+      <div className={styles.bubble}><p>{detail.data.body}</p></div>
+    </>}</>}
+  </Card>;
+}
+
 function DraftInbox({account,draftId,admin}:{account:EmailAccount;draftId:string;admin:boolean}){
   const accountId=account.accountId;
   const [cursor,setCursor]=useState("");
@@ -282,7 +314,10 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         {!accountId&&<FeedbackPanel tone="warning" title="Выберите Email-аккаунт"/>}
         {accountId&&!selected.busy&&!account&&<FeedbackPanel tone="warning" title="Аккаунт недоступен по текущим правам"/>}
         {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={accounts.reload}/>}
-        {account&&!manage&&account.canRead&&<DraftInbox key={account.accountId} account={account} draftId={draftId} admin={!!admin}/>}
+        {account&&!manage&&account.canRead&&<div key={account.accountId}>
+          <ObservedEmail account={account}/>
+          <DraftInbox account={account} draftId={draftId} admin={!!admin}/>
+        </div>}
       </div>
     </div>}
   </>;
