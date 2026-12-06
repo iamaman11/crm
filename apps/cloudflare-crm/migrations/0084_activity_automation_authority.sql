@@ -43,7 +43,11 @@ CREATE VIEW crm_activity_automation_case_assignment_events AS
  SELECT e.tenant,e.rowid AS event_rowid,e.case_id,e.version,
         json_extract(cur.state,'$.account_id') AS account_id,
         json_extract(prev.state,'$.queue_id') AS previous_assignment,
-        json_extract(cur.state,'$.queue_id') AS current_assignment
+        json_extract(cur.state,'$.queue_id') AS current_assignment,
+        NULLIF(json_extract(prev.state,'$.assignee'),'') AS previous_assignee,
+        NULLIF(json_extract(cur.state,'$.assignee'),'') AS current_assignee,
+        NULLIF(json_extract(prev.state,'$.team_id'),'') AS previous_team,
+        NULLIF(json_extract(cur.state,'$.team_id'),'') AS current_team
  FROM crm_support_case_events e
  JOIN crm_support_receipts cur ON cur.tenant=e.tenant
   AND cur.resource_kind='case' AND cur.resource_id=e.case_id
@@ -138,7 +142,11 @@ CREATE VIEW crm_activity_automation_task_assignment_events AS
         json_extract(cur.state,'$.version') AS version,
         json_extract(a.value,'$.resource_id') AS account_id,
         json_extract(prev.state,'$.owner.kind') AS previous_assignment,
-        json_extract(cur.state,'$.owner.kind') AS current_assignment
+        json_extract(cur.state,'$.owner.kind') AS current_assignment,
+        CASE WHEN json_extract(prev.state,'$.owner.kind')='actor' THEN NULLIF(json_extract(prev.state,'$.owner.actor_id'),'') END AS previous_assignee,
+        CASE WHEN json_extract(cur.state,'$.owner.kind')='actor' THEN NULLIF(json_extract(cur.state,'$.owner.actor_id'),'') END AS current_assignee,
+        CASE WHEN json_extract(prev.state,'$.owner.kind')='team' THEN NULLIF(json_extract(prev.state,'$.owner.team_id'),'') END AS previous_team,
+        CASE WHEN json_extract(cur.state,'$.owner.kind')='team' THEN NULLIF(json_extract(cur.state,'$.owner.team_id'),'') END AS current_team
  FROM crm_activity_task_receipts cur
  JOIN crm_activity_task_receipts prev ON prev.tenant=cur.tenant
   AND json_valid(prev.state)

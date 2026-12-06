@@ -492,6 +492,12 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                       <option value={Field.PREVIOUS_STATUS}>Предыдущий статус (open / won / lost)</option>
                       <option value={Field.CURRENT_STATUS}>Новый статус (open / won / lost)</option>
                     </>}
+                    {(trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED||trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED)&&<>
+                      <option value={Field.PREVIOUS_ASSIGNEE_ID}>Предыдущий сотрудник (ID)</option>
+                      <option value={Field.CURRENT_ASSIGNEE_ID}>Новый сотрудник (ID)</option>
+                      <option value={Field.PREVIOUS_TEAM_ID}>Предыдущая команда (ID)</option>
+                      <option value={Field.CURRENT_TEAM_ID}>Новая команда (ID)</option>
+                    </>}
                     {trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<>
                       <option value={Field.PREVIOUS_QUEUE_ID}>Предыдущая очередь обращения</option>
                       <option value={Field.CURRENT_QUEUE_ID}>Новая очередь обращения</option>

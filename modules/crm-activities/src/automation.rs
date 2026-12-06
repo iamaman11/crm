@@ -54,6 +54,10 @@ pub enum ConditionField {
     CurrentQueueId,
     PreviousOwnerKind,
     CurrentOwnerKind,
+    PreviousAssigneeId,
+    CurrentAssigneeId,
+    PreviousTeamId,
+    CurrentTeamId,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -145,6 +149,10 @@ enum SourceChangeFacts<'a> {
 pub struct AssignmentChangeFacts<'a> {
     pub previous: Option<&'a str>,
     pub current: Option<&'a str>,
+    pub previous_assignee: Option<&'a str>,
+    pub current_assignee: Option<&'a str>,
+    pub previous_team: Option<&'a str>,
+    pub current_team: Option<&'a str>,
 }
 
 impl ConditionPredicate {
@@ -158,12 +166,20 @@ impl ConditionPredicate {
                 | Field::PreviousStageId
                 | Field::CurrentStageId
                 | Field::PreviousQueueId
-                | Field::CurrentQueueId,
+                | Field::CurrentQueueId
+                | Field::PreviousTeamId
+                | Field::CurrentTeamId,
                 Op::Equal | Op::NotEqual,
             ) => {
                 self.integer_operand.is_none()
                     && self.text_operand.as_ref().is_some_and(|value| {
                         value.trim() == value && RecordId::try_new(value.clone()).is_ok()
+                    })
+            }
+            (Field::PreviousAssigneeId | Field::CurrentAssigneeId, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && self.text_operand.as_ref().is_some_and(|value| {
+                        value.trim() == value && ActorId::try_new(value.clone()).is_ok()
                     })
             }
             (Field::DealEventAction, Op::Equal | Op::NotEqual) => {
@@ -276,6 +292,14 @@ impl ConditionPredicate {
                     Field::CurrentQueueId => case_queue.and_then(|f| f.current),
                     Field::PreviousOwnerKind => task_owner.and_then(|f| f.previous),
                     Field::CurrentOwnerKind => task_owner.and_then(|f| f.current),
+                    Field::PreviousAssigneeId => case_queue
+                        .or(task_owner)
+                        .and_then(|f| f.previous_assignee),
+                    Field::CurrentAssigneeId => case_queue
+                        .or(task_owner)
+                        .and_then(|f| f.current_assignee),
+                    Field::PreviousTeamId => case_queue.or(task_owner).and_then(|f| f.previous_team),
+                    Field::CurrentTeamId => case_queue.or(task_owner).and_then(|f| f.current_team),
                     Field::SourceVersion
                     | Field::PreviousHealthScore
                     | Field::CurrentHealthScore => None,
@@ -474,6 +498,14 @@ impl AutomationRule {
                         Field::PreviousOwnerKind | Field::CurrentOwnerKind => {
                             self.trigger != AutomationTrigger::TaskAssignmentChanged
                         }
+                        Field::PreviousAssigneeId
+                        | Field::CurrentAssigneeId
+                        | Field::PreviousTeamId
+                        | Field::CurrentTeamId => !matches!(
+                            self.trigger,
+                            AutomationTrigger::CaseAssignmentChanged
+                                | AutomationTrigger::TaskAssignmentChanged
+                        ),
                     }
                 })
             {
@@ -1114,6 +1146,10 @@ mod tests {
                     facts: AssignmentChangeFacts {
                         previous: Some("actor"),
                         current: Some("team"),
+                        previous_assignee: None,
+                        current_assignee: None,
+                        previous_team: None,
+                        current_team: None,
                     },
                 },
                 100,
@@ -1140,6 +1176,10 @@ mod tests {
                     facts: AssignmentChangeFacts {
                         previous: Some("queue-1"),
                         current: Some("queue-2"),
+                        previous_assignee: None,
+                        current_assignee: None,
+                        previous_team: None,
+                        current_team: None,
                     },
                 },
                 100,
@@ -1178,6 +1218,10 @@ mod tests {
                     facts: AssignmentChangeFacts {
                         previous: None,
                         current: Some("queue-2"),
+                        previous_assignee: None,
+                        current_assignee: None,
+                        previous_team: None,
+                        current_team: None,
                     },
                 },
                 100,

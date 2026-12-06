@@ -1417,6 +1417,10 @@ struct ScheduledAssignmentSource {
     account_id: String,
     previous_assignment: Option<String>,
     current_assignment: Option<String>,
+    previous_assignee: Option<String>,
+    current_assignee: Option<String>,
+    previous_team: Option<String>,
+    current_team: Option<String>,
 }
 #[derive(Deserialize)]
 struct ScheduledHealthSource {
@@ -1979,7 +1983,7 @@ async fn dispatch_tenant(
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
             " e.case_id AS source_id,e.version AS source_version,e.account_id,",
-            " e.previous_assignment,e.current_assignment",
+            " e.previous_assignment,e.current_assignment,e.previous_assignee,e.current_assignee,e.previous_team,e.current_team",
             " FROM crm_activity_automation_rules r",
             " JOIN crm_activity_automation_case_assignment_events e ON e.tenant=r.tenant",
             " WHERE r.tenant=? AND r.is_case_assignment_changed=1 AND r.enabled=1",
@@ -2020,6 +2024,10 @@ async fn dispatch_tenant(
                     facts: AssignmentChangeFacts {
                         previous: candidate.previous_assignment.as_deref(),
                         current: candidate.current_assignment.as_deref(),
+                        previous_assignee: candidate.previous_assignee.as_deref(),
+                        current_assignee: candidate.current_assignee.as_deref(),
+                        previous_team: candidate.previous_team.as_deref(),
+                        current_team: candidate.current_team.as_deref(),
                     },
                 },
                 now,
@@ -2094,7 +2102,7 @@ async fn dispatch_tenant(
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
             " e.task_id AS source_id,e.version AS source_version,e.account_id,",
-            " e.previous_assignment,e.current_assignment",
+            " e.previous_assignment,e.current_assignment,e.previous_assignee,e.current_assignee,e.previous_team,e.current_team",
             " FROM crm_activity_automation_rules r",
             " JOIN crm_activity_automation_task_assignment_events e ON e.tenant=r.tenant",
             " WHERE r.tenant=? AND r.is_task_assignment_changed=1 AND r.enabled=1",
@@ -2135,6 +2143,10 @@ async fn dispatch_tenant(
                     facts: AssignmentChangeFacts {
                         previous: candidate.previous_assignment.as_deref(),
                         current: candidate.current_assignment.as_deref(),
+                        previous_assignee: candidate.previous_assignee.as_deref(),
+                        current_assignee: candidate.current_assignee.as_deref(),
+                        previous_team: candidate.previous_team.as_deref(),
+                        current_team: candidate.current_team.as_deref(),
                     },
                 },
                 now,

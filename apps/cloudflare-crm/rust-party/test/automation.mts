@@ -82,6 +82,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
      ...queueRule,trigger:AutomationTrigger.TASK_ASSIGNMENT_CHANGED,precondition:key("queue-wrong-source")
    })).status,400);
+   const caseActorRule={...put,ruleId:"w8-case-actor-rule-"+suffix,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:person},
+       {field:AutomationConditionField.CURRENT_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:"native-a@example.test"},
+       {field:AutomationConditionField.CURRENT_TEAM_ID,operator:AutomationConditionOperator.EQUAL,textOperand:teamId}
+     ]}]},precondition:key("case-actor-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,caseActorRule)).status,200);
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    const rows=()=>sql("SELECT source_version,task_id,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_case_id=? ORDER BY source_version","tenant-a",ruleId,caseId);
    await tick();assert.equal((await rows()).length,0);
@@ -123,7 +130,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...queueRule,enabled:false,precondition:key("queue-disable",1n)
    })).status,200);
-   console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",queue_transition_predicates:true,
+   const actorRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",caseActorRule.ruleId);
+   assert.deepEqual(actorRuns.map(row=>[row.source_version,row.condition_outcome]),[[3,"matched"],[4,"false"]]);
+   for(const row of actorRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...caseActorRule,enabled:false,precondition:key("case-actor-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",exact_assignee_team_predicates:true,queue_transition_predicates:true,
      original_support_receipts:true,publication_fence:true,assignee_change:true,queue_change:true,
      unrelated_note_ignored:true,unchanged_assignment_ignored:true,read_ignored:true,replay_once:true,tenant_isolation:true}));
 
@@ -238,6 +251,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...ownerRule,conditions:{anyOf:[{allOf:[{field:AutomationConditionField.CURRENT_OWNER_KIND,
        operator:AutomationConditionOperator.EQUAL,textOperand:"invented"}]}]},precondition:key("owner-invalid-kind")
    })).status,400);
+   const exactOwnerRule={...taskPut,ruleId:"w8-task-exact-owner-"+suffix,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:person},
+       {field:AutomationConditionField.CURRENT_TEAM_ID,operator:AutomationConditionOperator.EQUAL,textOperand:teamId}
+     ]}]},precondition:key("exact-owner")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,exactOwnerRule)).status,200);
    const taskRows=()=>sql("SELECT source_version,source_id,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_task_assignment_id=? ORDER BY source_version","tenant-a",taskRule,sourceTask);
    await tick();assert.equal((await taskRows()).length,0);
    const assignTask={taskId:sourceTask,assigneeEmail:person,precondition:key("task-assign",1n)};
@@ -280,7 +299,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...ownerRule,enabled:false,precondition:key("owner-disable",1n)
    })).status,200);
-   console.log(JSON.stringify({event:"crm.native-w8-automation-task-assignment",result:"PASS",owner_kind_transition_predicates:true,
+   const exactOwnerRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",exactOwnerRule.ruleId);
+   assert.deepEqual(exactOwnerRuns.map(row=>[row.source_version,row.condition_outcome]),[[2,"false"],[3,"matched"]]);
+   for(const row of exactOwnerRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...exactOwnerRule,enabled:false,precondition:key("exact-owner-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-task-assignment",result:"PASS",exact_assignee_team_predicates:true,owner_kind_transition_predicates:true,
      original_task_receipts:true,actor_reassignment:true,team_reassignment:true,
      read_and_subject_ignored:true,replay_once:true,tenant_isolation:true}));
 

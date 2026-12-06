@@ -503,6 +503,18 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND,
                     ) => ConditionField::CurrentOwnerKind,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID,
+                    ) => ConditionField::PreviousAssigneeId,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_ASSIGNEE_ID,
+                    ) => ConditionField::CurrentAssigneeId,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_TEAM_ID) => {
+                        ConditionField::PreviousTeamId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID) => {
+                        ConditionField::CurrentTeamId
+                    }
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -607,6 +619,18 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::CurrentOwnerKind => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND
+                                    }
+                                    ConditionField::PreviousAssigneeId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID
+                                    }
+                                    ConditionField::CurrentAssigneeId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_ASSIGNEE_ID
+                                    }
+                                    ConditionField::PreviousTeamId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_TEAM_ID
+                                    }
+                                    ConditionField::CurrentTeamId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID
                                     }
                                 }
                                 .into(),
