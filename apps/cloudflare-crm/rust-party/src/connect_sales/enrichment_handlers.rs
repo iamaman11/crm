@@ -127,22 +127,14 @@ impl EnrichmentV2Service {
             ..Default::default()
         })
     }
-    fn draft_mutation(
-        &self,
-        saved: owner::RequestSaved,
-    ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
-        RpcResponse::ok(enrichment_wire::EnrichmentDraftMutationResponse {
-            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
-            receipt: Some(core_v2::MutationReceipt {
-                request_id: self.request_id.clone(),
-                resource_version: saved.version,
-                replayed: saved.replayed,
-                original_request_id: Some(saved.original_request_id),
-                ..Default::default()
-            })
-            .into(),
+    fn draft_receipt(&self, saved: &owner::RequestSaved) -> core_v2::MutationReceipt {
+        core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            resource_version: saved.version,
+            replayed: saved.replayed,
+            original_request_id: Some(saved.original_request_id.clone()),
             ..Default::default()
-        })
+        }
     }
     fn page(page_size: u32, page_token: &str) -> std::result::Result<usize, ConnectError> {
         let size = if page_size == 0 { 25 } else { page_size };
@@ -161,7 +153,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, enrichment_wire::CreateEnrichmentDraftRequest>,
-    ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
+    ) -> ServiceResult<enrichment_wire::CreateEnrichmentDraftResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let target = input
@@ -196,7 +188,11 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         .await
         .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
         .map_err(|failure| failure.connect("CreateEnrichmentDraft", &self.request_id))?;
-        self.draft_mutation(saved)
+        RpcResponse::ok(enrichment_wire::CreateEnrichmentDraftResponse {
+            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
+            receipt: Some(self.draft_receipt(&saved)).into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]
@@ -204,7 +200,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, enrichment_wire::CancelEnrichmentDraftRequest>,
-    ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
+    ) -> ServiceResult<enrichment_wire::CancelEnrichmentDraftResponse> {
         let input = req.to_owned_message();
         Self::id(&input.request_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
@@ -219,7 +215,11 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         .await
         .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
         .map_err(|failure| failure.connect("CancelEnrichmentDraft", &self.request_id))?;
-        self.draft_mutation(saved)
+        RpcResponse::ok(enrichment_wire::CancelEnrichmentDraftResponse {
+            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
+            receipt: Some(self.draft_receipt(&saved)).into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]

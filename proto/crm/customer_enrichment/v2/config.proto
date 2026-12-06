@@ -155,7 +155,11 @@ message CancelEnrichmentDraftRequest {
   string request_id = 1;
   crm.core.v2.MutationPrecondition precondition = 2;
 }
-message EnrichmentDraftMutationResponse {
+message CreateEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CancelEnrichmentDraftResponse {
   EnrichmentRequestDraft draft = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
@@ -177,10 +181,10 @@ message ListEnrichmentDraftsResponse {
 }
 
 service EnrichmentConfigurationService {
-  rpc CreateEnrichmentDraft(CreateEnrichmentDraftRequest) returns (EnrichmentDraftMutationResponse) {
+  rpc CreateEnrichmentDraft(CreateEnrichmentDraftRequest) returns (CreateEnrichmentDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
-  rpc CancelEnrichmentDraft(CancelEnrichmentDraftRequest) returns (EnrichmentDraftMutationResponse) {
+  rpc CancelEnrichmentDraft(CancelEnrichmentDraftRequest) returns (CancelEnrichmentDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetEnrichmentDraft(GetEnrichmentDraftRequest) returns (GetEnrichmentDraftResponse) {
