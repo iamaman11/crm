@@ -7,7 +7,8 @@ const MAX_DECISION_REFERENCE_BYTES: usize = 512;
 const MAX_REASON_CODE_BYTES: usize = 128;
 const MAX_FIELD_PATH_BYTES: usize = 256;
 const MAX_SURVIVORSHIP_SELECTIONS: usize = 128;
-const MAX_CANONICAL_RESOLUTION_HOPS: usize = 64;
+/// Semantic maximum path length, shared with the native D1 lineage guard.
+pub const MAX_CANONICAL_RESOLUTION_HOPS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MergeOperationId(RecordId);

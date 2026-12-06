@@ -374,4 +374,67 @@ export async function verifyIdentityCandidateScale(
  console.log(JSON.stringify({event:"crm.native-w8-identity-candidate-scale",result:"PASS",
    contacts:totalContacts,pairs:scalePairs.length,page_size:25,elapsed_ms:elapsed,
    no_name_only_match:true,no_read_audit:true,tenant_isolation:true}));
+
+ // Establish one real owner-written active merge as the seed of a synthetic
+ // disconnected wide component. All clones preserve the exact owner state
+ // format, source/survivor version and the same selected survivor evidence.
+ const wideSurvivor=scaleParties[15]!;
+ const seedSource=scaleParties[14]!;
+ const seedMerge=scalePrefix+"seed-merge";
+ await fixtureRpc(dispatch,methods.mergeParty,admin,{
+   operationId:seedMerge,sourcePartyId:seedSource,sourcePartyVersion:1n,
+   survivorPartyId:wideSurvivor,survivorPartyVersion:1n,
+   reason:"manual_identity_review",precondition:{idempotencyKey:seedMerge+"-key"}});
+ for(let batch=0;batch<4;batch++){
+   const prefix=scalePrefix+"wide-"+batch+"-";
+   await sql("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<250), "+
+     "ids(id) AS (SELECT ?||i FROM seq) "+
+     "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,search_name) "+
+     "SELECT r.tenant,ids.id,json_set(r.state,'$.party_id',ids.id),r.version,ids.id||'-party-key',"+
+     "lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor,r.search_name "+
+     "FROM ids CROSS JOIN crm_party_records r WHERE r.tenant='tenant-identity-scale' AND r.id=?",
+     prefix,seedSource);
+   await sql("INSERT INTO crm_identity_merge_records(tenant,id,source_party,survivor_party,state,version,status,idem_key,idem_digest,request_id,actor) "+
+     "SELECT r.tenant,p.id||'-merge',p.id,r.survivor_party,"+
+     "json_set(r.state,'$.operation_id',p.id||'-merge','$.source_party_id',p.id,'$.decision_ref',p.id||'-merge'),"+
+     "r.version,r.status,p.id||'-merge-key',lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor "+
+     "FROM crm_party_records p JOIN crm_identity_merge_records r ON r.tenant=p.tenant "+
+     "WHERE p.tenant='tenant-identity-scale' AND p.id LIKE ? AND r.id=?",
+     prefix+"%",seedMerge);
+ }
+ const activeCount=await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND status='active'");
+ assert.equal(activeCount,1001);
+ const isolated=[scaleParties[0]!,scaleParties[1]!,scaleParties[2]!] as const;
+ const topologyAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ const topologyStarted=performance.now();
+ const unrelated=await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:isolated[0]});
+ assert.deepEqual(unrelated.body.partyPath,[isolated[0]]);
+ const widePath=await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:scalePrefix+"wide-3-250"});
+ assert.deepEqual(widePath.body.partyPath,[scalePrefix+"wide-3-250",wideSurvivor]);
+ assert.equal((await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:isolated[0],secondPartyId:isolated[1]})).body.operatorConfirmed,false);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),topologyAudit);
+ const firstMerge=scalePrefix+"isolated-first";
+ const secondMerge=scalePrefix+"isolated-second";
+ for(const [operationId,sourcePartyId,survivorPartyId] of [
+   [firstMerge,isolated[0],isolated[1]],[secondMerge,isolated[1],isolated[2]],
+ ] as const){
+   await fixtureRpc(dispatch,methods.mergeParty,admin,{
+     operationId,sourcePartyId,sourcePartyVersion:1n,survivorPartyId,survivorPartyVersion:1n,
+     reason:"manual_identity_review",precondition:{idempotencyKey:operationId+"-key"}});
+ }
+ const chain=await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:isolated[0]});
+ assert.deepEqual(chain.body.partyPath,[...isolated]);
+ assert.deepEqual(chain.body.mergeOperationPath,[firstMerge,secondMerge]);
+ await fixtureRpc(dispatch,methods.unmergeParty,admin,{
+   operationId:secondMerge,sourcePartyVersion:1n,survivorPartyVersion:1n,
+   reason:"incorrect_merge",precondition:{expectedVersion:1n,idempotencyKey:secondMerge+"-undo"}});
+ assert.deepEqual((await fixtureRpc(dispatch,methods.resolveCanonicalParty,viewer,{partyId:isolated[0]})).body.partyPath,
+   [isolated[0],isolated[1]]);
+ await sendFixtureRpc(dispatch,methods.resolveCanonicalParty,foreignViewer,{partyId:isolated[0]},404);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant='tenant-identity-scale' AND status='active'"),activeCount+1);
+ console.log(JSON.stringify({event:"crm.native-w8-local-canonical-topology",result:"PASS",
+   unrelated_active_edges:activeCount,elapsed_ms:Math.round(performance.now()-topologyStarted),
+   chain:true,reversible:true,no_read_audit:true,tenant_isolation:true}));
 }
+

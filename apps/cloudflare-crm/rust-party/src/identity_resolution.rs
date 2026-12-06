@@ -3,8 +3,9 @@
 use crm_contact_points::{ContactPointKind, ContactPointStatus};
 use crm_identity_resolution::{
     ActiveMergeEdge, CanonicalPartyGraph, CanonicalPartyPair, CreateMergeOperation,
-    DecisionReference, EvidenceReference, FieldPath, LineageDecisionReasonCode, MergeOperation,
-    MergeOperationId, MergeOperationStatus, PartyReference, RecordedEmailContact,
+    DecisionReference, EvidenceReference, FieldPath, LineageDecisionReasonCode,
+    MAX_CANONICAL_RESOLUTION_HOPS, MergeOperation, MergeOperationId, MergeOperationStatus,
+    PartyReference, RecordedEmailContact,
     SourceValueDigest, SurvivorshipSelection, UnmergeMergeOperation, decode_merge_operation_state,
     discover_shared_recorded_emails, encode_merge_operation_state,
 };
@@ -299,7 +300,7 @@ pub(super) async fn compare_typed(
     } else {
         (right, left)
     };
-    let graph = canonical_graph(db, tenant).await?;
+    let graph = canonical_paths(db, tenant, pair.left().as_str(), pair.right().as_str()).await?;
     let left = graph
         .resolve(pair.left())
         .map_err(|e| worker::Error::RustError(e.code))?;
@@ -426,14 +427,53 @@ pub(super) async fn has_active_lineage(
     Ok(row.is_some())
 }
 
-pub(super) async fn canonical_graph(db: &D1Database, tenant: &str) -> Result<CanonicalPartyGraph> {
-    // Refuse incomplete topology, never silently resolve a truncated edge set.
-    let rows = bind(db,
-        "SELECT state FROM crm_identity_merge_records WHERE tenant=? AND status='active' ORDER BY id LIMIT 1001",
-        &[JsValue::from_str(tenant)])?.all().await?.results::<MergeStateRow>()?;
-    if rows.len() > 1000 {
+#[derive(Deserialize)]
+struct IndexedMergeState {
+    id: String,
+    source_party: String,
+    survivor_party: String,
+    state: String,
+}
+
+/// Read both forward paths from one tenant-scoped D1 statement. Unrelated
+/// components never contribute rows or affect a canonical resolution.
+/// UNION (distinct) terminates even if persisted topology is corrupted.
+async fn canonical_paths(
+    db: &D1Database,
+    tenant: &str,
+    first: &str,
+    second: &str,
+) -> Result<CanonicalPartyGraph> {
+    let rows = bind(
+        db,
+        "WITH RECURSIVE paths(party_id) AS (
+           SELECT ? UNION SELECT ?
+           UNION SELECT edge.survivor_party
+             FROM crm_identity_merge_records edge JOIN paths
+               ON edge.source_party=paths.party_id
+             WHERE edge.tenant=? AND edge.status='active'
+         )
+         SELECT edge.id,edge.source_party,edge.survivor_party,edge.state
+         FROM paths JOIN crm_identity_merge_records edge
+           ON edge.source_party=paths.party_id
+         WHERE edge.tenant=? AND edge.status='active'
+         ORDER BY edge.id LIMIT ?",
+        &[
+            JsValue::from_str(first),
+            JsValue::from_str(second),
+            JsValue::from_str(tenant),
+            JsValue::from_str(tenant),
+            JsValue::from_f64((2 * MAX_CANONICAL_RESOLUTION_HOPS + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<IndexedMergeState>()?;
+    // Two valid owner paths contain at most twice the owner hop bound.
+    // The extra row is a corruption sentinel, not a tenant-size limit.
+    if rows.len() > 2 * MAX_CANONICAL_RESOLUTION_HOPS {
         return Err(worker::Error::RustError(
-            "IDENTITY_MERGE_GRAPH_SCAN_LIMIT".to_owned(),
+            "IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED".to_owned(),
         ));
     }
     let mut edges = Vec::<ActiveMergeEdge>::new();
@@ -442,9 +482,49 @@ pub(super) async fn canonical_graph(db: &D1Database, tenant: &str) -> Result<Can
         let edge = operation.active_edge().ok_or_else(|| {
             worker::Error::RustError("IDENTITY_MERGE_INDEX_STATE_MISMATCH".to_owned())
         })?;
+        if edge.operation_id().as_str() != row.id
+            || edge.source_party_ref().as_str() != row.source_party
+            || edge.survivor_party_ref().as_str() != row.survivor_party
+        {
+            return Err(worker::Error::RustError(
+                "IDENTITY_MERGE_INDEX_STATE_MISMATCH".to_owned(),
+            ));
+        }
         edges.push(edge);
     }
     CanonicalPartyGraph::try_new(edges).map_err(|e| worker::Error::RustError(e.code))
+}
+
+#[derive(Deserialize)]
+struct IncomingPath {
+    party_id: String,
+}
+
+/// Appending a root edge increases all incoming paths by one hop. Check the
+/// original owner's semantic depth before writing; migration 0083 repeats
+/// the check atomically so concurrent merges cannot invalidate the preflight.
+async fn incoming_path_at_limit(db: &D1Database, tenant: &str, root: &str) -> Result<bool> {
+    let bound = JsValue::from_f64(MAX_CANONICAL_RESOLUTION_HOPS as f64);
+    let row = bind(
+        db,
+        "WITH RECURSIVE incoming(party_id,depth) AS (
+           SELECT ?,0
+           UNION ALL SELECT edge.source_party,incoming.depth+1
+             FROM crm_identity_merge_records edge JOIN incoming
+               ON edge.survivor_party=incoming.party_id
+             WHERE edge.tenant=? AND edge.status='active' AND incoming.depth<?
+         )
+         SELECT party_id FROM incoming WHERE depth=? LIMIT 1",
+        &[
+            JsValue::from_str(root),
+            JsValue::from_str(tenant),
+            bound.clone(),
+            bound,
+        ],
+    )?
+    .first::<IncomingPath>(None)
+    .await?;
+    Ok(row.is_some_and(|path| !path.party_id.is_empty()))
 }
 
 pub(super) struct CreateMergeInput {
@@ -486,7 +566,6 @@ pub(super) async fn create_merge_typed(
         survivor_version,
         reason
     ]));
-    let graph = canonical_graph(db, tenant).await;
     let existing = stored_merge(db, tenant, &operation_id).await;
     if let Some(old) = merge_receipt(db, tenant, key).await? {
         return committed_merge(old, &hash, &operation_id, 1, request_id);
@@ -579,9 +658,15 @@ pub(super) async fn create_merge_typed(
         Ok(x) => x,
         Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
     };
-    let graph = graph?;
+    let graph = canonical_paths(db, tenant, &source_party_id, &survivor_party_id).await?;
     if let Err(e) = graph.with_added_edge(operation.active_edge().expect("new operation active")) {
         return Ok(Err(MergeFault::domain(e.code, ErrorCode::Aborted)));
+    }
+    if incoming_path_at_limit(db, tenant, &source_party_id).await? {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_RESOLUTION_MERGE_GRAPH_DEPTH_EXCEEDED",
+            ErrorCode::Aborted,
+        )));
     }
     let state = merge_encode(&operation)?;
     // The native BEFORE INSERT trigger guards both Party versions and roots
@@ -656,7 +741,6 @@ pub(super) async fn unmerge_typed(
         survivor_version,
         reason
     ]));
-    let graph = canonical_graph(db, tenant).await;
     let existing = stored_merge(db, tenant, operation_id).await;
     if let Some(old) = merge_receipt(db, tenant, key).await? {
         return committed_merge(old, &hash, operation_id, 2, request_id);
@@ -688,7 +772,13 @@ pub(super) async fn unmerge_typed(
             ErrorCode::Aborted,
         )));
     }
-    let graph = graph?;
+    let graph = canonical_paths(
+        db,
+        tenant,
+        operation.source_party_ref().as_str(),
+        operation.survivor_party_ref().as_str(),
+    )
+    .await?;
     if let Err(e) = graph.without_operation(operation.operation_id()) {
         return Ok(Err(MergeFault::domain(e.code, ErrorCode::Aborted)));
     }
@@ -801,7 +891,7 @@ pub(super) async fn resolve_canonical(
     };
     let party_ref = PartyReference::try_new(party_id.to_owned())
         .map_err(|e| worker::Error::RustError(e.code))?;
-    let resolution = canonical_graph(db, tenant)
+    let resolution = canonical_paths(db, tenant, party_id, party_id)
         .await?
         .resolve(&party_ref)
         .map_err(|e| worker::Error::RustError(e.code))?;
