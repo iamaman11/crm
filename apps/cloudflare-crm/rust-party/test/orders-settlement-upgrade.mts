@@ -59,12 +59,12 @@ export async function verifyOrderSettlementUpgrade(cwd:string,sourceEvents:Reado
     assert.deepEqual(await snapshot(),before);
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...names,target]);
     const fields=["tenant","order_id","version","order_version","action","source","source_reference","actor","request_id","idempotency_key","digest","state","event"];
-    assert.equal(evidenceEvents.length,7);
+    assert.equal(evidenceEvents.length,10);
     for(const event of evidenceEvents)await sql("INSERT INTO crm_order_settlement_events("+fields.join(",")+") VALUES("+fields.map(()=>"?").join(",")+")",...fields.map(name=>field(event,name)));
     assert.deepEqual(await sql("SELECT * FROM crm_order_settlement_events ORDER BY version"),evidenceEvents);
     const after=await snapshot();
     for(const name of ["crm_order_records","crm_order_events","crm_order_receipts"])assert.deepEqual(after[name],before[name],name);
-    assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id"))[0]?.n,7);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id"))[0]?.n,10);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     console.log(JSON.stringify({event:"crm.order-settlement.populated-d1-upgrade",result:"PASS",prior_migrations:names.length,
       preserved_tables:tables.length,order_events:sourceEvents.length,evidence_events:evidenceEvents.length,receipt_and_audit:true,foreign_key_check:true}));

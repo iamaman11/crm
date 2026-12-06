@@ -526,6 +526,20 @@ mod tests {
     }
 
     #[test]
+    fn old_incoming_evidence_deserializes_without_changing_digest_input() {
+        let original = command("incoming", 25, "USD");
+        let serialized = serde_json::to_string(&original).unwrap();
+        assert!(!serialized.contains("direction"));
+        let decoded: SettlementCommand = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(decoded, original);
+        let mut old_state = serde_json::to_value(state()).unwrap();
+        old_state.as_object_mut().unwrap().remove("refunded_minor");
+        let decoded: Settlement = serde_json::from_value(old_state).unwrap();
+        assert_eq!(decoded.refunded_minor, 0);
+        assert_eq!(decoded.net_recorded_minor(), 0);
+    }
+
+    #[test]
     fn refund_only_evidence_can_be_negative_without_inventing_receipts() {
         let mut state = state();
         let mut refund = command("refund", i64::MAX, "USD");

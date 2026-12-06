@@ -75,7 +75,7 @@ export type { Contract, ContractTerms, RegisteredServiceInstance, CommercialServ
 export { ContractState, ServiceEvidenceKind, WarrantyCoverageStatus, WarrantyStartKind, WarrantyDurationUnit } from "../gen/crm/contracts/v2/contract_pb";
 export type { Subscription, SubscriptionPlanRevision, SubscriptionEvent, CheckEntitlementResponse } from "../gen/crm/contracts/v2/subscription_pb";
 export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "../gen/crm/contracts/v2/subscription_pb";
-export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch } from "../gen/crm/orders/v2/order_pb";
+export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch, OrderSettlementDirection } from "../gen/crm/orders/v2/order_pb";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb";

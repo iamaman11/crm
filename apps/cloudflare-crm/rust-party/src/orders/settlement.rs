@@ -41,6 +41,8 @@ async fn load(db: &D1Database, tenant: &str, order_id: &str) -> Result<Option<Se
             || current.currency_code != initial.currency_code
             || current.currency_precision != initial.currency_precision
             || current.order_version > initial.order_version
+            || current.recorded_minor < 0
+            || current.refunded_minor < 0
         {
             return Err(corrupt());
         }

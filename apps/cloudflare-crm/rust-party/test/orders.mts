@@ -569,10 +569,30 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       assert.deepEqual((await f.sql("SELECT action FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId)).map(row=>row.action),["record","correct","review","void"]);
       assert.equal((await f.sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,4);
+      // A separate refund fact is an operator record, not a financial action.
+      const refundReference="browser-refund-"+randomUUID();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.RECORD));
+      await page.getByLabel("Направление внешнего расчёта",{exact:true}).selectOption(String(OrderSettlementDirection.REFUND));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(refundReference);
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("2");
+      await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+      await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("statement-browser-refund");
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Тестовые сведения, не операция возврата");
+      await save();
+      await page.getByText("Зарегистрировано возвратов: 0.02 USD",{exact:true}).waitFor();
+      await page.getByText("Нетто зарегистрированных сведений: -0.02 USD",{exact:true}).waitFor();
       await page.reload();
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText(/v5 · Аннулировать/).waitFor();
+      await page.getByText("Зарегистрировано возвратов: 0.02 USD",{exact:true}).waitFor();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.VOID));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(refundReference);
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Аннулирование тестового сведения");
+      await save();
+      await page.getByText(/v7 · Аннулировать/).waitFor();
       await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      assert.equal((await f.sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,6);
+      console.log(JSON.stringify({event:"crm.browser.order-refund-evidence",result:"PASS",reload:true,net:true,void:true}));
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({
