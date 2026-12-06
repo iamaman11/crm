@@ -612,12 +612,12 @@ fn grant_wire(value: &crm_sales::quote_grants::QuoteGrant) -> wire::QuoteGrant {
             Action::ViewQuote => wire::QuoteGrantAction::QUOTE_GRANT_ACTION_VIEW_QUOTE,
             Action::AcceptQuote => wire::QuoteGrantAction::QUOTE_GRANT_ACTION_ACCEPT_QUOTE,
         }.into(),
-        expires_at: Some(instant(value.expires_at_unix_nanos)).into(),
+        expires_at: Some(timestamp(value.expires_at_unix_nanos)).into(),
         issued_by: value.issued_by.clone(),
-        issued_at: Some(instant(value.issued_at_unix_nanos)).into(),
+        issued_at: Some(timestamp(value.issued_at_unix_nanos)).into(),
         version: value.version,
         revoked_by: value.revoked_by.clone(),
-        revoked_at: value.revoked_at_unix_nanos.map(instant).into(),
+        revoked_at: value.revoked_at_unix_nanos.map(timestamp).into(),
         ..Default::default()
     }
 }
