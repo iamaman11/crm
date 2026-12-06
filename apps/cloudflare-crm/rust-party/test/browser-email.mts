@@ -69,6 +69,16 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"Email mobile layout must not overflow");
   await page.setViewportSize({width:1280,height:720});
   checkpoint("W8A Email draft reload and mobile verified");
+  await navigate("telegram","Telegram");
+  await page.getByRole("button",{name:"Общий Inbox",exact:true}).click();
+  await page.getByRole("textbox",{name:"Поиск по каналам",exact:true}).fill(address);
+  await page.getByRole("button",{name:"Найти по каналам",exact:true}).click();
+  const indexedDraft=page.getByRole("link").filter({hasText:address});
+  await expect(indexedDraft).toHaveCount(1);
+  await expect(indexedDraft).toContainText("Email — локальный черновик, не отправлено");
+  await indexedDraft.click();
+  await page.getByText(body,{exact:true}).waitFor();
+  checkpoint("W8A common Inbox search and exact local draft navigation");
   const auditCount=async()=>Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]?.n);
   const before=await auditCount();
   await viewerPage.goto(base+"/#"+draftHash);
