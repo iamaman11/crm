@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
-import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,AttachmentAvailability,MemberRole,
+import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,EmailThreadState,AttachmentAvailability,MemberRole,
   ContactPointKind,ContactPointStatus,type EmailAccount,type EmailDraft,type EmailObservation} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -182,7 +182,22 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
   [accountId,selected]));
-  return <><Card title="Сохранённые наблюдения Email">
+  const grouped=new Map<string,{latest:EmailObservation;count:number;resolved:boolean}>();
+  for(const item of list.data?.observations??[]){
+    const resolved=!!item.rootMessageId&&
+      (item.threadState===EmailThreadState.ROOT||item.threadState===EmailThreadState.RESOLVED);
+    const key=resolved?"thread:"+item.rootMessageId:"message:"+item.observationId;
+    const existing=grouped.get(key);
+    if(existing)existing.count++;
+    else grouped.set(key,{latest:item,count:1,resolved});
+  }
+  const threadLabel=(state:EmailThreadState,resolved:boolean,count:number)=>{
+    if(resolved)return "Цепочка · "+count+" писем на странице";
+    if(state===EmailThreadState.PENDING_REFERENCE)return "Ожидает исходное письмо";
+    if(state===EmailThreadState.AMBIGUOUS)return "Неоднозначная связь · отдельно";
+    return "Отдельное письмо";
+  };
+  return <><Card title="Почтовые цепочки и наблюдения">
     <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setExactMessageId(searchDraft.trim());setCursor("");}}>
       <input aria-label="Точный Message-ID" placeholder="&lt;id@example.test&gt;" maxLength={998} value={searchDraft}
@@ -192,9 +207,12 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
     </form>
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>
-    <ul className={styles.dialogs}>{!list.busy&&!list.error&&list.data?.observations.map(item=><li key={item.observationId}>
-      <button type="button" aria-current={selected===item.observationId?"page":undefined} onClick={()=>navigateTo(emailHref({accountId,observationId:item.observationId}))}>
-        <strong>{item.subject||"(без темы)"}</strong><small>{item.sender} · {dateText(item.occurredAt)}</small>
+    <ul className={styles.dialogs}>{!list.busy&&!list.error&&Array.from(grouped.entries()).map(([key,group])=><li key={key}>
+      <button type="button" aria-current={selected===group.latest.observationId?"page":undefined}
+        onClick={()=>navigateTo(emailHref({accountId,observationId:group.latest.observationId}))}>
+        <strong>{group.latest.subject||"(без темы)"}</strong>
+        <small>{group.latest.sender} · {dateText(group.latest.occurredAt)} · {
+          threadLabel(group.latest.threadState,group.resolved,group.count)}</small>
       </button>
     </li>)}</ul>
     {!list.busy&&!list.error&&list.data?.observations.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":"Сохранённых наблюдений нет."}</p>}
@@ -204,16 +222,31 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
       <h3>{detail.data.observation.subject||"(без темы)"}</h3>
       <p>От: {detail.data.observation.sender}</p>
       <p>Message-ID: {detail.data.observation.messageId}</p>
-      <p>{detail.data.rootMessageId?"Корень цепочки: "+detail.data.rootMessageId:"Связь цепочки не подтверждена"}</p>
-      <div className={styles.bubble}><p>{detail.data.body}</p></div>
-      <h4>Вложения</h4>
-      {!detail.data.attachmentMetadataObserved?<p>Сведения о вложениях недоступны.</p>:
-        detail.data.attachments.length===0?<p>Вложения не наблюдались.</p>:
-          <ul>{detail.data.attachments.map(attachment=><li key={attachment.attachmentId}>
-            {attachment.mediaType} · {attachment.sizeBytes===undefined?"Размер неизвестен":attachment.sizeBytes.toString()+" байт"} · {
-              attachment.availability===AttachmentAvailability.QUARANTINED?"Метаданные в карантине":"Только метаданные"}.
-            Файл недоступен для загрузки; проверка содержимого не подтверждена.
-          </li>)}</ul>}
+      <p>{detail.data.rootMessageId?"Корень цепочки: "+detail.data.rootMessageId:
+        detail.data.threadState===EmailThreadState.PENDING_REFERENCE?"Исходное письмо ещё не наблюдалось":
+        detail.data.threadState===EmailThreadState.AMBIGUOUS?"Конфликтующие RFC-ссылки: сообщение показано отдельно":
+        "Отдельное письмо"}</p>
+      <ol className={styles.dialogs}>{detail.data.threadMessages.map(message=>{
+        const observation=message.observation;
+        if(!observation)return null;
+        return <li key={observation.observationId}>
+          <h4>{observation.subject||"(без темы)"}</h4>
+          <p>От: {observation.sender} · {dateText(observation.occurredAt)}</p>
+          <p>Кому: {observation.recipients.join(", ")}</p>
+          <p>Message-ID: {observation.messageId}</p>
+          {message.inReplyTo.length>0&&<small>In-Reply-To: {message.inReplyTo.join(" ")}</small>}
+          {message.references.length>0&&<small>References: {message.references.join(" ")}</small>}
+          <div className={styles.bubble}><p>{message.body}</p></div>
+          <h5>Вложения</h5>
+          {!message.attachmentMetadataObserved?<p>Сведения о вложениях недоступны.</p>:
+            message.attachments.length===0?<p>Вложения не наблюдались.</p>:
+              <ul>{message.attachments.map(attachment=><li key={attachment.attachmentId}>
+                {attachment.mediaType} · {attachment.sizeBytes===undefined?"Размер неизвестен":attachment.sizeBytes.toString()+" байт"} · {
+                  attachment.availability===AttachmentAvailability.QUARANTINED?"Метаданные в карантине":"Только метаданные"}.
+                Файл недоступен для загрузки; проверка содержимого не подтверждена.
+              </li>)}</ul>}
+        </li>;
+      })}</ol>
     </>}</>}
   </Card>
     {account.canReply&&!detail.busy&&!detail.error&&detail.data?.observation?.direction===EmailObservationDirection.INBOUND&&

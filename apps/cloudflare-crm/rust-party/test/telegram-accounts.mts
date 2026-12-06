@@ -167,14 +167,15 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     .update([kind,value].join("\0")).digest("hex");
   const parentMessageId = "<parent-"+randomUUID()+"@example.test>";
   const childMessageId = "<child-"+randomUUID()+"@example.test>";
-  const seedObservation = async (messageId: string, references: string[], at: string) => {
+  const seedObservation = async (messageId: string, references: string[], at: string,
+    body = "Encrypted observation body", subject = "Observed test email") => {
     const sourceId = "test-observation-"+randomUUID();
     const key = observationHash("message",messageId);
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm",deriveObservationKey(observationDomain),nonce);
     cipher.setAAD(Buffer.from([observationDomain,"tenant-a",emailId,key].join("\0")));
     const content = {message_id:messageId,source_id:sourceId,sender:"sender@example.test",recipients:["recipient@example.test"],
-      subject:"Observed test email",body:"Encrypted observation body",in_reply_to:[],references,
+      subject,body,in_reply_to:[],references,
       ...(references.length?{attachments:[
         {source_reference:"test-part-1",media_type:"Application/PDF",size_bytes:"101"},
         {source_reference:"test-part-2",media_type:"image/png",size_bytes:"9223372036854775808"},
@@ -185,34 +186,53 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
       emailId,key,observationHash("source",sourceId),at,at,JSON.stringify(references.map(id=>observationHash("message",id))));
     return key;
   };
-  const childObservation=await seedObservation(childMessageId,[parentMessageId],"200");
+  const childObservation=await seedObservation(childMessageId,[parentMessageId],"200","Child body");
   const pendingObservation=await fixtureRpc(dispatch,emailRpc.getEmailObservation,emailReaderJwt,{accountId:emailId,observationId:childObservation});
   assert.equal(pendingObservation.body.threadState,3);
   assert.equal(pendingObservation.body.rootMessageId,undefined);
-  assert.equal(pendingObservation.body.body,"Encrypted observation body");
+  assert.equal(pendingObservation.body.body,"Child body");
+  assert.equal(pendingObservation.body.threadMessages.length,1,
+    "a missing RFC ancestor cannot be presented as a complete thread");
   assert.equal(pendingObservation.body.attachmentMetadataObserved,true);
   assert.deepEqual(pendingObservation.body.attachments.map(item=>[
     item.sourceObservationId,item.mediaType,item.sizeBytes,item.availability,
   ]),[[childObservation,"application/pdf",101n,1],[childObservation,"image/png",9223372036854775808n,2]]);
   assert.ok(pendingObservation.body.attachments.every(item=>/^[a-f0-9]{64}$/.test(item.attachmentId)));
   assert.equal(new Set(pendingObservation.body.attachments.map(item=>item.attachmentId)).size,2);
-  const parentObservation=await seedObservation(parentMessageId,[],"100");
+  const parentObservation=await seedObservation(parentMessageId,[],"100","Parent body");
   const resolvedObservation=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:childObservation});
   assert.equal(resolvedObservation.body.threadState,2);
   assert.equal(resolvedObservation.body.rootMessageId,parentMessageId);
+  assert.deepEqual(resolvedObservation.body.threadMessages.map(item=>[
+    item.observation?.messageId,item.body,
+  ]),[[parentMessageId,"Parent body"],[childMessageId,"Child body"]],
+    "thread detail returns all exact-reference messages in chronological order");
   assert.deepEqual(resolvedObservation.body.attachments,pendingObservation.body.attachments);
   const parentDetails=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:parentObservation});
   assert.equal(parentDetails.body.attachmentMetadataObserved,false);
   assert.deepEqual(parentDetails.body.attachments,[]);
+  assert.equal(parentDetails.body.threadMessages.length,2);
+  const referenceProjection=await sql(
+    "SELECT referenced_message_key,message_key FROM crm_email_observation_references WHERE tenant='tenant-a' AND account_id=?",
+    emailId);
+  assert.deepEqual(referenceProjection,[{
+    referenced_message_key:observationHash("message",parentMessageId),
+    message_key:childObservation,
+  }],"the immutable reference projection must retain only the mailbox-scoped exact edge");
   const observedPage=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{accountId:emailId,page:{pageSize:1}});
   assert.equal(observedPage.body.observations[0]?.observationId,childObservation);
+  assert.equal(observedPage.body.observations[0]?.rootMessageId,parentMessageId);
+  assert.equal(observedPage.body.observations[0]?.threadState,2);
   const observedToken=observedPage.body.pageInfo?.nextPageToken;
   assert.ok(observedToken);
   const observedNext=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{accountId:emailId,page:{pageSize:1,pageToken:observedToken}});
   assert.equal(observedNext.body.observations[0]?.observationId,parentObservation);
+  assert.equal(observedNext.body.observations[0]?.rootMessageId,parentMessageId);
+  assert.equal(observedNext.body.observations[0]?.threadState,1);
   const searchObservation={accountId:emailId,exactMessageId:childMessageId};
   const searched=await fixtureRpc(dispatch,emailRpc.listEmailObservations,emailReaderJwt,searchObservation);
   assert.deepEqual(searched.body.observations.map(item=>item.observationId),[childObservation]);
+  assert.equal(searched.body.observations[0]?.rootMessageId,parentMessageId);
   assert.ok(!searched.body.pageInfo?.nextPageToken);
   const missing=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{
     ...searchObservation,exactMessageId:childMessageId.toUpperCase(),
@@ -229,6 +249,30 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   })).status,400);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{accountId:emailId,observationId:childObservation})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,admin,{accountId:emailId})).status,403);
+  const sameSubjectMessageId="<same-subject-"+randomUUID()+"@example.test>";
+  const sameSubjectObservation=await seedObservation(sameSubjectMessageId,[],"300","Independent body");
+  const sameSubjectDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
+    accountId:emailId,observationId:sameSubjectObservation,
+  });
+  assert.equal(sameSubjectDetail.body.rootMessageId,sameSubjectMessageId);
+  assert.equal(sameSubjectDetail.body.threadMessages.length,1,
+    "identical subjects never merge independent RFC roots");
+  const ambiguousMessageId="<ambiguous-"+randomUUID()+"@example.test>";
+  const ambiguousObservation=await seedObservation(ambiguousMessageId,
+    [parentMessageId,sameSubjectMessageId],"400","Ambiguous body");
+  const ambiguousDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
+    accountId:emailId,observationId:ambiguousObservation,
+  });
+  assert.equal(ambiguousDetail.body.threadState,4);
+  assert.equal(ambiguousDetail.body.rootMessageId,undefined);
+  assert.deepEqual(ambiguousDetail.body.threadMessages.map(item=>item.observation?.observationId),
+    [ambiguousObservation],"a message with conflicting RFC roots is not auto-merged");
+  const parentAfterAmbiguity=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
+    accountId:emailId,observationId:parentObservation,
+  });
+  assert.deepEqual(parentAfterAmbiguity.body.threadMessages.map(item=>item.observation?.observationId),
+    [parentObservation,childObservation],
+    "an ambiguous cross-root message cannot contaminate an otherwise resolved thread");
 
   // A local reply preserves the original observed message, never transport success.
   const observedReplyInput = {
