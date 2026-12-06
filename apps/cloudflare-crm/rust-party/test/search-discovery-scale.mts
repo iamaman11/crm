@@ -93,7 +93,7 @@ export async function verifySearchDiscoveryScale(f:Fixture){
   const dseed=async(prefix:string,title:string)=>{
     const templateId=prefix+"template";
     await fixtureRpc(dispatch,dm.publishDocumentTemplate,admin,{template:{templateId,revision:1n,kind:DocumentKind.PAYMENT_REQUEST,
-      title,issuer:{name:"Synthetic scale supplier"}},precondition:key(prefix+"template")});
+      title,issuer:{name:"Synthetic scale supplier",paymentDetails:"TEST ONLY — not payable"}},precondition:key(prefix+"template")});
     const documentId=prefix+"0000";
     const response=await fixtureRpc(dispatch,dm.createDocument,admin,{documentId,templateId,templateRevision:1n,
       source:{kind:DocumentSourceKind.ORDER,sourceId:f.orderId,sourceVersion:order.version,accountId:f.accountId},
