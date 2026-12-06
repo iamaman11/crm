@@ -60,6 +60,7 @@ export type { SalesTerritory, SalesAccountAssignment } from "../gen/crm/sales/v2
 export { SalesOverlayRole, SalesDispatchMode, SalesCapacityOverflow, SalesRoutingSource } from "../gen/crm/sales/v2/deal_pb";
 export type { SalesRoutingRule, SalesRoutingRuleConfiguration, SalesRoutingCriteria, SalesRoutingDecision, PreviewSalesRoutingRequest, PreviewSalesRoutingResponse } from "../gen/crm/sales/v2/deal_pb";
 export type { SalesPipeline, SalesDealView } from "../gen/crm/sales/v2/deal_pb";
+export { PipelineStageForwardMode, PipelineStageBackwardMode } from "../gen/crm/sales/v2/deal_pb";
 export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb";
 export type { ImportJob, ImportRow, PartyExportJob, PartyImportSourceArtifact, ImportParserProfile, PartyImportMapping } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
 export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceFormat, ImportTextEncoding, ImportHeaderMode, ImportParserVersion, ImportCanonicalizationVersion, PartyExportKind, PartyExportJobStatus } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";

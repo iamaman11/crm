@@ -3,7 +3,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -43,8 +43,8 @@ function stageRulesWire(stage:StageDraft){
   const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
   const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
   return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason?{
-    ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{allowSkip:false}:{}),
-    ...(stage.allowRegression?{allowRegression:true}:{}),
+    ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE}:{}),
+    ...(stage.allowRegression?{backwardMode:PipelineStageBackwardMode.WITH_REASON}:{}),
     ...(stage.requireSkipReason?{requireSkipReason:true}:{})
   }:undefined;
 }
@@ -57,8 +57,8 @@ function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
     archived:stage.archived,
     entry:readStageCriteria(stage.rules?.entry),
     exit:readStageCriteria(stage.rules?.exit),
-    allowSkip:stage.rules?.allowSkip??true,
-    allowRegression:stage.rules?.allowRegression??false,
+    allowSkip:stage.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE,
+    allowRegression:stage.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON,
     requireSkipReason:stage.rules?.requireSkipReason??false
   }))??[
     newStageDraft("Первичный контакт","10"),
@@ -387,8 +387,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const transferPipelines=pipelines.filter(p=>!p.archived&&p.pipelineId!==advancePipeline?.pipelineId&&p.stages.some(s=>!s.archived));
   const transferPipeline=transferPipelines.find(p=>p.pipelineId===transferPipelineId);
   const nextStages=transferPipeline?transferPipeline.stages.filter(s=>!s.archived):!advancePipeline?.archived&&sourceStage?[
-    ...(sourceStage.rules?.allowSkip===false?forwardStages.slice(0,1):forwardStages),
-    ...(sourceStage.rules?.allowRegression?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal<sourceStage.ordinal)??[]:[])
+    ...(sourceStage.rules?.forwardMode===PipelineStageForwardMode.NEXT_ACTIVE?forwardStages.slice(0,1):forwardStages),
+    ...(sourceStage.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal<sourceStage.ordinal)??[]:[])
   ]:[];
   const readyStage=!activePipeline?.archived?activePipeline?.stages.find(s=>!s.archived):undefined;
   // Do not interpret monetary values until the authoritative catalog arrives.
@@ -707,9 +707,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         const source=columns.find(s=>s.stageId===draggingDeal?.stageId);
         const acceptsDrop=!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
           !activePipeline.archived&&!stage.archived&&!!source&&
-          (stage.ordinal>source.ordinal&&(source.rules?.allowSkip!==false||
+          (stage.ordinal>source.ordinal&&(source.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE||
             columns.find(s=>!s.archived&&s.ordinal>source.ordinal)?.stageId===stage.stageId)||
-            stage.ordinal<source.ordinal&&source.rules?.allowRegression===true);
+            stage.ordinal<source.ordinal&&source.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON);
         return <section key={stage.stageId} aria-label={"Этап "+stage.name}
           className={styles.boardColumn+(acceptsDrop?" "+styles.boardDropReady:"")}
           onDragOver={event=>{

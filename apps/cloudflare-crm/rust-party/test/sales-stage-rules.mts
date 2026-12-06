@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {DealService,PipelineStageForwardMode,PipelineStageBackwardMode} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {fixtureRpc, fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -17,15 +17,15 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const sales=DealService.method;
   const pipelineId="wave8-stage-rules";
   const stages=[
-    {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{allowSkip:false,exit:{requireAmount:true}}},
+    {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE,exit:{requireAmount:true}}},
     {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000,rules:{entry:{requireExpectedCloseDate:true}}},
-    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true},allowRegression:true}}
+    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true},backwardMode:PipelineStageBackwardMode.WITH_REASON}}
   ];
   const created=await fixtureRpc(dispatch,sales.createPipeline,admin,{
     pipelineId,name:"Stage criteria",stages,precondition:{idempotencyKey:"w8d-stage-rules-create"}
   });
   assert.equal(created.status,200,formatRpcFailure(created));
-  assert.equal(created.body.pipeline?.stages[0]?.rules?.allowSkip,false);
+  assert.equal(created.body.pipeline?.stages[0]?.rules?.forwardMode,PipelineStageForwardMode.NEXT_ACTIVE);
   const read=(await fixtureRpc(dispatch,sales.getPipeline,viewer,{pipelineId})).body.pipeline;
   assert.equal(read?.stages[0]?.rules?.exit?.requireAmount,true);
   assert.equal(read?.stages[1]?.rules?.entry?.requireExpectedCloseDate,true);

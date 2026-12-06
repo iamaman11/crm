@@ -321,11 +321,24 @@ message PipelineStageCriteria {
   bool admin_only = 4;
 }
 
+// Catalog configuration modes; AdvanceStage never accepts permission overrides.
+enum PipelineStageForwardMode {
+  PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED = 0;
+  PIPELINE_STAGE_FORWARD_MODE_ANY_LATER = 1;
+  PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE = 2;
+}
+
+enum PipelineStageBackwardMode {
+  PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED = 0;
+  PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN = 1;
+  PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON = 2;
+}
+
 message PipelineStageRules {
   PipelineStageCriteria entry = 1;
   PipelineStageCriteria exit = 2;
-  optional bool allow_skip = 3;
-  optional bool allow_regression = 4;
+  PipelineStageForwardMode forward_mode = 3;
+  PipelineStageBackwardMode backward_mode = 4;
   optional bool require_skip_reason = 5;
 }
 

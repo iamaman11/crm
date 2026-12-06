@@ -1549,6 +1549,31 @@ impl SalesV2Service {
         }
     }
 
+    fn stage_rules(
+        rules: &sale_wire::PipelineStageRules,
+    ) -> std::result::Result<crm_sales::StageRules, ConnectError> {
+        use sale_wire::{PipelineStageBackwardMode as Backward, PipelineStageForwardMode as Forward};
+        let allow_skip = match rules.forward_mode {
+            x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED => None,
+            x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_ANY_LATER => Some(true),
+            x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE => Some(false),
+            _ => return Err(ConnectError::invalid_argument("SALES_STAGE_FORWARD_MODE_INVALID")),
+        };
+        let allow_regression = match rules.backward_mode {
+            x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED => None,
+            x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN => Some(false),
+            x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON => Some(true),
+            _ => return Err(ConnectError::invalid_argument("SALES_STAGE_BACKWARD_MODE_INVALID")),
+        };
+        Ok(crm_sales::StageRules {
+            entry: rules.entry.as_option().map(Self::stage_criteria),
+            exit: rules.exit.as_option().map(Self::stage_criteria),
+            allow_skip,
+            allow_regression,
+            require_skip_reason: rules.require_skip_reason,
+        })
+    }
+
     fn stage_inputs(
         input: &[sale_wire::PipelineStageInput],
     ) -> std::result::Result<Vec<crm_sales::PipelineStageInput>, ConnectError> {
@@ -1563,13 +1588,7 @@ impl SalesV2Service {
                     name: stage.name.clone(),
                     probability_basis_points: probability,
                     archived: stage.archived,
-                    rules: stage.rules.as_option().map(|rules| crm_sales::StageRules {
-                        entry: rules.entry.as_option().map(Self::stage_criteria),
-                        exit: rules.exit.as_option().map(Self::stage_criteria),
-                        allow_skip: rules.allow_skip,
-                        allow_regression: rules.allow_regression,
-                        require_skip_reason: rules.require_skip_reason,
-                    }),
+                    rules: stage.rules.as_option().map(Self::stage_rules).transpose()?,
                 })
             })
             .collect()
@@ -1604,8 +1623,18 @@ impl SalesV2Service {
                         .map(|rules| sale_wire::PipelineStageRules {
                             entry: rules.entry.as_ref().map(Self::stage_criteria_wire).into(),
                             exit: rules.exit.as_ref().map(Self::stage_criteria_wire).into(),
-                            allow_skip: rules.allow_skip,
-                            allow_regression: rules.allow_regression,
+                            forward_mode: match rules.allow_skip {
+                                None => sale_wire::PipelineStageForwardMode::PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED,
+                                Some(true) => sale_wire::PipelineStageForwardMode::PIPELINE_STAGE_FORWARD_MODE_ANY_LATER,
+                                Some(false) => sale_wire::PipelineStageForwardMode::PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE,
+                            }
+                            .into(),
+                            backward_mode: match rules.allow_regression {
+                                None => sale_wire::PipelineStageBackwardMode::PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED,
+                                Some(true) => sale_wire::PipelineStageBackwardMode::PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON,
+                                Some(false) => sale_wire::PipelineStageBackwardMode::PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN,
+                            }
+                            .into(),
                             require_skip_reason: rules.require_skip_reason,
                             ..Default::default()
                         })
