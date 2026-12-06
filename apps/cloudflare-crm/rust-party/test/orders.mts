@@ -623,6 +623,19 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
       assert.equal((await f.sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,6);
       console.log(JSON.stringify({event:"crm.browser.order-refund-evidence",result:"PASS",reload:true,net:true,void:true}));
+      const intentPanel=page.getByRole("region",{name:"Намерения возврата",exact:true});
+      await intentPanel.getByLabel("Сумма намерения (минимальные единицы)",{exact:true}).fill("3");
+      await intentPanel.getByLabel("Причина намерения",{exact:true}).fill("Browser refund intent");
+      await intentPanel.getByRole("button",{name:"Зарегистрировать намерение",exact:true}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
+      await page.reload();
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
+      await intentPanel.getByLabel("Причина отмены намерения",{exact:true}).fill("Withdraw browser intent");
+      await intentPanel.getByRole("button",{name:/^Отменить намерение /}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Отменён · Browser refund intent/).waitFor();
+      await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      console.log(JSON.stringify({event:"crm.browser.order-return-intent",result:"PASS",reload:true,cancel:true,no_settlement_effect:true}));
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({

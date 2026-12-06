@@ -1,8 +1,9 @@
 import {QuoteGrantPanel} from "./QuoteGrantPanel";
 import {useCallback,useEffect,useRef,useState} from "react";
+import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -394,6 +395,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     <QueryNotice query={pipelinesQuery}/>
     <p><a href="#insights">Портфельная аналитика всех воронок, прогноз и операционные риски</a>
       {" · "}<a href="#workday">Рабочий день</a></p>
+    <QuoteWorkQueue/>
     <section aria-label="Сохранённые представления">
       <h2>Сохранённые представления</h2>
       <p>Именованные фильтры доступны в этом рабочем пространстве. Применение
@@ -1070,6 +1072,51 @@ function quoteStatusLabel(status:QuoteStatus) {
     default:return "Не определено";
   }
 }
+const quoteStatuses=[QuoteStatus.DRAFT,QuoteStatus.SUBMITTED,QuoteStatus.APPROVED,QuoteStatus.REJECTED,QuoteStatus.ACCEPTED,QuoteStatus.EXPIRED] as const;
+
+function QuoteQueueRows({quotes,board,render}:{quotes:Quote[];board:boolean;render:(quote:Quote)=>ReactNode}) {
+  if(!board)return <div aria-label="Список предложений">{quotes.map(quote=><p key={quote.quoteId}>{render(quote)}</p>)}</div>;
+  return <div className={styles.board} role="region" aria-label="Доска предложений" tabIndex={0}>
+    {quoteStatuses.map(status=><section key={status} className={styles.boardColumn} aria-label={quoteStatusLabel(status)}>
+      <h4>{quoteStatusLabel(status)}</h4>
+      {quotes.filter(quote=>quote.status===status).map(quote=><p key={quote.quoteId}>{render(quote)}</p>)}
+    </section>)}
+  </div>;
+}
+
+function QuoteWorkQueue(){
+  const membership=useQuery(useCallback(async signal=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const admin=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
+  const [open,setOpen]=useState(false);
+  const [status,setStatus]=useState<QuoteStatus|undefined>(QuoteStatus.SUBMITTED);
+  const [cursor,setCursor]=useState("");
+  const [board,setBoard]=useState(false);
+  const query=useQuery(useCallback(signal=>admin&&open?api.quotes.listQuotes({
+    allDeals:true,...(status===undefined?{}:{status}),page:{pageSize:25,pageToken:cursor}
+  },{signal}):Promise.resolve(undefined),[admin,open,status,cursor]));
+  if(!admin)return null;
+  return <section aria-label="Рабочая очередь предложений">
+    <h2>Рабочая очередь предложений</h2>
+    <Button variant="secondary" onClick={()=>setOpen(value=>!value)}>{open?"Скрыть очередь":"Открыть очередь"}</Button>
+    {open&&<>
+      <SelectField label="Состояние предложений в очереди" value={status??""} onChange={event=>{
+        setStatus(quoteStatuses.find(value=>String(value)===event.target.value));setCursor("");
+      }}>
+        <option value="">Все состояния</option>
+        {quoteStatuses.map(value=><option key={value} value={value}>{quoteStatusLabel(value)}</option>)}
+      </SelectField>
+      <Button variant="secondary" onClick={()=>setBoard(value=>!value)}>{board?"Список очереди":"Доска очереди"}</Button>
+      <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить очередь</Button>
+      <QueryNotice query={query}/>
+      <p>Оба представления используют одну страницу выбранных предложений. Полные карточки и действия — в исходной сделке.</p>
+      <QuoteQueueRows quotes={query.data?.quotes??[]} board={board} render={quote=><>
+        <a href={dealHref(quote.dealId)}>{quote.quoteId}</a> · {quoteStatusLabel(quote.status)} · редакция {quote.revision.toString()} · {dateText(quote.expiresAt)}
+      </>}/>
+      {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>Следующая страница очереди</Button>}
+      {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница очереди</Button>}
+    </>}
+  </section>;
+}
 function marginAssessmentText(value:MarginAssessment){
   switch(value){
     case MarginAssessment.COMPLIANT:return "Маржа соответствует установленному порогу.";
@@ -1120,6 +1167,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
 }
 
 function QuotePanel({dealId}:{dealId:string}) {
+  const [quoteBoard,setQuoteBoard]=useState(false);
   const [cursor,setCursor]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
   const [selectedId,setSelectedId]=useState("");
@@ -1342,10 +1390,11 @@ function QuotePanel({dealId}:{dealId:string}) {
     <QueryNotice query={quotes}/>
     <Button variant="secondary" disabled={blocked} onClick={()=>void quotes.reload().catch(()=>{})}>Обновить предложения</Button>{" "}
     {canWrite&&<Button disabled={blocked} onClick={()=>edit("create")}>Создать предложение</Button>}
-    {quotes.data?.quotes.map(quote=><p key={quote.quoteId}>
+    <Button variant="secondary" disabled={blocked} onClick={()=>setQuoteBoard(value=>!value)}>{quoteBoard?"Список предложений":"Доска предложений"}</Button>
+    <QuoteQueueRows quotes={quotes.data?.quotes??[]} board={quoteBoard} render={quote=>
       <Button variant="secondary" disabled={blocked} onClick={()=>selectQuote(quote.quoteId)}>
         {quote.quoteId} · {quoteStatusLabel(quote.status)} · редакция {quote.revision.toString()}
-      </Button></p>)}
+      </Button>}/>
     {quotes.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor(quotes.data?.pageInfo?.nextPageToken??"")}>Следующие предложения</Button>}
     {cursor&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor("")}>Первая страница</Button>}
     {mode&&canWrite&&<form onSubmit={event=>{event.preventDefault();void saveDraft();}}>

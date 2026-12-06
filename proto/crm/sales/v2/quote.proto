@@ -260,6 +260,9 @@ message GetQuoteResponse {
 message ListQuotesRequest {
   string deal_id = 1;
   crm.core.v2.PageRequest page = 2;
+  optional QuoteStatus status = 3;
+  // Explicit administrative queue scope; mutually exclusive with deal_id.
+  bool all_deals = 4;
 }
 message ListQuotesResponse {
   repeated Quote quotes = 1;

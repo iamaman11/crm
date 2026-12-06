@@ -276,15 +276,24 @@ pub(super) async fn evidence(
 pub(super) async fn list(
     db: &D1Database,
     tenant: &str,
-    deal_id: &str,
+    deal_id: Option<&str>,
+    status: Option<QuoteStatus>,
     cursor: &str,
     size: usize,
 ) -> Result<(Vec<Event>, Option<String>)> {
-    let mut events = bind(
-        db,
-        &format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND deal_id=? AND quote_id>? ORDER BY quote_id LIMIT ?"),
-        &[text(tenant), text(deal_id), text(cursor), number((size + 1) as i64)],
-    )?
+    let mut sql = format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND quote_id>?");
+    let mut values = vec![text(tenant), text(cursor)];
+    if let Some(deal_id) = deal_id {
+        sql.push_str(" AND deal_id=?");
+        values.push(text(deal_id));
+    }
+    if let Some(status) = status {
+        sql.push_str(" AND status=?");
+        values.push(text(status_name(status)));
+    }
+    sql.push_str(" ORDER BY quote_id LIMIT ?");
+    values.push(number((size + 1) as i64));
+    let mut events = bind(db, &sql, &values)?
     .all()
     .await?
     .results::<Event>()?;
