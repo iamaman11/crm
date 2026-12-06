@@ -487,6 +487,33 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   });
   assert.equal(linkProof.body.confirmedMutation?.originalRequestId, linked.headers.get("x-request-id"));
 
+  // Common read model: the same admin has explicit account READ in both
+  // channels. The two owners' records remain distinct and unsent drafts
+  // are not provider observations. Pagination cannot bypass live ACL.
+  const beforeIndexAudit = Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n);
+  const channelRows = [];
+  let channelToken = "";
+  do {
+    const channelPage = await fixtureRpc(dispatch, inbox.listChannelInbox, admin, {
+      page: {pageSize: 1, pageToken: channelToken},
+    });
+    assert.equal(channelPage.status, 200);
+    channelRows.push(...channelPage.body.entries);
+    channelToken = channelPage.body.pageInfo?.nextPageToken ?? "";
+  } while (channelToken);
+  assert.ok(channelRows.some(row=>row.target.case==="telegramConversationId"&&row.target.value===conversationId));
+  assert.ok(channelRows.some(row=>row.target.case==="emailDraftId"&&row.target.value===linkInput.draftId));
+  assert.equal(new Set(channelRows.map(row=>row.target.case+":"+String(row.target.value))).size,channelRows.length);
+  const channelParty = await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{partyId:linkedPartyId});
+  assert.deepEqual(channelParty.body.entries.map(row=>row.target.value),[linkInput.draftId]);
+  const channelSearch = await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{search:"Inbox fixture primary"});
+  assert.deepEqual(channelSearch.body.entries.map(row=>row.target.value),[conversationId]);
+  const channelForeign = await fixtureRpc(dispatch,inbox.listChannelInbox,tenantB,{search:emailId});
+  assert.deepEqual(channelForeign.body.entries,[]);
+  const channelRevoked = await fixtureRpc(dispatch,inbox.listChannelInbox,emailReaderJwt,{search:emailId});
+  assert.deepEqual(channelRevoked.body.entries,[]);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),beforeIndexAudit);
+
   // Seed a synthetic provider observation using the same account-scoped
   // authenticated encryption as the owner. The D1 trigger issues the permit.
   // No real Telegram credentials or provider acceptance are asserted here.

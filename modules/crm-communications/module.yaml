@@ -114,6 +114,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.QueueReply
+    - id: communications.inbox.list-channels
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.ListChannelInbox
     - id: communications.telegram.inbox.list-conversations
       version: 1.0.0
       binding:

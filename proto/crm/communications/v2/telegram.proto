@@ -373,6 +373,30 @@ message ListAccessibleAccountsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Read-only cross-channel index of original owner records. Email entries are
+// local unsent drafts, never provider messages or delivery evidence.
+message ChannelInboxEntry {
+  string account_id = 1;
+  string label = 2;
+  optional string party_id = 3;
+  google.protobuf.Timestamp sort_at = 4;
+  oneof target {
+    string telegram_conversation_id = 5;
+    string email_draft_id = 6;
+  }
+}
+
+message ListChannelInboxRequest {
+  crm.core.v2.PageRequest page = 1;
+  string search = 2;
+  optional string party_id = 3;
+}
+
+message ListChannelInboxResponse {
+  repeated ChannelInboxEntry entries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 message ListConversationsRequest {
   crm.core.v2.PageRequest page = 1;
   optional string account_id = 2;
@@ -531,6 +555,9 @@ service TelegramAccountService {
 
 // Read-only inbox operations are independent of MTProto runner availability.
 service TelegramInboxService {
+  rpc ListChannelInbox(ListChannelInboxRequest) returns (ListChannelInboxResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc AssignConversation(AssignConversationRequest) returns (AssignConversationResponse) {
     option idempotency_level = IDEMPOTENT;
   }

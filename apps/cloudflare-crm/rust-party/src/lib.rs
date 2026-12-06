@@ -2643,6 +2643,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramInboxService/ListChannelInbox",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramInboxService/ListConversations",
         RpcPolicy {
             permission: RpcPermission::Read,

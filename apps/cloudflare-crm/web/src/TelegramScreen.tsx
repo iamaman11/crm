@@ -288,8 +288,38 @@ export function TelegramScreen({initialConversationId,partyId="",emailSelection}
   </>;
   return <TelegramChannel initialConversationId={initialConversationId} partyId={partyId}/>;
 }
+function ChannelIndex({partyId}:{partyId:string}){
+  const [input,setInput]=useState("");
+  const [search,setSearch]=useState("");
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listChannelInbox({
+    search,...(partyId?{partyId}:{}),page:{pageSize:50,pageToken:cursor}
+  },{signal}),[search,partyId,cursor]));
+  return <Card title="Общий Inbox">
+    <p>Диалоги Telegram и локальные черновики Email. Поиск по идентификаторам, имени Telegram и адресу почтового аккаунта, без раскрытия содержимого.</p>
+    {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
+    <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setCursor("");}}>
+      <input aria-label="Поиск по каналам" value={input} maxLength={120} onChange={event=>setInput(event.target.value)}/>
+      <Button type="submit" variant="secondary">Найти по каналам</Button>
+    </form>
+    <QueryNotice query={query}/>
+    <ul className={styles.dialogs}>{!query.error&&!query.busy&&query.data?.entries.map(item=>{
+      if(item.target.case!=="telegramConversationId"&&item.target.case!=="emailDraftId")return null;
+      const telegram=item.target.case==="telegramConversationId";
+      const href=telegram?telegramHref({conversationId:item.target.value,...(partyId?{partyId}:{})}):
+        emailHref({accountId:item.accountId,draftId:item.target.value});
+      return <li key={item.target.case+":"+item.target.value}><a href={href}>
+        <strong>{item.label}</strong>{" · "}{telegram?"Telegram":"Email — локальный черновик, не отправлено"}{" · "}{dateText(item.sortAt)}
+      </a></li>;
+    })}</ul>
+    {!query.error&&!query.busy&&query.data?.entries.length===0&&<p>Нет доступных записей.</p>}
+    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+  </Card>;
+}
 function TelegramChannel({initialConversationId,partyId}:{initialConversationId:string;partyId:string}){
   const [settings,setSettings]=useState(false);
+  const [showChannels,setShowChannels]=useState(false);
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
@@ -306,8 +336,10 @@ function TelegramChannel({initialConversationId,partyId}:{initialConversationId:
   return <>
     <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
+      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"Скрыть общий Inbox":"Общий Inbox"}</Button>}
       <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
     </>}/>
+    {!settings&&showChannels&&<ChannelIndex key={partyId} partyId={partyId}/>}
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
       <Card title="Диалоги">
         {partyId&&<p>Клиент: <PartyName partyId={partyId}/>{" · "}<a href={telegramHref({})}>Все диалоги</a></p>}

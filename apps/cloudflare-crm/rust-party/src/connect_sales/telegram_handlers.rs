@@ -1165,6 +1165,56 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
     }
 
     #[worker::send]
+    async fn list_channel_inbox(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::ListChannelInboxRequest>,
+    ) -> ServiceResult<telegram_wire::ListChannelInboxResponse> {
+        use telegram_wire::channel_inbox_entry::Target;
+        let limit = inbox_page_size(req.page.page_size)?;
+        let token = req.page.page_token.to_owned();
+        let input = req.to_owned_message();
+        let page = telegram_inbox::list_channel_inbox(
+            &self.env,
+            &self.actor,
+            &input.search,
+            input.party_id.as_deref(),
+            &token,
+            limit,
+        )
+        .await
+        .map_err(owner_error)?;
+        let entries = page
+            .items
+            .into_iter()
+            .map(|row| {
+                let target = match row.kind.as_str() {
+                    "telegram" => Target::TelegramConversationId(row.record_id),
+                    "email" => Target::EmailDraftId(row.record_id),
+                    _ => return Err(invalid_inbox_record()),
+                };
+                Ok(telegram_wire::ChannelInboxEntry {
+                    account_id: row.account_id,
+                    label: row.label,
+                    party_id: row.party_id,
+                    sort_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
+                    target: Some(target),
+                    ..Default::default()
+                })
+            })
+            .collect::<InboxResult<Vec<_>>>()?;
+        RpcResponse::ok(telegram_wire::ListChannelInboxResponse {
+            entries,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn list_conversations(
         &self,
         _ctx: RequestContext,

@@ -203,6 +203,108 @@ pub async fn list_conversations(
     })
 }
 
+#[derive(Deserialize)]
+pub struct ChannelInboxRow {
+    pub kind: String,
+    pub record_id: String,
+    pub account_id: String,
+    pub label: String,
+    pub party_id: Option<String>,
+    pub sort_at: String,
+}
+
+/// One D1 statement with current account ACL in both branches. No customer
+/// body or email subject is decrypted to build this metadata-only index.
+pub async fn list_channel_inbox(
+    env: &Env,
+    actor: &Actor,
+    search: &str,
+    party_id: Option<&str>,
+    page_token: &str,
+    limit: u32,
+) -> Result<Page<ChannelInboxRow>> {
+    let cursor = Cursor::new(page_token, limit)?;
+    if search.chars().count() > 120 {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    if let Some(party) = party_id {
+        crm_module_sdk::RecordId::try_new(party.to_owned())
+            .map_err(|_| OwnerConnectionError::InvalidInput)?;
+    }
+    if let Some(id) = cursor.id {
+        let (kind, id) = id
+            .split_once(':')
+            .ok_or(OwnerConnectionError::InvalidInput)?;
+        match kind {
+            "telegram" => {
+                ConversationId::try_new(id).map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            "email" => {
+                crm_communications::EmailDraftId::try_new(id)
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            _ => return Err(OwnerConnectionError::InvalidInput),
+        }
+    }
+    let db = human_db(env, actor)?;
+    let access = read_grant_exists();
+    let sql = format!(
+        "WITH candidates AS (\
+         SELECT 'telegram' AS kind,c.conversation_id AS record_id,c.account_id,\
+           COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)) AS label,\
+           c.party_id,COALESCE(c.last_message_at,0) AS sort_at,'telegram:'||c.conversation_id AS sort_id \
+         FROM crm_telegram_conversations c JOIN crm_telegram_accounts a \
+           ON a.tenant=c.tenant AND a.account_id=c.account_id \
+         WHERE c.tenant=?1 AND {access} AND (?3 IS NULL OR c.party_id=?3) \
+           AND (?4='' OR instr(lower(COALESCE(c.peer_display_name,'')),lower(?4))>0 \
+             OR instr(lower(COALESCE(c.peer_username,'')),lower(?4))>0 \
+             OR instr(lower(c.conversation_id),lower(?4))>0 OR instr(lower(c.account_id),lower(?4))>0) \
+         UNION ALL \
+         SELECT 'email',d.draft_id,d.account_id,a.address,d.party_id,d.created_at,'email:'||d.draft_id \
+         FROM crm_email_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
+         WHERE d.tenant=?1 AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+           WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?2) \
+           AND (?3 IS NULL OR d.party_id=?3) \
+           AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(d.account_id),lower(?4))>0 \
+             OR instr(lower(d.draft_id),lower(?4))>0 OR instr(lower(d.thread_id),lower(?4))>0) \
+         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at \
+           FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
+             OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
+           ORDER BY candidates.sort_at DESC,sort_id DESC LIMIT ?7"
+    );
+    let mut items = bind(
+        &db,
+        &sql,
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&actor.identity),
+            optional(party_id),
+            JsValue::from_str(search.trim()),
+            optional(cursor.time),
+            optional(cursor.id),
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<ChannelInboxRow>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let next_page_token = if items.len() > limit as usize {
+        items.truncate(limit as usize);
+        items
+            .last()
+            .map(|item| format!("{}:{}:{}", item.sort_at, item.kind, item.record_id))
+    } else {
+        None
+    };
+    Ok(Page {
+        items,
+        next_page_token,
+    })
+}
+
 pub async fn get_conversation(
     env: &Env,
     actor: &Actor,
