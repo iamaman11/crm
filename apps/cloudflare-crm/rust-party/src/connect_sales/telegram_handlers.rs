@@ -1454,7 +1454,9 @@ fn email_grant(
     })
 }
 
-fn email_draft_id(value: &str) -> std::result::Result<crm_communications::EmailDraftId, ConnectError> {
+fn email_draft_id(
+    value: &str,
+) -> std::result::Result<crm_communications::EmailDraftId, ConnectError> {
     crm_communications::EmailDraftId::try_new(value)
         .map_err(|_| email_error(crate::email_inbox::Error::Invalid))
 }
@@ -1501,7 +1503,11 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             crate::email_inbox::CreateDraft {
                 account: email_id(&input.account_id)?,
                 id: email_draft_id(&input.draft_id)?,
-                parent: input.parent_draft_id.as_deref().map(email_draft_id).transpose()?,
+                parent: input
+                    .parent_draft_id
+                    .as_deref()
+                    .map(email_draft_id)
+                    .transpose()?,
                 content,
             },
         )

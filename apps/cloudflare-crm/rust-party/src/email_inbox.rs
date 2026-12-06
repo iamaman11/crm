@@ -421,7 +421,11 @@ pub struct CreateDraft {
     pub content: EmailDraftContent,
 }
 
-pub async fn create_draft(env: &Env, op: &Mutation<'_>, input: CreateDraft) -> Result<StoredReceipt> {
+pub async fn create_draft(
+    env: &Env,
+    op: &Mutation<'_>,
+    input: CreateDraft,
+) -> Result<StoredReceipt> {
     use super::telegram_messages::{email_draft_digest, encrypt_email_draft};
     let db = human_db(env, op.actor)?;
     draft_access(&db, op.actor, &input.account, true).await?;
@@ -437,9 +441,8 @@ pub async fn create_draft(env: &Env, op: &Mutation<'_>, input: CreateDraft) -> R
         input.content.body(),
     );
     let payload = Zeroizing::new(serde_json::to_string(&content).map_err(|_| Error::Storage)?);
-    let intent = Zeroizing::new(
-        serde_json::to_string(&(id, parent, &content)).map_err(|_| Error::Storage)?,
-    );
+    let intent =
+        Zeroizing::new(serde_json::to_string(&(id, parent, &content)).map_err(|_| Error::Storage)?);
     let hash = email_draft_digest(env, &op.actor.tenant, account, &intent)
         .await
         .map_err(|_| Error::Storage)?;
@@ -570,7 +573,12 @@ pub async fn get_draft(
     let row = bind(
         &db,
         &sql,
-        &[j(&actor.tenant), j(account.as_str()), j(id.as_str()), j(&actor.identity)],
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            j(id.as_str()),
+            j(&actor.identity),
+        ],
     )
     .map_err(|_| Error::Storage)?
     .first::<DraftRow>(None)

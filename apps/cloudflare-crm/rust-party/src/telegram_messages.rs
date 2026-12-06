@@ -383,7 +383,14 @@ pub(crate) async fn encrypt_email_draft(
     draft: &str,
     payload: &str,
 ) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
-    let key = message_key_for(env, tenant, account, MESSAGE_KEY_VERSION, EMAIL_DRAFT_DOMAIN).await?;
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        EMAIL_DRAFT_DOMAIN,
+    )
+    .await?;
     let nonce = random_nonce()?;
     let aad = format!("{EMAIL_DRAFT_DOMAIN}\0{tenant}\0{account}\0{draft}");
     let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), payload.as_bytes()).await?;
