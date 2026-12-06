@@ -995,8 +995,8 @@ pub async fn list_observations(
         if !token.is_empty() {
             return Err(Error::Invalid);
         }
-        let message = crm_communications::EmailMessageId::try_new(message_id)
-            .map_err(|_| Error::Invalid)?;
+        let message =
+            crm_communications::EmailMessageId::try_new(message_id).map_err(|_| Error::Invalid)?;
         let db = human_db(env, actor)?;
         draft_access(&db, actor, account, false).await?;
         let key = super::telegram_messages::email_observation_fingerprint(

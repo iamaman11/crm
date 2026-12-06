@@ -623,10 +623,7 @@ impl UnavailableAttachment {
                 && value.len() <= 127
                 && value
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#            !value.is_empty()
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))^_.+-".contains(&byte))
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))
         };
         if !token(kind) || !token(subtype) {
             return Err(invalid("COMMUNICATIONS_ATTACHMENT_TYPE_INVALID"));

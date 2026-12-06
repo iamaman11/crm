@@ -25,6 +25,13 @@ fn invalid() -> worker::Error {
     worker::Error::RustError("PRIVACY_COMMUNICATIONS_SCOPE_INVALID".into())
 }
 
+// Static phases only: never emit D1 error text, account IDs, Party IDs,
+// provider data, or plaintext. Preserve failure propagation.
+fn inventory_failure(phase: &'static str) -> worker::Error {
+    worker::console_log!("COMMUNICATIONS_PRIVACY_INVENTORY_FAILURE phase={}", phase);
+    invalid()
+}
+
 /// The verified Party is supplied by the existing Customer Privacy owner.
 /// Expand its explicitly linked provider identity to the same peer across
 /// working accounts in this tenant, including conversations not yet linked.
@@ -41,11 +48,11 @@ pub(super) async fn inventory(
     let mut after_id = String::new();
     let retention =
         RetentionPolicyId::try_new(crm_communications::PRIVACY_RECORD_RETENTION_POLICY_ID)
-            .map_err(|_| invalid())?;
+            .map_err(|_| inventory_failure("retention"))?;
     loop {
         // One statement per page, exact stable key ordering. No message
         // ciphertext, provider username or customer content is selected.
-        let rows=bind(db,
+        let statement=bind(db,
             "WITH peers AS (SELECT DISTINCT peer_user_id FROM crm_telegram_conversations WHERE tenant=? AND party_id=?),\
              conversations AS (SELECT c.* FROM crm_telegram_conversations c JOIN peers p ON p.peer_user_id=c.peer_user_id \
                WHERE c.tenant=? AND (c.party_id IS NULL OR c.party_id=?)),\
@@ -64,7 +71,15 @@ pub(super) async fn inventory(
               JsValue::from_str(tenant),JsValue::from_str(party),
               JsValue::from_str(tenant),JsValue::from_str(party),
               JsValue::from_str(&after_kind),JsValue::from_str(&after_kind),JsValue::from_str(&after_id),
-              JsValue::from_f64(f64::from(PAGE_SIZE))])?.all().await?.results::<ResourceRow>()?;
+              JsValue::from_f64(f64::from(PAGE_SIZE))])
+            .map_err(|_| inventory_failure("bind"))?;
+        let response = statement
+            .all()
+            .await
+            .map_err(|_| inventory_failure("query"))?;
+        let rows = response
+            .results::<ResourceRow>()
+            .map_err(|_| inventory_failure("decode"))?;
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < PAGE_SIZE as usize;
         for row in rows {
@@ -140,5 +155,6 @@ pub(super) async fn inventory(
     .into();
     let proof = ContributionCompletenessProof::new(true, pages, count, count, digest)
         .map_err(|_| invalid())?;
+    worker::console_log!("COMMUNICATIONS_PRIVACY_INVENTORY_COMPLETE");
     Ok(ScopeInventory { resources, proof })
 }
