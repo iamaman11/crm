@@ -320,6 +320,7 @@ provides:
     - support.knowledge_suggestion
     - support.feedback_survey
     - support.feedback_response
+    - support.feedback_evidence
   ui_extensions: []
 consumes:
   capabilities:
@@ -348,6 +349,7 @@ storage:
     - support.knowledge_suggestion
     - support.feedback_survey
     - support.feedback_response
+    - support.feedback_evidence
   private_state_namespaces:
     - crm.support
 security:
@@ -376,3 +378,4 @@ lifecycle:
     - support.knowledge_suggestion
     - support.feedback_survey
     - support.feedback_response
+    - support.feedback_evidence

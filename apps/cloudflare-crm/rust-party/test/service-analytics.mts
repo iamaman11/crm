@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {expect} from "playwright/test";
+import type {Page,Response} from "playwright";
+import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {CasePriority,CaseService,CaseDepthService,SlaService,ReportObservationState,ReportClockState,FeedbackEvidenceSource,FeedbackEvidenceOutcome,FeedbackMeasurement} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {BrowserSql} from "./browser-boundaries.mts";
+const c=CaseService.method,d=CaseDepthService.method,s=SlaService.method,m=MemberService.method;
+const pre=(expectedVersion?:bigint)=>({idempotencyKey:randomUUID(),...(expectedVersion===undefined?{}:{expectedVersion})});
+type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string};
+export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}:Fixture){
+  const actor=(await fixtureRpc(dispatch,m.getMyMembership,admin,{})).body.member?.email;
+  assert.ok(actor);
+  const tenant=String((await sql("SELECT tenant_id FROM crm_users WHERE email=?",actor))[0]?.tenant_id);
+  const partyId=randomUUID(),teamId=randomUUID(),queueId=randomUUID(),queueB=randomUUID(),calendarId=randomUUID();
+  await fixtureRpc(dispatch,m.createTeam,admin,{teamId,name:"Analytics team",roster:{memberEmails:[actor]},precondition:pre()});
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,displayName:"Analytics fixture "+partyId,precondition:pre()});
+  for(const id of [queueId,queueB])await fixtureRpc(dispatch,c.createQueue,admin,{queueId:id,teamId,name:"Analytics "+id,precondition:pre()});
+  await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{calendarId,active:true,timezone:"Europe/Warsaw",weekly:Array.from({length:7},(_,i)=>({weekday:i+1,windows:[{startMinute:0,endMinute:1440}]})),precondition:pre()});
+  await fixtureRpc(dispatch,s.saveSlaPolicy,admin,{policyId:randomUUID(),active:true,queueId,priority:CasePriority.NORMAL,calendarId,calendarVersion:1n,firstResponseSeconds:3600n,resolutionSeconds:7200n,precondition:pre()});
+  const create=async(queue:string)=>{const caseId=randomUUID();await fixtureRpc(dispatch,c.createCase,admin,{caseId,partyId,queueId:queue,subject:"Analytics "+caseId,priority:CasePriority.NORMAL,precondition:pre()});return caseId;};
+  const closed=await create(queueId),reopened=await create(queueId),paused=await create(queueId),unknown=await create(queueB);
+  for(const id of [closed,reopened]){
+    await fixtureRpc(dispatch,c.startCase,admin,{caseId:id,precondition:pre(1n)});
+    await fixtureRpc(dispatch,c.resolveCase,admin,{caseId:id,resolutionReason:"Resolved",precondition:pre(2n)});
+  }
+  await fixtureRpc(dispatch,c.reopenCase,admin,{caseId:reopened,reopenReason:"Reopened",precondition:pre(3n)});
+  await fixtureRpc(dispatch,s.pauseCaseSla,admin,{caseId:paused,expectedCaseVersion:1n,reason:"Waiting",precondition:pre(1n)});
+  const physical=await sql("SELECT id,created_at,status FROM crm_support_cases WHERE tenant=? AND party_id=? ORDER BY id",tenant,partyId);
+  const from=BigInt(Math.min(...physical.map(row=>Number(row.created_at))));
+  const maxEvent=Number((await sql("SELECT MAX(e.occurred_at) n FROM crm_support_case_events e JOIN crm_support_cases c ON e.tenant=c.tenant AND e.case_id=c.id WHERE c.tenant=? AND c.party_id=?",tenant,partyId))[0]?.n);
+  // Half-open upper boundary must be in the past; wait only within this local test.
+  while(Math.floor(Date.now()/1000)<=maxEvent)await new Promise(resolve=>setTimeout(resolve,25));
+  const req={partyId,fromUnixSeconds:from,toUnixSeconds:BigInt(maxEvent+1),page:{pageSize:100}};
+  const auditBefore=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenant);
+  const report=(await fixtureRpc(dispatch,c.getServiceReport,viewer,req)).body;
+  const adminReport=(await fixtureRpc(dispatch,c.getServiceReport,admin,req)).body;
+  assert.deepEqual(adminReport.cases.map(r=>r.caseId),report.cases.map(r=>r.caseId));
+  assert.equal(report.completeScope,true);assert.equal(report.summary?.cases,4);assert.equal(report.summary?.backlog,3);assert.equal(report.summary?.resolved,1);
+  assert.equal(report.summary?.reopenedCases,1);assert.equal(report.summary?.firstResponse?.samples,2);assert.equal(report.summary?.firstResolution?.samples,2);
+  assert.equal(report.summary?.firstResponse?.unknown,2);assert.equal(report.summary?.firstResolution?.unknown,2);
+  assert.equal(report.summary?.responseClock?.completed,2);assert.equal(report.summary?.resolutionClock?.paused,1);
+  assert.equal(report.summary?.resolutionClock?.unknown,1);
+  assert.equal(report.summary?.groups.reduce((n,g)=>n+g.count,0),3);
+  assert.equal(report.summary?.firstResponse?.slaBreached,0);
+  assert.equal(report.summary?.ageSamples,3);
+  const ages=physical.filter(r=>r.status!=="resolved").map(r=>Number(report.capturedAtUnixSeconds)-Number(r.created_at));
+  assert.equal(report.summary?.ageMeanSeconds,ages.reduce((a,b)=>a+b,0)/ages.length);
+  for(const id of [closed,reopened]){
+    const row=report.cases.find(r=>r.caseId===id);assert.ok(row);
+    const events=await sql("SELECT kind,version,occurred_at FROM crm_support_case_events WHERE tenant=? AND case_id=? ORDER BY version",tenant,id);
+    const created=Number(physical.find(r=>r.id===id)?.created_at);
+    for(const [kind,fact] of [["start",row.firstResponse],["resolve",row.firstResolution]] as const){
+      const event=events.find(e=>e.kind===kind);assert.ok(event&&fact);
+      assert.equal(fact.state,ReportObservationState.RECORDED);
+      assert.equal(fact.wallSeconds,BigInt(Number(event.occurred_at)-created));
+      assert.equal(fact.caseEventVersion,BigInt(Number(event.version)));
+      assert.ok(fact.slaEventVersion);
+    }
+  }
+  assert.equal(report.cases.find(r=>r.caseId===paused)?.resolutionClock?.state,ReportClockState.PAUSED);
+  assert.equal(report.cases.find(r=>r.caseId===unknown)?.responseClock?.state,ReportClockState.UNKNOWN);
+  assert.equal(report.cases.find(r=>r.caseId===unknown)?.responseClock?.breached,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenant),auditBefore);
+  assert.equal((await fixtureRpc(dispatch,c.getServiceReport,tenantB,req)).body.cases.length,0);
+  assert.equal((await fixtureRpcError(dispatch,c.getServiceReport,viewer,{...req,toUnixSeconds:from})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.getServiceReport,viewer,{...req,page:{pageSize:101}})).status,400);
+  if(BigInt(maxEvent)>from){
+    const edge=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,toUnixSeconds:BigInt(maxEvent)})).body;
+    assert.ok(edge.cases.every(r=>r.firstResolution?.occurredAtUnixSeconds!==BigInt(maxEvent)));
+  }
+  const filtered=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,queueId:queueB})).body;
+  assert.deepEqual(filtered.cases.map(r=>r.caseId),[unknown]);
+  // Populate beyond the UI page size, then prove keyset membership against D1.
+  for(let i=0;i<27;i++)await create(queueB);
+  const expected=(await sql("SELECT id FROM crm_support_cases WHERE tenant=? AND party_id=? ORDER BY id",tenant,partyId)).map(r=>r.id);
+  const all:string[]=[];let cursor="";
+  do{
+    const page=(await fixtureRpc(dispatch,c.getServiceReport,viewer,{...req,page:{pageSize:7,pageToken:cursor}})).body;
+    assert.equal(page.completeScope,false);assert.equal(page.summary?.cases,page.cases.length);
+    all.push(...page.cases.map(r=>r.caseId));cursor=page.pageInfo?.nextPageToken??"";
+  }while(cursor);
+  assert.deepEqual(all,expected);assert.equal(new Set(all).size,expected.length);
+  const surveyId=randomUUID();
+  await fixtureRpc(dispatch,d.saveFeedbackSurvey,admin,{surveyId,kind:"csat",question:"Documented feedback",active:true,precondition:pre()});
+  const input={caseId:closed,caseVersion:3n,surveyId,surveyVersion:1n,reference:"note-1",source:FeedbackEvidenceSource.CONTACT_NOTE,outcome:FeedbackEvidenceOutcome.ANSWER,score:5,evidence:"Recorded answer",correction:"",precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,viewer,input)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,tenantB,input)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,admin,{...input,score:6})).status,400);
+  assert.ok((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,admin,{...input,caseId:paused,caseVersion:1n})).status>=400);
+  const first=(await fixtureRpc(dispatch,d.recordCaseFeedbackEvidence,admin,input)).body;
+  assert.equal(first.record?.version,1n);assert.equal(first.record?.actor,actor);
+  assert.equal((await fixtureRpc(dispatch,d.recordCaseFeedbackEvidence,admin,input)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,admin,{...input,score:4})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,admin,{...input,precondition:pre()})).status,409);
+  const noResponse={...input,reference:"note-2",outcome:FeedbackEvidenceOutcome.NO_RESPONSE,score:undefined,precondition:pre()};
+  await fixtureRpc(dispatch,d.recordCaseFeedbackEvidence,admin,noResponse);
+  const corrected={...input,score:2,evidence:"Corrected score",correction:"Transcription error",precondition:pre(1n)};
+  const race=await Promise.all([fixtureRpcRace(dispatch,d.recordCaseFeedbackEvidence,admin,corrected),fixtureRpcRace(dispatch,d.recordCaseFeedbackEvidence,admin,{...corrected,precondition:pre(1n)})]);
+  assert.equal(race.filter(r=>r.status===200).length,1);assert.equal(race.filter(r=>r.status===409).length,1);
+  const result=(await fixtureRpc(dispatch,d.listCaseFeedbackEvidence,viewer,{caseId:closed})).body;
+  assert.equal(result.canWrite,false);assert.equal(result.records.length,2);
+  assert.deepEqual(result.records.map(r=>[r.reference,r.version,r.score]),[["note-1",2n,2],["note-2",1n,undefined]]);
+  const csat=result.summary.find(r=>r.measurement===FeedbackMeasurement.CSAT);
+  assert.equal(csat?.metric,0);assert.equal(csat?.attempts,2);assert.equal(csat?.responses,1);assert.equal(csat?.noResponse,1);
+  assert.equal((await fixtureRpc(dispatch,d.listCaseFeedbackEvidence,viewer,{caseId:closed,includeHistory:true})).body.records.length,3);
+  assert.equal((await fixtureRpcError(dispatch,d.listCaseFeedbackEvidence,tenantB,{caseId:closed})).status,404);
+  const receipt=(await fixtureRpc(dispatch,d.getCaseDepthReceipt,viewer,{resourceId:closed,receiptIdempotencyKey:input.precondition.idempotencyKey})).body;
+  assert.equal(receipt.confirmedMutation?.originalRequestId,first.receipt?.requestId);
+  const fault={...input,reference:"fault",precondition:pre()};
+  await sql("CREATE TRIGGER test_fail_557 BEFORE INSERT ON crm_audit WHEN NEW.action='support.depth.feedback_evidence' BEGIN SELECT RAISE(ABORT,'injected 557 failure'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,d.recordCaseFeedbackEvidence,admin,fault)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_evidence_versions WHERE tenant=? AND case_id=? AND reference='fault'",tenant,closed))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_depth_receipts WHERE tenant=? AND key=?",tenant,fault.precondition.idempotencyKey))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER test_fail_557");}
+  assert.equal((await fixtureRpc(dispatch,d.recordCaseFeedbackEvidence,admin,fault)).body.record?.version,1n);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native-service-analytics",result:"PASS",page_count:all.length,tenant_viewer:true,source_drilldown:true,receipt:true,cas_race:true,rollback:true}));
+}
+
+type BrowserFixture={page:Page;sql:BrowserSql;tenantA:string;caseId:string;checkpoint:(label:string)=>void;reloadDocument:()=>Promise<unknown>;assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>};
+export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
+  const row=(await sql("SELECT queue_id,subject,status FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
+  assert.ok(row);
+  const report=page.getByRole("region",{name:"Аналитика обращений"});
+  await report.getByLabel("Отчёт: очередь",{exact:true}).selectOption(String(row.queue_id));
+  await report.getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
+  const link=report.getByRole("link",{name:"Источник: "+String(row.subject),exact:true});
+  await expect(link).toBeVisible();await expect(link).toHaveAttribute("href","#service?caseId="+encodeURIComponent(caseId));
+  await link.click();
+  const mutate=async(name:string,method:Parameters<typeof fixtureRpcPath>[0])=>{
+    const pending=page.waitForResponse(r=>new URL(r.url()).pathname===fixtureRpcPath(method)&&r.request().method()==="POST");
+    await page.getByRole("button",{name,exact:true}).click();await assertMutation(await pending,method.name);
+  };
+  if(row.status!=="resolved"){
+    await page.getByRole("button",{name:"Решить",exact:true}).click();
+    await page.getByLabel("Причина",{exact:true}).fill("Analytics browser resolved");
+    await mutate("Сохранить",c.resolveCase);
+  }
+  const panel=page.getByRole("region",{name:"Документированная обратная связь"});
+  const survey=String((await sql("SELECT survey_id FROM crm_support_survey_current WHERE tenant=? AND question='Browser depth survey'",tenantA))[0]?.survey_id);
+  await panel.getByLabel("Опрос для документирования",{exact:true}).selectOption(survey);
+  await panel.getByLabel("Ссылка на источник",{exact:true}).fill("browser-evidence");
+  await panel.getByLabel("Результат обратной связи",{exact:true}).selectOption(String(FeedbackEvidenceOutcome.NO_RESPONSE));
+  await panel.getByLabel("Описание свидетельства",{exact:true}).fill("Browser documented attempt");
+  await mutate("Сохранить свидетельство",d.recordCaseFeedbackEvidence);
+  await panel.getByRole("button",{name:"Исправить browser-evidence",exact:true}).click();
+  await panel.getByLabel("Результат обратной связи",{exact:true}).selectOption(String(FeedbackEvidenceOutcome.ANSWER));
+  await panel.getByLabel("Документированная оценка",{exact:true}).fill("5");
+  await panel.getByLabel("Причина исправления",{exact:true}).fill("Browser response received");
+  await mutate("Сохранить свидетельство",d.recordCaseFeedbackEvidence);
+  await reloadDocument();
+  await expect(panel.getByText(/Browser response received/).first()).toBeVisible();
+  await expect(panel.getByText(/CSAT.*100.0.*ответов 1 из 1/)).toBeVisible();
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_evidence_versions WHERE tenant=? AND case_id=? AND reference='browser-evidence'",tenantA,caseId))[0]?.n,2);
+  await page.setViewportSize({width:390,height:844});
+  await expect(panel).toBeVisible();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"Service analytics mobile overflow");
+  checkpoint("service-analytics-report-drilldown-feedback-correction-reload-mobile");
+}
+export async function verifyBrowserServiceAnalyticsViewer(page:Page,base:string,caseId:string){
+  await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));
+  const panel=page.getByRole("region",{name:"Документированная обратная связь"});
+  await expect(panel.getByText(/Browser response received/).first()).toBeVisible();
+  await expect(panel.getByRole("button",{name:"Сохранить свидетельство"})).toHaveCount(0);
+  await expect(panel.getByRole("button",{name:"Исправить browser-evidence"})).toHaveCount(0);
+  await page.getByRole("region",{name:"Аналитика обращений"}).getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
+  await expect(page.getByText(/Снимок:/).first()).toBeVisible();
+}

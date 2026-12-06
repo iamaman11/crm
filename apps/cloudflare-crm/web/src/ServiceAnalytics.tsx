@@ -127,7 +127,7 @@ export function CaseFeedbackEvidencePanel({record,surveys,parentLocked}:{record:
   const [cursor,setCursor]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
   const [edit,setEdit]=useState<CaseFeedbackEvidence>();
-  const [outcome,setOutcome]=useState(FeedbackEvidenceOutcome.ANSWER);
+  const [outcome,setOutcome]=useState<FeedbackEvidenceOutcome>(FeedbackEvidenceOutcome.ANSWER);
   const query=useQuery(useCallback((signal:AbortSignal)=>api.supportDepth.listCaseFeedbackEvidence({caseId,page:{pageSize:25,pageToken:cursor}},{signal}),[caseId,cursor,record.version]));
   const history=useQuery(useCallback((signal:AbortSignal)=>api.supportDepth.listCaseFeedbackEvidence({caseId,includeHistory:true,page:{pageSize:25,pageToken:historyCursor}},{signal}),[caseId,historyCursor,record.version]));
   const refresh=async()=>{setEdit(undefined);setOutcome(FeedbackEvidenceOutcome.ANSWER);await Promise.all([query.reload(),history.reload()]);};
