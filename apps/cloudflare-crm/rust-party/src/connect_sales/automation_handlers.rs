@@ -490,18 +490,18 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE,
                     ) => ConditionField::CurrentHealthScore,
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID) => {
-                        ConditionField::PreviousQueueId
-                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID,
+                    ) => ConditionField::PreviousQueueId,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID) => {
                         ConditionField::CurrentQueueId
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND) => {
-                        ConditionField::PreviousOwnerKind
-                    }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND) => {
-                        ConditionField::CurrentOwnerKind
-                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND,
+                    ) => ConditionField::PreviousOwnerKind,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND,
+                    ) => ConditionField::CurrentOwnerKind,
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
