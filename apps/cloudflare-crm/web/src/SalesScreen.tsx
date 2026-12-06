@@ -33,10 +33,18 @@ const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>
 const newStageDraft=(name:string,probability:string):StageDraft=>({
   stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true
 });
+function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraft{
+  return value?{
+    requireAmount:value.requireAmount,requirePrimaryContact:value.requirePrimaryContact,
+    requireExpectedCloseDate:value.requireExpectedCloseDate,adminOnly:value.adminOnly
+  }:emptyStageCriteria();
+}
 function stageRulesWire(stage:StageDraft){
   const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
   const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
-  return entry||exit||!stage.allowSkip?{entry,exit,...(!stage.allowSkip?{allowSkip:false}:{})}:undefined;
+  return entry||exit||!stage.allowSkip?{
+    ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{allowSkip:false}:{})
+  }:undefined;
 }
 // A no-op cursor reset must retain referential identity so useQuery does not
 // abort and reissue every stage read on route/catalog reconciliation.
@@ -45,8 +53,8 @@ function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
   return pipeline?.stages.map(stage=>({
     stageId:stage.stageId,name:stage.name,probability:percent(stage.probabilityBasisPoints),
     archived:stage.archived,
-    entry:{...emptyStageCriteria(),...stage.rules?.entry},
-    exit:{...emptyStageCriteria(),...stage.rules?.exit},
+    entry:readStageCriteria(stage.rules?.entry),
+    exit:readStageCriteria(stage.rules?.exit),
     allowSkip:stage.rules?.allowSkip??true
   }))??[
     newStageDraft("Первичный контакт","10"),
@@ -763,11 +771,14 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <form onChange={()=>{pipelineMutation.changed();setPipelineDirty(true);}} onSubmit={e=>{
         e.preventDefault();
         void pipelineMutation.runIntent(()=>{
-          const stages=stageEdits.map(stage=>({
-            stageId:stage.stageId,name:stage.name,
-            probabilityBasisPoints:basisPoints(stage.probability),archived:stage.archived,
-            rules:stageRulesWire(stage)
-          }));
+          const stages=stageEdits.map(stage=>{
+            const rules=stageRulesWire(stage);
+            return {
+              stageId:stage.stageId,name:stage.name,
+              probabilityBasisPoints:basisPoints(stage.probability),archived:stage.archived,
+              ...(rules?{rules}:{})
+            };
+          });
           if(pipelineEditor==="new")return prepareMutation(
             api.deals.createPipeline,{
               pipelineId:pipelineDraftId,name:pipelineName,stages,

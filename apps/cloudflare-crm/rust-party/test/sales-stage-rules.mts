@@ -19,7 +19,7 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const stages=[
     {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{allowSkip:false,exit:{requireAmount:true}}},
     {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000,rules:{entry:{requireExpectedCloseDate:true}}},
-    {stageId:"final",name:"Final",probabilityBasisPoints:9000}
+    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true}}}
   ];
   const created=await fixtureRpc(dispatch,sales.createPipeline,admin,{
     pipelineId,name:"Stage criteria",stages,precondition:{idempotencyKey:"w8d-stage-rules-create"}
@@ -75,5 +75,19 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(actual?.stage?.stageId,"qualified");
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_deal_receipts WHERE tenant=? AND key IN ('w8d-stage-exit-denied','w8d-stage-entry-denied','w8d-stage-skip-denied','w8d-stage-close-denied','w8d-stage-direct-denied')","tenant-a"))[0]?.n,0);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=?","tenant-a",dealId))[0]?.n,1);
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true}));
+  const delegated=await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{
+    dealId,email:"native-viewer@example.test",role:3,
+    precondition:{expectedVersion:4n,idempotencyKey:"w8d-stage-delegate"}
+  });
+  assert.equal(delegated.status,200,formatRpcFailure(delegated));
+  assert.equal(delegated.body.deal?.version,5n);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.capabilities?.advance,true,
+    "the signed lead has the existing scoped permission before the stage restriction");
+  const restricted=move(stage("final",3),5n,"w8d-stage-admin-only");
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,viewer,restricted)).status,403);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId})).body.deal?.version,5n);
+  const adminApplied=await fixtureRpc(dispatch,sales.advanceStage,admin,restricted);
+  assert.equal(adminApplied.status,200,formatRpcFailure(adminApplied));
+  assert.equal(adminApplied.body.deal?.stage?.stageId,"final");
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true}));
 }

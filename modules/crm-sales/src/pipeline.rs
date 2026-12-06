@@ -327,6 +327,50 @@ mod tests {
     }
 
     #[test]
+    fn stage_rules_round_trip_and_skip_archived_slots() {
+        let mut stages = draft();
+        stages[0].rules = Some(StageRules {
+            entry: None,
+            exit: Some(StageCriteria {
+                require_amount: true,
+                require_primary_contact: false,
+                require_expected_close_date: false,
+                admin_only: false,
+            }),
+            allow_skip: Some(false),
+        });
+        stages[1].archived = true;
+        stages.push(PipelineStageInput {
+            stage_id: "proposal".into(),
+            name: "Proposal".into(),
+            probability_basis_points: 7000,
+            archived: false,
+            rules: None,
+        });
+        stages.push(PipelineStageInput {
+            stage_id: "review".into(),
+            name: "Review".into(),
+            probability_basis_points: 9000,
+            archived: false,
+            rules: None,
+        });
+        let value = SalesPipeline::create("rules".into(), "Rules".into(), stages).unwrap();
+        let decoded = SalesPipeline::decode(value.encode().unwrap().as_bytes()).unwrap();
+        assert_eq!(decoded, value);
+        let source = decoded.stage("lead").unwrap();
+        assert!(
+            decoded
+                .transition_policy(source, decoded.stage("proposal").unwrap())
+                .allow_skip
+        );
+        assert!(
+            !decoded
+                .transition_policy(source, decoded.stage("review").unwrap())
+                .allow_skip
+        );
+    }
+
+    #[test]
     fn validation_is_fail_closed() {
         let mut duplicated = draft();
         duplicated[1].stage_id = "lead".into();

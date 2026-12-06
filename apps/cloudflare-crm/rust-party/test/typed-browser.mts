@@ -1871,11 +1871,30 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    // pipeline through React; never depend on CI-only pipeline.enterprise.
    await page.getByRole("button",{name:"Создать воронку",exact:true}).click();
    await page.getByLabel("Название воронки",{exact:true}).fill("Browser Alternate Pipeline "+runId);
+   const exitStageRule=()=>page.getByRole("group",{name:"Условия выхода",exact:true}).first()
+     .getByRole("checkbox",{name:"Сумма сделки",exact:true});
+   const skipStageRule=()=>page.getByRole("checkbox",{name:"Разрешать пропуск последующих этапов",exact:true}).first();
+   await exitStageRule().check();
+   await skipStageRule().uncheck();
    await mutation(page.getByRole("button",{name:"Сохранить воронку",exact:true}),DealService.method.createPipeline);
    const alternatePipelineId=await firstId("crm_sales_pipeline_records","name",
      "Browser Alternate Pipeline "+runId);
    assert.ok(alternatePipelineId,"Second pipeline must be persisted");
    await page.getByLabel("Воронка продаж",{exact:true}).selectOption(alternatePipelineId);
+   await reloadDocument();
+   await page.getByRole("heading",{name:"Сделки",exact:true}).waitFor();
+   await page.getByLabel("Воронка продаж",{exact:true}).selectOption(alternatePipelineId);
+   await page.setViewportSize({width:390,height:844});
+   await page.getByRole("button",{name:"Настроить воронку",exact:true}).click();
+   await expect(exitStageRule()).toBeChecked();
+   await expect(skipStageRule()).not.toBeChecked();
+   const stageRuleViewport=await page.evaluate(()=>({
+     viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth
+   }));
+   assert.ok(stageRuleViewport.document<=stageRuleViewport.viewport+1,JSON.stringify(stageRuleViewport));
+   await page.getByRole("button",{name:"Отмена",exact:true}).last().click();
+   await page.setViewportSize({width:1280,height:720});
+   checkpoint("Versioned stage criteria saved and restored on mobile after document reload");
    await page.getByRole("button",{name:"Новая сделка",exact:true}).click();
    await page.getByLabel("Название сделки",{exact:true}).fill("Browser Alternate Deal "+runId);
    await selectPagedPicker(page,"Клиент",accountId,"account");
