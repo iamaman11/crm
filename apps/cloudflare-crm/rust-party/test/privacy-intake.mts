@@ -164,7 +164,7 @@ export async function verifyPrivacyIntake({dispatch,sql,admin,viewer,tenantB,kno
  const unrelatedCases=listedIds.filter(id=>!expectedCases.includes(id));
  assert.equal(unrelatedCases.length,1,
    "the preceding Telegram Communications scenario contributes exactly one independent Privacy case");
- assert.match(unrelatedCases[0],/^privacy-communications-/,
+ assert.match(unrelatedCases[0]!,/^privacy-communications-/,
    "cross-owner Privacy cases remain visible in the original Privacy owner");
  assert.equal(new Set(listedIds).size,listedIds.length,
    "keyset pagination must not duplicate Privacy cases");
