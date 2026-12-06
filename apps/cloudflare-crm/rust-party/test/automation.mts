@@ -9,6 +9,7 @@ import { MemberService } from "../../../../packages/client/gen/crm/access/v2/mem
 import { fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
+import { verifyAutomationUpgrade } from "./automation-upgrade.mts";
 
 type AutomationFixture = {
  dispatch: RpcDispatch;
@@ -119,6 +120,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      .body.runs.some(x=>x.taskId===taskId&&x.status===2));
    assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId,page:{pageSize:25}}))
      .body.runs.length,0);
+   await verifyAutomationUpgrade(sql,ruleId,taskId);
    // A pending run preserves the exact snapshot after human revocation. It
    // cannot create a Task until that human is reactivated by signed Access.
    const second="automation-second-"+suffix;

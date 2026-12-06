@@ -292,6 +292,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
      await page.getByLabel("Режим согласования",{exact:true}).selectOption("1");
      await page.getByLabel("Первый согласующий",{exact:true}).selectOption(adminIdentity);
+     await page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true}).fill("120");
+     await page.getByRole("button",{name:"Добавить группу ИЛИ",exact:true}).click();
+     await page.getByLabel("Факт",{exact:true}).selectOption("3");
+     await page.getByLabel("Сравнение",{exact:true}).selectOption("3");
+     await page.getByLabel("Значение условия",{exact:true}).fill("1");
      await page.getByLabel("Активировать правило",{exact:true}).check();
      await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
      const approvalRuleId=string((await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,approvalTitle))[0]?.id);
@@ -308,9 +313,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByLabel("Этап",{exact:true}).selectOption(string(sourceDeal.stage_id));
      await mutation(page.getByRole("button",{name:"Сохранить сделку",exact:true}),DealService.method.createDeal);
      const approvalDealId=string((await sql("SELECT id FROM crm_sales_deal_records WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,approvalDealTitle))[0]?.id);
-     await page.goto("about:blank");await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
-     const claimed=(await sql("SELECT task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?",tenantA,approvalRuleId,approvalDealId))[0];
+     await page.goto("about:blank");await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+60_000)});
+     const claimed=(await sql("SELECT task_id,condition_outcome,wait_until_unix_millis FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?",tenantA,approvalRuleId,approvalDealId))[0];
      assert.ok(claimed);const approvalTaskId=string(claimed.task_id);
+     assert.equal(claimed.condition_outcome,"matched");
+     const waitUntil=Number(claimed.wait_until_unix_millis);assert.ok(waitUntil>Date.now());
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,approvalTaskId))[0]?.n,0);
      await page.goto(dealReturnUrl.toString());
      await page.getByRole("button",{name:"Одобрить запуск",exact:true}).waitFor();
@@ -318,11 +325,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await mutation(page.getByRole("button",{name:"Одобрить запуск",exact:true}),AutomationService.method.decideAutomationApproval);
      await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await reloadDocument();await page.getByText("Готово к исполнению",{exact:true}).waitFor();
-     await page.goto("about:blank");await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+     await page.getByRole("heading",{name:"Ожидает срока",exact:true}).waitFor();
+     await page.goto("about:blank");
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(waitUntil-1)});
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,approvalTaskId))[0]?.n,0);
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(waitUntil)});
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(waitUntil+1)});
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,approvalTaskId))[0]?.n,1);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activities.automation.approval.approve'",tenantA,approvalTaskId))[0]?.n,1);
      await page.goto(dealReturnUrl.toString());
      await page.getByRole("heading",{name:"Автоматизация",exact:true}).waitFor();
-     checkpoint("F2 signed approval, reload, closed browser Cron and original Task receipt");
+     await page.getByText(/Ожидание завершено/).first().waitFor();
+     checkpoint("W8C typed condition, signed approval, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
    }
 }

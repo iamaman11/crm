@@ -742,7 +742,11 @@ impl AutomationV2Service {
             attempt_count: row.attempt_count,
             wait_until_unix_millis: row.wait_until_unix_millis,
             wait_released_at_unix_millis: row.wait_released_at_unix_millis,
-            step_history: row.step_history()?.iter().map(Self::step_event).collect::<Result<Vec<_>, _>>()?,
+            step_history: row
+                .step_history()?
+                .iter()
+                .map(Self::step_event)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
             attempt_limit: row.attempt_limit,
             next_attempt_at_unix_millis: row.next_attempt_at_unix_millis,
             lease_until_unix_millis: row.lease_until_unix_millis,
