@@ -290,7 +290,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     <PageHeader title="Качество данных" description="Версионированные правила, полнота Party и очередь исправлений. Источник Party и список сотрудников принадлежат исходным владельцам."/>
     {initialPartyId&&<Card title="Текущее покрытие источников">
       <QueryNotice query={coverage}/>
-      <Button variant="secondary" disabled={coverage.loading} onClick={()=>void coverage.reload()}>Обновить покрытие</Button>
+      <Button variant="secondary" disabled={coverage.busy} onClick={()=>void coverage.reload()}>Обновить покрытие</Button>
       {coverage.data?.coverage&&<div>
         <p>Проверка источников на момент чтения, не оценка обязательности контактов и не доказательство личности.</p>
         <p>Имя: {coverage.data.coverage.nameProvenance==="authored"?"Авторство именованного источника установлено":
