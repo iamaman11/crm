@@ -1915,7 +1915,10 @@ async fn dispatch_tenant(
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,
-            description: Some(format!("Создано из назначения обращения {}", candidate.source_id)),
+            description: Some(format!(
+                "Создано из назначения обращения {}",
+                candidate.source_id
+            )),
             account_id: plan.account_id,
             deal_id: None,
             assignee_email: Some(rule.assignee_email.clone()),
