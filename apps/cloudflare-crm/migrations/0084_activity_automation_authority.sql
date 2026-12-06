@@ -252,6 +252,10 @@ BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ -- Lease validation applies to executable versions only. The independent
+ -- rule guard denies disabled/stale versions even with a valid lease.
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r
+  WHERE r.tenant=a.tenant AND r.rule_id=a.rule_id AND r.version=a.rule_version)
  AND (a.cancel_request_id IS NOT NULL OR a.lease_request_id IS NOT NEW.request_id
       OR a.lease_actor IS NOT NEW.actor OR a.lease_until_unix_millis<=unixepoch('now')*1000)
 )
