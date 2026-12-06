@@ -276,7 +276,129 @@ message ListCaseEventsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+
+enum ReportObservationState {
+  REPORT_OBSERVATION_STATE_UNSPECIFIED = 0;
+  REPORT_OBSERVATION_STATE_RECORDED = 1;
+  REPORT_OBSERVATION_STATE_OUTSIDE_INTERVAL = 2;
+  REPORT_OBSERVATION_STATE_UNKNOWN = 3;
+  REPORT_OBSERVATION_STATE_NOT_APPLICABLE = 4;
+}
+
+enum ReportClockState {
+  REPORT_CLOCK_STATE_UNSPECIFIED = 0;
+  REPORT_CLOCK_STATE_UNKNOWN = 1;
+  REPORT_CLOCK_STATE_RUNNING = 2;
+  REPORT_CLOCK_STATE_PAUSED = 3;
+  REPORT_CLOCK_STATE_COMPLETED = 4;
+}
+
+message ReportClock {
+  ReportClockState state = 1;
+  // Breach is independent of state and is not reset by policy rebase.
+  optional bool breached = 2;
+  optional int64 sla_version = 3;
+}
+
+message ReportMilestone {
+  ReportObservationState state = 1;
+  optional int64 occurred_at_unix_seconds = 2;
+  optional int64 wall_seconds = 3;
+  optional int64 business_seconds = 4;
+  optional bool breached = 5;
+  optional int64 case_event_version = 6;
+  optional int64 sla_event_version = 7;
+}
+
+message ServiceReportCase {
+  string case_id = 1;
+  string subject = 2;
+  string queue_id = 3;
+  optional string assignee_identity = 4;
+  CaseStatus status = 5;
+  CasePriority priority = 6;
+  int64 case_version = 7;
+  optional int64 age_seconds = 8;
+  ReportMilestone first_response = 9;
+  ReportMilestone first_resolution = 10;
+  bool reopened_in_interval = 11;
+  ReportClock response_clock = 12;
+  ReportClock resolution_clock = 13;
+}
+
+message ServiceReportBacklogGroup {
+  string queue_id = 1;
+  optional string assignee_identity = 2;
+  CaseStatus status = 3;
+  CasePriority priority = 4;
+  uint32 count = 5;
+}
+
+message ReportMilestoneSummary {
+  uint32 samples = 1;
+  optional double wall_mean_seconds = 2;
+  uint32 sla_samples = 3;
+  optional double business_mean_seconds = 4;
+  uint32 sla_breached = 5;
+  uint32 sla_unknown = 6;
+  uint32 unknown = 7;
+  uint32 outside_interval = 8;
+  uint32 not_applicable = 9;
+}
+
+message ReportClockSummary {
+  uint32 unknown = 1;
+  uint32 running = 2;
+  uint32 paused = 3;
+  uint32 completed = 4;
+  uint32 breached = 5;
+  uint32 not_breached = 6;
+}
+
+message ServiceReportSummary {
+  uint32 cases = 1;
+  uint32 backlog = 2;
+  uint32 resolved = 3;
+  uint32 age_samples = 4;
+  optional double age_mean_seconds = 5;
+  uint32 age_unknown = 6;
+  uint32 reopened_cases = 7;
+  repeated ServiceReportBacklogGroup groups = 8;
+  ReportMilestoneSummary first_response = 9;
+  ReportMilestoneSummary first_resolution = 10;
+  ReportClockSummary response_clock = 11;
+  ReportClockSummary resolution_clock = 12;
+}
+
+// Current case filters apply to the current page; they do not represent
+// historical assignment. Historical milestones use [from,to), UTC seconds.
+message GetServiceReportRequest {
+  crm.core.v2.PageRequest page = 1;
+  int64 from_unix_seconds = 2;
+  int64 to_unix_seconds = 3;
+  optional string queue_id = 4;
+  optional CaseStatus status = 5;
+  optional CasePriority priority = 6;
+  optional string assignee_identity = 7;
+  optional string party_id = 8;
+  optional string account_id = 9;
+}
+
+message GetServiceReportResponse {
+  repeated ServiceReportCase cases = 1;
+  ServiceReportSummary summary = 2;
+  crm.core.v2.PageInfo page_info = 3;
+  int64 captured_at_unix_seconds = 4;
+  int64 from_unix_seconds = 5;
+  int64 to_unix_seconds = 6;
+  // True only when this is the first page and there is no further page.
+  bool complete_scope = 7;
+}
+
 service CaseService {
+  rpc GetServiceReport(GetServiceReportRequest) returns (GetServiceReportResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreateQueue(CreateQueueRequest) returns (CreateQueueResponse) {
     option idempotency_level = IDEMPOTENT;
   }

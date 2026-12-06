@@ -99,6 +99,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.ListCases
+    - id: support.get.service.report
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.GetServiceReport
     - id: support.list.case.events
       version: 2.0.0
       binding:

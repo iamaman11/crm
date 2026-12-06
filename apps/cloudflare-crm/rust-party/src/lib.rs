@@ -89,6 +89,8 @@ mod support_cases;
 #[cfg(feature = "native")]
 mod support_depth;
 #[cfg(feature = "native")]
+mod support_reporting;
+#[cfg(feature = "native")]
 mod support_routing;
 #[cfg(feature = "native")]
 mod support_sla;
@@ -1206,6 +1208,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.support.v2.CaseService/AddInternalNote",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetServiceReport",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
     (
