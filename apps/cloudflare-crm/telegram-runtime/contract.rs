@@ -198,9 +198,9 @@ impl RuntimeAttachment {
         let token = |value: &str| {
             !value.is_empty()
                 && value.len() <= 127
-                && value.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte)
-                })
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))
         };
         token(kind) && token(subtype)
     }
