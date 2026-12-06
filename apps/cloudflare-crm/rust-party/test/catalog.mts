@@ -487,5 +487,40 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal((await fixtureRpc(dispatch,rpc.addPriceEntry,admin,commands.entries[0]!)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,admin,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,page:{pageSize:10}})).status,400);
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=?","tenant-a",targetBook.priceBookId))[0]?.n),1);
+
+ // Use a full page plus a tail; all writes use the original signed owner.
+ // Distinct half-open quantity tiers preserve the non-overlap invariant.
+ const scaleBook={...historical.priceBook,priceBookId:"book-scale-"+randomUUID(),versionId:"book-scale-v-"+randomUUID()};
+ const scaleEntries=Array.from({length:101},(_,index)=>({...serviceEntry,
+   priceEntryId:"scale-price-"+String(index).padStart(3,"0")+"-"+randomUUID(),
+   priceBookId:scaleBook.priceBookId,priceBookVersionId:scaleBook.versionId,
+   quantityMin:String(index+1),quantityMax:String(index+2)
+ }));
+ const scaleCommands=await priceBookImportRequests(parsePriceBookProfile(exportPriceBookProfile(scaleBook,scaleEntries)));
+ const started=performance.now();
+ await fixtureRpc(dispatch,rpc.createPriceBook,admin,scaleCommands.book);
+ for(const request of scaleCommands.entries)await fixtureRpc(dispatch,rpc.addPriceEntry,admin,request);
+ const writeMs=Math.round(performance.now()-started);
+ const replayStart=performance.now();
+ assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,admin,scaleCommands.book)).body.receipt?.replayed,true);
+ for(const request of scaleCommands.entries)
+   assert.equal((await fixtureRpc(dispatch,rpc.addPriceEntry,admin,request)).body.receipt?.replayed,true);
+ const replayMs=Math.round(performance.now()-replayStart);
+ await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:scaleBook.priceBookId,versionId:scaleBook.versionId,
+   precondition:{idempotencyKey:key("scale-publish"),expectedVersion:1n}});
+ const exportStart=performance.now();
+ const pageInput={priceBookId:scaleBook.priceBookId,versionId:scaleBook.versionId,page:{pageSize:100,pageToken:""}};
+ const full=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,pageInput)).body;
+ assert.equal(full.priceEntries.length,100);
+ assert.ok(full.pageInfo?.nextPageToken);
+ const tail=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{...pageInput,page:{pageSize:100,pageToken:full.pageInfo.nextPageToken}})).body;
+ assert.equal(tail.priceEntries.length,1);
+ assert.equal(tail.pageInfo?.nextPageToken,"");
+ assert.ok(full.priceBook);
+ const exported=parsePriceBookProfile(exportPriceBookProfile(full.priceBook,[...full.priceEntries,...tail.priceEntries]));
+ assert.deepEqual(exported.priceEntries,scaleEntries);
+ assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=?","tenant-a",scaleBook.priceBookId))[0]?.n),101);
+ console.log(JSON.stringify({event:"crm.catalog.portability.scale",result:"PASS",source_sha:sourceSha,entries:101,page_size:100,
+   pages:2,write_ms:writeMs,replay_ms:replayMs,export_ms:Math.round(performance.now()-exportStart),exact_roundtrip:true,no_duplicates:true}));
 }
 

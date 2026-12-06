@@ -120,6 +120,16 @@ await verifySavedViews({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
 const {dealId,saleCreate,foreignSaleContactId,salesCreated}=await verifySalesCreate({
  dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,contactId,pagingPersonId
 });
+// Capture actual original-owner records before subsequent commercial changes.
+// The isolated 0085 upgrade test inserts these through the pre-0085 schema.
+const commercialUpgradeSeed={
+  party:(await sql("SELECT p.* FROM crm_party_records p JOIN crm_account_records a ON a.tenant=p.tenant AND a.primary_party=p.id WHERE a.tenant=? AND a.id=?","tenant-a",accountId))[0],
+  account:(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",accountId))[0],
+  pipeline:(await sql("SELECT * FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a","pipeline.enterprise"))[0],
+  deal:(await sql("SELECT * FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",dealId))[0],
+  catalogItem:(await sql("SELECT * FROM crm_catalog_item_records WHERE tenant=? AND id LIKE 'migration-%' AND version=1 ORDER BY id LIMIT 1","tenant-a"))[0]
+};
+assert.ok(commercialUpgradeSeed.party&&commercialUpgradeSeed.account&&commercialUpgradeSeed.pipeline&&commercialUpgradeSeed.deal&&commercialUpgradeSeed.catalogItem);
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
 await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId,base,sourceSha});
 const {saleUpdated}=await verifySalesUpdate({
@@ -331,7 +341,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
  const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
- await verifyOrderSettlementUpgrade(cwd,settlementOrderEvents,settlementEvidenceEvents);
+ await verifyOrderSettlementUpgrade(cwd,settlementOrderEvents,settlementEvidenceEvents,{
+   party:commercialUpgradeSeed.party,account:commercialUpgradeSeed.account,pipeline:commercialUpgradeSeed.pipeline,
+   deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem
+ });
  const contractFixtureId=await verifyContracts({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha},orderQuoteFixture.approvedUnacceptedQuoteId);
  const contractSeed=(await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=1","tenant-a",contractFixtureId))[0];
  assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
@@ -376,6 +389,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
-  await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId});
+  await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
 
 });

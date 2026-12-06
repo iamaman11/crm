@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import {DealService,PipelineStageForwardMode,PipelineStageBackwardMode} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {chromium} from "playwright";
+import {DealService,DealCloseClassification,PipelineStageForwardMode,PipelineStageBackwardMode} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {fixtureRpc, fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -10,10 +11,12 @@ type Fixture={
   viewer:string;
   tenantB:string;
   accountId:string;
+  base:string;
+  sourceSha:string;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
 };
 
-export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accountId,sql}:Fixture){
+export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accountId,sql,base:browserBase,sourceSha}:Fixture){
   const sales=DealService.method;
   const pipelineId="wave8-stage-rules";
   const stages=[
@@ -271,5 +274,44 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(migrationEvent?.catalogVersion,3n);
   assert.equal(migrationEvent?.reasonCode,"catalog.reconfigured");
   assert.equal(migrationEvent?.completedExitChecklist,undefined);
+  // A separate original Deal proves cancellation and reopening without
+  // changing any existing lifecycle fixture or its expected history.
+  const cancelId="w8d-cancel-reopen";
+  await fixtureRpc(dispatch,sales.createDeal,admin,{dealId:cancelId,name:"Cancellation and reopening",accountId,
+    stage:{pipelineId:copyId,stageId:"new-qualified",ordinal:migratedDeal?.stage?.ordinal??1},
+    expectedCloseDate:{year:2027,month:12,day:31},precondition:{idempotencyKey:"w8d-cancel-create"}});
+  await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:cancelId,outcome:3,reasonCode:"customer.cancelled",
+    closeClassification:DealCloseClassification.CANCELLED,precondition:{expectedVersion:1n,idempotencyKey:"w8d-cancel-close"}});
+  const browser=await chromium.launch({headless:true});
+  try {
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},viewport:{width:390,height:844},timezoneId:"UTC"});
+    try {
+      const page=await context.newPage();
+      await page.goto(browserBase+"/#sales/"+encodeURIComponent(cancelId));
+      await page.getByText("Статус: Отменена",{exact:true}).waitFor();
+      await page.getByText("Классификация закрытия: отмена",{exact:true}).waitFor();
+      await page.getByRole("button",{name:"Открыть повторно",exact:true}).first().click();
+      await page.getByLabel("Причина повторного открытия",{exact:true}).fill("customer.revisited");
+      const pending=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.DealService/ReopenDeal")&&r.request().method()==="POST");
+      await page.locator("form").filter({has:page.getByLabel("Причина повторного открытия",{exact:true})})
+        .getByRole("button",{name:"Открыть повторно",exact:true}).click();
+      const response=await pending;
+      assert.equal(response.status(),200);
+      assert.equal(response.headers()["x-crm-source-sha"],sourceSha);
+      await page.reload();
+      await page.getByText("Классификация закрытия: отмена",{exact:true}).first().waitFor();
+      const reopened=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:cancelId})).body.deal;
+      assert.equal(reopened?.status,1);
+      assert.equal(reopened?.version,3n);
+      assert.equal(reopened?.closeClassification,DealCloseClassification.UNSPECIFIED);
+      const history=(await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId:cancelId,page:{pageSize:10}})).body.events;
+      assert.equal(history[0]?.reasonCode,"customer.revisited");
+      assert.equal(history[0]?.closeClassification,DealCloseClassification.CANCELLED);
+      assert.equal(history[1]?.reasonCode,"customer.cancelled");
+      assert.equal(history[1]?.closeClassification,DealCloseClassification.CANCELLED);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    }finally{await context.close();}
+  }finally{await browser.close();}
+  console.log(JSON.stringify({event:"crm.browser.sales-cancellation-reopen",result:"PASS",source_sha:sourceSha,mobile:true,reload:true,immutable_reason:true,original_owner:true}));
   console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true,catalog_migration:true,migration_multi_deal_atomic_rollback:true}));
 }
