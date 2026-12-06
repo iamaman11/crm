@@ -460,6 +460,12 @@ pub(super) async fn preview_own_scope(
         )
         .await?;
         contact_pages += 1;
+        if contact_pages > 10 {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_SCOPE_OWNER_BOUND_EXCEEDED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
         if page.iter().any(|point| point.party_ref().as_str() != id) {
             return Err(worker::Error::RustError(
                 "PRIVACY_SCOPE_CONTACT_OWNER_MISMATCH".into(),
@@ -545,9 +551,14 @@ pub(super) async fn preview_own_scope(
     let mut consent_pages = 0u32;
     let mut after = String::new();
     loop {
-        let (page, next) =
-            consents::list_page_typed(db, tenant, &after, 100, Some(id)).await?;
+        let (page, next) = consents::list_page_typed(db, tenant, &after, 100, Some(id)).await?;
         consent_pages += 1;
+        if consent_pages > 10 {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_SCOPE_OWNER_BOUND_EXCEEDED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
         for authorization in &page {
             if authorization.party_ref().as_str() != id {
                 return Err(worker::Error::RustError(
@@ -583,6 +594,12 @@ pub(super) async fn preview_own_scope(
         let (page, next) =
             party_relationships::list_page_typed(db, tenant, &after, 100, Some(id), None).await?;
         relationship_pages += 1;
+        if relationship_pages > 10 {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_SCOPE_OWNER_BOUND_EXCEEDED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
         for relationship in &page {
             if relationship.from_party_ref().as_str() != id
                 && relationship.to_party_ref().as_str() != id

@@ -67,7 +67,37 @@ export async function verifyIdentityResolution(
    firstPartyId:id,secondPartyId:id},400);
  await sendFixtureRpc(dispatch, methods.compareParties,viewer,{
    firstPartyId:id,secondPartyId:"missing-party"},404);
+ // Independently query each original owner on this actual migrated D1 before
+ // calling the Worker; a schema error identifies the exact owner projection.
+ const expectedReferences:{partyId:string;resourceKind:string;referenceCount:bigint}[]=[];
+ const ownerQueries=[
+   ["account","SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",true],
+   ["contact_point","SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant=? AND party_id=?",false],
+   ["relationship","SELECT COUNT(*) AS n FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?)",true],
+   ["consent","SELECT COUNT(*) AS n FROM crm_consent_records WHERE tenant=? AND party_id=?",false],
+   ["source_identity","SELECT COUNT(*) AS n FROM crm_party_source_identities WHERE tenant=? AND party_id=?",false],
+   ["lead","SELECT COUNT(*) AS n FROM crm_sales_lead_records WHERE tenant=? AND original_party_id=?",false],
+   ["lead_history","SELECT COUNT(*) AS n FROM crm_sales_lead_events WHERE tenant=? AND original_party_id=?",false],
+   ["support_case","SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=? AND party_id=?",false],
+   ["quality_evaluation","SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=?",false],
+   ["quality_finding","SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant=? AND party_id=?",false],
+   ["export_selection","SELECT COUNT(*) AS n FROM crm_customer_data_export_selection WHERE tenant=? AND party_id=?",false],
+ ] as const;
+ for(const partyId of [compare.firstPartyId,compare.secondPartyId]){
+   for(const [resourceKind,query,repeat] of ownerQueries){
+     let referenceCount:number;
+     try {
+       referenceCount=await count(query,"tenant-a",partyId,...(repeat?[partyId]:[]));
+     } catch(error) {
+       throw new Error("Identity reference inventory failed for "+resourceKind,{cause:error});
+     }
+     if(referenceCount>0)expectedReferences.push({partyId,resourceKind,referenceCount:BigInt(referenceCount)});
+   }
+ }
+ expectedReferences.sort((a,b)=>a.partyId<b.partyId?-1:a.partyId>b.partyId?1:a.resourceKind<b.resourceKind?-1:a.resourceKind>b.resourceKind?1:0);
  const compared=await fixtureRpc(dispatch, methods.compareParties,viewer,compare);
+ assert.deepEqual(compared.body.originalReferences.map(r=>({partyId:r.partyId,
+   resourceKind:r.resourceKind,referenceCount:r.referenceCount})),expectedReferences);
  assert.equal(compared.body.firstParty?.partyId,pagingPersonId);
  assert.equal(compared.body.secondParty?.partyId,id);
  assert.equal(compared.body.samePartyId,false);

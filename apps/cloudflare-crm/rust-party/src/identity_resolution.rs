@@ -154,12 +154,76 @@ pub(super) async fn candidates_typed(
 /// Read-only inventory of known original owner references. No owner record is
 /// redirected. The same tenant-constrained projection is run again before merge.
 /// Do not enumerate provider-specific identifiers or disclose owner payloads.
-#[derive(Deserialize)]
 pub(super) struct OriginalReferenceSummary {
     pub(super) party_id: String,
     pub(super) resource_kind: String,
-    pub(super) reference_count: String,
+    pub(super) reference_count: u64,
 }
+
+#[derive(Deserialize)]
+struct ReferenceCountRow {
+    reference_count: String,
+}
+
+// The statements are fixed, not constructed from caller-controlled identifiers.
+// Separate owner projections avoid requiring one large cross-owner CTE.
+const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
+    (
+        "account",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",
+        true,
+    ),
+    (
+        "contact_point",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_contact_point_records WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "relationship",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?)",
+        true,
+    ),
+    (
+        "consent",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_consent_records WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "source_identity",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_party_source_identities WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "lead",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_sales_lead_records WHERE tenant=? AND original_party_id=?",
+        false,
+    ),
+    (
+        "lead_history",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_sales_lead_events WHERE tenant=? AND original_party_id=?",
+        false,
+    ),
+    (
+        "support_case",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_support_cases WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "quality_evaluation",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "quality_finding",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_data_quality_findings WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "export_selection",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_customer_data_export_selection WHERE tenant=? AND party_id=?",
+        false,
+    ),
+];
 
 async fn original_reference_inventory(
     db: &D1Database,
@@ -167,58 +231,46 @@ async fn original_reference_inventory(
     first: &str,
     second: &str,
 ) -> Result<Vec<OriginalReferenceSummary>> {
-    bind(
-        db,
-        "WITH input(tenant,first_id,second_id) AS (VALUES(?,?,?)),
-         selected(tenant,party_id) AS (
-           SELECT tenant,first_id FROM input UNION SELECT tenant,second_id FROM input
-         ), counts(party_id,resource_kind,reference_count) AS (
-           SELECT p.party_id,'account',COUNT(a.id) FROM selected p JOIN crm_account_records a
-             ON a.tenant=p.tenant AND (a.primary_party=p.party_id OR EXISTS(
-               SELECT 1 FROM json_each(a.state,'$.party_associations') j
-               WHERE json_extract(j.value,'$.party_id')=p.party_id)) GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'contact_point',COUNT(c.id)
-             FROM selected p JOIN crm_contact_point_records c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'relationship',COUNT(c.id)
-             FROM selected p JOIN crm_party_relationship_records c
-               ON c.tenant=p.tenant AND (c.from_party=p.party_id OR c.to_party=p.party_id) GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'consent',COUNT(c.id)
-             FROM selected p JOIN crm_consent_records c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'source_identity',COUNT(c.source_id)
-             FROM selected p JOIN crm_party_source_identities c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'lead',COUNT(c.id)
-             FROM selected p JOIN crm_sales_lead_records c
-               ON c.tenant=p.tenant AND c.original_party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'lead_history',COUNT(c.id)
-             FROM selected p JOIN crm_sales_lead_events c
-               ON c.tenant=p.tenant AND c.original_party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'support_case',COUNT(c.id)
-             FROM selected p JOIN crm_support_cases c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'quality_evaluation',COUNT(c.id)
-             FROM selected p JOIN crm_data_quality_evaluation_jobs c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'quality_finding',COUNT(c.id)
-             FROM selected p JOIN crm_data_quality_findings c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-           UNION ALL SELECT p.party_id,'export_selection',COUNT(c.job_id)
-             FROM selected p JOIN crm_customer_data_export_selection c
-               ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
-         )
-         SELECT party_id,resource_kind,CAST(reference_count AS TEXT) AS reference_count FROM counts
-           WHERE reference_count>0 ORDER BY party_id,resource_kind",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(first),
-            JsValue::from_str(second),
-        ],
-    )?
-    .all()
-    .await?
-    .results::<OriginalReferenceSummary>()
+    let mut statements = Vec::with_capacity(2 * REFERENCE_COUNTS.len());
+    let mut keys = Vec::with_capacity(2 * REFERENCE_COUNTS.len());
+    for party_id in [first, second] {
+        for &(kind, sql, repeat_party) in REFERENCE_COUNTS {
+            let mut values = vec![JsValue::from_str(tenant), JsValue::from_str(party_id)];
+            if repeat_party {
+                values.push(JsValue::from_str(party_id));
+            }
+            statements.push(bind(db, sql, &values)?);
+            keys.push((party_id, kind));
+        }
+    }
+    let results = db.batch(statements).await?;
+    if results.len() != keys.len() {
+        return Err(worker::Error::RustError(
+            "IDENTITY_REFERENCE_COUNT_INCOMPLETE".into(),
+        ));
+    }
+    let mut inventory = Vec::new();
+    for ((party_id, kind), result) in keys.into_iter().zip(results) {
+        let rows = result.results::<ReferenceCountRow>()?;
+        let [row] = rows.as_slice() else {
+            return Err(worker::Error::RustError(
+                "IDENTITY_REFERENCE_COUNT_INCOMPLETE".into(),
+            ));
+        };
+        let count = row
+            .reference_count
+            .parse::<u64>()
+            .map_err(|_| worker::Error::RustError("IDENTITY_REFERENCE_COUNT_INVALID".into()))?;
+        if count > 0 {
+            inventory.push(OriginalReferenceSummary {
+                party_id: party_id.to_owned(),
+                resource_kind: kind.to_owned(),
+                reference_count: count,
+            });
+        }
+    }
+    inventory.sort_by(|a, b| (&a.party_id, &a.resource_kind).cmp(&(&b.party_id, &b.resource_kind)));
+    Ok(inventory)
 }
 
 pub(super) struct PartyComparison {
