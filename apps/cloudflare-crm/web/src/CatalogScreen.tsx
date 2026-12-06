@@ -149,6 +149,8 @@ export function CatalogScreen() {
   const [quantityMax,setQuantityMax]=useState("");
   const [effectiveFrom,setEffectiveFrom]=useState(localDateTime);
   const [effectiveTo,setEffectiveTo]=useState("");
+  const [promotionReference,setPromotionReference]=useState("");
+  const [promotionVersion,setPromotionVersion]=useState("");
   const [customerAccountId,setCustomerAccountId]=useState("");
   const [segmentId,setSegmentId]=useState("");
   const [channelId,setChannelId]=useState("");
@@ -501,13 +503,17 @@ export function CatalogScreen() {
       const from=timestamp(effectiveFrom),to=timestamp(effectiveTo);
       if(!from)throw Error("Укажите начало периода действия цены.");
       if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Цена должна быть целым числом minor units.");
+      const promotion=promotionReference.trim()||promotionVersion.trim()
+        ?{sourceReference:promotionReference.trim(),sourceVersion:BigInt(promotionVersion)}:undefined;
+      if(promotion&&(!promotion.sourceReference||promotion.sourceVersion<1n||promotion.sourceVersion>9223372036854775807n||!to))
+        throw Error("Промоцена требует основания, положительной версии и даты окончания.");
       await api.catalog.addPriceEntry({
         priceEntryId:newId(),priceBookId:selectedBook.priceBookId,
         priceBookVersionId:selectedBook.versionId,catalogItemId:selectedItem.itemId,
         catalogItemVersionId:selectedItem.versionId,
         unitAmount:{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()},
         quantityMin:quantityMin.trim(),...(quantityMax.trim()?{quantityMax:quantityMax.trim()}:{}),
-        effectiveFrom:from,...(to?{effectiveTo:to}:{}),
+        effectiveFrom:from,...(to?{effectiveTo:to}:{}),...(promotion?{promotion}:{}),
         ...(customerAccountId.trim()?{customerAccountId:customerAccountId.trim()}:{}),
         ...(segmentId.trim()?{segmentId:segmentId.trim()}:{}),
         ...(channelId.trim()?{channelId:channelId.trim()}:{}),
@@ -762,6 +768,8 @@ export function CatalogScreen() {
         <label>Количество до (не включая)<input value={quantityMax} onChange={event=>setQuantityMax(event.target.value)} placeholder="без верхней границы"/></label>
         <label>Действует с<input type="datetime-local" required value={effectiveFrom} onChange={event=>setEffectiveFrom(event.target.value)}/></label>
         <label>Действует до<input type="datetime-local" value={effectiveTo} onChange={event=>setEffectiveTo(event.target.value)}/></label>
+        <label>Основание промоцены (необязательно)<input value={promotionReference} onChange={event=>setPromotionReference(event.target.value)} maxLength={240}/></label>
+        <label>Версия основания промоцены<input inputMode="numeric" pattern="[0-9]+" value={promotionVersion} onChange={event=>setPromotionVersion(event.target.value)}/></label>
         <label>Account ID (необязательно)<input value={customerAccountId} onChange={event=>setCustomerAccountId(event.target.value)} placeholder="ID существующего активного клиента"/></label>
         <label>Segment ID (необязательно)<input value={segmentId} onChange={event=>setSegmentId(event.target.value)}/></label>
         <label>Channel ID (необязательно)<input value={channelId} onChange={event=>setChannelId(event.target.value)}/></label>
@@ -798,6 +806,7 @@ export function CatalogScreen() {
         <span>Price Entry: {resolved.priceEntryId}</span>
         <span>Price Book: {resolved.priceBookId} · {resolved.priceBookVersionId}</span>
         <span>Позиция: {resolved.catalogItemId} · {resolved.catalogItemVersionId}</span>
+        {resolved.promotion&&<span>Основание промоцены: {resolved.promotion.sourceReference} · v{resolved.promotion.sourceVersion.toString()}</span>}
         <p>{resolved.matchExplanation}</p>
       </div>:null}
     </section>

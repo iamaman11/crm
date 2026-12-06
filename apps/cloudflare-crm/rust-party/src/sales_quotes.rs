@@ -572,6 +572,10 @@ async fn price_draft(
                 segment_id: draft.segment_id.clone(),
                 channel_id: draft.channel_id.clone(),
                 match_explanation: price.match_explanation,
+                promotion: price.promotion.map(|value| crm_sales::quotes::QuotePromotionSnapshot {
+                    source_reference: value.source_reference,
+                    source_version: value.source_version,
+                }),
                 configuration,
             },
             line.discount_bps,

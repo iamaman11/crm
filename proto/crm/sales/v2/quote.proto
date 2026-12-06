@@ -1,6 +1,7 @@
 syntax = "proto3";
 package crm.sales.v2;
 
+import "crm/catalog/v2/catalog.proto";
 import "crm/core/v2/operation.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -116,6 +117,7 @@ message QuoteLineSnapshot {
   repeated QuoteChargeSnapshot charges = 25;
   crm.core.v2.ExactMoney charge_amount = 26;
   crm.core.v2.ExactMoney total_amount = 27;
+  crm.catalog.v2.PromotionReference promotion = 28;
 }
 
 enum MarginAssessment {

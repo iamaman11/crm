@@ -147,6 +147,13 @@ impl QuoteCharge {
 /// never from caller prices or unverified configuration identifiers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct QuotePromotionSnapshot {
+    pub source_reference: String,
+    pub source_version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotePriceSnapshot {
     pub catalog_item_id: String,
     pub catalog_item_version_id: String,
@@ -169,6 +176,8 @@ pub struct QuotePriceSnapshot {
     pub segment_id: Option<String>,
     pub channel_id: Option<String>,
     pub match_explanation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<QuotePromotionSnapshot>,
     #[serde(default)]
     pub configuration: Option<QuoteConfigurationSnapshot>,
 }
@@ -200,6 +209,16 @@ impl QuotePriceSnapshot {
                 .is_some_and(|end| self.effective_at_unix_nanos >= end)
         {
             return Err(invalid("SALES_QUOTE_PRICE_SNAPSHOT_INVALID"));
+        }
+        if self.promotion.as_ref().is_some_and(|promotion| {
+            !present(&promotion.source_reference)
+                || promotion.source_reference != promotion.source_reference.trim()
+                || promotion.source_reference.len() > 240
+                || promotion.source_reference.chars().any(char::is_control)
+                || promotion.source_version < 1
+                || self.effective_to_unix_nanos.is_none()
+        }) {
+            return Err(invalid("SALES_QUOTE_PROMOTION_SNAPSHOT_INVALID"));
         }
         let product = i128::from(minor(&self.unit_minor)?) * i128::from(self.quantity_micros);
         // Catalog rejects fractional minor units; Quote must not reprice them.
@@ -761,6 +780,7 @@ mod tests {
             segment_id: None,
             channel_id: None,
             match_explanation: "exact".into(),
+            promotion: None,
             configuration: None,
         }
     }

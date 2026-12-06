@@ -414,6 +414,14 @@ fn calculation(
                 segment_id: p.segment_id,
                 channel_id: p.channel_id,
                 match_explanation: p.match_explanation,
+                promotion: p
+                    .promotion
+                    .map(|value| proto::crm::catalog::v2::PromotionReference {
+                        source_reference: value.source_reference,
+                        source_version: value.source_version,
+                        ..Default::default()
+                    })
+                    .into(),
                 configuration: configuration.into(),
                 charges,
                 charge_amount: Some(money(&charge_amount.to_string(), currency)?).into(),

@@ -349,6 +349,13 @@ impl PriceBookVersion {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PromotionReference {
+    pub source_reference: String,
+    pub source_version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PriceEntry {
     pub price_entry_id: String,
     pub price_book_id: String,
@@ -364,6 +371,8 @@ pub struct PriceEntry {
     pub customer_account_id: Option<String>,
     pub segment_id: Option<String>,
     pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<PromotionReference>,
 }
 
 impl PriceEntry {
@@ -458,7 +467,27 @@ impl PriceEntry {
             customer_account_id,
             segment_id,
             channel_id,
+            promotion: None,
         })
+    }
+
+    pub fn with_promotion(mut self, promotion: Option<PromotionReference>) -> Result<Self, SdkError> {
+        if let Some(value) = &promotion {
+            required_text(
+                &value.source_reference,
+                MAX_NAME_BYTES,
+                "CATALOG_PROMOTION_REFERENCE_INVALID",
+            )?;
+            if value.source_version < 1 || self.effective_to_unix_nanos.is_none() {
+                return Err(failure(
+                    "CATALOG_PROMOTION_REFERENCE_INVALID",
+                    ErrorCategory::InvalidArgument,
+                    "A promotion requires a positive source version and a finite effective interval.",
+                ));
+            }
+        }
+        self.promotion = promotion;
+        Ok(self)
     }
 }
 
@@ -634,6 +663,7 @@ pub struct ResolvedPrice {
     pub effective_from_unix_nanos: i64,
     pub effective_to_unix_nanos: Option<i64>,
     pub match_explanation: String,
+    pub promotion: Option<PromotionReference>,
 }
 
 pub fn resolve_price(
@@ -791,6 +821,7 @@ pub fn resolve_price(
         effective_from_unix_nanos: entry.effective_from_unix_nanos,
         effective_to_unix_nanos: entry.effective_to_unix_nanos,
         match_explanation: explanation,
+        promotion: entry.promotion.clone(),
     })
 }
 

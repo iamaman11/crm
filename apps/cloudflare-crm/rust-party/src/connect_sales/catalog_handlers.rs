@@ -292,6 +292,14 @@ fn configuration_validation_wire(
     }
 }
 
+fn promotion_wire(value: &crm_catalog::PromotionReference) -> catalog_wire::PromotionReference {
+    catalog_wire::PromotionReference {
+        source_reference: value.source_reference.clone(),
+        source_version: value.source_version,
+        ..Default::default()
+    }
+}
+
 fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
     catalog_wire::PriceEntry {
         price_entry_id: value.price_entry_id.clone(),
@@ -318,6 +326,7 @@ fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
         customer_account_id: value.customer_account_id.clone(),
         segment_id: value.segment_id.clone(),
         channel_id: value.channel_id.clone(),
+        promotion: value.promotion.as_ref().map(promotion_wire).into(),
         ..Default::default()
     }
 }
@@ -832,6 +841,14 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             input.segment_id.clone(),
             input.channel_id.clone(),
         )
+        .and_then(|entry| {
+            entry.with_promotion(input.promotion.as_option().map(|value| {
+                crm_catalog::PromotionReference {
+                    source_reference: value.source_reference.clone(),
+                    source_version: value.source_version,
+                }
+            }))
+        })
         .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let saved = catalog::add_price_entry(
             &self.d1()?,
@@ -922,6 +939,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
                     .into(),
                 match_explanation: price.match_explanation,
                 unit: price.unit,
+                promotion: price.promotion.as_ref().map(promotion_wire).into(),
                 ..Default::default()
             })
             .into(),

@@ -138,6 +138,7 @@ struct PriceEntryRow {
     customer_account_id: Option<String>,
     segment_id: Option<String>,
     channel_id: Option<String>,
+    state: String,
 }
 
 #[derive(Deserialize)]
@@ -439,6 +440,8 @@ fn entry_from_row(row: PriceEntryRow) -> worker::Result<PriceEntry> {
                 .map_err(|_| worker::Error::RustError("CATALOG_PRICE_TIME_CORRUPT".into()))
         })
         .transpose()?;
+    let stored: PriceEntry = serde_json::from_str(&row.state)
+        .map_err(|_| worker::Error::RustError("CATALOG_PRICE_ENTRY_STATE_CORRUPT".into()))?;
     PriceEntry::new(
         row.id,
         row.price_book_id,
@@ -455,6 +458,7 @@ fn entry_from_row(row: PriceEntryRow) -> worker::Result<PriceEntry> {
         row.segment_id,
         row.channel_id,
     )
+    .and_then(|entry| entry.with_promotion(stored.promotion))
     .map_err(|error| worker::Error::RustError(error.code))
 }
 
@@ -1577,7 +1581,7 @@ async fn existing_entries(
 ) -> worker::Result<Vec<PriceEntry>> {
     let rows=bind(
         db,
-        "SELECT id,price_book_id,price_book_version_id,catalog_item_id,catalog_item_version_id,currency_code,CAST(unit_amount_minor_units AS TEXT) unit_amount_minor_units,CAST(quantity_min_micros AS TEXT) quantity_min_micros,CASE WHEN quantity_max_micros IS NULL THEN NULL ELSE CAST(quantity_max_micros AS TEXT) END quantity_max_micros,CAST(effective_from_unix_nanos AS TEXT) effective_from_unix_nanos,CASE WHEN effective_to_unix_nanos IS NULL THEN NULL ELSE CAST(effective_to_unix_nanos AS TEXT) END effective_to_unix_nanos,customer_account_id,segment_id,channel_id FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=? AND price_book_version_id=? AND catalog_item_id=? AND catalog_item_version_id=?",
+        "SELECT id,price_book_id,price_book_version_id,catalog_item_id,catalog_item_version_id,currency_code,CAST(unit_amount_minor_units AS TEXT) unit_amount_minor_units,CAST(quantity_min_micros AS TEXT) quantity_min_micros,CASE WHEN quantity_max_micros IS NULL THEN NULL ELSE CAST(quantity_max_micros AS TEXT) END quantity_max_micros,CAST(effective_from_unix_nanos AS TEXT) effective_from_unix_nanos,CASE WHEN effective_to_unix_nanos IS NULL THEN NULL ELSE CAST(effective_to_unix_nanos AS TEXT) END effective_to_unix_nanos,customer_account_id,segment_id,channel_id,state FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=? AND price_book_version_id=? AND catalog_item_id=? AND catalog_item_version_id=?",
         &[JsValue::from_str(tenant),JsValue::from_str(book_id),JsValue::from_str(book_version_id),JsValue::from_str(item_id),JsValue::from_str(item_version_id)],
     )?.all().await?.results::<PriceEntryRow>()?;
     rows.into_iter().map(entry_from_row).collect()
