@@ -306,15 +306,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const read=(sourceId:string)=>({ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,
      sourceId,expectedRuleVersion:1n});
    const get=async(sourceId:string)=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read(sourceId))).body.run;
-   const first=await get(sources[0]!),stale=await get(sources[1]!);
-   assert.ok(first?.approvalGate&&stale?.approvalGate);
-   assert.equal(first.approvalGate.status,1);assert.equal(stale.approvalGate.status,1);
+   const approvedRun=await get(sources[0]!),stale=await get(sources[1]!);
+   assert.ok(approvedRun?.approvalGate&&stale?.approvalGate);
+   assert.equal(approvedRun.approvalGate.status,1);assert.equal(stale.approvalGate.status,1);
    const receipts=(id:string)=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",id);
-   assert.equal((await receipts(first.taskId))[0]?.n,0);
+   assert.equal((await receipts(approvedRun.taskId))[0]?.n,0);
    assert.equal((await receipts(stale.taskId))[0]?.n,0);
    const vote=(sourceId:string,taskId:string,label:string)=>({ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,
      sourceId,ruleVersion:1n,expectedTaskId:taskId,decision:1,precondition:key(label)});
-   const input=vote(sources[0]!,first.taskId,"overdue-vote");
+   const input=vote(sources[0]!,approvedRun.taskId,"overdue-vote");
    assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,input)).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,tenantB,input)).status,404);
    assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,input)).status,200);
@@ -328,7 +328,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await reloadAutomationWorker();
    await tick();await tick();
    assert.equal((await get(sources[0]!))?.status,2);
-   assert.equal((await receipts(first.taskId))[0]?.n,1);
+   assert.equal((await receipts(approvedRun.taskId))[0]?.n,1);
    const fenced=await get(sources[1]!);
    assert.equal(fenced?.disposition,10);assert.equal(fenced?.attemptCount,0n);
    assert.equal((await receipts(stale.taskId))[0]?.n,0);
