@@ -805,7 +805,15 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.ok(channelRows.some(row=>row.target.case==="telegramConversationId"&&row.target.value===conversationId));
   assert.ok(channelRows.some(row=>row.target.case==="emailDraftId"&&row.target.value===linkInput.draftId));
   assert.ok(channelRows.some(row=>row.target.case==="emailObservationId"&&row.target.value===childObservation));
-  assert.ok(channelRows.some(row=>row.target.case==="emailObservationId"&&row.target.value===parentObservation));
+  assert.ok(!channelRows.some(row=>row.target.case==="emailObservationId"&&row.target.value===parentObservation),
+    "the common Inbox must not list two observations from the same resolved RFC thread");
+  const parentSearch=await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{search:parentObservation});
+  assert.deepEqual(parentSearch.body.entries.map(row=>row.target.value),[childObservation],
+    "a search for an older member opens the current representative of its exact thread");
+  for(const id of [ambiguousObservation,cycleFirst,cycleSecond]){
+    assert.ok(channelRows.some(row=>row.target.case==="emailObservationId"&&row.target.value===id),
+      "ambiguous and cyclic observations remain separate in the common Inbox");
+  }
   const observationSearch=await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{search:childObservation});
   assert.equal(observationSearch.body.entries.length,1);
   assert.equal(observationSearch.body.entries[0]?.target.case,"emailObservationId");

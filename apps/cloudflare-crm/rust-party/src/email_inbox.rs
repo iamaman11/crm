@@ -1111,6 +1111,72 @@ async fn resolve_page_threads(
     Ok(())
 }
 
+/// Shared, mailbox-scoped RFC thread projection for both Inbox surfaces.
+/// SQL fragments select only trusted, fixed parameter layouts; never user SQL.
+pub(super) enum ThreadProjectionScope {
+    Account,
+    Tenant,
+}
+
+pub(super) fn thread_projection(scope: ThreadProjectionScope) -> String {
+    let (account_filter, identity) = match scope {
+        ThreadProjectionScope::Account => ("AND o.account_id=?2", "?3"),
+        ThreadProjectionScope::Tenant => ("", "?2"),
+    };
+    format!(
+        r#"email_visible AS (
+           SELECT o.account_id,o.message_key,o.occurred_at
+           FROM crm_email_observations o
+           WHERE o.tenant=?1 {account_filter}
+             AND EXISTS(SELECT 1 FROM crm_email_account_access x
+               WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity={identity})
+         ),
+         email_ancestors(account_id,start_key,key) AS (
+           SELECT account_id,message_key,message_key FROM email_visible UNION
+           SELECT a.account_id,a.start_key,r.referenced_message_key FROM email_ancestors a
+             JOIN crm_email_observation_references r
+               ON r.tenant=?1 AND r.account_id=a.account_id AND r.message_key=a.key
+         ),
+         email_classified AS (
+           SELECT a.account_id,a.start_key,
+             SUM(CASE WHEN o.message_key IS NULL THEN 1 ELSE 0 END) AS missing_count,
+             MAX(CASE WHEN EXISTS(
+               SELECT 1 FROM crm_email_observation_references edge
+               JOIN email_ancestors path ON path.account_id=edge.account_id
+                 AND path.start_key=edge.referenced_message_key AND path.key=edge.message_key
+               WHERE edge.tenant=?1 AND edge.account_id=a.account_id AND edge.message_key=a.key
+             ) THEN 1 ELSE 0 END) AS has_cycle,
+             COUNT(DISTINCT CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(
+               SELECT 1 FROM crm_email_observation_references parent
+               WHERE parent.tenant=?1 AND parent.account_id=a.account_id AND parent.message_key=a.key
+             ) THEN a.key END) AS root_count,
+             MIN(CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(
+               SELECT 1 FROM crm_email_observation_references parent
+               WHERE parent.tenant=?1 AND parent.account_id=a.account_id AND parent.message_key=a.key
+             ) THEN a.key END) AS root_key
+           FROM email_ancestors a LEFT JOIN email_visible o
+             ON o.account_id=a.account_id AND o.message_key=a.key
+           GROUP BY a.account_id,a.start_key
+         ),
+         email_thread_members AS (
+           SELECT account_id,start_key AS message_key,
+             CASE WHEN has_cycle=0 AND root_count=1 AND missing_count=0 THEN root_key ELSE start_key END AS thread_key,
+             CASE WHEN has_cycle=1 OR root_count>1 THEN 'ambiguous'
+               WHEN missing_count>0 THEN 'pending_reference'
+               WHEN root_count=1 THEN CASE WHEN root_key=start_key THEN 'root' ELSE 'resolved' END
+               ELSE 'ambiguous' END AS thread_state
+           FROM email_classified
+         ),
+         email_ranked AS (
+           SELECT m.account_id,m.thread_key,m.thread_state,o.message_key,o.occurred_at,
+             ROW_NUMBER() OVER(PARTITION BY m.account_id,m.thread_key ORDER BY o.occurred_at DESC,o.message_key DESC) AS position,
+             COUNT(*) OVER(PARTITION BY m.account_id,m.thread_key) AS message_count
+           FROM email_thread_members m JOIN email_visible o
+             ON o.account_id=m.account_id AND o.message_key=m.message_key
+         )"#
+    )
+}
+
 /// List one row per exact RFC thread, not one row per message page. The query
 /// resolves roots from indexed mailbox-scoped reference edges and keeps
 /// pending/ambiguous messages isolated under their own opaque thread IDs.
@@ -1140,54 +1206,15 @@ pub async fn list_threads(
     };
     let db = human_db(env, actor)?;
     draft_access(&db, actor, account, false).await?;
+    let projection = thread_projection(ThreadProjectionScope::Account);
     let sql = format!(
-        r#"WITH RECURSIVE ancestors(start_key,key) AS (
-         SELECT o.message_key,o.message_key FROM crm_email_observations o 
-           WHERE o.tenant=?1 AND o.account_id=?2 UNION 
-         SELECT a.start_key,r.referenced_message_key FROM ancestors a 
-           JOIN crm_email_observation_references r ON r.tenant=?1 AND r.account_id=?2 AND r.message_key=a.key), 
-         classified AS (
-           SELECT a.start_key,
-             SUM(CASE WHEN o.message_key IS NULL THEN 1 ELSE 0 END) AS missing_count,
-             MAX(CASE WHEN EXISTS(
-               SELECT 1 FROM crm_email_observation_references edge
-               JOIN ancestors path ON path.start_key=edge.referenced_message_key
-                 AND path.key=edge.message_key
-               WHERE edge.tenant=?1 AND edge.account_id=?2 AND edge.message_key=a.key
-             ) THEN 1 ELSE 0 END) AS has_cycle,
-             COUNT(DISTINCT CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(
-               SELECT 1 FROM crm_email_observation_references parent 
-               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key
-             ) THEN a.key END) AS root_count,
-             MIN(CASE WHEN o.message_key IS NOT NULL AND NOT EXISTS(
-               SELECT 1 FROM crm_email_observation_references parent 
-               WHERE parent.tenant=?1 AND parent.account_id=?2 AND parent.message_key=a.key
-             ) THEN a.key END) AS root_key
-           FROM ancestors a LEFT JOIN crm_email_observations o 
-             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key 
-           GROUP BY a.start_key), 
-         members AS (
-           SELECT start_key AS message_key,
-             CASE WHEN has_cycle=0 AND root_count=1 AND missing_count=0 THEN root_key ELSE start_key END AS thread_key,
-             CASE WHEN has_cycle=1 OR root_count>1 THEN 'ambiguous' 
-               WHEN missing_count>0 THEN 'pending_reference' 
-               WHEN root_count=1 THEN CASE WHEN root_key=start_key THEN 'root' ELSE 'resolved' END 
-               ELSE 'ambiguous' END AS thread_state 
-           FROM classified), 
-         ranked AS (
-           SELECT m.thread_key,m.thread_state,o.message_key,o.occurred_at,
-             ROW_NUMBER() OVER(PARTITION BY m.thread_key ORDER BY o.occurred_at DESC,o.message_key DESC) AS position,
-             COUNT(*) OVER(PARTITION BY m.thread_key) AS message_count 
-           FROM members m JOIN crm_email_observations o 
-             ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=m.message_key 
-           WHERE EXISTS(SELECT 1 FROM crm_email_account_access x 
-             WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?3)) 
+        r#"WITH RECURSIVE {projection}
          SELECT {OBSERVATION_COLUMNS},r.thread_key AS thread_key,r.thread_state AS thread_state,
-           CAST(r.message_count AS TEXT) AS message_count 
-         FROM ranked r JOIN crm_email_observations o 
-           ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=r.message_key 
-         WHERE r.position=1 AND (?4 IS NULL OR r.occurred_at<CAST(?4 AS INTEGER) 
-           OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.thread_key<?5)) 
+           CAST(r.message_count AS TEXT) AS message_count
+         FROM email_ranked r JOIN crm_email_observations o
+           ON o.tenant=?1 AND o.account_id=r.account_id AND o.message_key=r.message_key
+         WHERE r.position=1 AND (?4 IS NULL OR r.occurred_at<CAST(?4 AS INTEGER)
+           OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.thread_key<?5))
          ORDER BY r.occurred_at DESC,r.thread_key DESC LIMIT ?6"#
     );
     let mut rows = bind(

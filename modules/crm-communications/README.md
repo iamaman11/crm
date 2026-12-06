@@ -132,7 +132,10 @@ traversal without scanning plaintext or matching subjects. The Inbox pages one s
 cursor; pending/ambiguous messages remain separate. A detail read returns the
 complete chronologically ordered set of messages that resolve to that root.
 Missing ancestors and conflicting roots remain explicit and isolated; identical
-subjects never merge. The Inbox supports exact, case-sensitive Message-ID
+subjects never merge. The common channel Inbox uses the same scoped thread
+projection, one representative per resolved RFC thread; a search for an older
+member's opaque ID opens its thread. Local drafts remain distinct unsent records.
+The mailbox Inbox supports exact, case-sensitive Message-ID
 search using the mailbox-scoped keyed index after live access checks. No
 subject/body search or plaintext search index is provided. A local reply may
 refer to a stored inbound observation but remains unsent. Optional attachment

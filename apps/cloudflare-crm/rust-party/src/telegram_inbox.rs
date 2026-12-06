@@ -213,8 +213,8 @@ pub struct ChannelInboxRow {
     pub sort_at: String,
 }
 
-/// One D1 statement with current account ACL in both branches. No customer
-/// body or email subject is decrypted to build this metadata-only index.
+/// One D1 statement with current account ACL in all branches. Email observations
+/// use the same RFC thread projection as Email Inbox; drafts remain unsent records.
 pub async fn list_channel_inbox(
     env: &Env,
     actor: &Actor,
@@ -262,8 +262,11 @@ pub async fn list_channel_inbox(
     }
     let db = human_db(env, actor)?;
     let access = read_grant_exists();
+    let email_threads = super::email_inbox::thread_projection(
+        super::email_inbox::ThreadProjectionScope::Tenant,
+    );
     let sql = format!(
-        "WITH candidates AS (\
+        "WITH RECURSIVE {email_threads}, candidates AS (\
          SELECT 'telegram' AS kind,c.conversation_id AS record_id,c.account_id,\
            COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)) AS label,\
            c.party_id,COALESCE(c.last_message_at,0) AS sort_at,'telegram:'||c.conversation_id AS sort_id \
@@ -282,12 +285,13 @@ pub async fn list_channel_inbox(
            AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(d.account_id),lower(?4))>0 \
              OR instr(lower(d.draft_id),lower(?4))>0 OR instr(lower(d.thread_id),lower(?4))>0) \
          UNION ALL \
-         SELECT 'observation',o.message_key,o.account_id,a.address,NULL,o.occurred_at,'observation:'||o.account_id||':'||o.message_key \
-         FROM crm_email_observations o JOIN crm_email_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
-         WHERE o.tenant=?1 AND ?3 IS NULL AND EXISTS(SELECT 1 FROM crm_email_account_access x \
-           WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?2) \
-           AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(o.account_id),lower(?4))>0 \
-             OR instr(o.message_key,lower(?4))>0) \
+         SELECT 'observation',r.message_key,r.account_id,a.address,NULL,r.occurred_at,'observation:'||r.account_id||':'||r.message_key \
+         FROM email_ranked r JOIN crm_email_accounts a ON a.tenant=?1 AND a.account_id=r.account_id \
+         WHERE r.position=1 AND ?3 IS NULL \
+           AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(r.account_id),lower(?4))>0 \
+             OR EXISTS(SELECT 1 FROM email_thread_members member \
+               WHERE member.account_id=r.account_id AND member.thread_key=r.thread_key \
+                 AND instr(member.message_key,lower(?4))>0)) \
          ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at \
            FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
              OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
