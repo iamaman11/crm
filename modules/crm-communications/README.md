@@ -100,3 +100,13 @@ limits must be verified before rollout. This is not a second CRM backend:
 - Durable Object and Container placement are not guaranteed to be colocated.
   Select and verify the Durable Object jurisdiction for the tenant's data
   residency requirements; do not infer it from the operator's location.
+
+## Common channel identity
+
+The owner defines scoped Telegram and email identities, strict conservative email
+address and Message-ID parsing, explicit unresolved/ambiguous reference threading,
+and unavailable attachment metadata. Telegram projection uses the typed observation
+key without changing previously persisted stable IDs. Email reference resolution is
+an internal domain contract only: no authorized email transport or persisted Email
+Inbox is provided by this slice. Attachment metadata is not evidence of bytes,
+scanning, download authority, or external delivery.

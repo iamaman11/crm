@@ -1072,14 +1072,21 @@ async fn upsert_runtime_message(
     mut message: RuntimeMessage,
     request_id: &str,
 ) -> Result<(), OwnerConnectionError> {
-    if message.peer_user_id <= 0 || message.message_id <= 0 || message.sent_at <= 0 {
+    if message.sent_at <= 0 {
         return Err(OwnerConnectionError::InvalidState);
     }
-    let peer = message.peer_user_id.to_string();
-    let provider_message_id = message.message_id.to_string();
+    let observation = crm_communications::TelegramObservationKey::try_new(
+        tenant,
+        &account.account_id,
+        message.peer_user_id,
+        i64::from(message.message_id),
+    )
+    .map_err(|_| OwnerConnectionError::InvalidState)?;
+    let peer = observation.peer().get().to_string();
+    let provider_message_id = observation.provider_message_id().to_string();
     let conversation_id = stable_id(
         "telegram-conversation",
-        &[tenant, &account.account_id, &peer],
+        &[observation.tenant().as_str(), observation.account().as_str(), &peer],
     );
     let outbox = bind(
         db,
