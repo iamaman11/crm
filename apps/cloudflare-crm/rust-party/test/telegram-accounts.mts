@@ -219,6 +219,18 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     referenced_message_key:observationHash("message",parentMessageId),
     message_key:childObservation,
   }],"the immutable reference projection must retain only the mailbox-scoped exact edge");
+  await assert.rejects(()=>sql(
+    "INSERT INTO crm_email_observation_references(tenant,account_id,referenced_message_key,message_key) VALUES(?,?,?,?)",
+    "tenant-a",emailId,observationHash("message","<unseen@example.test>"),childObservation,
+  ),"the reference projection cannot invent an edge absent from encrypted source headers");
+  await assert.rejects(()=>sql(
+    "UPDATE crm_email_observation_references SET referenced_message_key=? WHERE tenant='tenant-a' AND account_id=? AND message_key=?",
+    observationHash("message","<tampered@example.test>"),emailId,childObservation,
+  ),"the reference projection is immutable");
+  await assert.rejects(()=>sql(
+    "DELETE FROM crm_email_observation_references WHERE tenant='tenant-a' AND account_id=? AND message_key=?",
+    emailId,childObservation,
+  ),"the reference projection cannot be deleted independently of its source observation");
   const observedPage=await fixtureRpc(dispatch,emailRpc.listEmailObservations,owner,{accountId:emailId,page:{pageSize:1}});
   assert.equal(observedPage.body.observations[0]?.observationId,childObservation);
   assert.equal(observedPage.body.observations[0]?.rootMessageId,parentMessageId);

@@ -126,12 +126,17 @@ or modified by Communications. Explicitly associated drafts contribute their
 record references to the existing verified Privacy scope.
 
 Stored Email observations are distinct from local drafts. Their encrypted
-headers resolve RFC Message-ID/References within the exact mailbox; missing
-ancestors and ambiguous threads remain explicit. The Inbox supports exact,
-case-sensitive Message-ID search using the mailbox-scoped keyed index after
-live access checks. No subject/body search or plaintext search index is
-provided. A local reply may refer to a stored inbound observation but remains
-unsent. Optional attachment metadata distinguishes unknown inventory from
-observed empty inventory, uses opaque message-scoped identifiers, and never
-claims file bytes, scanning, download authority or external delivery. The
-storage fixtures exercise reads, not a configured Email ingress adapter.
+headers resolve RFC Message-ID/References within the exact mailbox; an
+immutable, indexed reference projection supports ancestor and descendant
+traversal without scanning plaintext or matching subjects. Inbox pages expose
+the resolved root/state for thread grouping, and a detail read returns the
+complete chronologically ordered set of messages that resolve to that root.
+Missing ancestors and conflicting roots remain explicit and isolated; identical
+subjects never merge. The Inbox supports exact, case-sensitive Message-ID
+search using the mailbox-scoped keyed index after live access checks. No
+subject/body search or plaintext search index is provided. A local reply may
+refer to a stored inbound observation but remains unsent. Optional attachment
+metadata distinguishes unknown inventory from observed empty inventory, uses
+opaque message-scoped identifiers, and never claims file bytes, scanning,
+download authority or external delivery. The storage fixtures exercise reads,
+not a configured Email ingress adapter.

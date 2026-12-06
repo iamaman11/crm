@@ -330,6 +330,13 @@ CREATE TABLE crm_email_observation_references (
 );
 CREATE INDEX crm_email_observation_reference_child
   ON crm_email_observation_references(tenant,account_id,message_key,referenced_message_key);
+CREATE TRIGGER crm_email_observation_reference_insert_guard BEFORE INSERT ON crm_email_observation_references BEGIN
+  SELECT CASE WHEN NOT EXISTS(
+    SELECT 1 FROM crm_email_observations o
+    JOIN json_each(o.reference_keys) r ON r.value=NEW.referenced_message_key
+    WHERE o.tenant=NEW.tenant AND o.account_id=NEW.account_id AND o.message_key=NEW.message_key
+  ) THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_INVALID') END;
+END;
 CREATE TRIGGER crm_email_observation_reference_project AFTER INSERT ON crm_email_observations BEGIN
   INSERT OR IGNORE INTO crm_email_observation_references(
     tenant,account_id,referenced_message_key,message_key

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createCipheriv,createHmac,randomBytes,randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Page,Response} from "playwright";
 import type {BrowserSql} from "./browser-boundaries.mts";
@@ -42,6 +43,35 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   const accountId=String(account.account_id);
   const accountHash="telegram?channel=email&accountId="+encodeURIComponent(accountId);
   const manageHash=accountHash+"&manage=1";
+  // Seed two encrypted, adapter-observed RFC messages for the signed Chromium
+  // read path. This is storage evidence only; no provider is contacted.
+  const observationDomain="crm-email-observation-v1";
+  const observationIndex="crm-email-observation-index-v1";
+  const deriveObservationKey=(domain:string)=>createHmac("sha256",Buffer.from("47".repeat(32),"hex"))
+    .update([domain,tenantA,accountId,"1"].join("\0")).digest();
+  const observationHash=(kind:string,value:string)=>createHmac("sha256",deriveObservationKey(observationIndex))
+    .update([kind,value].join("\0")).digest("hex");
+  const rootMessageId="<browser-root-"+runId+"@example.test>";
+  const childMessageId="<browser-child-"+runId+"@example.test>";
+  const rootBody="Browser thread root "+runId;
+  const childBody="Browser thread reply "+runId;
+  const seedObservation=async(messageId:string,bodyText:string,references:string[],occurredAt:number)=>{
+    const sourceId="browser-email-observation-"+randomUUID();
+    const key=observationHash("message",messageId);
+    const nonce=randomBytes(12);
+    const cipher=createCipheriv("aes-256-gcm",deriveObservationKey(observationDomain),nonce);
+    cipher.setAAD(Buffer.from([observationDomain,tenantA,accountId,key].join("\0")));
+    const payload={message_id:messageId,source_id:sourceId,sender:"sender@example.test",
+      recipients:[address],subject:"Browser RFC thread "+runId,body:bodyText,in_reply_to:[],references};
+    const bytes=Buffer.concat([cipher.update(JSON.stringify(payload),"utf8"),cipher.final(),cipher.getAuthTag()]);
+    await sql("INSERT INTO crm_email_observations(tenant,account_id,message_key,source_key,direction,occurred_at,observed_at,reference_keys,ciphertext,nonce,key_version) "+
+      "VALUES(?,?,?,?,'inbound',?,?,?,X'"+bytes.toString("hex")+"',X'"+nonce.toString("hex")+"',1)",
+      tenantA,accountId,key,observationHash("source",sourceId),occurredAt,occurredAt,
+      JSON.stringify(references.map(id=>observationHash("message",id))));
+    return key;
+  };
+  await seedObservation(rootMessageId,rootBody,[],100);
+  await seedObservation(childMessageId,childBody,[rootMessageId],200);
   await navigate(manageHash,"Email");
   const recipient=page.getByRole("combobox",{name:"Получатель права Email",exact:true});
   await expect(recipient).toBeEnabled();
@@ -57,6 +87,23 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await navigate(accountHash,"Email");
   await expect(page).toHaveURL(new RegExp("#"+accountHash.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"$"));
   checkpoint("W8A Email account route committed");
+  const threadButton=page.getByRole("button",{name:/Browser RFC thread/});
+  await expect(threadButton).toContainText("Цепочка · 2 писем на странице");
+  await threadButton.click();
+  await page.getByText(rootBody,{exact:true}).waitFor();
+  await page.getByText(childBody,{exact:true}).waitFor();
+  checkpoint("W8A Email Inbox groups exact RFC references and opens complete thread");
+  await reloadDocument();
+  await page.getByText(rootBody,{exact:true}).waitFor();
+  await page.getByText(childBody,{exact:true}).waitFor();
+  await page.setViewportSize({width:390,height:844});
+  await expect(page.getByText(rootBody,{exact:true})).toBeVisible();
+  await expect(page.getByText(childBody,{exact:true})).toBeVisible();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),
+    "Email thread detail must not overflow on mobile");
+  await page.setViewportSize({width:1280,height:720});
+  checkpoint("W8A Email full thread survives reload and mobile layout");
+  await navigate(accountHash,"Email");
   await page.getByRole("heading",{name:"Новый черновик Email",exact:true}).waitFor();
   checkpoint("W8A Email draft composer mounted");
   const to=page.getByRole("textbox",{name:"Кому",exact:true});
