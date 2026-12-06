@@ -315,6 +315,35 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(oldCost.body.item?.costSchedule?.costs[0]?.unitAmount?.minorUnits,3n);
   assert.equal(newCost.body.item?.costSchedule?.costs[0]?.unitAmount?.minorUnits,6n);
   await verifyBrowser(f,quoteId);
+  // Reprice a stale lineage against exact new published item and Price Book versions.
+  const nextBookVersion="quote-bv-"+randomUUID();
+  await fixtureRpc(dispatch,catalog.createPriceBookVersion,admin,{priceBookId:bookId,versionId:nextBookVersion,name:"Economics v2",minimumMarginBps:3000,precondition:pre(1n)});
+  await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
+    priceEntryId:"quote-entry-"+randomUUID(),priceBookId:bookId,priceBookVersionId:nextBookVersion,
+    catalogItemId:itemId,catalogItemVersionId:nextItemVersion,unitAmount:{minorUnits:5n,currencyCode:"USD"},
+    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(2n)
+  });
+  await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:nextBookVersion,precondition:pre(2n)});
+  const newDraft={...draft,priceBookVersionId:nextBookVersion,lines:[{
+    catalogItemId:itemId,catalogItemVersionId:nextItemVersion,quantity:"1",discountBps:0
+  }]};
+  const revised=await fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId:staleAcceptanceId,draft:newDraft,precondition:pre(3n)});
+  assert.equal(revised.body.quote?.revision,2n);
+  const loss=revised.body.quote?.calculation?.economics;
+  assert.equal(loss?.costAmount?.minorUnits,6n);
+  assert.equal(loss?.grossMarginAmount?.minorUnits,-1n);
+  assert.equal(loss?.marginPercent,"-20.00");
+  assert.equal(loss?.minimumMarginBps,3000);
+  assert.equal(loss?.assessment,MarginAssessment.BELOW_THRESHOLD);
+  assert.equal(revised.body.quote?.calculation?.reviewRequired,true);
+  const costComparison=await fixtureRpc(dispatch,rpc.compareQuoteRevisions,viewer,{quoteId:staleAcceptanceId,beforeRevision:1n,afterRevision:2n});
+  assert.equal(costComparison.body.before?.calculation?.economics?.costAmount?.minorUnits,3n);
+  assert.equal(costComparison.body.after?.calculation?.economics?.costAmount?.minorUnits,6n);
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:staleAcceptanceId,precondition:pre(4n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId:staleAcceptanceId,precondition:pre(5n)})).status,403);
+  const denied=await fixtureRpc(dispatch,rpc.rejectQuote,reviewer,{quoteId:staleAcceptanceId,reason:"Margin below approved threshold",precondition:pre(5n)});
+  assert.equal(denied.body.quote?.status,QuoteStatus.REJECTED);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId,revision:1n})).body.quote?.calculation,calc);
   return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:approvalRaceId,cancellationQuoteId,browserQuoteId};
 }
 
@@ -428,6 +457,29 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       await validate("cpu-x86,os-linux");
       await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
       await catalogPage.getByText("Проверенная версия: "+catalog.configurationVersionId+" · товар: "+catalog.itemVersion,{exact:true}).waitFor();
+      const savedCost=catalogPage.getByRole("region",{name:"Сохранённая себестоимость"});
+      await savedCost.getByText(/fixture-cost-v1/).waitFor();
+      const sku="COST-"+randomUUID().slice(0,8);
+      const newItemForm=catalogPage.locator("form").filter({has:catalogPage.getByRole("heading",{name:"Новая позиция",exact:true})});
+      await newItemForm.getByLabel("Артикул / код",{exact:true}).fill(sku);
+      await newItemForm.getByLabel("Название",{exact:true}).fill("Governed zero cost");
+      await newItemForm.getByRole("button",{name:"Добавить интервал себестоимости",exact:true}).click();
+      await newItemForm.getByLabel("Себестоимость, minor units 1",{exact:true}).fill("0");
+      await newItemForm.getByLabel("Источник себестоимости 1",{exact:true}).fill("browser-zero-cost");
+      const itemPublished=catalogPage.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/PublishCatalogItem")&&r.request().method()==="POST");
+      await newItemForm.getByRole("button",{name:"Создать и опубликовать",exact:true}).click();
+      assert.equal((await itemPublished).status(),200);
+      const createdCost=(await f.sql("SELECT cost_schedule FROM crm_catalog_item_versions WHERE tenant=? AND sku=?","tenant-a",sku))[0];
+      assert.equal(JSON.parse(String(createdCost?.cost_schedule)).costs[0].unit_amount_minor_units,0);
+      assert.equal(JSON.parse(String(createdCost?.cost_schedule)).costs[0].source_reference,"browser-zero-cost");
+      const bookName="Browser margin "+randomUUID().slice(0,8);
+      await catalogPage.getByLabel("Название прайс-листа",{exact:true}).fill(bookName);
+      await catalogPage.getByLabel("Минимальная маржа (bps)",{exact:true}).fill("3000");
+      const bookCreated=catalogPage.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/CreatePriceBook")&&r.request().method()==="POST");
+      await catalogPage.getByRole("button",{name:"Создать прайс-лист",exact:true}).click();
+      assert.equal((await bookCreated).status(),200);
+      const persistedRule=(await f.sql("SELECT minimum_margin_bps FROM crm_catalog_price_book_versions WHERE tenant=? AND name=?","tenant-a",bookName))[0];
+      assert.equal(Number(persistedRule?.minimum_margin_bps),3000);
     } finally {await catalogContext.close();}
     const route=f.base+"/#sales/"+encodeURIComponent(f.dealId);
     const open=async(token:string)=>{
@@ -498,6 +550,8 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
         assert.equal(persistedConfiguration[0]?.configuration_id,catalog.configurationId);
         assert.equal(persistedConfiguration[0]?.configuration_version_id,catalog.configurationVersionId);
         await author.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        await author.section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
+        await author.section.getByText(/Валовая маржа:.*25[.]00 %/).first().waitFor();
         submitRequest=await clickRpc(author.page,author.section.getByRole("button",{name:"Отправить на согласование",exact:true}),"SubmitQuote");
         await author.section.getByRole("button",{name:new RegExp(quoteId+" · На согласовании")}).waitFor();
         assert.equal(await author.section.getByRole("button",{name:"Согласовать",exact:true}).count(),0);
