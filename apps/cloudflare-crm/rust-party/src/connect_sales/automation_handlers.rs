@@ -69,6 +69,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 .unwrap_or_default(),
             approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
             approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
+            approval_join_any: if policy.is_some_and(|value| value.join_any) { 1 } else { 0 },
             conditions_json: Self::conditions_input(input.conditions.as_option())?,
             wait_after_seconds: input.wait_after_seconds,
             retry_attempt_limit: input.retry_attempt_limit,
@@ -108,6 +109,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
         let decision = match input.decision {
             buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_APPROVE) => "approve",
             buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_REJECT) => "reject",
+            buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_DELEGATE) => "delegate",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID",
@@ -123,6 +125,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 source_id: &input.source_id,
                 task_id: &input.expected_task_id,
                 decision,
+                delegate_email: &input.delegate_email,
             },
             &key,
             &self.request_id,
@@ -521,6 +524,7 @@ impl AutomationV2Service {
             None => Ok(Decision::AUTOMATION_APPROVAL_DECISION_UNSPECIFIED),
             Some("approve") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_APPROVE),
             Some("reject") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_REJECT),
+            Some("delegate") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_DELEGATE),
             _ => Err(ConnectError::internal(
                 "AUTOMATION_APPROVAL_DECISION_INVALID",
             )),
@@ -536,6 +540,7 @@ impl AutomationV2Service {
             decision: Self::approval_decision(Some(&row.decision))?.into(),
             decided_at_unix_millis: row.decided_at_unix_millis,
             original_request_id: row.request_id.clone(),
+            delegate_email: row.delegate_email.clone(),
             ..Default::default()
         })
     }
@@ -564,6 +569,9 @@ impl AutomationV2Service {
             mode: Self::approval_mode(&row.mode)?.into(),
             first_approver: row.first_approver.clone(),
             second_approver: row.second_approver.clone(),
+            join_any: row.join_any == 1,
+            first_delegate: row.first_delegate.clone(),
+            second_delegate: row.second_delegate.clone(),
             first_decision: Self::approval_decision(row.first_decision.as_deref())?.into(),
             second_decision: Self::approval_decision(row.second_decision.as_deref())?.into(),
             not_before_unix_millis: row.not_before_unix_millis,
@@ -611,6 +619,7 @@ impl AutomationV2Service {
                     second_approver: row.second_approver.clone(),
                     delay_seconds: row.approval_delay_seconds,
                     expiry_seconds: row.approval_expiry_seconds,
+                    join_any: row.approval_join_any == 1,
                     ..Default::default()
                 })
             }
@@ -636,6 +645,9 @@ impl AutomationV2Service {
             "source_stale" => Kind::AUTOMATION_STEP_KIND_SOURCE_STALE,
             "condition_false" => Kind::AUTOMATION_STEP_KIND_CONDITION_FALSE,
             "condition_unknown" => Kind::AUTOMATION_STEP_KIND_CONDITION_UNKNOWN,
+            "approval_delegated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_DELEGATED,
+            "approval_granted" => Kind::AUTOMATION_STEP_KIND_APPROVAL_GRANTED,
+            "approval_rejected" => Kind::AUTOMATION_STEP_KIND_APPROVAL_REJECTED,
             _ => return Err(ConnectError::internal("AUTOMATION_STEP_KIND_INVALID")),
         };
         Ok(auto_wire::AutomationStepEvent {

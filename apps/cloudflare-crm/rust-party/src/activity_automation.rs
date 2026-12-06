@@ -51,6 +51,8 @@ pub(super) struct RuleRow {
     #[serde(default)]
     pub approval_expiry_seconds: i64,
     #[serde(default)]
+    pub approval_join_any: i64,
+    #[serde(default)]
     pub conditions_json: String,
     #[serde(default)]
     pub wait_after_seconds: i64,
@@ -78,6 +80,8 @@ pub(super) struct RuleInput {
     pub approval_delay_seconds: i64,
     #[serde(skip_serializing_if = "zero")]
     pub approval_expiry_seconds: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub approval_join_any: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub conditions_json: String,
     #[serde(skip_serializing_if = "zero")]
@@ -103,6 +107,9 @@ pub(super) struct ApprovalGateRow {
     pub mode: String,
     pub first_approver: String,
     pub second_approver: String,
+    pub join_any: i64,
+    pub first_delegate: String,
+    pub second_delegate: String,
     pub first_decision: Option<String>,
     pub second_decision: Option<String>,
     pub not_before_unix_millis: i64,
@@ -122,6 +129,7 @@ pub(super) struct ApprovalDecisionRow {
     pub digest: String,
     pub request_id: String,
     pub decided_at_unix_millis: i64,
+    pub delegate_email: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -284,6 +292,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         || input.due_after_seconds > 31_536_000
         || !(0..=31_536_000).contains(&input.wait_after_seconds)
         || !(0..=MAX_ATTEMPTS).contains(&input.retry_attempt_limit)
+        || !(0..=1).contains(&input.approval_join_any)
         || !(0..=3600).contains(&input.retry_delay_seconds)
         || (input.wait_after_seconds > 0 && trigger == AutomationTrigger::InteractionCreated)
         || input.assignee_email.starts_with("service:")
@@ -297,6 +306,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         second_approver: input.second_approver.clone(),
         delay_seconds: input.approval_delay_seconds,
         expiry_seconds: input.approval_expiry_seconds,
+        join_any: input.approval_join_any == 1,
     };
     approval
         .validate(trigger == AutomationTrigger::DealCreated)
@@ -337,6 +347,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         second_approver: row.second_approver.clone(),
         approval_delay_seconds: row.approval_delay_seconds,
         approval_expiry_seconds: row.approval_expiry_seconds,
+        approval_join_any: row.approval_join_any,
         conditions_json: row.conditions_json.clone(),
         wait_after_seconds: row.wait_after_seconds,
         retry_attempt_limit: row.retry_attempt_limit,
@@ -387,7 +398,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -449,9 +460,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),?,?,?,?)",
@@ -462,7 +473,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -484,6 +495,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.second_approver),
             JsValue::from_f64(input.approval_delay_seconds as f64),
             JsValue::from_f64(input.approval_expiry_seconds as f64),
+            JsValue::from_f64(input.approval_join_any as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
@@ -506,6 +518,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.second_approver),
             JsValue::from_f64(input.approval_delay_seconds as f64),
             JsValue::from_f64(input.approval_expiry_seconds as f64),
+            JsValue::from_f64(input.approval_join_any as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
@@ -555,7 +568,7 @@ pub(super) async fn list_rules(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[
@@ -625,6 +638,7 @@ const RUN_SELECT: &str = concat!(
     "a.cancel_key,a.cancel_request_id,a.cancelled_by,a.cancelled_at_unix_millis,",
     "g.gate_status AS approval_status,CASE WHEN g.run_seq IS NULL THEN NULL ELSE json_object(",
     "'mode',g.mode,'first_approver',g.first_approver,'second_approver',g.second_approver,",
+    "'join_any',g.join_any,'first_delegate',g.first_delegate,'second_delegate',g.second_delegate,",
     "'first_decision',g.first_decision,'second_decision',g.second_decision,",
     "'not_before_unix_millis',g.not_before_unix_millis,'expires_at_unix_millis',g.expires_at_unix_millis,",
     "'gate_status',g.gate_status,'pinned_subject',json_extract(a.task_intent,'$.subject'),",
@@ -1985,6 +1999,7 @@ pub(super) struct ApprovalDecisionInput<'a> {
     pub source_id: &'a str,
     pub task_id: &'a str,
     pub decision: &'a str,
+    pub delegate_email: &'a str,
 }
 pub(super) struct ApprovalDecisionSaved {
     pub run: RunRow,
@@ -2000,10 +2015,15 @@ async fn decision_receipt(
     bind(
         db,
         concat!(
-            "SELECT run_seq,slot,actor,decision,digest,request_id,decided_at_unix_millis",
-            " FROM crm_activity_automation_approval_decisions WHERE tenant=? AND idem_key=?"
+            "SELECT run_seq,slot,actor,decision,digest,request_id,decided_at_unix_millis,'' AS delegate_email",
+            " FROM crm_activity_automation_approval_decisions WHERE tenant=? AND idem_key=?",
+            " UNION ALL SELECT run_seq,slot,actor,'delegate',digest,request_id,decided_at_unix_millis,delegate_email",
+            " FROM crm_activity_automation_approval_delegations WHERE tenant=? AND idem_key=?"
         ),
-        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(key),
+            JsValue::from_str(tenant), JsValue::from_str(key),
+        ],
     )
     .map_err(|_| storage())?
     .first::<ApprovalDecisionRow>(None)
@@ -2029,7 +2049,15 @@ pub(super) async fn decide_approval(
     key: &str,
     request_id: &str,
 ) -> Result<ApprovalDecisionSaved, ConnectError> {
-    if input.rule_version < 1 || !matches!(input.decision, "approve" | "reject") {
+    let delegating = input.decision == "delegate";
+    if input.rule_version < 1
+        || !matches!(input.decision, "approve" | "reject" | "delegate")
+        || (delegating && (input.delegate_email.len() < 3 || input.delegate_email.len() > 254
+            || input.delegate_email.trim() != input.delegate_email
+            || input.delegate_email.to_ascii_lowercase().starts_with("service:")
+            || input.delegate_email.chars().any(char::is_control)))
+        || (!delegating && !input.delegate_email.is_empty())
+    {
         return Err(invalid("ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID"));
     }
     let tenant = &principal.tenant;
@@ -2060,9 +2088,19 @@ pub(super) async fn decide_approval(
     let gate = run.approval_gate()?.ok_or_else(|| {
         ConnectError::failed_precondition("AUTOMATION_APPROVAL_GATE_NOT_CONFIGURED")
     })?;
-    let slot = if actor == &gate.first_approver {
+    let first = if delegating || gate.first_delegate.is_empty() {
+        &gate.first_approver
+    } else {
+        &gate.first_delegate
+    };
+    let second = if delegating || gate.second_delegate.is_empty() {
+        &gate.second_approver
+    } else {
+        &gate.second_delegate
+    };
+    let slot = if actor == first {
         1
-    } else if actor == &gate.second_approver && gate.mode != "single" {
+    } else if actor == second && gate.mode != "single" {
         2
     } else {
         return Err(ConnectError::permission_denied(
@@ -2070,22 +2108,23 @@ pub(super) async fn decide_approval(
         ));
     };
     // The pinned run identity and exact immutable Task payload bind the decision.
+    let mut intent = json!([
+        "decide_automation_approval",
+        actor,
+        run.rule_id,
+        run.rule_version,
+        run.source_event_id,
+        run.task_id,
+        run.task_intent,
+        slot,
+        input.decision
+    ]);
+    if delegating {
+        intent.as_array_mut().ok_or_else(storage)?.push(json!(input.delegate_email));
+    }
     let digest = format!(
         "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&json!([
-                "decide_automation_approval",
-                actor,
-                run.rule_id,
-                run.rule_version,
-                run.source_event_id,
-                run.task_id,
-                run.task_intent,
-                slot,
-                input.decision
-            ]))
-            .map_err(|_| storage())?
-        )
+        Sha256::digest(serde_json::to_vec(&intent).map_err(|_| storage())?)
     );
     let verify = |prior: &ApprovalDecisionRow| {
         if prior.digest == digest
@@ -2107,6 +2146,8 @@ pub(super) async fn decide_approval(
         });
     }
     if gate.gate_status != "waiting_approval"
+        || (delegating && ((slot == 1 && !gate.first_delegate.is_empty())
+            || (slot == 2 && !gate.second_delegate.is_empty())))
         || (slot == 1 && gate.first_decision.is_some())
         || (slot == 2
             && (gate.second_decision.is_some()
@@ -2116,7 +2157,51 @@ pub(super) async fn decide_approval(
             "AUTOMATION_APPROVAL_DECISION_NOT_ALLOWED",
         ));
     }
-    let _write = bind(
+    let _write = if delegating {
+        if input.delegate_email == gate.first_approver
+            || input.delegate_email == gate.second_approver
+            || input.delegate_email == gate.first_delegate
+            || input.delegate_email == gate.second_delegate
+        {
+            return Err(invalid("AUTOMATION_DELEGATE_NOT_DISTINCT"));
+        }
+        let member = bind(
+            db,
+            "SELECT version FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin'",
+            &[JsValue::from_str(tenant), JsValue::from_str(input.delegate_email)],
+        )
+        .map_err(|_| storage())?
+        .first::<serde_json::Value>(None)
+        .await
+        .map_err(|_| storage())?;
+        let version = member
+            .and_then(|value| value.get("version").and_then(serde_json::Value::as_i64))
+            .ok_or_else(|| invalid("AUTOMATION_DELEGATE_NOT_ADMIN"))?;
+        bind(
+            db,
+            concat!(
+                "INSERT INTO crm_activity_automation_approval_delegations",
+                "(tenant,run_seq,slot,actor,delegate_email,delegate_member_version,idem_key,digest,request_id,decided_at_unix_millis)",
+                " VALUES(?,?,?,?,?,?,?,?,?,CAST(strftime('%s','now') AS INTEGER)*1000+",
+                "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) ON CONFLICT DO NOTHING"
+            ),
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_f64(run.seq as f64),
+                JsValue::from_f64(slot as f64),
+                JsValue::from_str(actor),
+                JsValue::from_str(input.delegate_email),
+                JsValue::from_f64(version as f64),
+                JsValue::from_str(key),
+                JsValue::from_str(&digest),
+                JsValue::from_str(request_id),
+            ],
+        )
+        .map_err(|_| storage())?
+        .run()
+        .await
+    } else {
+        bind(
         db,
         concat!(
             "INSERT INTO crm_activity_automation_approval_decisions",
@@ -2137,7 +2222,8 @@ pub(super) async fn decide_approval(
     )
     .map_err(|_| storage())?
     .run()
-    .await;
+    .await
+    };
     if let Some(prior) = decision_receipt(db, tenant, key).await? {
         verify(&prior)?;
         let replayed = prior.request_id != request_id;
@@ -2158,6 +2244,8 @@ pub(super) async fn decide_approval(
         .ok_or_else(storage)?;
     let gate = fresh.approval_gate()?.ok_or_else(storage)?;
     if gate.gate_status != "waiting_approval"
+        || (delegating && ((slot == 1 && !gate.first_delegate.is_empty())
+            || (slot == 2 && !gate.second_delegate.is_empty())))
         || (slot == 1 && gate.first_decision.is_some())
         || (slot == 2 && gate.second_decision.is_some())
     {

@@ -41,6 +41,7 @@ pub struct ApprovalPolicy {
     pub second_approver: String,
     pub delay_seconds: i64,
     pub expiry_seconds: i64,
+    pub join_any: bool,
 }
 
 fn invalid() -> SdkError {
@@ -67,6 +68,7 @@ impl ApprovalPolicy {
                 && self.second_approver.is_empty()
                 && self.delay_seconds == 0
                 && self.expiry_seconds == 0
+                && !self.join_any
             {
                 Ok(())
             } else {
@@ -81,6 +83,7 @@ impl ApprovalPolicy {
             ApprovalMode::None => false,
         };
         if !deal_created
+            || (self.join_any && self.mode != ApprovalMode::Parallel)
             || !human_identity(&self.first_approver)
             || !second_valid
             || self.delay_seconds < 0
@@ -108,6 +111,7 @@ mod tests {
             },
             delay_seconds: 10,
             expiry_seconds: 60,
+            join_any: false,
         }
     }
 
@@ -125,6 +129,11 @@ mod tests {
             assert_eq!(ApprovalMode::from_code(mode.code()).unwrap(), mode);
         }
         assert!(ApprovalMode::from_code("unknown").is_err());
+        let mut any = policy(ApprovalMode::Parallel);
+        any.join_any = true;
+        assert!(any.validate(true).is_ok());
+        any.mode = ApprovalMode::Serial;
+        assert!(any.validate(true).is_err());
     }
 
     #[test]

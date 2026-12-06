@@ -14,7 +14,7 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_DEAL_CREATED = 3;
 }
 
-// A bounded, immutable, all-of approval policy for Deal-created follow-up.
+// A bounded, immutable approval policy for Deal-created follow-up.
 enum AutomationApprovalMode {
   AUTOMATION_APPROVAL_MODE_UNSPECIFIED = 0;
   AUTOMATION_APPROVAL_MODE_SINGLE = 1;
@@ -27,11 +27,15 @@ message AutomationApprovalPolicy {
   string second_approver = 3;
   int64 delay_seconds = 4;
   int64 expiry_seconds = 5;
+  // Only for PARALLEL: either approval suffices; both rejections reject.
+  bool join_any = 6;
 }
 enum AutomationApprovalDecision {
   AUTOMATION_APPROVAL_DECISION_UNSPECIFIED = 0;
   AUTOMATION_APPROVAL_DECISION_APPROVE = 1;
   AUTOMATION_APPROVAL_DECISION_REJECT = 2;
+  // Transfer an undecided slot, not a vote and not a permission grant.
+  AUTOMATION_APPROVAL_DECISION_DELEGATE = 3;
 }
 enum AutomationApprovalGateStatus {
   AUTOMATION_APPROVAL_GATE_STATUS_UNSPECIFIED = 0;
@@ -59,6 +63,9 @@ message AutomationApprovalGate {
   string pinned_subject = 9;
   string pinned_assignee_email = 10;
   optional int64 pinned_due_at_unix_nanos = 11;
+  bool join_any = 12;
+  string first_delegate = 13;
+  string second_delegate = 14;
 }
 // Conditions use only frozen source facts. OR of AND groups with explicit
 // negation; incompatible operands and unknown enum values are rejected.
@@ -203,6 +210,9 @@ enum AutomationStepKind {
   AUTOMATION_STEP_KIND_SOURCE_STALE = 11;
   AUTOMATION_STEP_KIND_CONDITION_FALSE = 12;
   AUTOMATION_STEP_KIND_CONDITION_UNKNOWN = 13;
+  AUTOMATION_STEP_KIND_APPROVAL_DELEGATED = 14;
+  AUTOMATION_STEP_KIND_APPROVAL_GRANTED = 15;
+  AUTOMATION_STEP_KIND_APPROVAL_REJECTED = 16;
 }
 message AutomationStepEvent {
   AutomationStepKind kind = 1;
@@ -294,6 +304,7 @@ message DecideAutomationApprovalRequest {
   string expected_task_id = 4;
   AutomationApprovalDecision decision = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
+  string delegate_email = 7;
 }
 message AutomationApprovalDecisionEvidence {
   int32 slot = 1;
@@ -301,6 +312,7 @@ message AutomationApprovalDecisionEvidence {
   AutomationApprovalDecision decision = 3;
   int64 decided_at_unix_millis = 4;
   string original_request_id = 5;
+  string delegate_email = 6;
 }
 message DecideAutomationApprovalResponse {
   AutomationRun run = 1;
