@@ -1,5 +1,5 @@
 //! Canonical sales pipeline aggregate. No HTML/SQL-specific rules live here.
-use crate::{Deal, PipelineId, StageId, StageTransitionPolicy};
+use crate::{Deal, PipelineId, ReasonCode, StageId, StageTransitionPolicy};
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -97,6 +97,10 @@ pub struct StageRules {
     /// Unset preserves the original permission to skip forward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_skip: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_regression: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_skip_reason: Option<bool>,
 }
 
 impl PipelineStage {
@@ -279,7 +283,11 @@ impl SalesPipeline {
             .iter()
             .find(|stage| !stage.archived && stage.ordinal > source.ordinal);
         StageTransitionPolicy {
-            allow_regression: false,
+            allow_regression: source
+                .rules
+                .as_ref()
+                .and_then(|rules| rules.allow_regression)
+                .unwrap_or(false),
             allow_skip: source
                 .rules
                 .as_ref()
@@ -287,6 +295,29 @@ impl SalesPipeline {
                 .unwrap_or(true)
                 || next_active.is_some_and(|stage| stage.stage_id == target.stage_id),
         }
+    }
+
+    /// Every regression and configured skip over active stages needs a reason.
+    /// Archived slots are not skipped business steps.
+    pub fn check_transition_reason(
+        &self,
+        source: &PipelineStage,
+        target: &PipelineStage,
+        reason: Option<&ReasonCode>,
+    ) -> Result<(), SdkError> {
+        let regression = target.ordinal < source.ordinal;
+        let skip = self.stages.iter().any(|stage| {
+            !stage.archived && stage.ordinal > source.ordinal && stage.ordinal < target.ordinal
+        });
+        let requires_skip_reason = source
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.require_skip_reason)
+            .unwrap_or(false);
+        if reason.is_none() && (regression || (skip && requires_skip_reason)) {
+            return Err(conflict("SALES_STAGE_TRANSITION_REASON_REQUIRED"));
+        }
+        Ok(())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, SdkError> {
@@ -380,6 +411,8 @@ mod tests {
                 admin_only: false,
             }),
             allow_skip: Some(false),
+            allow_regression: None,
+            require_skip_reason: None,
         });
         stages[1].archived = true;
         stages.push(PipelineStageInput {
@@ -409,6 +442,67 @@ mod tests {
             !decoded
                 .transition_policy(source, decoded.stage("review").unwrap())
                 .allow_skip
+        );
+    }
+
+    #[test]
+    fn regression_and_configured_skip_require_explicit_reason() {
+        let mut stages = draft();
+        stages[0].rules = Some(StageRules {
+            entry: None,
+            exit: None,
+            allow_skip: Some(true),
+            allow_regression: None,
+            require_skip_reason: Some(true),
+        });
+        stages[1].rules = Some(StageRules {
+            entry: None,
+            exit: None,
+            allow_skip: None,
+            allow_regression: Some(true),
+            require_skip_reason: None,
+        });
+        stages.push(PipelineStageInput {
+            stage_id: "proposal".into(),
+            name: "Proposal".into(),
+            probability_basis_points: 7000,
+            archived: false,
+            rules: None,
+        });
+        let pipeline = SalesPipeline::create("rules".into(), "Rules".into(), stages).unwrap();
+        let initial = pipeline.stage("lead").unwrap();
+        let qualified = pipeline.stage("qualified").unwrap();
+        let proposal = pipeline.stage("proposal").unwrap();
+        let reason = ReasonCode::try_new("customer.reconsidered").unwrap();
+        assert!(
+            pipeline
+                .transition_policy(qualified, initial)
+                .allow_regression
+        );
+        assert!(
+            pipeline
+                .check_transition_reason(qualified, initial, None)
+                .is_err()
+        );
+        assert!(
+            pipeline
+                .check_transition_reason(qualified, initial, Some(&reason))
+                .is_ok()
+        );
+        assert!(
+            pipeline
+                .check_transition_reason(initial, qualified, None)
+                .is_ok()
+        );
+        assert!(
+            pipeline
+                .check_transition_reason(initial, proposal, None)
+                .is_err()
+        );
+        assert!(
+            pipeline
+                .check_transition_reason(initial, proposal, Some(&reason))
+                .is_ok()
         );
     }
 

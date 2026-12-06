@@ -81,6 +81,8 @@ pub(super) struct StageInput {
     pub(super) stage_id: String,
     pub(super) status: StatusInput,
     pub(super) close_reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) transition_reason_code: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1640,6 +1642,7 @@ async fn stage_mutation(
     if let Err(error) = source_stage.check_exit(&deal, admin) {
         return Ok(rejected_sdk(error));
     }
+    let mut transition_reason = None;
     let outcome = match input {
         StageMutation::Move(value) => {
             if !matches!(value.status, StatusInput::Open) {
@@ -1677,6 +1680,27 @@ async fn stage_mutation(
                 },
                 None => None,
             };
+            let move_reason = match value
+                .transition_reason_code
+                .map(ReasonCode::try_new)
+                .transpose()
+            {
+                Ok(value) => value,
+                Err(error) => return Ok(rejected_sdk(error)),
+            };
+            let policy = pipeline.transition_policy(source_stage, catalog_stage);
+            if target.ordinal() < source_stage.ordinal && !policy.allow_regression {
+                return Ok(rejected(
+                    "SALES_STAGE_REGRESSION_FORBIDDEN",
+                    ErrorCategory::Conflict,
+                ));
+            }
+            if let Err(error) =
+                pipeline.check_transition_reason(source_stage, catalog_stage, move_reason.as_ref())
+            {
+                return Ok(rejected_sdk(error));
+            }
+            transition_reason = move_reason;
             let default_probability =
                 match BasisPoints::try_new(catalog_stage.probability_basis_points) {
                     Ok(value) => value,
@@ -1689,7 +1713,7 @@ async fn stage_mutation(
                 target_status: DealStatus::Open,
                 close_reason_code: reason,
                 occurred_at_unix_nanos: now_nanos(),
-                policy: pipeline.transition_policy(source_stage, catalog_stage),
+                policy,
             })
         }
         StageMutation::Close(value) => {
@@ -1738,7 +1762,7 @@ async fn stage_mutation(
         }
     };
     let mut update_sql = String::from(
-        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action=? WHERE tenant=? AND id=? AND version=?",
+        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action=?,last_reason_code=? WHERE tenant=? AND id=? AND version=?",
     );
     let mut update_values = vec![
         JsValue::from_str(&saved),
@@ -1748,6 +1772,9 @@ async fn stage_mutation(
         JsValue::from_str(trace),
         JsValue::from_str(actor),
         JsValue::from_str("sales_deals.advance"),
+        transition_reason
+            .as_ref()
+            .map_or(JsValue::NULL, |reason| JsValue::from_str(reason.as_str())),
         JsValue::from_str(tenant),
         JsValue::from_str(id),
         JsValue::from_f64(expected_version as f64),

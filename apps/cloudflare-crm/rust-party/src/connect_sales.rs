@@ -1567,6 +1567,8 @@ impl SalesV2Service {
                         entry: rules.entry.as_option().map(Self::stage_criteria),
                         exit: rules.exit.as_option().map(Self::stage_criteria),
                         allow_skip: rules.allow_skip,
+                        allow_regression: rules.allow_regression,
+                        require_skip_reason: rules.require_skip_reason,
                     }),
                 })
             })
@@ -1603,6 +1605,8 @@ impl SalesV2Service {
                             entry: rules.entry.as_ref().map(Self::stage_criteria_wire).into(),
                             exit: rules.exit.as_ref().map(Self::stage_criteria_wire).into(),
                             allow_skip: rules.allow_skip,
+                            allow_regression: rules.allow_regression,
+                            require_skip_reason: rules.require_skip_reason,
                             ..Default::default()
                         })
                         .into(),

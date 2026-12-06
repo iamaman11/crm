@@ -3606,6 +3606,7 @@ impl sale_wire::DealService for SalesV2Service {
                 stage_id,
                 status,
                 close_reason_code: input.close_reason_code,
+                transition_reason_code: input.transition_reason_code,
             },
             &key,
             &self.d1()?,

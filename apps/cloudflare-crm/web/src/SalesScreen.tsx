@@ -22,7 +22,7 @@ import {RoutingExplanation} from "./SalesRouting";
 
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
 type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
-type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean};
+type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean};
 const emptyStageCriteria=():StageCriteriaDraft=>({requireAmount:false,requirePrimaryContact:false,requireExpectedCloseDate:false,adminOnly:false});
 const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>=[
   {key:"requireAmount",label:"Сумма сделки"},
@@ -31,7 +31,7 @@ const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>
   {key:"adminOnly",label:"Только администратор"}
 ];
 const newStageDraft=(name:string,probability:string):StageDraft=>({
-  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true
+  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true,allowRegression:false,requireSkipReason:false
 });
 function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraft{
   return value?{
@@ -42,8 +42,10 @@ function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraf
 function stageRulesWire(stage:StageDraft){
   const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
   const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
-  return entry||exit||!stage.allowSkip?{
-    ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{allowSkip:false}:{})
+  return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason?{
+    ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{allowSkip:false}:{}),
+    ...(stage.allowRegression?{allowRegression:true}:{}),
+    ...(stage.requireSkipReason?{requireSkipReason:true}:{})
   }:undefined;
 }
 // A no-op cursor reset must retain referential identity so useQuery does not
@@ -55,7 +57,9 @@ function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
     archived:stage.archived,
     entry:readStageCriteria(stage.rules?.entry),
     exit:readStageCriteria(stage.rules?.exit),
-    allowSkip:stage.rules?.allowSkip??true
+    allowSkip:stage.rules?.allowSkip??true,
+    allowRegression:stage.rules?.allowRegression??false,
+    requireSkipReason:stage.rules?.requireSkipReason??false
   }))??[
     newStageDraft("Первичный контакт","10"),
     newStageDraft("Квалификация","40")
@@ -376,7 +380,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   };
   const columns=activePipeline?.stages??[];
   const advancePipeline=pipelines.find(p=>p.pipelineId===advance?.stage?.pipelineId);
-  const nextStages=!advancePipeline?.archived?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal>(advance?.stage?.ordinal??0))??[]:[];
+  const sourceStage=advancePipeline?.stages.find(s=>s.stageId===advance?.stage?.stageId);
+  const forwardStages=advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal>(sourceStage?.ordinal??0))??[];
+  const nextStages=!advancePipeline?.archived&&sourceStage?[
+    ...(sourceStage.rules?.allowSkip===false?forwardStages.slice(0,1):forwardStages),
+    ...(sourceStage.rules?.allowRegression?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal<sourceStage.ordinal)??[]:[])
+  ]:[];
   const readyStage=!activePipeline?.archived?activePipeline?.stages.find(s=>!s.archived):undefined;
   // Do not interpret monetary values until the authoritative catalog arrives.
   if(!pipelinesQuery.data)return <>
@@ -694,7 +703,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         const source=columns.find(s=>s.stageId===draggingDeal?.stageId);
         const acceptsDrop=!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
           !activePipeline.archived&&!stage.archived&&!!source&&
-          stage.ordinal>source.ordinal;
+          (stage.ordinal>source.ordinal&&(source.rules?.allowSkip!==false||
+            columns.find(s=>!s.archived&&s.ordinal>source.ordinal)?.stageId===stage.stageId)||
+            stage.ordinal<source.ordinal&&source.rules?.allowRegression===true);
         return <section key={stage.stageId} aria-label={"Этап "+stage.name}
           className={styles.boardColumn+(acceptsDrop?" "+styles.boardDropReady:"")}
           onDragOver={event=>{
@@ -834,6 +845,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           </fieldset>)}
           <label><input type="checkbox" checked={stage.allowSkip}
             onChange={e=>changeStage(index,{allowSkip:e.target.checked})}/> Разрешать пропуск последующих этапов</label>
+          <label><input type="checkbox" checked={stage.allowRegression}
+            onChange={e=>changeStage(index,{allowRegression:e.target.checked})}/> Разрешать возврат к предыдущему этапу</label>
+          <label><input type="checkbox" checked={stage.requireSkipReason}
+            onChange={e=>changeStage(index,{requireSkipReason:e.target.checked})}/> Требовать причину при пропуске этапа</label>
           <Button type="button" variant="secondary" disabled={index===0}
             onClick={()=>shiftStage(index,-1)}>Выше</Button>{" "}
           <Button type="button" variant="secondary" disabled={index===stageEdits.length-1}
@@ -889,13 +904,18 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           if(!currentStage)throw Error("У сделки отсутствует текущий этап");
           const next=nextStages.find(s=>s.stageId===field(data,"nextStage"));
           if(!next)throw Error("Выберите доступный следующий этап");
+          const transitionReason=field(data,"transitionReason").trim();
+          const skipped=forwardStages.some(s=>s.ordinal<next.ordinal);
+          if(!transitionReason&&(next.ordinal<currentStage.ordinal||(skipped&&sourceStage?.rules?.requireSkipReason)))
+            throw Error("Укажите причину возврата или пропуска этапа");
           return prepareMutation(api.deals.advanceStage,{
             dealId:advance.dealId,
             targetStage:{
               pipelineId:currentStage.pipelineId,stageId:next.stageId,
               ordinal:next.ordinal
             },
-            targetStatus:DealStatus.OPEN,precondition
+            targetStatus:DealStatus.OPEN,precondition,
+            ...(transitionReason?{transitionReasonCode:transitionReason}:{})
           },advance.dealId);
         },async()=>{setEditorMode(null);setAdvance(undefined);setDetailRevision(v=>v+1);await refreshSales();});
       }}><fieldset className={styles.intentFields} disabled={mutation.busy||mutation.pending}><FormGrid>
@@ -944,7 +964,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           {nextStages.map(stage=><option value={stage.stageId} key={stage.stageId}>
             {stage.name}</option>)}
         </SelectField>
-        {nextStages.length===0&&<p>Следующих этапов нет. Сделку можно завершить на текущем этапе.</p>}
+        <TextField label="Причина перехода" name="transitionReason"/>
+        <p>Причина обязательна при возврате к предыдущему этапу и при настроенном требовании для пропуска. Используйте код без пробелов, например customer.reconsidered.</p>
+        {nextStages.length===0&&<p>Доступных переходов нет. Сделку можно завершить на текущем этапе.</p>}
       </>}</FormGrid></fieldset>
         <Button type="submit" disabled={mutation.busy||mutation.pending||editorMode==="advance"&&nextStages.length===0||editorMode==="close"&&!creditReady}>
           {editorMode==="close"?"Завершить сделку":

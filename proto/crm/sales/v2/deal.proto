@@ -170,6 +170,8 @@ message AdvanceStageRequest {
   DealStatus target_status = 3;
   optional string close_reason_code = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // A move reason is independent of the close outcome.
+  optional string transition_reason_code = 6;
 }
 
 message AdvanceStageResponse {
@@ -314,6 +316,8 @@ message PipelineStageRules {
   PipelineStageCriteria entry = 1;
   PipelineStageCriteria exit = 2;
   optional bool allow_skip = 3;
+  optional bool allow_regression = 4;
+  optional bool require_skip_reason = 5;
 }
 
 // User-managed tenant pipeline. Stage rank is assigned only by the Rust owner.

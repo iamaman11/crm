@@ -19,7 +19,7 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const stages=[
     {stageId:"initial",name:"Initial",probabilityBasisPoints:1000,rules:{allowSkip:false,exit:{requireAmount:true}}},
     {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000,rules:{entry:{requireExpectedCloseDate:true}}},
-    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true}}}
+    {stageId:"final",name:"Final",probabilityBasisPoints:9000,rules:{entry:{adminOnly:true},allowRegression:true}}
   ];
   const created=await fixtureRpc(dispatch,sales.createPipeline,admin,{
     pipelineId,name:"Stage criteria",stages,precondition:{idempotencyKey:"w8d-stage-rules-create"}
@@ -89,6 +89,23 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   const adminApplied=await fixtureRpc(dispatch,sales.advanceStage,admin,restricted);
   assert.equal(adminApplied.status,200,formatRpcFailure(adminApplied));
   assert.equal(adminApplied.body.deal?.stage?.stageId,"final");
+  const back=move(stage("qualified",2),6n,"w8d-stage-back");
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,back)).status,409);
+  const withReason={...back,transitionReasonCode:"customer.reconsidered"};
+  const regressed=await fixtureRpc(dispatch,sales.advanceStage,admin,withReason);
+  assert.equal(regressed.status,200,formatRpcFailure(regressed));
+  assert.equal(regressed.body.deal?.stage?.stageId,"qualified");
+  assert.equal(regressed.body.deal?.version,7n);
+  assert.equal(regressed.body.deal?.status,1);
+  assert.equal((await fixtureRpc(dispatch,sales.advanceStage,admin,withReason)).body.receipt?.replayed,true);
+  const events=(await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId,page:{pageSize:10}})).body.events;
+  const backEvent=events.find(event=>event.dealVersion===7n);
+  assert.equal(backEvent?.previousStageId,"final");
+  assert.equal(backEvent?.stageId,"qualified");
+  assert.equal(backEvent?.reasonCode,"customer.reconsidered");
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
+    ...move(stage("initial",1),7n,"w8d-stage-back-forbidden"),transitionReasonCode:"customer.reconsidered"
+  })).status,409,"a reason cannot override a forbidden regression");
   const copyId="wave8-stage-rules-copy";
   const cloneRequest={pipelineId:copyId,name:"Independent copy",cloneFrom:{pipelineId,version:1n},
     precondition:{idempotencyKey:"w8d-stage-copy"}};
@@ -126,5 +143,5 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   })).status,409);
   assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,tenantB,{pipelineId:copyId})).status,404);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a","w8d-clone-stale"))[0]?.n,0);
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true}));
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true}));
 }
