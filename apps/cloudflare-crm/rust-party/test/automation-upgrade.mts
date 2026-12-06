@@ -86,6 +86,40 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
    if(label==="cancelled")await sql("UPDATE crm_activity_automation_runs SET cancel_key=?,cancel_digest=?,cancel_request_id=?,cancelled_by=?,cancelled_at_unix_millis=? WHERE tenant=? AND task_id=?",
     "upgrade-cancel-key","c".repeat(64),"upgrade-cancel-request",field(rule,"actor"),Date.now(),tenant,otherTask);
   }
+  // Populate genuine pre-0084 approval tables using the frozen guards.
+  // Synthetic history in this isolated migration fixture is not a signed live vote.
+  const firstApprover=String(rule.actor);
+  const candidates=await sourceSql("SELECT * FROM crm_users WHERE tenant_id=? AND role='admin' AND active=1 AND email<>? AND email NOT LIKE 'service:%' ORDER BY email LIMIT 1",tenant,firstApprover);
+  const secondMember=candidates[0];assert.ok(secondMember,"historical chain needs two active admins");
+  const secondApprover=String(secondMember.email);
+  if(secondApprover!==String(rule.assignee_email))await insert("crm_users",secondMember);
+  const approvalRunIds:string[]=[];
+  for(const [index,mode] of ["serial","parallel"].entries()){
+   const approvalRule="upgrade-"+mode+"-rule",sourceId="upgrade-"+mode+"-deal",otherTask="automation-upgrade-"+mode;
+   await insert("crm_activity_automation_rules",{...rule,id:approvalRule,version:1,enabled:1,
+    trigger_kind:"deal_created",approval_mode:mode,first_approver:firstApprover,second_approver:secondApprover,
+    approval_delay_seconds:0,approval_expiry_seconds:3600,idem_key:"upgrade-"+mode+"-rule-key",
+    request_id:"upgrade-"+mode+"-publish"});
+   const seq=Number(run.seq)+index+3,created=Date.now()-1000;
+   await insert("crm_activity_automation_runs",{...run,seq,rule_id:approvalRule,rule_version:1,
+    source_type:"deal_created",source_event_id:sourceId,source_id:sourceId,source_version:1,interaction_id:null,
+    task_id:otherTask,task_intent:JSON.stringify({...JSON.parse(String(run.task_intent)),id:otherTask}),
+    run_request_key:"upgrade-"+mode+"-run-key",status:"pending",requested_by:"service:crm-automation",
+    original_request_id:"upgrade-"+mode+"-claim",created_at_unix_millis:created,
+    task_request_id:null,completed_at_unix_millis:null,attempt_count:0,lease_request_id:null,lease_actor:null,
+    lease_until_unix_millis:0,next_attempt_at_unix_millis:0,cancel_key:null,cancel_digest:null,cancel_request_id:null,
+    cancelled_by:null,cancelled_at_unix_millis:null,last_error_code:null});
+   const slot=mode==="serial"?1:2;
+   await insert("crm_activity_automation_approval_decisions",{tenant,run_seq:seq,slot,
+    actor:slot===1?firstApprover:secondApprover,decision:"approve",idem_key:"upgrade-"+mode+"-vote",
+    digest:"d".repeat(64),request_id:"upgrade-"+mode+"-decision",decided_at_unix_millis:created+1});
+   approvalRunIds.push(otherTask);
+  }
+  const approvalState=()=>sql("SELECT a.task_id,g.mode,g.first_decision,g.second_decision,g.gate_status FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq WHERE a.tenant=? ORDER BY a.task_id",tenant);
+  const historicalApprovals=await approvalState();
+  assert.equal(historicalApprovals.length,2);
+  assert.deepEqual(historicalApprovals.map(row=>[row.mode,row.first_decision,row.second_decision,row.gate_status]),
+   [["parallel",null,"approve","waiting_approval"],["serial","approve",null,"waiting_approval"]]);
   const tables=["crm_activity_automation_rules","crm_activity_automation_rule_versions","crm_activity_automation_rule_receipts",
    "crm_activity_automation_runs","crm_activity_automation_run_requests","crm_activity_automation_approval_gates",
    "crm_activity_automation_approval_decisions","crm_activity_task_records","crm_activity_task_receipts","crm_audit","crm_users"];
@@ -94,17 +128,22 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
    table,(await sql("SELECT "+projections[index]?.join(",")+" FROM "+table)).map(row=>JSON.stringify(row)).sort()
   ] as const)));
   const before=await snapshot();
-  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs"))[0]?.n,3);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs"))[0]?.n,5);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_approval_gates"))[0]?.n,2);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_approval_decisions"))[0]?.n,2);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenant,taskId))[0]?.n,1);
   copyFileSync(join(source,target),join(migrations,target));
   await worker.applyD1Migrations("DB");
   assert.deepEqual(await snapshot(),before);
+  assert.deepEqual(await approvalState(),historicalApprovals);
+  for(const id of approvalRunIds)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenant,id))[0]?.n,0);
   assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...names,target]);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_rule_authority WHERE tenant=? AND rule_id=?",tenant,ruleId))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_step_history"))[0]?.n,0);
-  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_outcome='matched' AND wait_until_unix_millis=0 AND failure_kind=''"))[0]?.n,3);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_outcome='matched' AND wait_until_unix_millis=0 AND failure_kind=''"))[0]?.n,5);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.automation.populated-d1-upgrade",result:"PASS",prior_migrations:names.length,
-   preserved_tables:tables.length,legacy_runs:3,committed_receipt:true,cancelled_receipt:true,foreign_key_check:true}));
+   preserved_tables:tables.length,legacy_runs:5,legacy_approval_gates:2,legacy_approval_decisions:2,
+   partial_serial_parallel_preserved:true,committed_receipt:true,cancelled_receipt:true,foreign_key_check:true}));
  }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }

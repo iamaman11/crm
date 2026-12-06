@@ -387,6 +387,60 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_PUBLISHER_AUTHORITY_MISSING'); END;
 
 -- A non-matching condition is a terminal no-effect decision in the same
 -- ledger; retaining its source identity prevents repeated scans/starvation.
+-- Extend the frozen approval policy to the already accepted overdue timer.
+-- Keep all original role, timing and mode constraints.
+DROP TRIGGER crm_activity_automation_approval_policy_insert;
+DROP TRIGGER crm_activity_automation_approval_policy_update;
+CREATE TRIGGER crm_activity_automation_approval_policy_insert
+BEFORE INSERT ON crm_activity_automation_rules
+WHEN NOT (
+ (NEW.approval_mode='none' AND NEW.first_approver='' AND NEW.second_approver=''
+  AND NEW.approval_delay_seconds=0 AND NEW.approval_expiry_seconds=0)
+ OR (NEW.approval_mode IN ('single','serial','parallel')
+  AND NEW.trigger_kind IN ('deal_created','task_overdue')
+  AND length(NEW.first_approver) BETWEEN 3 AND 254
+  AND trim(NEW.first_approver)=NEW.first_approver AND NEW.first_approver NOT LIKE 'service:%'
+  AND ((NEW.approval_mode='single' AND NEW.second_approver='')
+    OR (NEW.approval_mode IN ('serial','parallel')
+     AND length(NEW.second_approver) BETWEEN 3 AND 254
+     AND trim(NEW.second_approver)=NEW.second_approver
+     AND NEW.second_approver NOT LIKE 'service:%' AND NEW.second_approver<>NEW.first_approver))
+  AND NEW.approval_delay_seconds>=0 AND NEW.approval_expiry_seconds BETWEEN 1 AND 2592000
+  AND NEW.approval_delay_seconds<NEW.approval_expiry_seconds
+  AND (NEW.enabled=0 OR (
+   EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+    AND u.email=NEW.first_approver AND u.active=1 AND u.role='admin')
+   AND (NEW.second_approver='' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+    AND u.email=NEW.second_approver AND u.active=1 AND u.role='admin'))
+  )))
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_POLICY_INVALID'); END;
+
+CREATE TRIGGER crm_activity_automation_approval_policy_update
+BEFORE UPDATE ON crm_activity_automation_rules
+WHEN NOT (
+ (NEW.approval_mode='none' AND NEW.first_approver='' AND NEW.second_approver=''
+  AND NEW.approval_delay_seconds=0 AND NEW.approval_expiry_seconds=0)
+ OR (NEW.approval_mode IN ('single','serial','parallel')
+  AND NEW.trigger_kind IN ('deal_created','task_overdue')
+  AND length(NEW.first_approver) BETWEEN 3 AND 254
+  AND trim(NEW.first_approver)=NEW.first_approver AND NEW.first_approver NOT LIKE 'service:%'
+  AND ((NEW.approval_mode='single' AND NEW.second_approver='')
+    OR (NEW.approval_mode IN ('serial','parallel')
+     AND length(NEW.second_approver) BETWEEN 3 AND 254
+     AND trim(NEW.second_approver)=NEW.second_approver
+     AND NEW.second_approver NOT LIKE 'service:%' AND NEW.second_approver<>NEW.first_approver))
+  AND NEW.approval_delay_seconds>=0 AND NEW.approval_expiry_seconds BETWEEN 1 AND 2592000
+  AND NEW.approval_delay_seconds<NEW.approval_expiry_seconds
+  AND (NEW.enabled=0 OR (
+   EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+    AND u.email=NEW.first_approver AND u.active=1 AND u.role='admin')
+   AND (NEW.second_approver='' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+    AND u.email=NEW.second_approver AND u.active=1 AND u.role='admin'))
+  )))
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_POLICY_INVALID'); END;
+
 DROP TRIGGER crm_activity_automation_approval_gate_claim;
 CREATE TRIGGER crm_activity_automation_approval_gate_claim
 AFTER INSERT ON crm_activity_automation_runs

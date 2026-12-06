@@ -347,6 +347,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
                 | AutomationTrigger::CaseAssignmentChanged
                 | AutomationTrigger::HealthThresholdCrossed
                 | AutomationTrigger::TaskAssignmentChanged
+                | AutomationTrigger::TaskOverdue
         ))
         .map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(

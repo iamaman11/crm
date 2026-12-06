@@ -62,7 +62,7 @@ fn human_identity(value: &str) -> bool {
 
 impl ApprovalPolicy {
     /// Membership and current Admin role are separately enforced by Access/D1.
-    pub fn validate(&self, deal_created: bool) -> Result<(), SdkError> {
+    pub fn validate(&self, supports_approval: bool) -> Result<(), SdkError> {
         if self.mode == ApprovalMode::None {
             return if self.first_approver.is_empty()
                 && self.second_approver.is_empty()
@@ -82,7 +82,7 @@ impl ApprovalPolicy {
             }
             ApprovalMode::None => false,
         };
-        if !deal_created
+        if !supports_approval
             || (self.join_any && self.mode != ApprovalMode::Parallel)
             || !human_identity(&self.first_approver)
             || !second_valid

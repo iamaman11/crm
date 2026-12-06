@@ -283,6 +283,66 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-task-assignment",result:"PASS",owner_kind_transition_predicates:true,
      original_task_receipts:true,actor_reassignment:true,team_reassignment:true,
      read_and_subject_ignored:true,replay_once:true,tenant_isolation:true}));
+
+   // Approval is also available for an actual overdue timer. Use a dedicated
+   // Account condition so the rule cannot authorize unrelated fixture Tasks.
+   const overdueRuleId="w8-overdue-gate-"+suffix;
+   const overduePut={ruleId:overdueRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
+     taskSubject:"Approved overdue follow-up",assigneeEmail:person,dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,
+       operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId}]}]},
+     approvalPolicy:{mode:1,firstApprover:"native-a@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n},
+     precondition:key("overdue-gate")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,overduePut)).status,200);
+   const dueSeconds=BigInt(Math.floor(Date.now()/1000)-10);
+   const sources=["w8-overdue-approved-"+suffix,"w8-overdue-stale-"+suffix];
+   for(const [index,taskId] of sources.entries()){
+     assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
+       taskId,accountId:caseAccountId,subject:"Overdue gate "+index,priority:2,
+       assigneeEmail:person,dueAt:{seconds:dueSeconds,nanos:0},precondition:key("overdue-source-"+index)
+     })).status,200);
+   }
+   await tick();await tick();
+   const read=(sourceId:string)=>({ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,
+     sourceId,expectedRuleVersion:1n});
+   const get=async(sourceId:string)=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read(sourceId))).body.run;
+   const first=await get(sources[0]!),stale=await get(sources[1]!);
+   assert.ok(first?.approvalGate&&stale?.approvalGate);
+   assert.equal(first.approvalGate.status,1);assert.equal(stale.approvalGate.status,1);
+   const receipts=(id:string)=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",id);
+   assert.equal((await receipts(first.taskId))[0]?.n,0);
+   assert.equal((await receipts(stale.taskId))[0]?.n,0);
+   const vote=(sourceId:string,taskId:string,label:string)=>({ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,
+     sourceId,ruleVersion:1n,expectedTaskId:taskId,decision:1,precondition:key(label)});
+   const input=vote(sources[0]!,first.taskId,"overdue-vote");
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,input)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,tenantB,input)).status,404);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,input)).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,input)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sources[1]!,dueAt:{operation:{case:"set",value:{seconds:dueSeconds+86400n,nanos:0}}},
+     precondition:key("overdue-reschedule",1n)
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,
+     vote(sources[1]!,stale.taskId,"stale-vote"))).status,200);
+   await reloadAutomationWorker();
+   await tick();await tick();
+   assert.equal((await get(sources[0]!))?.status,2);
+   assert.equal((await receipts(first.taskId))[0]?.n,1);
+   const fenced=await get(sources[1]!);
+   assert.equal(fenced?.disposition,10);assert.equal(fenced?.attemptCount,0n);
+   assert.equal((await receipts(stale.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...overduePut,enabled:false,precondition:key("overdue-gate-disable",1n)
+   })).status,200);
+   // Remove the old due source from later overdue-rule discovery.
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sources[0]!,dueAt:{operation:{case:"set",value:{seconds:dueSeconds+86400n,nanos:0}}},
+     precondition:key("overdue-cleanup",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-overdue-approval",result:"PASS",
+     real_timer:true,zero_before_vote:true,viewer_denied:true,tenant_denied:true,
+     receipt_replay:true,reload:true,approved_once:true,rescheduled_source_fenced:true}));
  }
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.

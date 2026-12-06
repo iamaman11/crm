@@ -149,6 +149,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED) => {
                 "task_assignment_changed"
             }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_TASK_OVERDUE) => "task_overdue",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "AUTOMATION_APPROVAL_SOURCE_INVALID",
