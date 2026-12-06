@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {
@@ -308,6 +309,61 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(linkedRow?.customer_account_id,linkedAccountId);
   assert.equal(Number(linkedRow?.contact_point_version),1);
   assert.equal(Number(linkedRow?.customer_account_version),1);
+  // Scope discovery uses explicit reviewed Party links, not address similarity
+  // or membership of an Email account. The synthetic observation has no
+  // implicit Party identity, even when its RFC parent is known.
+  const privacyPartyId="party-communications-privacy-"+randomUUID();
+  const verifiedContactId="contact-communications-verified-"+randomUUID();
+  const senderContactId="contact-communications-sender-"+randomUUID();
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+    partyId:privacyPartyId,kind:1,displayName:"Communications privacy fixture",
+    precondition:{idempotencyKey:randomUUID()},
+  });
+  for(const [contactPointId,value] of [[verifiedContactId,ownerEmail],[senderContactId,"sender@example.test"]] as const){
+    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+      partyId:privacyPartyId,contactPointId,kind:1,value,preferred:false,
+      precondition:{idempotencyKey:randomUUID()},
+    });
+  }
+  await fixtureRpc(dispatch,ContactPointService.method.verifyOwnEmailContactPoint,owner,{
+    contactPointId:verifiedContactId,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n},
+  });
+  const privacyCaseId="privacy-communications-"+randomUUID();
+  const privacy=PrivacyCaseService.method;
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,owner,{
+    caseId:privacyCaseId,kind:2,precondition:{idempotencyKey:randomUUID()},
+  });
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,owner,{
+    caseId:privacyCaseId,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n},
+  });
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,owner,{
+    caseId:privacyCaseId,partyId:privacyPartyId,contactPointId:verifiedContactId,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n},
+  });
+  const scope=async()=>await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,owner,{caseId:privacyCaseId});
+  assert.equal((await scope()).body.resources.filter(row=>row.ownerModuleId==="crm.communications").length,0);
+  const privacyDraftId=randomUUID();
+  const privacyDraft=await fixtureRpc(dispatch,emailRpc.createEmailDraft,admin,{
+    ...observedReplyInput,draftId:privacyDraftId,
+    partyLink:{partyId:privacyPartyId,contactPointId:senderContactId},
+    precondition:{idempotencyKey:randomUUID()},
+  });
+  receipt(privacyDraft.body.receipt,privacyDraft,1n);
+  const beforePrivacyAudit=Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n);
+  const preview=await scope();
+  const resources=preview.body.resources.filter(row=>row.ownerModuleId==="crm.communications");
+  assert.deepEqual(resources.map(row=>[row.resourceType,row.resourceId,row.resourceVersion]).sort(),[
+    ["communications.email_draft",privacyDraftId,1n],
+    ["communications.email_observation",childObservation,1n],
+  ].sort());
+  assert.equal(preview.body.complete,false,"Communications inventory does not finalize cross-owner discovery");
+  assert.ok(!resources.some(row=>row.resourceId===parentObservation));
+  assert.deepEqual((await scope()).body,preview.body);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),beforePrivacyAudit);
+  assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,tenantB,{caseId:privacyCaseId})).status,404);
+  await fixtureRpc(dispatch,privacy.cancelPrivacyCase,owner,{
+    caseId:privacyCaseId,precondition:{idempotencyKey:randomUUID(),expectedVersion:3n},
+  });
   const accountId = "telegram-account-" + randomUUID();
   const activeAccountId = "telegram-account-" + randomUUID();
   const create = async (id: string, expectedId: bigint) => {

@@ -219,6 +219,8 @@ CREATE TABLE crm_email_drafts (
 CREATE INDEX crm_email_draft_timeline ON crm_email_drafts(tenant,account_id,created_at DESC,draft_id DESC);
 CREATE INDEX crm_email_draft_thread ON crm_email_drafts(tenant,account_id,thread_id,created_at DESC,draft_id DESC);
 CREATE INDEX crm_email_draft_party ON crm_email_drafts(tenant,party_id,draft_id) WHERE party_id IS NOT NULL;
+CREATE INDEX crm_email_draft_observation ON crm_email_drafts(tenant,party_id,account_id,parent_observation_id)
+ WHERE party_id IS NOT NULL AND parent_observation_id IS NOT NULL;
 CREATE TRIGGER crm_email_draft_insert_guard BEFORE INSERT ON crm_email_drafts BEGIN
  SELECT CASE WHEN NEW.party_id IS NOT NULL AND NOT (
   EXISTS (SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
@@ -297,6 +299,7 @@ CREATE TABLE crm_email_observations (
   nonce BLOB NOT NULL CHECK(length(nonce)=12),
   key_version INTEGER NOT NULL CHECK(key_version>0),
   PRIMARY KEY(tenant,account_id,message_key),
+  UNIQUE(tenant,message_key),
   UNIQUE(tenant,account_id,source_key),
   FOREIGN KEY(tenant,account_id) REFERENCES crm_email_accounts(tenant,account_id)
 );

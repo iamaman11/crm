@@ -54,10 +54,14 @@ pub(super) async fn inventory(
                UNION ALL SELECT 'message',m.message_id,m.version FROM crm_telegram_messages m JOIN conversations c ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
                UNION ALL SELECT 'outbox',o.outbox_id,o.version FROM crm_telegram_outbox o JOIN conversations c ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id \
                UNION ALL SELECT 'reply_permit',p.permit_id,p.version FROM crm_telegram_reply_permits p JOIN conversations c ON c.tenant=p.tenant AND c.conversation_id=p.conversation_id \
-               UNION ALL SELECT 'email_draft',d.draft_id,d.version FROM crm_email_drafts d WHERE d.tenant=? AND d.party_id=?) \
+               UNION ALL SELECT 'email_draft',d.draft_id,d.version FROM crm_email_drafts d WHERE d.tenant=? AND d.party_id=? \
+               UNION ALL SELECT DISTINCT 'email_observation',o.message_key,1 FROM crm_email_observations o \
+                 JOIN crm_email_drafts d ON d.tenant=o.tenant AND d.account_id=o.account_id AND d.parent_observation_id=o.message_key \
+                 WHERE d.tenant=? AND d.party_id=?) \
              SELECT kind,id,CAST(version AS TEXT) AS version FROM resources \
              WHERE kind>? OR (kind=? AND id>?) ORDER BY kind,id LIMIT ?",
             &[JsValue::from_str(tenant),JsValue::from_str(party),JsValue::from_str(tenant),JsValue::from_str(party),
+              JsValue::from_str(tenant),JsValue::from_str(party),
               JsValue::from_str(tenant),JsValue::from_str(party),
               JsValue::from_str(&after_kind),JsValue::from_str(&after_kind),JsValue::from_str(&after_id),
               JsValue::from_f64(f64::from(PAGE_SIZE))])?.all().await?.results::<ResourceRow>()?;
@@ -75,6 +79,11 @@ pub(super) async fn inventory(
                 ),
                 "email_draft" => (
                     crm_communications::EMAIL_DRAFT_RECORD_TYPE,
+                    DataClass::SensitivePersonal,
+                    EvidenceClass::DestroyableSubjectData,
+                ),
+                "email_observation" => (
+                    crm_communications::EMAIL_OBSERVATION_RECORD_TYPE,
                     DataClass::SensitivePersonal,
                     EvidenceClass::DestroyableSubjectData,
                 ),
