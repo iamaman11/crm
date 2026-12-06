@@ -1048,9 +1048,10 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
 }
 
 fn valid_attachment(message: &MessageRecord) -> bool {
-    message.attachment.as_ref().is_none_or(|metadata| {
-        !message.deleted && metadata.valid_for(message.media_kind)
-    })
+    message
+        .attachment
+        .as_ref()
+        .is_none_or(|metadata| !message.deleted && metadata.valid_for(message.media_kind))
 }
 
 fn upsert_message(
