@@ -349,3 +349,55 @@ pub(super) async fn list_page_typed(
     }
     Ok((accounts, next))
 }
+
+/// Original Account owner read for a verified Privacy subject. Include any
+/// association, not just the primary Party; inactive accounts are retained.
+/// The filter is applied before the keyset page and checked against the
+/// decoded original owner snapshot.
+pub(super) async fn list_by_party_typed(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<Account>, Option<String>)> {
+    let rows = bind(
+        db,
+        "SELECT id,state FROM crm_account_records
+         WHERE tenant=? AND id>? AND (primary_party=? OR EXISTS (
+           SELECT 1 FROM json_each(state,'$.party_associations') j
+           WHERE json_extract(j.value,'$.party_id')=?
+         )) ORDER BY id LIMIT ?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(after),
+            JsValue::from_str(party_id),
+            JsValue::from_str(party_id),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<Row>()?;
+    let next = if rows.len() > size {
+        rows.get(size - 1).map(|row| row.id.clone())
+    } else {
+        None
+    };
+    let mut result = Vec::with_capacity(rows.len().min(size));
+    for row in rows.into_iter().take(size) {
+        let account = decoded(&row.state)?;
+        if account.account_id().as_str() != row.id
+            || !account
+                .party_associations()
+                .iter()
+                .any(|association| association.party().as_str() == party_id)
+        {
+            return Err(worker::Error::RustError(
+                "CUSTOMER_ACCOUNTS_PARTY_INDEX_MISMATCH".into(),
+            ));
+        }
+        result.push(account);
+    }
+    Ok((result, next))
+}

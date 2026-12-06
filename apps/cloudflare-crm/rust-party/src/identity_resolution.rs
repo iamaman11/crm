@@ -5,9 +5,9 @@ use crm_identity_resolution::{
     ActiveMergeEdge, CanonicalPartyGraph, CanonicalPartyPair, CreateMergeOperation,
     DecisionReference, EvidenceReference, FieldPath, LineageDecisionReasonCode,
     MAX_CANONICAL_RESOLUTION_HOPS, MergeOperation, MergeOperationId, MergeOperationStatus,
-    PartyReference, RecordedEmailContact,
-    SourceValueDigest, SurvivorshipSelection, UnmergeMergeOperation, decode_merge_operation_state,
-    discover_shared_recorded_emails, encode_merge_operation_state,
+    PartyReference, RecordedEmailContact, SourceValueDigest, SurvivorshipSelection,
+    UnmergeMergeOperation, decode_merge_operation_state, discover_shared_recorded_emails,
+    encode_merge_operation_state,
 };
 use crm_module_sdk::ActorId;
 use crm_parties::{Party, decode_party_state};

@@ -1,16 +1,18 @@
 //! D1 operations for the original PrivacyCase domain. No HTTP/JSON business API.
 //! Signed own-scope preview is reference-only, not an execution authorization.
-use super::{access, bind, consents, contact_points, now_nanos, parties, party_relationships};
+use super::{access, accounts, bind, consents, contact_points, now_nanos, parties, party_relationships};
 use crm_consents::CONSENT_AUTHORIZATION_STATE_RETENTION_POLICY_ID;
 use crm_contact_points::{
     CONTACT_POINT_STATE_RETENTION_POLICY_ID, ContactPointKind, ContactPointStatus,
     VerificationState,
 };
+use crm_customer_accounts::ACCOUNT_STATE_RETENTION_POLICY_ID;
 use crm_customer_privacy::{
     ContributionCompletenessProof, EvidenceClass, OwnerScopeContribution, OwnerScopeRegistry,
     PrivacyCase, PrivacyCaseKind, PrivacyCaseStatus, PrivacyDomainError, ScopeResource,
     decode_privacy_case_state, encode_privacy_case_state,
 };
+use crm_identity_resolution::{MERGE_OPERATION_STATE_RETENTION_POLICY_ID, MergeOperationStatus};
 use crm_module_sdk::{ActorId, DataClass, RecordId, RetentionPolicyId, SchemaVersion, TenantId};
 use crm_parties::{PARTY_STATE_RETENTION_POLICY_ID, PartyKind};
 use crm_party_relationships::PARTY_RELATIONSHIP_STATE_RETENTION_POLICY_ID;
@@ -628,12 +630,86 @@ pub(super) async fn preview_own_scope(
         }
         after = next;
     }
+    // A linked business record is not a second personal master. Return only
+    // its original Account ID/version and retention classification; never
+    // disclose its name, other members, or downstream commercial payload.
+    let mut account_resources = Vec::new();
+    let mut account_pages = 0u32;
+    let mut after = String::new();
+    loop {
+        let (page, next) = accounts::list_by_party_typed(db, tenant, id, &after, 100).await?;
+        account_pages += 1;
+        for account in &page {
+            account_resources.push(
+                ScopeResource::new(
+                    "crm.customer-accounts.account",
+                    id_as_record(account.account_id().as_str())?,
+                    version(account.version())?,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    retention(ACCOUNT_STATE_RETENTION_POLICY_ID)?,
+                )
+                .map_err(as_scope_error)?,
+            );
+        }
+        let Some(next) = next else { break };
+        if next <= after {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CURSOR_INVALID".into(),
+            ));
+        }
+        after = next;
+    }
+    // Historical undone merges remain immutable evidence of an original
+    // subject's identity history. Active lineage requires re-verification;
+    // never traverse it to disclose another Party's records or identifiers.
+    let mut identity_resources = Vec::new();
+    let mut identity_pages = 0u32;
+    let mut after = String::new();
+    loop {
+        let (page, next) =
+            super::identity_resolution::list_merges(db, tenant, id, &after, 100).await?;
+        identity_pages += 1;
+        for operation in &page {
+            if operation.status() == MergeOperationStatus::Active {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
+                    ErrorCode::FailedPrecondition,
+                )));
+            }
+            if operation.source_party_ref().as_str() != id
+                && operation.survivor_party_ref().as_str() != id
+            {
+                return Err(worker::Error::RustError(
+                    "PRIVACY_SCOPE_IDENTITY_OWNER_MISMATCH".into(),
+                ));
+            }
+            identity_resources.push(
+                ScopeResource::new(
+                    "crm.identity-resolution.merge-operation",
+                    id_as_record(operation.operation_id().as_str())?,
+                    version(operation.version())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention(MERGE_OPERATION_STATE_RETENTION_POLICY_ID)?,
+                )
+                .map_err(as_scope_error)?,
+            );
+        }
+        let Some(next) = next else { break };
+        if next <= after {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CURSOR_INVALID".into(),
+            ));
+        }
+        after = next;
+    }
     let registry = OwnerScopeRegistry::canonical_v2().map_err(as_scope_error)?;
     let communications = super::telegram_privacy::inventory(db, tenant, id).await?;
     let tenant_id = TenantId::try_new(tenant.to_owned())
         .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_TENANT_INVALID".into()))?;
     let cursor_digest: [u8; 32] = Sha256::digest(b"").into();
-    let mut contributions = Vec::with_capacity(5);
+    let mut contributions = Vec::with_capacity(7);
     let mut missing_owner_module_ids = Vec::new();
     for contract in registry.contracts() {
         let owner = contract.owner_module_id().as_str();
@@ -656,6 +732,8 @@ pub(super) async fn preview_own_scope(
             "crm.contact-points" => Some((contact_resources.clone(), contact_pages)),
             "crm.consents" => Some((consent_resources.clone(), consent_pages)),
             "crm.party-relationships" => Some((relationship_resources.clone(), relationship_pages)),
+            "crm.customer-accounts" => Some((account_resources.clone(), account_pages)),
+            "crm.identity-resolution" => Some((identity_resources.clone(), identity_pages)),
             _ => None,
         };
         let Some((resources, pages)) = resources else {

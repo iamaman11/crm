@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
@@ -107,6 +108,21 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    purpose:"privacy.fixture",jurisdiction:"eu",precondition:{idempotencyKey:"privacy-grant-"+randomUUID()}});
  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{
    authorizationId:ownConsentId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-withdraw-"+randomUUID()}});
+ // An inactive Account is still an original subject-linked business record.
+ const ownAccountId="privacy-account-"+randomUUID();
+ await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
+   accountId:ownAccountId,primaryPartyId:pagingPersonId,name:"Privacy retained account",
+   precondition:{idempotencyKey:"privacy-account-create-"+randomUUID()}});
+ await fixtureRpc(dispatch,AccountService.method.updateAccount,admin,{
+   accountId:ownAccountId,name:"Privacy retained account",status:2,
+   precondition:{expectedVersion:1n,idempotencyKey:"privacy-account-update-"+randomUUID()}});
+ const expectedAccounts=await sql(
+   "SELECT id,version FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS "+
+   "(SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?)) ORDER BY id",
+   "tenant-a",pagingPersonId,pagingPersonId);
+ const expectedIdentity=await sql(
+   "SELECT id,version FROM crm_identity_merge_records WHERE tenant=? AND (source_party=? OR survivor_party=?) ORDER BY id",
+   "tenant-a",pagingPersonId,pagingPersonId);
  const expectedRelationships=await sql(
    "SELECT id,version FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?) ORDER BY id",
    "tenant-a",pagingPersonId,pagingPersonId);
@@ -126,17 +142,17 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "x-crm-actor":"forged@example.test","x-crm-tenant":"tenant-b",
    "cf-access-authenticated-user-email":"forged@example.test"});
  assert.equal(preview.status,200,formatRpcFailure(preview));
- assert.equal(preview.body.complete,false,"Never claim a nine-owner discovery snapshot");
+ assert.equal(preview.body.complete,false,"Never claim a complete ten-owner discovery snapshot");
  assert.equal(preview.body.caseId,ownCaseId);
  assert.equal(preview.body.caseVersion,3n);
  assert.equal(preview.body.canonicalPartyId,pagingPersonId);
  assert.equal(preview.body.registryDigest?.length,32);
  assert.deepEqual(preview.body.owners.map(o=>o.ownerModuleId),
-   ["crm.communications","crm.consents","crm.contact-points","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
- assert.equal(preview.body.owners.length,5);
+   ["crm.communications","crm.consents","crm.contact-points","crm.customer-accounts","crm.identity-resolution","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
+ assert.equal(preview.body.owners.length,7);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.communications")?.resourceCount,0,
    "A verified subject with no linked Telegram identity has an empty Communications inventory");
- assert.equal(preview.body.missingOwnerModuleIds.length,5);
+ assert.deepEqual(preview.body.missingOwnerModuleIds,["crm.customer-data-operations","crm.customer-enrichment","crm.data-quality"]);
  assert.ok(!preview.body.missingOwnerModuleIds.includes("crm.consents"));
  assert.ok(preview.body.owners.every(o=>o.pageCount>=1));
  const scopedConsents=preview.body.resources.filter(x=>x.ownerModuleId==="crm.consents");
@@ -147,7 +163,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const scopedRelationships=preview.body.resources.filter(x=>x.ownerModuleId==="crm.party-relationships");
  assert.deepEqual(scopedRelationships.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedRelationships);
  assert.ok(scopedRelationships.every(x=>x.evidenceClass==="retain_minimized_evidence"));
- assert.ok(preview.body.missingOwnerModuleIds.includes("crm.identity-resolution"));
+ const scopedAccounts=preview.body.resources.filter(x=>x.ownerModuleId==="crm.customer-accounts");
+ assert.deepEqual(scopedAccounts.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedAccounts);
+ assert.ok(scopedAccounts.some(x=>x.resourceId===ownAccountId&&x.resourceVersion===2n));
+ assert.ok(scopedAccounts.every(x=>x.evidenceClass==="retain_minimized_evidence"&&
+   x.retentionPolicyId==="crm.customer-accounts.business_record"));
+ const scopedIdentity=preview.body.resources.filter(x=>x.ownerModuleId==="crm.identity-resolution");
+ assert.deepEqual(scopedIdentity.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedIdentity);
+ assert.ok(scopedIdentity.every(x=>x.evidenceClass==="immutable_required_evidence"));
+
  assert.ok(preview.body.owners.every(o=>o.contributionDigest?.length===32));
  assert.ok(preview.body.resources.some(x=>x.resourceId===pagingPersonId
    && x.ownerModuleId==="crm.parties"&&x.resourceVersion===1n));
@@ -184,8 +208,18 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,IdentityResolutionService.method.unmergeParty,admin,{
    operationId:mergeId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",
    precondition:{expectedVersion:1n,idempotencyKey:"privacy-lineage-undo-"+randomUUID()}});
- assert.deepEqual((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body,
-   preview.body,"Undo preserves only the original signed subject scope");
+ const afterUndo=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body;
+ assert.equal(afterUndo.complete,false);
+ assert.deepEqual(afterUndo.resources.filter(x=>x.ownerModuleId!=="crm.identity-resolution"),
+   preview.body.resources.filter(x=>x.ownerModuleId!=="crm.identity-resolution"),
+   "Undo does not widen original signed subject scope");
+ const retainedLineage=afterUndo.resources.filter(x=>x.ownerModuleId==="crm.identity-resolution");
+ assert.equal(retainedLineage.length,scopedIdentity.length+1);
+ assert.ok(retainedLineage.some(x=>x.resourceId===mergeId&&x.resourceVersion===2n&&
+   x.evidenceClass==="immutable_required_evidence"&&
+   x.retentionPolicyId==="crm.identity_resolution.merge_lineage"));
+ assert.ok(!afterUndo.resources.some(x=>x.resourceId===relatedParty),
+   "No counterparty identifier disclosed after unmerge");
  const r4Cancelled=await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
    caseId:ownCaseId,
    precondition:{expectedVersion:3n,idempotencyKey:"r4-privacy-cancel-after-verify"}
@@ -229,7 +263,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
-   scope_complete:false,covered_owners:5,missing_owners:5,
+   scope_complete:false,covered_owners:7,missing_owners:3,
+   inactive_account:true,retained_unmerged_lineage:true,counterparty_excluded:true,
    versioned_owner_registry:true,owner_digests:true,tenant_isolation:true,
    unauthorized_denied:true,read_only_no_audit:true,not_export_eligible:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-signed-subject",result:"PASS",
