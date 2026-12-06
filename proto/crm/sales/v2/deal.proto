@@ -302,12 +302,27 @@ message ListDealsResponse {
   map<string, string> account_names = 4;
 }
 
+// Conditions use existing Deal business facts and signed actor authority.
+message PipelineStageCriteria {
+  bool require_amount = 1;
+  bool require_primary_contact = 2;
+  bool require_expected_close_date = 3;
+  bool admin_only = 4;
+}
+
+message PipelineStageRules {
+  PipelineStageCriteria entry = 1;
+  PipelineStageCriteria exit = 2;
+  optional bool allow_skip = 3;
+}
+
 // User-managed tenant pipeline. Stage rank is assigned only by the Rust owner.
 message PipelineStageInput {
   string stage_id = 1;
   string name = 2;
   uint32 probability_basis_points = 3;
   bool archived = 4;
+  PipelineStageRules rules = 5;
 }
 
 message PipelineStage {
@@ -316,6 +331,7 @@ message PipelineStage {
   uint32 ordinal = 3;
   uint32 probability_basis_points = 4;
   bool archived = 5;
+  PipelineStageRules rules = 6;
 }
 
 message SalesPipeline {

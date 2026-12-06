@@ -1530,6 +1530,25 @@ impl SalesV2Service {
             .map_err(|_| ConnectError::invalid_argument("SALES_PIPELINE_ID_INVALID"))?;
         Ok(())
     }
+    fn stage_criteria(value: &sale_wire::PipelineStageCriteria) -> crm_sales::StageCriteria {
+        crm_sales::StageCriteria {
+            require_amount: value.require_amount,
+            require_primary_contact: value.require_primary_contact,
+            require_expected_close_date: value.require_expected_close_date,
+            admin_only: value.admin_only,
+        }
+    }
+
+    fn stage_criteria_wire(value: &crm_sales::StageCriteria) -> sale_wire::PipelineStageCriteria {
+        sale_wire::PipelineStageCriteria {
+            require_amount: value.require_amount,
+            require_primary_contact: value.require_primary_contact,
+            require_expected_close_date: value.require_expected_close_date,
+            admin_only: value.admin_only,
+            ..Default::default()
+        }
+    }
+
     fn stage_inputs(
         input: &[sale_wire::PipelineStageInput],
     ) -> std::result::Result<Vec<crm_sales::PipelineStageInput>, ConnectError> {
@@ -1544,6 +1563,11 @@ impl SalesV2Service {
                     name: stage.name.clone(),
                     probability_basis_points: probability,
                     archived: stage.archived,
+                    rules: stage.rules.as_option().map(|rules| crm_sales::StageRules {
+                        entry: rules.entry.as_option().map(Self::stage_criteria),
+                        exit: rules.exit.as_option().map(Self::stage_criteria),
+                        allow_skip: rules.allow_skip,
+                    }),
                 })
             })
             .collect()
@@ -1563,6 +1587,16 @@ impl SalesV2Service {
                     ordinal: u32::from(stage.ordinal),
                     probability_basis_points: u32::from(stage.probability_basis_points),
                     archived: stage.archived,
+                    rules: stage
+                        .rules
+                        .as_ref()
+                        .map(|rules| sale_wire::PipelineStageRules {
+                            entry: rules.entry.as_ref().map(Self::stage_criteria_wire).into(),
+                            exit: rules.exit.as_ref().map(Self::stage_criteria_wire).into(),
+                            allow_skip: rules.allow_skip,
+                            ..Default::default()
+                        })
+                        .into(),
                     ..Default::default()
                 })
                 .collect(),

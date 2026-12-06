@@ -77,6 +77,17 @@ pub(super) async fn active_stage(
     pipeline_id: &str,
     stage_id: &str,
 ) -> Result<Option<PipelineStage>> {
+    Ok(active_stage_with_version(db, tenant, pipeline_id, stage_id)
+        .await?
+        .map(|(stage, _)| stage))
+}
+
+pub(super) async fn active_stage_with_version(
+    db: &D1Database,
+    tenant: &str,
+    pipeline_id: &str,
+    stage_id: &str,
+) -> Result<Option<(PipelineStage, i64)>> {
     let Some(pipeline) = get(db, tenant, pipeline_id).await? else {
         return Ok(None);
     };
@@ -86,17 +97,27 @@ pub(super) async fn active_stage(
     Ok(pipeline
         .stage(stage_id)
         .filter(|stage| !stage.archived)
-        .cloned())
+        .cloned()
+        .map(|stage| (stage, pipeline.version)))
 }
-pub(super) async fn active_stage_ordinal(
-    db: &D1Database,
+
+/// Bind the exact configuration used by the owner in the original mutation.
+/// A concurrent catalog edit cannot authorize a transition on a stale rule.
+pub(super) fn append_version_guard(
+    sql: &mut String,
+    values: &mut Vec<JsValue>,
     tenant: &str,
     pipeline_id: &str,
-    stage_id: &str,
-) -> Result<Option<u16>> {
-    Ok(active_stage(db, tenant, pipeline_id, stage_id)
-        .await?
-        .map(|stage| stage.ordinal))
+    version: i64,
+) {
+    sql.push_str(
+        " AND EXISTS (SELECT 1 FROM crm_sales_pipeline_records p WHERE p.tenant=? AND p.id=? AND p.version=CAST(? AS INTEGER))",
+    );
+    values.extend([
+        JsValue::from_str(tenant),
+        JsValue::from_str(pipeline_id),
+        JsValue::from_str(&version.to_string()),
+    ]);
 }
 pub(super) async fn create(
     input: CreateInput,

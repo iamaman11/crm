@@ -21,17 +21,36 @@ import {allTerritories} from "./SalesCoverage";
 import {RoutingExplanation} from "./SalesRouting";
 
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
-type StageDraft={stageId:string;name:string;probability:string;archived:boolean};
+type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
+type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean};
+const emptyStageCriteria=():StageCriteriaDraft=>({requireAmount:false,requirePrimaryContact:false,requireExpectedCloseDate:false,adminOnly:false});
+const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>=[
+  {key:"requireAmount",label:"Сумма сделки"},
+  {key:"requirePrimaryContact",label:"Основной контакт"},
+  {key:"requireExpectedCloseDate",label:"Плановая дата завершения"},
+  {key:"adminOnly",label:"Только администратор"}
+];
+const newStageDraft=(name:string,probability:string):StageDraft=>({
+  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true
+});
+function stageRulesWire(stage:StageDraft){
+  const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
+  const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
+  return entry||exit||!stage.allowSkip?{entry,exit,...(!stage.allowSkip?{allowSkip:false}:{})}:undefined;
+}
 // A no-op cursor reset must retain referential identity so useQuery does not
 // abort and reissue every stage read on route/catalog reconciliation.
 const EMPTY_STAGE_CURSORS:Readonly<Record<string,string>>=Object.freeze({});
 function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
   return pipeline?.stages.map(stage=>({
     stageId:stage.stageId,name:stage.name,probability:percent(stage.probabilityBasisPoints),
-    archived:stage.archived
+    archived:stage.archived,
+    entry:{...emptyStageCriteria(),...stage.rules?.entry},
+    exit:{...emptyStageCriteria(),...stage.rules?.exit},
+    allowSkip:stage.rules?.allowSkip??true
   }))??[
-    {stageId:newId(),name:"Первичный контакт",probability:"10",archived:false},
-    {stageId:newId(),name:"Квалификация",probability:"40",archived:false}
+    newStageDraft("Первичный контакт","10"),
+    newStageDraft("Квалификация","40")
   ];
 }
 async function allSalesViews(signal:AbortSignal):Promise<SalesDealView[]> {
@@ -746,7 +765,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         void pipelineMutation.runIntent(()=>{
           const stages=stageEdits.map(stage=>({
             stageId:stage.stageId,name:stage.name,
-            probabilityBasisPoints:basisPoints(stage.probability),archived:stage.archived
+            probabilityBasisPoints:basisPoints(stage.probability),archived:stage.archived,
+            rules:stageRulesWire(stage)
           }));
           if(pipelineEditor==="new")return prepareMutation(
             api.deals.createPipeline,{
@@ -787,6 +807,15 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             value={stage.probability} onChange={e=>changeStage(index,{probability:e.target.value})} required/>
           <label><input type="checkbox" checked={stage.archived}
             onChange={e=>changeStage(index,{archived:e.target.checked})}/> Архивировать этап</label>
+          {(["entry","exit"] as const).map(direction=><fieldset key={direction}>
+            <legend>{direction==="entry"?"Условия входа":"Условия выхода"}</legend>
+            {stageRuleFields.map(({key,label})=><label key={key}>
+              <input type="checkbox" checked={stage[direction][key]}
+                onChange={e=>changeStage(index,{[direction]:{...stage[direction],[key]:e.target.checked}})}/> {label}
+            </label>)}
+          </fieldset>)}
+          <label><input type="checkbox" checked={stage.allowSkip}
+            onChange={e=>changeStage(index,{allowSkip:e.target.checked})}/> Разрешать пропуск последующих этапов</label>
           <Button type="button" variant="secondary" disabled={index===0}
             onClick={()=>shiftStage(index,-1)}>Выше</Button>{" "}
           <Button type="button" variant="secondary" disabled={index===stageEdits.length-1}
@@ -796,7 +825,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             Удалить этап</Button>
         </Card>)}
         <Button type="button" variant="secondary" disabled={stageEdits.length>=24} onClick={()=>{
-          setStageEdits(before=>[...before,{stageId:newId(),name:"",probability:"10",archived:false}]);
+          setStageEdits(before=>[...before,newStageDraft("","10")]);
           pipelineMutation.changed();setPipelineDirty(true);
         }}>Добавить этап</Button>{" "}
         <Button type="submit" disabled={pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}

@@ -59,6 +59,7 @@ import {verifySalesCoverage} from "./sales-coverage.mts";
 import {verifySalesAdvance} from "./sales-advance.mts";
 import {verifySalesSearch} from "./sales-search.mts";
 import {verifySalesBoard} from "./sales-board.mts";
+import {verifySalesStageRules} from "./sales-stage-rules.mts";
 import {verifySalesOwner} from "./sales-owner.mts";
 import {verifyPartyAccountSearch} from "./party-account-search.mts";
 import {verifyWorkforce} from "./workforce.mts";
@@ -375,5 +376,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
+  await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId});
 
 });

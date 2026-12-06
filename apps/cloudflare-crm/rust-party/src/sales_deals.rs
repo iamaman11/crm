@@ -13,7 +13,7 @@ use crm_module_sdk::{ErrorCategory, RecordId, ResourceRef, SdkError};
 use crm_sales::{
     AdvanceDealStage, CloseDeal, CreateDeal, Deal, DealOwner, DealStage, DealStatus,
     ForecastCategory, PipelineId, ProbabilityEstimate, ProbabilitySource, ReasonCode, ReopenDeal,
-    SalesOwnerScope, StageId, StageTransitionPolicy, UpdateDeal, decode_deal_state,
+    SalesOwnerScope, StageId, UpdateDeal, decode_deal_state,
     encode_deal_state,
 };
 use serde::{Deserialize, Serialize};
@@ -618,9 +618,13 @@ async fn create_with(
         .as_ref()
         .map(|r| &r.decision.selected_owner)
         .or(input.owner.as_ref());
-    let Some(catalog_stage) =
-        super::sales_pipelines::active_stage(db, tenant, &input.pipeline_id, &input.stage_id)
-            .await?
+    let Some((catalog_stage, pipeline_version)) = super::sales_pipelines::active_stage_with_version(
+        db,
+        tenant,
+        &input.pipeline_id,
+        &input.stage_id,
+    )
+    .await?
     else {
         return Ok(rejected(
             "SALES_STAGE_NOT_IN_CATALOG",
@@ -693,6 +697,9 @@ async fn create_with(
         Ok(x) => x,
         Err(e) => return Ok(rejected_sdk(e)),
     };
+    if let Err(error) = catalog_stage.check_entry(&deal, true) {
+        return Ok(rejected_sdk(error));
+    }
     let saved = encode(&deal)?;
     let mut sql = format!(
         "INSERT INTO crm_sales_deal_records(tenant,id,account_id,state,version,idem_key,idem_digest,request_id,actor,source_lead_id) SELECT ?,?,?,?,?,?,?,?,?,? WHERE 1=1{}",
@@ -720,6 +727,13 @@ async fn create_with(
     if let Some((guard, conversion)) = conversion_guard.as_ref().zip(conversion.as_ref()) {
         guard.append(&mut sql, &mut values, ctx, conversion, account_id.as_str())?;
     }
+    super::sales_pipelines::append_version_guard(
+        &mut sql,
+        &mut values,
+        tenant,
+        deal.stage().pipeline_id().as_str(),
+        pipeline_version,
+    );
     sql.push_str(" ON CONFLICT(tenant,id) DO NOTHING");
     let r = bind(db, &sql, &values)?.run().await;
     if let Some(count) = r.as_ref().ok().and_then(changes).filter(|count| *count > 0) {
@@ -1602,6 +1616,30 @@ async fn stage_mutation(
         StageMutation::Move(value) => value.expected_version,
         StageMutation::Close(value) => value.expected_version,
     };
+    let Some(pipeline) = super::sales_pipelines::get(
+        db,
+        tenant,
+        deal.stage().pipeline_id().as_str(),
+    )
+    .await?
+    .filter(|pipeline| !pipeline.archived) else {
+        return Ok(rejected(
+            "SALES_STAGE_NOT_IN_CATALOG",
+            ErrorCategory::Conflict,
+        ));
+    };
+    let Some(source_stage) = pipeline
+        .stage(deal.stage().stage_id().as_str())
+        .filter(|stage| !stage.archived)
+    else {
+        return Ok(rejected(
+            "SALES_STAGE_NOT_IN_CATALOG",
+            ErrorCategory::Conflict,
+        ));
+    };
+    if let Err(error) = source_stage.check_exit(&deal, admin) {
+        return Ok(rejected_sdk(error));
+    }
     let outcome = match input {
         StageMutation::Move(value) => {
             if !matches!(value.status, StatusInput::Open) {
@@ -1610,19 +1648,24 @@ async fn stage_mutation(
                     ErrorCategory::InvalidArgument,
                 ));
             }
-            let Some(catalog_stage) = super::sales_pipelines::active_stage(
-                db,
-                tenant,
-                &value.pipeline_id,
-                &value.stage_id,
-            )
-            .await?
+            if value.pipeline_id != pipeline.pipeline_id {
+                return Ok(rejected(
+                    "SALES_PIPELINE_CHANGE_FORBIDDEN",
+                    ErrorCategory::InvalidArgument,
+                ));
+            }
+            let Some(catalog_stage) = pipeline
+                .stage(&value.stage_id)
+                .filter(|stage| !stage.archived)
             else {
                 return Ok(rejected(
                     "SALES_STAGE_NOT_IN_CATALOG",
                     ErrorCategory::InvalidArgument,
                 ));
             };
+            if let Err(error) = catalog_stage.check_entry(&deal, admin) {
+                return Ok(rejected_sdk(error));
+            }
             let target = match stage(value.pipeline_id, value.stage_id, catalog_stage.ordinal) {
                 Ok(x) => x,
                 Err(code) => return Ok(rejected(code, ErrorCategory::InvalidArgument)),
@@ -1646,7 +1689,7 @@ async fn stage_mutation(
                 target_status: DealStatus::Open,
                 close_reason_code: reason,
                 occurred_at_unix_nanos: now_nanos(),
-                policy: StageTransitionPolicy::default(),
+                policy: pipeline.transition_policy(source_stage, catalog_stage),
             })
         }
         StageMutation::Close(value) => {
@@ -1713,6 +1756,13 @@ async fn stage_mutation(
         credit.append_guard(&mut update_sql, &mut update_values, tenant);
     }
     append_delegation_guard(&mut update_sql, &mut update_values, tenant, grant.as_ref());
+    super::sales_pipelines::append_version_guard(
+        &mut update_sql,
+        &mut update_values,
+        tenant,
+        &pipeline.pipeline_id,
+        pipeline.version,
+    );
     let update = bind(db, &update_sql, &update_values)?;
     let mut writes = vec![update];
     if let Some(task) = &prepared.task {
@@ -1828,7 +1878,7 @@ pub(super) async fn reopen_typed(
     };
     // Reopen only into a live, currently ranked catalog stage.
     // The D1 BEFORE UPDATE guard separately closes the catalog race.
-    let Some(ordinal) = super::sales_pipelines::active_stage_ordinal(
+    let Some((catalog_stage, pipeline_version)) = super::sales_pipelines::active_stage_with_version(
         db,
         tenant,
         deal.stage().pipeline_id().as_str(),
@@ -1841,11 +1891,14 @@ pub(super) async fn reopen_typed(
             ErrorCategory::Conflict,
         ));
     };
-    if ordinal != deal.stage().ordinal() {
+    if catalog_stage.ordinal != deal.stage().ordinal() {
         return Ok(rejected(
             "SALES_REOPEN_CATALOG_RANK_CONFLICT",
             ErrorCategory::Conflict,
         ));
+    }
+    if let Err(error) = catalog_stage.check_entry(&deal, true) {
+        return Ok(rejected_sdk(error));
     }
     let reason_code = match ReasonCode::try_new(&input.reason_code) {
         Ok(reason) => reason,
@@ -1890,7 +1943,7 @@ pub(super) async fn reopen_typed(
         return Ok(rejected_sdk(e));
     }
     let state = encode(&deal)?;
-    let sql = format!(
+    let mut sql = format!(
         "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action='sales_deals.update',last_reason_code=? WHERE tenant=? AND id=? AND version=?{}",
         owner_guard(Some(target))
     );
@@ -1907,6 +1960,13 @@ pub(super) async fn reopen_typed(
         JsValue::from_f64(input.expected_version as f64),
     ];
     owner_parameters(&mut values, tenant, Some(target));
+    super::sales_pipelines::append_version_guard(
+        &mut sql,
+        &mut values,
+        tenant,
+        deal.stage().pipeline_id().as_str(),
+        pipeline_version,
+    );
     let result = bind(db, &sql, &values)?.run().await;
     let count = result.as_ref().ok().and_then(changes);
     if let Some(changed) = count.filter(|value| *value > 0) {

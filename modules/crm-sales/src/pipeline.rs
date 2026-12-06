@@ -1,5 +1,5 @@
 //! Canonical sales pipeline aggregate. No HTML/SQL-specific rules live here.
-use crate::{PipelineId, StageId};
+use crate::{Deal, PipelineId, StageId, StageTransitionPolicy};
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -12,6 +12,8 @@ pub struct PipelineStage {
     pub ordinal: u16,
     pub probability_basis_points: u16,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<StageRules>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,77 @@ pub struct PipelineStageInput {
     pub name: String,
     pub probability_basis_points: u16,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<StageRules>,
+}
+
+/// Typed criteria on existing Deal facts. Absence of a rule imposes no new condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageCriteria {
+    pub require_amount: bool,
+    pub require_primary_contact: bool,
+    pub require_expected_close_date: bool,
+    pub admin_only: bool,
+}
+
+impl StageCriteria {
+    pub fn check(&self, deal: &Deal, admin: bool) -> Result<(), SdkError> {
+        if self.admin_only && !admin {
+            return Err(SdkError::new(
+                "SALES_STAGE_ADMIN_REQUIRED",
+                ErrorCategory::Authorization,
+                false,
+                "This stage requires an administrator.",
+            ));
+        }
+        let missing = if self.require_amount && deal.amount().is_none() {
+            Some("SALES_STAGE_AMOUNT_REQUIRED")
+        } else if self.require_primary_contact && deal.primary_contact().is_none() {
+            Some("SALES_STAGE_CONTACT_REQUIRED")
+        } else if self.require_expected_close_date && deal.expected_close_date().is_none() {
+            Some("SALES_STAGE_CLOSE_DATE_REQUIRED")
+        } else {
+            None
+        };
+        match missing {
+            Some(code) => Err(SdkError::new(
+                code,
+                ErrorCategory::Conflict,
+                false,
+                "Complete the required deal field before changing stage.",
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<StageCriteria>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<StageCriteria>,
+    /// Unset preserves the original permission to skip forward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_skip: Option<bool>,
+}
+
+impl PipelineStage {
+    pub fn check_entry(&self, deal: &Deal, admin: bool) -> Result<(), SdkError> {
+        self.rules
+            .as_ref()
+            .and_then(|rules| rules.entry.as_ref())
+            .map_or(Ok(()), |criteria| criteria.check(deal, admin))
+    }
+
+    pub fn check_exit(&self, deal: &Deal, admin: bool) -> Result<(), SdkError> {
+        self.rules
+            .as_ref()
+            .and_then(|rules| rules.exit.as_ref())
+            .map_or(Ok(()), |criteria| criteria.check(deal, admin))
+    }
 }
 
 fn invalid(code: &'static str) -> SdkError {
@@ -138,6 +211,7 @@ impl SalesPipeline {
                     ordinal: (index + 1) as u16,
                     probability_basis_points: stage.probability_basis_points,
                     archived: stage.archived,
+                    rules: stage.rules,
                 })
             })
             .collect()
@@ -145,6 +219,28 @@ impl SalesPipeline {
 
     pub fn stage(&self, id: &str) -> Option<&PipelineStage> {
         self.stages.iter().find(|stage| stage.stage_id == id)
+    }
+
+    /// With a skip restriction the next *active* stage remains reachable even
+    /// if archived stages occupy intervening ordinals.
+    pub fn transition_policy(
+        &self,
+        source: &PipelineStage,
+        target: &PipelineStage,
+    ) -> StageTransitionPolicy {
+        let next_active = self
+            .stages
+            .iter()
+            .find(|stage| !stage.archived && stage.ordinal > source.ordinal);
+        StageTransitionPolicy {
+            allow_regression: false,
+            allow_skip: source
+                .rules
+                .as_ref()
+                .and_then(|rules| rules.allow_skip)
+                .unwrap_or(true)
+                || next_active.is_some_and(|stage| stage.stage_id == target.stage_id),
+        }
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, SdkError> {
@@ -166,6 +262,7 @@ impl SalesPipeline {
                     name: s.name.clone(),
                     probability_basis_points: s.probability_basis_points,
                     archived: s.archived,
+                    rules: s.rules.clone(),
                 })
                 .collect(),
         )?;
@@ -191,12 +288,14 @@ mod tests {
                 name: "Новый контакт".into(),
                 probability_basis_points: 1000,
                 archived: false,
+                rules: None,
             },
             PipelineStageInput {
                 stage_id: "qualified".into(),
                 name: "Квалификация".into(),
                 probability_basis_points: 4500,
                 archived: false,
+                rules: None,
             },
         ]
     }
