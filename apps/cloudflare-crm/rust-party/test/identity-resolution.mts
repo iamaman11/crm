@@ -567,6 +567,7 @@ export async function verifyIdentityCandidateScale(
  const pairRequest={firstPartyId:observed.firstParty.partyId,secondPartyId:observed.secondParty.partyId};
  const empty=(await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,pairRequest)).body;
  assert.ok(empty.caseId&&!empty.candidateCase);
+ assert.equal(empty.reviewFreshness,"absent");
  const intent={
    leftPartyId:pairRequest.firstPartyId,rightPartyId:pairRequest.secondPartyId,
    leftPartyVersion:observed.firstParty.version,rightPartyVersion:observed.secondParty.version,
@@ -594,6 +595,7 @@ export async function verifyIdentityCandidateScale(
  })).body;
  assert.equal(dismissed.candidateCase?.status,"dismissed");
  assert.equal(dismissed.candidateCase?.version,2n);
+ assert.equal((await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,pairRequest)).body.reviewFreshness,"not_confirmed");
  assert.deepEqual(dismissed.candidateCase?.evidenceHistory,registered.candidateCase?.evidenceHistory);
  await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{
    ...intent,action:"confirm",precondition:{expectedVersion:2n,idempotencyKey:scalePrefix+"review-terminal"}
@@ -678,6 +680,13 @@ export async function verifyIdentityCandidateScale(
  await sendFixtureRpc(dispatch,methods.mergeParty,admin,rejectedDismissed,409);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeLinked);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",linkedMerge.precondition.idempotencyKey),0);
+ const beforeFreshness=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ assert.equal((await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,{caseId:positiveId})).body.reviewFreshness,"current");
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeFreshness);
+ // Bypass application preflight using the existing disposable seed helper.
+ await assert.rejects(async()=>sql("WITH ids(src,dst) AS (SELECT ?,?) "+seedDepthInsert,
+   verifiedPair[0],verifiedPair[1],seedMerge),/IDENTITY_MERGE_REVIEW_STALE_OR_REQUIRED/);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeFreshness);
  const linkedIntent={...linkedMerge,reviewedCandidate:{caseId:positiveId,caseVersion:3n}};
  const linked=(await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body;
  assert.equal(linked.operation?.reviewedCandidate?.caseId,positiveId);
@@ -691,7 +700,23 @@ export async function verifyIdentityCandidateScale(
  assert.deepEqual(undone.operation?.reviewedCandidate,linked.operation?.reviewedCandidate);
  assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:linkedMerge.operationId})).body.operation?.reviewedCandidate,linked.operation?.reviewedCandidate);
  assert.equal((await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body.receipt?.replayed,true);
+ // A new version of an original witness must invalidate even an immutable
+ // confirmed case. Historical receipts remain recoverable.
+ await fixtureRpc(dispatch,ContactPointService.method.updateContactPoint,admin,{
+   contactPointId:verifiedContacts[0]!,value:"identity-scale-changed@example.test",status:1,
+   preferred:false,precondition:{expectedVersion:2n,idempotencyKey:scalePrefix+"review-change-witness"}
+ });
+ const afterWitness=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ const stale=(await fixtureRpc(dispatch,methods.getDuplicateCandidateCase,viewer,{caseId:positiveId})).body;
+ assert.equal(stale.candidateCase?.status,"confirmed_duplicate");
+ assert.equal(stale.reviewFreshness,"witness_changed");
+ const staleMerge=boundaryIntent(scalePrefix+"review-stale-witness-merge",verifiedPair[0],verifiedPair[1]);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{...staleMerge,reviewedCandidate:linkedIntent.reviewedCandidate},409);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant='tenant-identity-scale' AND key=?",staleMerge.precondition.idempotencyKey),0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),afterWitness);
+ assert.equal((await fixtureRpc(dispatch,methods.mergeParty,admin,linkedIntent)).body.receipt?.replayed,true);
  console.log(JSON.stringify({event:"crm.native-w8-reviewed-merge",result:"PASS",review_required:true,
-   stale_review_denied:true,dismissed_denied:true,immutable_decision:true,replay_after_unmerge:true}));
+   stale_review_denied:true,dismissed_denied:true,immutable_decision:true,replay_after_unmerge:true,
+   direct_trigger_denial:true,read_freshness:true,changed_witness_denied:true,read_only:true}));
 }
 

@@ -199,6 +199,9 @@ message GetDuplicateCandidateCaseResponse {
   string case_id = 1;
   DuplicateCandidateCase candidate_case = 2;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+  // Read-time advisory only: absent, not_confirmed, party_changed,
+  // witness_changed, current. Merge rechecks atomically at commit.
+  string review_freshness = 4;
 }
 
 service IdentityResolutionService {

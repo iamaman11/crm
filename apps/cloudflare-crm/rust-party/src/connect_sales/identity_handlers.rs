@@ -226,10 +226,18 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
         } else {
             None
         };
+        let review_freshness = match row.as_ref() {
+            Some(row) => row
+                .review_freshness(&db, tenant)
+                .await
+                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?,
+            None => "absent",
+        };
         RpcResponse::ok(identity_wire::GetDuplicateCandidateCaseResponse {
             case_id: id,
             candidate_case: case.as_ref().map(Self::candidate_wire).into(),
             confirmed_mutation: confirmed_mutation.into(),
+            review_freshness: review_freshness.to_owned(),
             ..Default::default()
         })
     }

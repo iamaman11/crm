@@ -750,26 +750,7 @@ pub(super) async fn create_merge_typed(
             {
                 return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_STALE")));
             }
-            let left = contact_points::load(db, tenant, &row.left_contact).await?;
-            let right = contact_points::load(db, tenant, &row.right_contact).await?;
-            let now = now_nanos();
-            let (Some(left), Some(right)) = (left, right) else {
-                return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_STALE")));
-            };
-            if left.version() != row.left_contact_version
-                || right.version() != row.right_contact_version
-                || left.party_ref().as_str() != pair.left().as_str()
-                || right.party_ref().as_str() != pair.right().as_str()
-                || left.kind() != ContactPointKind::Email
-                || right.kind() != ContactPointKind::Email
-                || left.status() != ContactPointStatus::Active
-                || right.status() != ContactPointStatus::Active
-                || !left.is_valid_at(now)
-                || !right.is_valid_at(now)
-                || !left.verification().is_verified()
-                || !right.verification().is_verified()
-                || left.normalized_value() != right.normalized_value()
-            {
+            if !row.witnesses_current(db, tenant).await? {
                 return Ok(Err(candidate_conflict("IDENTITY_MERGE_REVIEW_STALE")));
             }
             format!("{REVIEWED_DECISION_PREFIX}{id}/{version}")
@@ -1114,6 +1095,56 @@ impl CandidateCaseRow {
             ));
         }
         Ok(case)
+    }
+
+    async fn witnesses_current(&self, db: &D1Database, tenant: &str) -> Result<bool> {
+        let left = contact_points::load(db, tenant, &self.left_contact).await?;
+        let right = contact_points::load(db, tenant, &self.right_contact).await?;
+        let now = now_nanos();
+        let (Some(left), Some(right)) = (left, right) else {
+            return Ok(false);
+        };
+        Ok(left.version() == self.left_contact_version
+            && right.version() == self.right_contact_version
+            && left.party_ref().as_str() == self.left_party
+            && right.party_ref().as_str() == self.right_party
+            && left.kind() == ContactPointKind::Email
+            && right.kind() == ContactPointKind::Email
+            && left.status() == ContactPointStatus::Active
+            && right.status() == ContactPointStatus::Active
+            && left.is_valid_at(now)
+            && right.is_valid_at(now)
+            && left.verification().is_verified()
+            && right.verification().is_verified()
+            && left.normalized_value() == right.normalized_value())
+    }
+
+    // Advisory projection of the original evidence; not a write authorization.
+    pub(super) async fn review_freshness(
+        &self,
+        db: &D1Database,
+        tenant: &str,
+    ) -> Result<&'static str> {
+        let case = self.case()?;
+        if candidate_status(&case) != "confirmed_duplicate" {
+            return Ok("not_confirmed");
+        }
+        let left = parties::stored(db, tenant, &self.left_party).await?;
+        let right = parties::stored(db, tenant, &self.right_party).await?;
+        let (Some(left), Some(right)) = (left, right) else {
+            return Ok("party_changed");
+        };
+        let evidence = case.current_evidence();
+        if left.version() != evidence.left_party_version()
+            || right.version() != evidence.right_party_version()
+            || left.kind() != right.kind()
+        {
+            return Ok("party_changed");
+        }
+        if !self.witnesses_current(db, tenant).await? {
+            return Ok("witness_changed");
+        }
+        Ok("current")
     }
 }
 pub(super) async fn candidate_case_row(

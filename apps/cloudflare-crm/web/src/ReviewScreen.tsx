@@ -86,8 +86,10 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const matchingReview=mergeReview&&source&&survivor&&
     [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(source.partyId)&&
     [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(survivor.partyId)?mergeReview:undefined;
+  const reviewFreshness=candidateReview.data?.reviewFreshness;
+  const reviewAllowsMerge=matchingReview?reviewFreshness==="current":reviewFreshness==="absent";
   const recordMerge=()=>void mergeMutation.runIntent(()=> {
-    if(!confirmedIdentity||!source||!survivor)throw Error("Необходимо подтвердить обе записи и выбрать исходную.");
+    if(!confirmedIdentity||!source||!survivor||!reviewAllowsMerge)throw Error("Необходимо проверить актуальность решения и выбрать исходную запись.");
     return prepareMutation(api.identityResolution.mergeParty,{
       operationId:mergeId,
       sourcePartyId:source.partyId,sourcePartyVersion:source.version,
@@ -192,13 +194,17 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         {survivor&&<p>Основная запись останется: <a href={partyHref(survivor.partyId)}>{survivor.displayName}</a>.
           {" "}Имя канонической записи — из выбранного участника, версия {survivor.version.toString()}.
           {" "}Исходное имя не перезаписывается.</p>}
+        <QueryNotice query={candidateReview}/>
         {matchingReview&&<p>Решение о кандидате: {matchingReview.status} · версия {matchingReview.version.toString()}.
-          Для объединения требуется подтверждённое и актуальное решение.</p>}
+          {" "}{reviewFreshness==="current"?"Доказательства актуальны на момент проверки.":
+            reviewFreshness==="party_changed"?"Изменились исходные участники. Объединение заблокировано.":
+            reviewFreshness==="witness_changed"?"Изменились или истекли контактные доказательства. Объединение заблокировано.":
+            "Для объединения требуется подтверждённое и актуальное решение."}</p>}
         <label><input type="checkbox" checked={confirmedIdentity}
           onChange={e=>{setConfirmedIdentity(e.target.checked);mergeMutation.changed();}}/>
           Я вручную проверил личность/организацию и подтверждаю, что это дубликат; совпадение email не является достаточным основанием.</label>{" "}
         <Button disabled={!confirmedIdentity||!source||!survivor||
-          (!!matchingReview&&matchingReview.status!=="confirmed_duplicate")||mergeMutation.busy||mergeMutation.pending}
+          !reviewAllowsMerge||mergeMutation.busy||mergeMutation.pending}
           onClick={recordMerge}>Подтвердить объединение</Button>
       </>}
       <MutationNotice state={mergeMutation}/>
