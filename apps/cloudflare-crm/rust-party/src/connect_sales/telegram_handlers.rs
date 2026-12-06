@@ -1145,7 +1145,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
             &self.actor,
             &id,
             &input.outbox_id,
-            version,
+            version.unwrap_or_default(),
             &key,
             &self.request_id,
         )
