@@ -15,7 +15,7 @@ export function QuoteGrantPanel({quote}:{quote:Quote}) {
   const grants=useQuery(useCallback(signal=>api.quotes.listQuoteGrants({quoteId:quote.quoteId,
     page:{pageSize:25,pageToken:cursor}},{signal}),[quote.quoteId,cursor]));
   const mutation=useMutation({
-    storageKey:"crm.sales.quote-grants.pending.v1",
+    storageKey:"crm.sales.quote-grants.pending.v1:"+quote.quoteId,
     lookup:async({resourceId,key},signal)=>
       (await api.quotes.getQuoteGrant({grantId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh:async()=>{await grants.reload();}
@@ -46,15 +46,15 @@ export function QuoteGrantPanel({quote}:{quote:Quote}) {
       },async()=>{setSubject("");setExpiry("");await grants.reload();});
     }}>
       <QueryNotice query={members}/>
-      <SelectField label="Подтверждённый получатель права" value={subject} onChange={event=>setSubject(event.target.value)} required>
+      <SelectField label="Подтверждённый получатель права" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required>
         <option value="">Выберите человека</option>
         {members.data?.filter(member=>member.active&&humanMember(member.email)).map(member=><option key={member.email} value={member.email}>{member.email}</option>)}
       </SelectField>
-      <SelectField label="Разрешённое действие" value={action} onChange={event=>setAction(event.target.value===String(QuoteGrantAction.ACCEPT_QUOTE)?QuoteGrantAction.ACCEPT_QUOTE:QuoteGrantAction.VIEW_QUOTE)}>
+      <SelectField label="Разрешённое действие" value={action} onChange={event=>{setAction(event.target.value===String(QuoteGrantAction.ACCEPT_QUOTE)?QuoteGrantAction.ACCEPT_QUOTE:QuoteGrantAction.VIEW_QUOTE);mutation.changed();}}>
         <option value={QuoteGrantAction.VIEW_QUOTE}>Просмотр</option>
         <option value={QuoteGrantAction.ACCEPT_QUOTE}>Принятие</option>
       </SelectField>
-      <TextField label="Срок действия права" type="datetime-local" value={expiry} onChange={event=>setExpiry(event.target.value)} required/>
+      <TextField label="Срок действия права" type="datetime-local" value={expiry} onChange={event=>{setExpiry(event.target.value);mutation.changed();}} required/>
       <Button type="submit" disabled={busy||!subject||!expiry}>Выдать ограниченное право</Button>
     </form>}
     <MutationNotice state={mutation}/>

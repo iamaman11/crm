@@ -97,13 +97,14 @@ impl SalesV2Service {
         )
         .await
         .map_err(|failure| diagnostics::mutation_error(operation, &self.request_id, failure))?;
-        let receipt = core_v2::MutationReceipt {
-            request_id: self.request_id.clone(),
-            resource_version: saved.registration.version,
-            replayed: saved.replayed,
-            original_request_id: saved.original_request_id,
-            ..Default::default()
-        };
+        let receipt = diagnostics::receipt(
+            operation,
+            &self.request_id,
+            saved.original_request_id.as_deref(),
+            saved.registration.version,
+            saved.replayed,
+            None,
+        );
         Ok((wire(&saved.registration), receipt))
     }
 

@@ -164,7 +164,14 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpcError(dispatch,rpc.listQuotes,viewer,{allDeals:true})).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.listQuotes,admin,{allDeals:true,dealId:f.dealId})).status,400);
   const filtered=await fixtureRpc(dispatch,rpc.listQuotes,viewer,{dealId:f.dealId,status:QuoteStatus.APPROVED,page:{pageSize:100}});
-  assert.deepEqual(filtered.body.quotes.find(q=>q.quoteId===quoteId),queue.body.quotes.find(q=>q.quoteId===quoteId));
+  const approvedAdmin=queue.body.quotes.find(q=>q.quoteId===quoteId);
+  const approvedViewer=filtered.body.quotes.find(q=>q.quoteId===quoteId);
+  assert.ok(approvedAdmin&&approvedViewer);
+  assert.equal(approvedViewer.status,approvedAdmin.status);
+  assert.equal(approvedViewer.version,approvedAdmin.version);
+  assert.equal(approvedViewer.revision,approvedAdmin.revision);
+  assert.deepEqual(approvedViewer.calculation,approvedAdmin.calculation);
+  assert.equal(approvedViewer.actions?.accept,false);
   assert.equal((await fixtureRpc(dispatch,rpc.listQuotes,tenantB,{allDeals:true,status:QuoteStatus.APPROVED,page:{pageSize:100}})).body.quotes.some(q=>q.quoteId===quoteId),false);
   const grantId="quote-grant-"+randomUUID();
   const grantInput={grantId,quoteId,quoteRevision:1n,quoteVersion:3n,subject:"native-viewer@example.test",
@@ -576,7 +583,15 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       try {
         await author.section.getByRole("button",{name:"Создать предложение",exact:true}).click();
         await author.section.getByLabel("Версия прайс-листа",{exact:true}).selectOption(catalog.bookVersion);
+        const itemSearch=author.section.getByLabel("Поиск позиции предложения",{exact:true});
+        await itemSearch.fill(catalog.itemSku);
+        await itemSearch.press("Enter");
         await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
+        const changedSearch=author.page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems"));
+        await itemSearch.fill("not-a-catalog-item-"+randomUUID());
+        await itemSearch.press("Enter");
+        assert.equal((await changedSearch).status(),200);
+        assert.equal(await author.section.getByLabel("Позиция каталога 1",{exact:true}).inputValue(),catalog.itemVersion);
         await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
         await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
         await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);

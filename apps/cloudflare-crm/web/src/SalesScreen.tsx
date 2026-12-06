@@ -2,7 +2,7 @@ import {QuoteGrantPanel} from "./QuoteGrantPanel";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
 import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
@@ -1173,6 +1173,13 @@ function QuotePanel({dealId}:{dealId:string}) {
   const [selectedId,setSelectedId]=useState("");
   const [mode,setMode]=useState<"create"|"revise"|null>(null);
   const [bookVersion,setBookVersion]=useState("");
+  const [itemSearch,setItemSearch]=useState("");
+  const [bookSearch,setBookSearch]=useState("");
+  const [itemCursor,setItemCursor]=useState("");
+  const [bookCursor,setBookCursor]=useState("");
+  const [chosenItems,setChosenItems]=useState<CatalogItem[]>([]);
+  const [chosenBook,setChosenBook]=useState<PriceBook>();
+  const [configurationCursors,setConfigurationCursors]=useState<Record<string,string>>({});
   const [currency,setCurrency]=useState("USD");
   const [expiry,setExpiry]=useState("");
   const [lines,setLines]=useState<QuoteLineDraft[]>([emptyQuoteLine()]);
@@ -1191,13 +1198,26 @@ function QuotePanel({dealId}:{dealId:string}) {
   const quotes=useQuery(useCallback(signal=>api.quotes.listQuotes({dealId,page:{pageSize:25,pageToken:cursor}},{signal}),[dealId,cursor]));
   const detail=useQuery(useCallback(async signal=>selectedId?api.quotes.getQuote({quoteId:selectedId},{signal}):undefined,[selectedId]));
   const history=useQuery(useCallback(async signal=>selectedId?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[selectedId,historyCursor]));
-  const catalog=useQuery(useCallback(async signal=>{
-    const items=await api.catalog.listCatalogItems({page:{pageSize:100,pageToken:""},search:""},{signal});
-    const books=await api.catalog.listPriceBooks({page:{pageSize:100,pageToken:""},search:""},{signal});
-    return {items:items.items,books:books.priceBooks};
-  },[]));
+  const itemPage=useQuery(useCallback(signal=>api.catalog.listCatalogItems({
+    page:{pageSize:100,pageToken:itemCursor},lifecycle:CatalogLifecycle.ACTIVE,search:itemSearch
+  },{signal}),[itemCursor,itemSearch]));
+  const bookPage=useQuery(useCallback(signal=>api.catalog.listPriceBooks({
+    page:{pageSize:100,pageToken:bookCursor},search:bookSearch
+  },{signal}),[bookCursor,bookSearch]));
   const comparison=useReadAction<Awaited<ReturnType<typeof api.quotes.compareQuoteRevisions>>>();
   const q=detail.data?.quote;
+  const revisionCalculation=mode==="revise"?q?.calculation:undefined;
+  const revisionCatalog=useQuery(useCallback(async signal=>{
+    if(!revisionCalculation)return undefined;
+    const refs=new Map(revisionCalculation.lines.map(line=>[line.catalogItemVersionId,line]));
+    const items=await Promise.all([...refs.values()].map(async line=>
+      (await api.catalog.getCatalogItem({itemId:line.catalogItemId,versionId:line.catalogItemVersionId},{signal})).item));
+    const first=revisionCalculation.lines[0];
+    const book=first?(await api.catalog.getPriceBook({
+      priceBookId:first.priceBookId,versionId:first.priceBookVersionId
+    },{signal})).priceBook:undefined;
+    return {items:items.filter((item):item is CatalogItem=>!!item),book};
+  },[revisionCalculation]));
   const refresh=async()=>{
     await quotes.reload();
     if(selectedId){await detail.reload();await history.reload();}
@@ -1209,12 +1229,18 @@ function QuotePanel({dealId}:{dealId:string}) {
   });
   const blocked=mutation.busy||mutation.pending;
   const canWrite=!!quotes.data?.canMutate&&!quotes.stale;
-  const availableItems=(catalog.data?.items??[]).filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE);
-  const availableBooks=(catalog.data?.books??[]).filter(book=>book.publishedAt);
-  const loadConfigurations=useCallback(async(itemId:string)=>{
-    const page=await api.catalog.listCatalogConfigurations({itemId,page:{pageSize:100,pageToken:""}});
-    setConfigurationsByItem(old=>({...old,[itemId]:page.configurations}));
-    return page.configurations;
+  const availableItems=[...new Map([
+    ...(revisionCatalog.data?.items??[]),...chosenItems.filter(item=>lines.some(line=>line.itemVersion===item.versionId)),...(itemPage.data?.items??[])
+  ].filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE).map(item=>[item.versionId,item])).values()];
+  const availableBooks=[...new Map([
+    ...(revisionCatalog.data?.book?[revisionCatalog.data.book]:[]),...(chosenBook?[chosenBook]:[]),...(bookPage.data?.priceBooks??[])
+  ].filter(book=>book.publishedAt).map(book=>[book.versionId,book])).values()];
+  const loadConfigurations=useCallback(async(itemId:string,cursor="")=>{
+    const page=await api.catalog.listCatalogConfigurations({itemId,page:{pageSize:100,pageToken:cursor}});
+    setConfigurationsByItem(old=>({...old,[itemId]:[...new Map([
+      ...(cursor?old[itemId]??[]:[]),...page.configurations
+    ].map(value=>[value.versionId,value])).values()]}));
+    setConfigurationCursors(old=>({...old,[itemId]:page.pageInfo?.nextPageToken??""}));
   },[]);
   function selectQuote(id:string){
     setSelectedId(id);setHistoryCursor("");setBefore("");setAfter("");setCloneRevision("");setMode(null);
@@ -1222,6 +1248,8 @@ function QuotePanel({dealId}:{dealId:string}) {
     mutation.changed();
   }
   function edit(next:"create"|"revise"){
+    setChosenItems([]);setChosenBook(undefined);
+    setItemSearch("");setBookSearch("");setItemCursor("");setBookCursor("");
     if(next==="revise"&&q?.calculation){
       const c=q.calculation;
       setBookVersion(c.lines[0]?.priceBookVersionId??"");setCurrency(c.currencyCode);
@@ -1245,9 +1273,8 @@ function QuotePanel({dealId}:{dealId:string}) {
           taxEvidenceRef:tax?.evidenceRef??"",feeEvidenceRef:fee?.evidenceRef??""
         };
       }));
-      for(const line of c.lines){
-        const item=availableItems.find(value=>value.versionId===line.catalogItemVersionId);
-        if(item)void loadConfigurations(item.itemId);
+      for(const itemId of new Set(c.lines.map(line=>line.catalogItemId))){
+        void loadConfigurations(itemId).catch(mutation.reportError);
       }
       setSegment(c.lines[0]?.segmentId??"");setChannel(c.lines[0]?.channelId??"");
     }else{
@@ -1269,7 +1296,10 @@ function QuotePanel({dealId}:{dealId:string}) {
     }
     if(patch.itemVersion){
       const item=availableItems.find(value=>value.versionId===patch.itemVersion);
-      if(item)void loadConfigurations(item.itemId);
+      if(item){
+        setChosenItems(old=>[...old.filter(value=>value.versionId!==item.versionId),item]);
+        void loadConfigurations(item.itemId).catch(mutation.reportError);
+      }
     }
   }
   async function validateLineConfiguration(index:number){
@@ -1295,6 +1325,10 @@ function QuotePanel({dealId}:{dealId:string}) {
   }
   async function saveDraft(){
     if(!mode||!canWrite||blocked)return;
+    if(itemPage.busy||bookPage.busy||itemPage.error||bookPage.error||(mode==="revise"&&(revisionCatalog.busy||revisionCatalog.error))){
+      mutation.reportError(Error("Дождитесь подтверждённой загрузки каталога."));
+      return;
+    }
     const book=availableBooks.find(b=>b.versionId===bookVersion);
     if(!book){mutation.reportError(Error("Выберите опубликованную версию прайс-листа."));return;}
     try{
@@ -1399,9 +1433,15 @@ function QuotePanel({dealId}:{dealId:string}) {
     {cursor&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor("")}>Первая страница</Button>}
     {mode&&canWrite&&<form onSubmit={event=>{event.preventDefault();void saveDraft();}}>
       <h3>{mode==="create"?"Новое предложение":"Новая редакция предложения"}</h3>
-      <QueryNotice query={catalog}/>
-      <fieldset disabled={blocked||catalog.busy||!!catalog.error}><FormGrid>
-        <SelectField label="Версия прайс-листа" value={bookVersion} onChange={e=>{setBookVersion(e.target.value);mutation.changed();}} required>
+      <QueryNotice query={itemPage}/><QueryNotice query={bookPage}/>
+      {mode==="revise"&&<QueryNotice query={revisionCatalog}/>}
+      <fieldset disabled={blocked}><FormGrid>
+        <SearchField label="Поиск прайс-листа предложения" submitted={bookSearch} onSearch={value=>{setBookSearch(value);setBookCursor("");}}/>
+        {bookCursor&&<Button type="button" variant="secondary" disabled={bookPage.busy} onClick={()=>setBookCursor("")}>Первая страница прайс-листов</Button>}
+        {bookPage.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={bookPage.busy} onClick={()=>setBookCursor(bookPage.data?.pageInfo?.nextPageToken??"")}>Следующая страница прайс-листов</Button>}
+        <SelectField label="Версия прайс-листа" value={bookVersion} onChange={e=>{
+          setBookVersion(e.target.value);setChosenBook(availableBooks.find(book=>book.versionId===e.target.value));mutation.changed();
+        }} disabled={bookPage.busy||!!bookPage.error} required>
           <option value="">Выберите версию</option>
           {availableBooks.map(b=><option key={b.versionId} value={b.versionId}>{b.name} · {b.versionNumber.toString()} · {b.versionId}</option>)}
         </SelectField>
@@ -1410,6 +1450,9 @@ function QuotePanel({dealId}:{dealId:string}) {
         <TextField label="Срок действия предложения" type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);mutation.changed();}} required/>
         <TextField label="Сегмент (необязательно)" value={segment} onChange={e=>{setSegment(e.target.value);mutation.changed();}}/>
         <TextField label="Канал (необязательно)" value={channel} onChange={e=>{setChannel(e.target.value);mutation.changed();}}/>
+        <SearchField label="Поиск позиции предложения" submitted={itemSearch} onSearch={value=>{setItemSearch(value);setItemCursor("");}}/>
+        {itemCursor&&<Button type="button" variant="secondary" disabled={itemPage.busy} onClick={()=>setItemCursor("")}>Первая страница позиций</Button>}
+        {itemPage.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={itemPage.busy} onClick={()=>setItemCursor(itemPage.data?.pageInfo?.nextPageToken??"")}>Следующая страница позиций</Button>}
         {lines.map((line,index)=>{
           const item=availableItems.find(value=>value.versionId===line.itemVersion);
           const selectedConfiguration=(configurationsByItem[item?.itemId??""]??[])
@@ -1419,7 +1462,7 @@ function QuotePanel({dealId}:{dealId:string}) {
           const selectedBundleIds=line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
           const validation=configurationValidations[line.rowId];
           return <div key={line.rowId}>
-          <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} required>
+          <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} disabled={itemPage.busy||!!itemPage.error} required>
             <option value="">Выберите товар или услугу</option>
             {availableItems.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.versionNumber.toString()} · {item.versionId}</option>)}
           </SelectField>
@@ -1434,6 +1477,7 @@ function QuotePanel({dealId}:{dealId:string}) {
                 {configuration.configurationId} · v{configuration.versionNumber.toString()} · {configuration.publishedAt?"опубликована":"черновик"}
               </option>)}
           </SelectField>
+          {item&&configurationCursors[item.itemId]&&<Button type="button" variant="secondary" onClick={()=>void loadConfigurations(item.itemId,configurationCursors[item.itemId]).catch(mutation.reportError)}>Другие конфигурации позиции {index+1}</Button>}
           {selectedConfiguration?.optionGroups.map(group=>{
              const groupOptionIds=new Set(group.options.map(option=>option.optionId));
              const selectedInGroup=selectedOptionIds.filter(optionId=>groupOptionIds.has(optionId));

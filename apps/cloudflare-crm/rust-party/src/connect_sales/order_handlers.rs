@@ -512,13 +512,14 @@ impl OrdersV2Service {
         )
         .await
         .map_err(|failure| self.write_error(operation, failure))?;
-        let receipt = core_v2::MutationReceipt {
-            request_id: self.request_id.clone(),
-            resource_version: saved.intent.version,
-            replayed: saved.replayed,
-            original_request_id: saved.original_request_id,
-            ..Default::default()
-        };
+        let receipt = diagnostics::receipt(
+            operation,
+            &self.request_id,
+            saved.original_request_id.as_deref(),
+            saved.intent.version,
+            saved.replayed,
+            None,
+        );
         Ok((return_intent_wire(&saved.intent), receipt))
     }
 }
