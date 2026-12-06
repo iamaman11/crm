@@ -151,15 +151,14 @@ pub struct EmailDraftPartyLink {
 }
 
 impl EmailDraftPartyLink {
-    pub fn try_new(
-        party: &str,
-        contact: &str,
-        account: Option<&str>,
-    ) -> Result<Self, SdkError> {
+    pub fn try_new(party: &str, contact: &str, account: Option<&str>) -> Result<Self, SdkError> {
         Ok(Self {
             party: crate::PartyReference::try_new(party)?,
             contact: crate::ContactPointReference::try_new(contact)?,
-            account: account.map(RecordId::try_new).transpose()?,
+            account: account
+                .map(RecordId::try_new)
+                .transpose()
+                .map_err(|_| invalid("COMMUNICATIONS_CUSTOMER_ACCOUNT_ID_INVALID"))?,
         })
     }
 

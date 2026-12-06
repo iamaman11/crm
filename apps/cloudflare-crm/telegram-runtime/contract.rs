@@ -207,6 +207,17 @@ pub struct RuntimeMessage {^_.+-".contains(&byte))
         token(kind) && token(subtype)
     }
 
+    pub fn valid_for(&self, kind: Option<RuntimeMediaKind>) -> bool {
+        self.valid()
+            && match kind {
+                Some(RuntimeMediaKind::Document) => true,
+                Some(RuntimeMediaKind::Photo) => {
+                    self.media_type.is_none() && self.size_bytes.is_none()
+                }
+                _ => false,
+            }
+    }
+
     pub fn valid(&self) -> bool {
         self.source_id
             .parse::<i64>()

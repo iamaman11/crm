@@ -106,7 +106,26 @@ limits must be verified before rollout. This is not a second CRM backend:
 The owner defines scoped Telegram and email identities, strict conservative email
 address and Message-ID parsing, explicit unresolved/ambiguous reference threading,
 and unavailable attachment metadata. Telegram projection uses the typed observation
-key without changing previously persisted stable IDs. Email reference resolution is
-an internal domain contract only: no authorized email transport or persisted Email
-Inbox is provided by this slice. Attachment metadata is not evidence of bytes,
-scanning, download authority, or external delivery.
+key without changing previously persisted stable IDs. Telegram file observations
+retain exact provider file identifiers and, for documents, validated MIME and
+size when available. Photos do not invent a total byte count or MIME. A deleted
+message clears its media metadata; the read path checks current access again
+after asynchronous decryption. Older observations may have no file metadata.
+No access hash, file reference token, file bytes or download URL is retained.
+
+Email uses the same Communications owner: local account configuration,
+explicit human employee/team grants, encrypted unsent drafts, local draft
+continuations, read-only receipt recovery, and a typed Email screen. Configured
+addresses are not verified mailbox identities; no external email adapter is
+available and local records never claim sent, delivered or received status.
+A manual draft association requires a live administrator with account access,
+an exact active ContactPoint matching the recipient, and (if selected) an
+active Account with the same primary Party. Original owner versions are
+checked at the write boundary; no Party, Account or ContactPoint is created
+or modified by Communications. Explicitly associated drafts contribute their
+record references to the existing verified Privacy scope.
+
+RFC Message-ID/References resolution remains a domain contract: the persisted
+local draft continuation is not evidence of imported or received RFC messages.
+Attachment metadata is not evidence of bytes, scanning, download authority,
+or external delivery.

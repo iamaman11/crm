@@ -3,7 +3,7 @@
 use super::{access::Actor, bind, now_nanos, telegram_inbox::Page};
 use crm_communications::{
     AccountMode, ActorIdentity, EmailAccountId, EmailAddress, EmailDraftContent, EmailDraftId,
-    GrantId, GrantPermission, GrantSubject, EmailDraftPartyLink,
+    EmailDraftPartyLink, GrantId, GrantPermission, GrantSubject,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -443,8 +443,7 @@ async fn validate_draft_link(
         || point.kind() != ContactPointKind::Email
         || point.status() != ContactPointStatus::Active
         || point.normalized_value() != recipient.as_str()
-        || point.valid_from_unix_nanos().is_some_and(|time| time > now)
-        || point.valid_until_unix_nanos().is_some_and(|time| time <= now)
+        || !point.is_valid_at(now)
     {
         return Err(Error::Invalid);
     }

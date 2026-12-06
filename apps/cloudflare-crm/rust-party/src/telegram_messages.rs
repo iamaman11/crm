@@ -1194,7 +1194,7 @@ async fn upsert_runtime_message(
     };
     let attachment = message.attachment.take();
     if attachment.as_ref().is_some_and(|metadata| {
-        message.deleted || !matches!(media_kind, Some("photo" | "document")) || !metadata.valid()
+        message.deleted || !metadata.valid_for(message.media_kind)
     }) {
         return Err(OwnerConnectionError::InvalidState);
     }

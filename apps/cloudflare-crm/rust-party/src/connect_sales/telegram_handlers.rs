@@ -1017,7 +1017,7 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                     Ok(telegram_wire::TelegramAttachmentMetadata {
                         attachment_id: crate::telegram_messages::stable_id(
                             "telegram-attachment",
-                            &[&row.id, source],
+                            &[&row.id, row.media_kind.as_deref().unwrap_or_default(), source],
                         ),
                         source_message_id: row.id.clone(),
                         provider_source_id: source.to_owned(),

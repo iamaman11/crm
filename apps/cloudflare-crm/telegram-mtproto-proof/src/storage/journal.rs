@@ -105,6 +105,7 @@ impl IndexPartition {
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
                 || message.text.is_some()
+                || !valid_attachment(message)
                 || (message.deleted
                     && (message.archived_text_hash.is_some() || message.media_kind.is_some()))
             {
@@ -285,6 +286,7 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
                     && (message.text.is_some()
                         || message.archived_text_hash.is_some()
                         || message.media_kind.is_some()))
+                || !valid_attachment(message)
                 || (message.text.is_some() && message.archived_text_hash.is_some())
                 || (message.archived_text_hash.is_some()
                     && !snapshot
@@ -1045,6 +1047,12 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
     }
 }
 
+fn valid_attachment(message: &MessageRecord) -> bool {
+    message.attachment.as_ref().is_none_or(|metadata| {
+        !message.deleted && metadata.valid_for(message.media_kind)
+    })
+}
+
 fn upsert_message(
     snapshot: &mut Snapshot,
     peer_user_id: i64,
@@ -1057,7 +1065,7 @@ fn upsert_message(
         || next.message_id != id
         || next.sent_at <= 0
         || next.edited_at.is_some_and(|date| date < next.sent_at)
-        || next.attachment.as_ref().is_some_and(|metadata| !metadata.valid())
+        || !valid_attachment(&next)
     {
         return Err(StoreError::InvalidState);
     }

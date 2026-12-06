@@ -648,6 +648,19 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 200,
     "READ remains after REPLY is revoked");
 
+  // Provider deletion must remove the content and all descriptive media
+  // metadata together; an attachment cannot remain visible on a tombstone.
+  await sql("UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL," +
+    "encryption_key_version=NULL,media_kind=NULL,media_source_id=NULL,media_type=NULL,media_size_bytes=NULL," +
+    "deleted_at=MAX(occurred_at,recorded_at),version=version+1,updated_by=?,update_request_id=? " +
+    "WHERE tenant='tenant-a' AND message_id=?",runtime,randomUUID(),inboundId);
+  const afterDelete = await fixtureRpc(dispatch,inbox.listMessages,viewer,{conversationId,page:{pageSize:50}});
+  const removedMedia = afterDelete.body.entries.find(({entry})=>entry.case==="message"&&entry.value.messageId===inboundId);
+  assert.ok(removedMedia&&removedMedia.entry.case==="message");
+  assert.equal(removedMedia.entry.value.status,TelegramMessageStatus.TOMBSTONED);
+  assert.equal(removedMedia.entry.value.mediaKind,TelegramMediaKind.UNSPECIFIED);
+  assert.equal(removedMedia.entry.value.attachment,undefined);
+  assert.equal(removedMedia.entry.value.bodyText,"");
   const revokeRead = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: readGrant.grantId,
     precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-read-" + randomUUID() },
