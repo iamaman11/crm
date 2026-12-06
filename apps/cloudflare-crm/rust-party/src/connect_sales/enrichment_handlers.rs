@@ -103,6 +103,47 @@ impl EnrichmentV2Service {
             ..Default::default()
         }
     }
+    fn draft_wire(
+        value: &crm_customer_enrichment::EnrichmentRequest,
+        version: i64,
+    ) -> std::result::Result<enrichment_wire::EnrichmentRequestDraft, ConnectError> {
+        use crm_customer_enrichment::EnrichmentRequestStatus;
+        let status = match value.status() {
+            EnrichmentRequestStatus::Created => "created",
+            EnrichmentRequestStatus::Cancelled => "cancelled",
+            _ => return Err(ConnectError::internal("unexpected enrichment draft state")),
+        };
+        Ok(enrichment_wire::EnrichmentRequestDraft {
+            request_id: value.request_id().as_str().to_owned(),
+            party_id: value.target().resource_id.clone(),
+            party_version: value.target().resource_version,
+            provider_profile_version_id: value.provider_profile_version_id().as_str().to_owned(),
+            mapping_version_id: value.mapping_version_id().as_str().to_owned(),
+            purpose_code: value.policy_evidence().purpose_code.clone(),
+            status: status.to_owned(),
+            version,
+            expires_at: Some(Self::timestamp(value.expires_at_unix_ms())?).into(),
+            policy_approved: false,
+            ..Default::default()
+        })
+    }
+    fn draft_mutation(
+        &self,
+        saved: owner::RequestSaved,
+    ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
+        RpcResponse::ok(enrichment_wire::EnrichmentDraftMutationResponse {
+            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: saved.version,
+                replayed: saved.replayed,
+                original_request_id: Some(saved.original_request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
     fn page(page_size: u32, page_token: &str) -> std::result::Result<usize, ConnectError> {
         let size = if page_size == 0 { 25 } else { page_size };
         if size > 100 {
@@ -115,6 +156,147 @@ impl EnrichmentV2Service {
     }
 }
 impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
+    #[worker::send]
+    async fn create_enrichment_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::CreateEnrichmentDraftRequest>,
+    ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let target = input.target.as_option().ok_or_else(|| {
+            ConnectError::invalid_argument("ENRICHMENT_TARGET_REQUIRED")
+        })?;
+        let party = PartyV3Service::valid_id(&target.party_id)?;
+        Self::id(&target.provider_profile_version_id)?;
+        Self::id(&target.mapping_version_id)?;
+        if target.expected_party_version <= 0
+            || target.purpose_code.is_empty()
+            || target.purpose_code.len() > 128
+            || target.purpose_code.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument("ENRICHMENT_DRAFT_INPUT_INVALID"));
+        }
+        let saved = owner::create_request_draft(
+            &self.d1()?,
+            &self.actor,
+            owner::RequestPreflightInput {
+                party_id: party.as_str(),
+                party_version: target.expected_party_version,
+                profile_id: &target.provider_profile_version_id,
+                mapping_id: &target.mapping_version_id,
+                purpose: &target.purpose_code,
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("CreateEnrichmentDraft", &self.request_id))?;
+        self.draft_mutation(saved)
+    }
+
+    #[worker::send]
+    async fn cancel_enrichment_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::CancelEnrichmentDraftRequest>,
+    ) -> ServiceResult<enrichment_wire::EnrichmentDraftMutationResponse> {
+        let input = req.to_owned_message();
+        Self::id(&input.request_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = owner::cancel_request_draft(
+            &self.d1()?,
+            &self.actor,
+            &input.request_id,
+            expected.expect("validated version"),
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("CancelEnrichmentDraft", &self.request_id))?;
+        self.draft_mutation(saved)
+    }
+
+    #[worker::send]
+    async fn get_enrichment_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::GetEnrichmentDraftRequest>,
+    ) -> ServiceResult<enrichment_wire::GetEnrichmentDraftResponse> {
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let tenant = &self.actor.tenant;
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let saved = if let Some(key) = key {
+            owner::request_by_receipt(&db, tenant, key)
+                .await
+                .map_err(|_| ConnectError::unavailable("ENRICHMENT_RECEIPT_READ_FAILED"))?
+                .filter(|saved| input.request_id.is_empty() || saved.value.request_id().as_str() == input.request_id)
+        } else {
+            None
+        };
+        let draft = if input.request_id.is_empty() {
+            let saved = saved.as_ref().ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
+            Self::draft_wire(&saved.value, saved.version)?
+        } else {
+            Self::id(&input.request_id)?;
+            let row = owner::stored_request(&db, tenant, &input.request_id)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
+            Self::draft_wire(
+                &row.value().map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?,
+                row.version,
+            )?
+        };
+        RpcResponse::ok(enrichment_wire::GetEnrichmentDraftResponse {
+            draft: Some(draft).into(),
+            confirmed_mutation: saved.map(|saved| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                original_request_id: saved.original_request_id,
+                resource_version: saved.version,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_enrichment_drafts(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::ListEnrichmentDraftsRequest>,
+    ) -> ServiceResult<enrichment_wire::ListEnrichmentDraftsResponse> {
+        let size = Self::page(req.page.page_size, req.page.page_token)?;
+        if !req.party_id.is_empty() {
+            PartyV3Service::valid_id(req.party_id)?;
+        }
+        let (rows, next) = owner::list_request_drafts(
+            &self.d1()?,
+            &self.actor.tenant,
+            req.party_id,
+            req.page.page_token,
+            size,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let mut drafts = Vec::with_capacity(rows.len());
+        for row in rows {
+            let value = row.value().map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+            drafts.push(Self::draft_wire(&value, row.version)?);
+        }
+        RpcResponse::ok(enrichment_wire::ListEnrichmentDraftsResponse {
+            drafts,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next.unwrap_or_default(),
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn preview_enrichment(
         &self,

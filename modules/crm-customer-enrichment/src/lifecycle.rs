@@ -313,6 +313,12 @@ impl EnrichmentRequest {
 
     pub fn queue(&mut self, at_unix_ms: u64) -> Result<(), SdkError> {
         self.require_time(at_unix_ms)?;
+        if self.policy_evidence.legal_basis_code == "not_assessed" {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_POLICY_NOT_ASSESSED",
+                "a review draft is not authorized for provider dispatch",
+            ));
+        }
         match self.status {
             EnrichmentRequestStatus::Created => {
                 self.status = EnrichmentRequestStatus::Queued;
@@ -337,6 +343,12 @@ impl EnrichmentRequest {
     }
 
     pub fn mark_dispatched(&mut self, at_unix_ms: u64) -> Result<(), SdkError> {
+        if self.policy_evidence.legal_basis_code == "not_assessed" {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_POLICY_NOT_ASSESSED",
+                "a review draft is not authorized for provider dispatch",
+            ));
+        }
         self.transition(
             EnrichmentRequestStatus::Queued,
             EnrichmentRequestStatus::Dispatched,
@@ -480,6 +492,14 @@ impl EnrichmentRequest {
 
     pub fn request_id(&self) -> &EnrichmentRequestId {
         &self.request_id
+    }
+
+    pub fn policy_evidence(&self) -> &RequestPolicyEvidence {
+        &self.policy_evidence
+    }
+
+    pub const fn expires_at_unix_ms(&self) -> u64 {
+        self.expires_at_unix_ms
     }
 
     pub fn tenant_id(&self) -> &TenantId {
@@ -1769,6 +1789,18 @@ mod tests {
         assert_eq!(request.retry_generation(), 1);
         request.mark_dispatched(150).unwrap();
         assert!(request.complete(160).is_err());
+    }
+
+    #[test]
+    fn unassessed_review_draft_cannot_queue_or_dispatch() {
+        let mut draft = request();
+        draft.policy_evidence.legal_basis_code = "not_assessed".to_owned();
+        draft.policy_evidence.consent_evidence_reference = None;
+        assert!(draft.queue(110).is_err());
+        assert!(draft.mark_dispatched(120).is_err());
+        assert_eq!(draft.status(), EnrichmentRequestStatus::Created);
+        draft.cancel(130).unwrap();
+        assert_eq!(draft.status(), EnrichmentRequestStatus::Cancelled);
     }
 
     #[test]

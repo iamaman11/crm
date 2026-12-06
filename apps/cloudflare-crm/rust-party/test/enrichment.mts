@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { EnrichmentConfigurationService, RawPayloadPolicy } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -293,6 +294,39 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-preflight",result:"PASS",
    exact_party_version:true,profile_mapping_match:true,purpose_check:true,expired_profile:true,
    tenant_isolation:true,read_only:true,policy_approved:false,provider_execution:false}));
+ const draftParty="enrichment-local-draft-party";
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:draftParty,kind:PartyKind.ORGANIZATION,displayName:"Local draft fixture",
+   precondition:{idempotencyKey:"enrichment-local-draft-party"}
+ });
+ const draftInput={target:{...previewInput,partyId:draftParty,expectedPartyVersion:1n},
+   precondition:{idempotencyKey:"enrichment-local-draft-create"}};
+ await sendFixtureRpc(dispatch,methods.createEnrichmentDraft,viewer,draftInput,403);
+ await sendFixtureRpc(dispatch,methods.createEnrichmentDraft,tenantB,draftInput,404);
+ await sendFixtureRpc(dispatch,methods.createEnrichmentDraft,admin,{
+   ...draftInput,target:{...draftInput.target,expectedPartyVersion:2n}
+ },400);
+ const draft=(await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body;
+ assert.ok(draft.draft);
+ assert.equal(draft.draft.status,"created");
+ assert.equal(draft.draft.version,1n);
+ assert.equal(draft.draft.policyApproved,false);
+ assert.equal((await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body.receipt?.replayed,true);
+ const id=draft.draft.requestId;
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{requestId:id})).body.draft?.requestId,id);
+ assert.equal((await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:draftParty,page:{pageSize:1}})).body.drafts.length,1);
+ await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{requestId:id},404);
+ const cancel={requestId:id,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-local-draft-cancel"}};
+ await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,viewer,cancel,403);
+ const cancelled=(await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel)).body;
+ assert.equal(cancelled.draft?.status,"cancelled");
+ assert.equal(cancelled.draft?.version,2n);
+ assert.equal((await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,cancel)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,methods.createEnrichmentDraft,admin,draftInput)).body.draft?.status,"created");
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{requestId:id})).body.draft?.status,"cancelled");
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant='tenant-a'"),2);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-draft",result:"PASS",
+   original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,policy_unassessed:true}));
  console.log(JSON.stringify({event:"crm.native-enrichment-v2",result:"PASS",
    original_owner:"crm.customer-enrichment",immutable:true,tenant_ab:true,replay:true,
    page_bounds:true,d1_audit:true,timestamp_precision:true,provider_execution:"NOT_CONNECTED"}));

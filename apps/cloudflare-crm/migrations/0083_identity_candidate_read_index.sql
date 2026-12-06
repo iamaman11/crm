@@ -424,3 +424,75 @@ BEGIN
         AND other.field_path='display_name' AND other.observation_kind='created_from_source')
  ) THEN RAISE(ABORT,'IDENTITY_NAME_RULE_NOT_SATISFIED') END;
 END;
+
+-- #561: original EnrichmentRequest aggregate, unassessed local drafts only.
+CREATE TABLE crm_enrichment_requests (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ state TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version IN (1,2)),
+ status TEXT NOT NULL CHECK(status IN ('created','cancelled')),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,id),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+);
+CREATE INDEX crm_enrichment_request_party ON crm_enrichment_requests(tenant,party_id,id);
+CREATE TABLE crm_enrichment_request_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ key TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ state TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,key)
+);
+CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichment_requests BEGIN
+ SELECT CASE WHEN NEW.version!=1 OR NEW.status!='created'
+  OR json_extract(NEW.state,'$.request_id') IS NOT NEW.id
+  OR json_extract(NEW.state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.state,'$.target.resource_id') IS NOT NEW.party_id
+  OR json_extract(NEW.state,'$.status') IS NOT 'created'
+  OR json_extract(NEW.state,'$.policy_evidence.legal_basis_code') IS NOT 'not_assessed'
+  OR json_extract(NEW.state,'$.policy_evidence.consent_evidence_reference') IS NOT NULL
+  OR json_extract(NEW.state,'$.response_receipt_id') IS NOT NULL
+  OR json_extract(NEW.state,'$.requested_by') IS NOT NEW.actor
+  OR json_extract(NEW.state,'$.idempotency_key') IS NOT NEW.idem_key
+  OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id
+    AND p.version=json_extract(NEW.state,'$.target.resource_version'))
+  OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+    AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
+  OR NOT EXISTS(SELECT 1 FROM crm_enrichment_profiles p JOIN crm_enrichment_mappings m ON m.tenant=p.tenant
+    WHERE p.tenant=NEW.tenant AND p.id=json_extract(NEW.state,'$.provider_profile_version_id')
+    AND m.id=json_extract(NEW.state,'$.mapping_version_id')
+    AND json_extract(m.state,'$.provider_profile_version_id')=p.id
+    AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(NEW.state,'$.policy_evidence.purpose_code')))
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+END;
+CREATE TRIGGER crm_enrichment_request_cancel_guard BEFORE UPDATE ON crm_enrichment_requests BEGIN
+ SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
+  OR OLD.status!='created' OR NEW.status!='cancelled' OR NEW.version!=OLD.version+1
+  OR json_extract(NEW.state,'$.status') IS NOT 'cancelled'
+  OR json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.updated_at_unix_ms')
+  OR json_remove(NEW.state,'$.status','$.updated_at_unix_ms')!=json_remove(OLD.state,'$.status','$.updated_at_unix_ms')
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_enrichment_request_no_delete BEFORE DELETE ON crm_enrichment_requests
+BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_enrichment_request_receipt_no_update BEFORE UPDATE ON crm_enrichment_request_receipts
+BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_enrichment_request_receipt_no_delete BEFORE DELETE ON crm_enrichment_request_receipts
+BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_enrichment_request_created AFTER INSERT ON crm_enrichment_requests BEGIN
+ INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.request.draft_create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_enrichment_request_cancelled AFTER UPDATE ON crm_enrichment_requests BEGIN
+ INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.request.draft_cancel',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;

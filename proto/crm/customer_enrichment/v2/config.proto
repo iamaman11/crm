@@ -134,7 +134,61 @@ message PreviewEnrichmentResponse {
   google.protobuf.Timestamp evaluated_at = 11;
 }
 
+// Local review draft. No external dispatch or policy approval.
+message EnrichmentRequestDraft {
+  string request_id = 1;
+  string party_id = 2;
+  uint64 party_version = 3;
+  string provider_profile_version_id = 4;
+  string mapping_version_id = 5;
+  string purpose_code = 6;
+  string status = 7;
+  int64 version = 8;
+  google.protobuf.Timestamp expires_at = 9;
+  bool policy_approved = 10;
+}
+message CreateEnrichmentDraftRequest {
+  PreviewEnrichmentRequest target = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message CancelEnrichmentDraftRequest {
+  string request_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message EnrichmentDraftMutationResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetEnrichmentDraftRequest {
+  string request_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListEnrichmentDraftsRequest {
+  string party_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListEnrichmentDraftsResponse {
+  repeated EnrichmentRequestDraft drafts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service EnrichmentConfigurationService {
+  rpc CreateEnrichmentDraft(CreateEnrichmentDraftRequest) returns (EnrichmentDraftMutationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelEnrichmentDraft(CancelEnrichmentDraftRequest) returns (EnrichmentDraftMutationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetEnrichmentDraft(GetEnrichmentDraftRequest) returns (GetEnrichmentDraftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEnrichmentDrafts(ListEnrichmentDraftsRequest) returns (ListEnrichmentDraftsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc PreviewEnrichment(PreviewEnrichmentRequest) returns (PreviewEnrichmentResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

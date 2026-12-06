@@ -11,6 +11,18 @@ export function EnrichmentScreen() {
   const [mappingCursor,setMappingCursor]=useState("");
   const profiles=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listProviderProfiles({page:{pageSize:25,pageToken:profileCursor}},{signal}),[profileCursor]));
   const mappings=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listMappings({page:{pageSize:25,pageToken:mappingCursor}},{signal}),[mappingCursor]));
+  const [draftCursor,setDraftCursor]=useState("");
+  const drafts=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listEnrichmentDrafts({
+    partyId:"",page:{pageSize:25,pageToken:draftCursor}
+  },{signal}),[draftCursor]));
+  const draftMutation=useMutation({
+    storageKey:"crm.enrichment.draft.pending.v1",
+    lookup:async(marker,signal)=>{
+      const result=await api.enrichment.getEnrichmentDraft({requestId:"",receiptIdempotencyKey:marker.key},{signal});
+      return result.draft&&(result.draft.partyId===marker.resourceId||result.draft.requestId===marker.resourceId)?result.confirmedMutation:undefined;
+    },
+    refresh:drafts.reload
+  });
   const requestPreview=useReadAction<Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>>();
   const profileDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getProviderProfile>>>();
   const mappingDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getMapping>>>();
@@ -41,6 +53,7 @@ export function EnrichmentScreen() {
     <Card title="Предварительная проверка задания">
       <form onSubmit={e=>{
         e.preventDefault();const data=new FormData(e.currentTarget);
+        draftMutation.changed();
         void requestPreview.run(async signal=>{
           const partyId=field(data,"partyId");
           const party=(await api.partyRecords.getParty({partyId},{signal})).party;
@@ -72,8 +85,29 @@ export function EnrichmentScreen() {
           target_field_not_supported:"Поле не поддерживается профилем",provider_profile_not_effective:"Профиль не действует",
           purpose_not_permitted_by_profile:"Цель не разрешена профилем",governed_identity_review_required:"Требуется проверка канонической записи"
         } as Record<string,string>)[code]??code}</li>)}</ul>
-        <p>Правовое основание ещё не подтверждено. Запрос провайдеру не отправлен; задание и предложения не созданы.</p>
+        <p>Правовое основание ещё не подтверждено. Можно сохранить только локальный черновик; отправка провайдеру запрещена.</p>
+        <Button disabled={!requestPreview.data.configurationReady||requestPreview.busy||draftMutation.busy||draftMutation.pending}
+          onClick={()=>void draftMutation.runIntent(()=>{
+            const v=requestPreview.data!;
+            return prepareMutation(api.enrichment.createEnrichmentDraft,{
+              target:{partyId:v.partyId,expectedPartyVersion:v.currentPartyVersion,
+                providerProfileVersionId:v.providerProfileVersionId,mappingVersionId:v.mappingVersionId,purposeCode:v.purposeCode},
+              precondition:{idempotencyKey:draftMutation.key}
+            },v.partyId);
+          },drafts.reload)}>Сохранить черновик задания</Button>
       </div>}
+    </Card>
+    <Card title="Черновики заданий"><QueryNotice query={drafts}/>
+      <MutationNotice state={draftMutation}/>
+      {drafts.data?.drafts.map(d=><div key={d.requestId}>
+        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":"Отменено"} · версия {d.version.toString()}</p>
+        <p>{d.requestId} · {d.mappingVersionId}</p>
+        {d.status==="created"&&<Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
+          onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{
+            requestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
+          },d.requestId),drafts.reload);}}>Отменить черновик</Button>}
+      </div>)}
+      <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy} onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
     <Card title="Профили провайдеров"><QueryNotice query={profiles}/>
       {profiles.data?.profiles.map(p=><p key={p.profileVersionId}>

@@ -308,6 +308,7 @@ pub(super) struct RequestPreflight {
     pub(super) blockers: Vec<&'static str>,
 }
 
+#[derive(Serialize, Clone, Copy)]
 pub(super) struct RequestPreflightInput<'a> {
     pub(super) party_id: &'a str,
     pub(super) party_version: i64,
@@ -505,4 +506,289 @@ pub(super) async fn mappings(
             .collect::<Result<Vec<_>>>()?,
         next,
     ))
+}
+
+// Persist only the original request aggregate; no copied Party value or
+// fabricated provider/consent evidence. An unassessed draft cannot dispatch.
+use crm_customer_enrichment::{
+    EnrichmentRequest, EnrichmentRequestDraft, EnrichmentRequestStatus, RequestPolicyEvidence,
+    decode_enrichment_request_state, encode_enrichment_request_state,
+};
+use crm_module_sdk::{ActorId, IdempotencyKey, TenantId};
+
+#[derive(Deserialize)]
+pub(super) struct RequestRow {
+    state: String,
+    pub(super) version: i64,
+}
+
+impl RequestRow {
+    pub(super) fn value(&self) -> Result<EnrichmentRequest> {
+        decode_enrichment_request_state(self.state.as_bytes())
+            .map_err(|error| worker::Error::RustError(error.code))
+    }
+}
+
+#[derive(Deserialize)]
+struct RequestReceipt {
+    digest: String,
+    state: String,
+    version: i64,
+    original_request_id: String,
+}
+
+pub(super) struct RequestSaved {
+    pub(super) value: EnrichmentRequest,
+    pub(super) version: i64,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: String,
+}
+
+fn request_state(value: &EnrichmentRequest) -> Result<String> {
+    String::from_utf8(
+        encode_enrichment_request_state(value).map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| worker::Error::RustError("ENRICHMENT_REQUEST_ENCODING_INVALID".into()))
+}
+
+async fn request_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<RequestReceipt>> {
+    bind(
+        db,
+        "SELECT digest,state,version,original_request_id FROM crm_enrichment_request_receipts WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<RequestReceipt>(None)
+    .await
+}
+
+fn replay_request(
+    row: RequestReceipt,
+    hash: &str,
+) -> Result<std::result::Result<RequestSaved, Failure>> {
+    if row.digest != hash {
+        return Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+    }
+    let value = decode_enrichment_request_state(row.state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    Ok(Ok(RequestSaved {
+        value,
+        version: row.version,
+        replayed: true,
+        original_request_id: row.original_request_id,
+    }))
+}
+
+pub(super) async fn request_by_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<RequestSaved>> {
+    let Some(row) = request_receipt(db, tenant, key).await? else {
+        return Ok(None);
+    };
+    let hash = row.digest.clone();
+    replay_request(row, &hash)?.map(Some).map_err(|_| {
+        worker::Error::RustError("ENRICHMENT_REQUEST_RECEIPT_INVALID".into())
+    })
+}
+
+pub(super) async fn stored_request(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<RequestRow>> {
+    bind(
+        db,
+        "SELECT state,version,request_id FROM crm_enrichment_requests WHERE tenant=? AND id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<RequestRow>(None)
+    .await
+}
+
+pub(super) async fn create_request_draft(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: RequestPreflightInput<'_>,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<RequestSaved, Failure>> {
+    let tenant = actor.tenant.as_str();
+    let hash = digest("request-draft-v1", &input);
+    if let Some(row) = request_receipt(db, tenant, key).await? {
+        return replay_request(row, &hash);
+    }
+    let preview = match request_preflight(db, tenant, input).await? {
+        Ok(preview) => preview,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if !preview.blockers.is_empty() {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_PREFLIGHT_BLOCKED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let now = preview.evaluated_at_unix_ms;
+    let value = match (|| {
+        EnrichmentRequest::create(EnrichmentRequestDraft {
+            tenant_id: TenantId::try_new(tenant.to_owned())?,
+            requested_by: ActorId::try_new(actor.identity.clone())?,
+            idempotency_key: IdempotencyKey::try_new(key.to_owned())?,
+            target: preview.target,
+            provider_profile_version_id: preview.profile.version_id().clone(),
+            mapping_version_id: preview.mapping.version_id().clone(),
+            requested_fields: vec![TargetField::PartyDisplayName],
+            policy_evidence: RequestPolicyEvidence::try_new(
+                input.purpose,
+                "not_assessed",
+                None,
+                "1.0.0",
+            )?,
+            created_at_unix_ms: now,
+            deadline_at_unix_ms: now + 86_400_000,
+            expires_at_unix_ms: now + 86_400_000,
+        })
+    })() {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument))),
+    };
+    let encoded = request_state(&value)?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_enrichment_requests(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,1,'created',?,?,?,? WHERE EXISTS(
+          SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=?)
+         AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active'
+          AND (source_party=? OR survivor_party=?))",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(value.request_id().as_str()),
+            JsValue::from_str(input.party_id),
+            JsValue::from_str(&encoded),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.party_id),
+            JsValue::from_f64(input.party_version as f64),
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.party_id),
+            JsValue::from_str(input.party_id),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        request_receipt(db, tenant, key),
+        "ENRICHMENT_REQUEST_SOURCE_CHANGED",
+        "ENRICHMENT_REQUEST_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(row)) => return replay_request(row, &hash),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(RequestSaved {
+        value,
+        version: 1,
+        replayed: false,
+        original_request_id: trace.to_owned(),
+    }))
+}
+
+pub(super) async fn cancel_request_draft(
+    db: &D1Database,
+    actor: &access::Actor,
+    id: &str,
+    expected: i64,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<RequestSaved, Failure>> {
+    let tenant = actor.tenant.as_str();
+    let hash = digest("request-draft-cancel-v1", &(id, expected));
+    if let Some(row) = request_receipt(db, tenant, key).await? {
+        return replay_request(row, &hash);
+    }
+    let Some(row) = stored_request(db, tenant, id).await? else {
+        return Ok(Err(Failure::domain("ENRICHMENT_REQUEST_NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let mut value = row.value()?;
+    if row.version != expected || value.status() != EnrichmentRequestStatus::Created {
+        return Ok(Err(Failure::domain("ENRICHMENT_REQUEST_VERSION_OR_STATUS_CONFLICT", ErrorCode::Aborted)));
+    }
+    if let Err(error) = value.cancel(super::now_nanos() as u64 / 1_000_000) {
+        return Ok(Err(Failure::domain(error.code, ErrorCode::Aborted)));
+    }
+    let encoded = request_state(&value)?;
+    let result = bind(
+        db,
+        "UPDATE crm_enrichment_requests SET state=?,version=version+1,status='cancelled',
+         idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND status='created'",
+        &[
+            JsValue::from_str(&encoded),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_f64(expected as f64),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        request_receipt(db, tenant, key),
+        "ENRICHMENT_REQUEST_VERSION_OR_STATUS_CONFLICT",
+        "ENRICHMENT_REQUEST_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(row)) => return replay_request(row, &hash),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(RequestSaved {
+        value,
+        version: expected + 1,
+        replayed: false,
+        original_request_id: trace.to_owned(),
+    }))
+}
+
+pub(super) async fn list_request_drafts(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<RequestRow>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT state,version,request_id FROM crm_enrichment_requests
+         WHERE tenant=? AND (?='' OR party_id=?) AND id>? ORDER BY id LIMIT ?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(party_id),
+            JsValue::from_str(party_id),
+            JsValue::from_str(after),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<RequestRow>()?;
+    let next = if rows.len() > size {
+        rows.truncate(size);
+        rows.last()
+            .map(|row| row.value().map(|value| value.request_id().as_str().to_owned()))
+            .transpose()?
+    } else {
+        None
+    };
+    Ok((rows, next))
 }
