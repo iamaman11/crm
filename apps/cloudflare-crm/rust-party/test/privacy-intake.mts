@@ -82,7 +82,11 @@ export async function verifyPrivacyIntake({dispatch,sql,admin,viewer,tenantB,kno
  assert.equal(submitReplay.body.privacyCase?.status,2);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,viewer,{caseId})).body.privacyCase?.status,15);
  assert.equal((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant='tenant-a' AND id='"+caseId+"'"))[0]?.version,3);
- assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_case_receipts WHERE tenant='tenant-a'"))[0]?.n,3);
+ assert.equal((await sql(
+   "SELECT COUNT(*) AS n FROM crm_privacy_case_receipts WHERE tenant=? AND original_request_id IN (?,?,?)",
+   "tenant-a",draft.headers.get("x-request-id")!,submitted.headers.get("x-request-id")!,
+   cancelled.headers.get("x-request-id")!))[0]?.n,3,
+   "Only the three committed receipts for this case count; other Privacy cases share the tenant");
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id='"+caseId+"'"))[0]?.n,3);
  assert.deepEqual((await sql("SELECT action,subject_id,request_id,actor FROM crm_audit WHERE "+
    "tenant_id='tenant-a' AND subject_id='"+caseId+"' ORDER BY rowid")),[
