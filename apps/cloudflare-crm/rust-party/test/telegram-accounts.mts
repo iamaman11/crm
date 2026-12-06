@@ -230,6 +230,11 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(resolvedThreads.body.threads[0]?.state,2);
   assert.equal(String(resolvedThreads.body.threads[0]?.messageCount),"2");
   assert.equal(resolvedThreads.body.threads[0]?.latestObservation?.observationId,childObservation);
+  const viewerThreads=await fixtureRpc(dispatch,emailRpc.listEmailThreads,emailReaderJwt,{
+    accountId:emailId,page:{pageSize:10},
+  });
+  assert.equal(viewerThreads.body.threads.length,1,
+    "a mailbox READ grant can list the same authorized thread summary");
   const referenceProjection=await sql(
     "SELECT referenced_message_key,message_key FROM crm_email_observation_references WHERE tenant='tenant-a' AND account_id=?",
     emailId);
@@ -280,6 +285,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{accountId:emailId,observationId:childObservation})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailObservations,admin,{accountId:emailId})).status,403);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailThreads,admin,{accountId:emailId})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.listEmailThreads,tenantB,{accountId:emailId})).status,403);
   const sameSubjectMessageId="<same-subject-"+randomUUID()+"@example.test>";
   const sameSubjectObservation=await seedObservation(sameSubjectMessageId,[],"300","Independent body");
   const sameSubjectDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
