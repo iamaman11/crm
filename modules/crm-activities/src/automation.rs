@@ -746,12 +746,12 @@ impl AutomationRule {
                     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
             })
             .transpose()?;
-        let (condition_outcome, condition_evidence) = self
-            .conditions
-            .as_ref()
-            .map_or((ConditionOutcome::Matched, Vec::new()), |conditions| {
+        let (condition_outcome, condition_evidence) = self.conditions.as_ref().map_or(
+            (ConditionOutcome::Matched, Vec::new()),
+            |conditions| {
                 conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
-            });
+            },
+        );
         Ok(Some(PlannedAutomationTask {
             task_id: RecordId::try_new(format!("automation-{digest}"))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?,
