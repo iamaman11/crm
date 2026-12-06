@@ -35,14 +35,14 @@ function AccountEditor({refresh}:{refresh:Refresh}){
         accountId:id,ownerIdentity:owner,address:address.trim(),mode,precondition:{idempotencyKey:mutation.key}
       },id),async()=>{setId(newId());setOwner("");setAddress("");await refresh();});
     }}>
-      <label>Почтовый адрес<input type="email" required maxLength={254} value={address} disabled={disabled}
+      <label>Почтовый адрес<input aria-label="Почтовый адрес" type="email" required maxLength={254} value={address} disabled={disabled}
         onChange={event=>{setAddress(event.target.value);mutation.changed();}}/></label>
-      <label>Владелец Email<select required value={owner} disabled={disabled||members.busy||!!members.error}
+      <label>Владелец Email<select aria-label="Владелец Email" required value={owner} disabled={disabled||members.busy||!!members.error}
         onChange={event=>{setOwner(event.target.value);mutation.changed();}}>
         <option value="">Выберите сотрудника</option>
-        {members.data?.filter(item=>item.active&&humanMember(item.email)).map(item=><option key={item.email}>{item.email}</option>)}
+        {members.data?.filter(item=>item.active&&humanMember(item.email)).map(item=><option key={item.email} value={item.email}>{item.email}</option>)}
       </select></label>
-      <label>Режим Email<select value={mode} disabled={disabled} onChange={event=>{
+      <label>Режим Email<select aria-label="Режим Email" value={mode} disabled={disabled} onChange={event=>{
         setMode(event.target.value===String(EmailAccountMode.PERSONAL)?EmailAccountMode.PERSONAL:EmailAccountMode.SHARED);mutation.changed();
       }}>
         <option value={EmailAccountMode.SHARED}>Общий</option>
@@ -76,12 +76,12 @@ function GrantCatalog({account,refresh}:{account:EmailAccount;refresh:Refresh}){
           accountId,grantId:id,subject:selected,permission,precondition:{idempotencyKey:mutation.key}
         },id),async()=>{setId(newId());setSubject("");await reload();});
       }}>
-        <label>Получатель права Email<select required value={subject} disabled={disabled}
+        <label>Получатель права Email<select aria-label="Получатель права Email" required value={subject} disabled={disabled}
           onChange={event=>{setSubject(event.target.value);mutation.changed();}}>
           <option value="">Выберите сотрудника или команду</option>
           {owners.data?.choices.filter(item=>item.eligible).map(item=><option key={item.value} value={item.value}>{item.label}</option>)}
         </select></label>
-        <label>Право Email<select value={permission} disabled={disabled} onChange={event=>{
+        <label>Право Email<select aria-label="Право Email" value={permission} disabled={disabled} onChange={event=>{
           setPermission(event.target.value===String(EmailGrantPermission.REPLY)?EmailGrantPermission.REPLY:EmailGrantPermission.READ);mutation.changed();
         }}>
           <option value={EmailGrantPermission.READ}>Читать</option>
@@ -140,11 +140,11 @@ function DraftComposer({account,parent,refresh,admin}:{account:EmailAccount;pare
         precondition:{idempotencyKey:mutation.key}
       },id),async()=>{const savedId=id;setId(newId());setBody("");await refresh();navigateTo(emailHref({accountId,draftId:savedId}));});
     }}>
-      <label>Кому<input type="email" maxLength={254} required value={recipient} disabled={disabled}
+      <label>Кому<input aria-label="Кому" type="email" maxLength={254} required value={recipient} disabled={disabled}
         onChange={event=>{setRecipient(event.target.value);setContactId("");mutation.changed();}}/></label>
-      <label>Тема<input maxLength={998} value={subject} disabled={disabled}
+      <label>Тема<input aria-label="Тема" maxLength={998} value={subject} disabled={disabled}
         onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>
-      <label>Текст письма<textarea rows={5} value={body} disabled={disabled}
+      <label>Текст письма<textarea aria-label="Текст письма" rows={5} value={body} disabled={disabled}
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
       {admin&&<label><input type="checkbox" checked={link} disabled={disabled}
         onChange={event=>{setLink(event.target.checked);mutation.changed();}}/> Привязать клиента после ручной проверки</label>}
