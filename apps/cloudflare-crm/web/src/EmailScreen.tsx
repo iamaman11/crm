@@ -174,8 +174,12 @@ function DraftComposer({account,parent,observation,refresh,admin}:{account:Email
 function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:string;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
-  const [exactMessageId,setExactMessageId]=useState("");
-  const [contentQuery,setContentQuery]=useState("");
+  const [search,setSearch]=useState("");
+  const exactSearch=search.startsWith("<")&&search.endsWith(">");
+  const exactMessageId=exactSearch?search:"";
+  const contentQuery=exactSearch?"":search;
+  const draft=searchDraft.trim();
+  const validSearch=draft.startsWith("<")&&draft.endsWith(">")||Array.from(draft).length<=120;
   const accountId=account.accountId;
   const list=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(exactMessageId||contentQuery){
@@ -194,12 +198,12 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
     }
     const result=await api.emailInbox.listEmailThreads({accountId,page:{pageSize:50,pageToken:cursor}},{signal});
     return {
-      items:result.threads.map(thread=>({
+      items:result.threads.flatMap(thread=>thread.latestObservation?[{
         threadId:thread.threadId,
         state:thread.state,
         messageCount:thread.messageCount,
-        latestObservation:thread.latestObservation!,
-      })),
+        latestObservation:thread.latestObservation,
+      }]:[]),
       pageInfo:result.pageInfo,
     };
   },[accountId,cursor,exactMessageId,contentQuery]));
@@ -219,14 +223,13 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   };
   return <><Card title="Почтовые цепочки и наблюдения">
     <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
-    <form className={styles.search} onSubmit={event=>{event.preventDefault();setContentQuery("");setExactMessageId(searchDraft.trim());setCursor("");}}>
-      <input aria-label="Поиск писем" placeholder="Message-ID, тема, текст или участник" maxLength={998} value={searchDraft}
+    <form className={styles.search} onSubmit={event=>{event.preventDefault();if(!validSearch)return;setSearch(draft);setCursor("");}}>
+      <input aria-label="Поиск писем" placeholder="Тема, текст, участник или Message-ID" maxLength={998} value={searchDraft}
         onChange={event=>setSearchDraft(event.target.value)}/>
-      <Button type="submit" disabled={list.busy||!searchDraft.trim()}>Найти по Message-ID</Button>
-      <Button type="button" variant="secondary" disabled={list.busy||!searchDraft.trim()||Array.from(searchDraft.trim()).length>120}
-        onClick={()=>{setExactMessageId("");setContentQuery(searchDraft.trim());setCursor("");}}>Найти по содержимому</Button>
-      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setExactMessageId("");setContentQuery("");setCursor("");}}>Сбросить</Button>
+      <Button type="submit" disabled={list.busy||!draft||!validSearch}>Найти</Button>
+      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setSearch("");setCursor("");}}>Сбросить</Button>
     </form>
+    {!validSearch&&<p>Для поиска по тексту введите до 120 символов.</p>}
     {contentQuery&&<p>Поиск в доступном почтовом аккаунте, по страницам сообщений. Даже на странице без совпадений могут быть следующие результаты.</p>}
     <Button variant="secondary" disabled={list.busy||detail.busy} onClick={()=>void Promise.all([list.reload(),detail.reload()]).catch(()=>{})}>Обновить наблюдения</Button>
     <QueryNotice query={list}/>

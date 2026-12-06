@@ -104,7 +104,7 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await page.setViewportSize({width:1280,height:720});
   checkpoint("W8A Email full thread survives reload and mobile layout");
   await page.getByRole("textbox",{name:"Поиск писем",exact:true}).fill(rootBody.toUpperCase());
-  await page.getByRole("button",{name:"Найти по содержимому",exact:true}).click();
+  await page.getByRole("textbox",{name:"Поиск писем",exact:true}).press("Enter");
   const contentHit=page.getByRole("button",{name:/Browser RFC thread.*Совпадение по содержимому/});
   await expect(contentHit).toHaveCount(1);
   await contentHit.click();
@@ -112,6 +112,11 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await page.getByText(childBody,{exact:true}).waitFor();
   await page.getByRole("button",{name:"Сбросить",exact:true}).click();
   checkpoint("W8A bounded Email content search opens the original thread");
+  await page.getByRole("textbox",{name:"Поиск писем",exact:true}).fill(childMessageId);
+  await page.getByRole("textbox",{name:"Поиск писем",exact:true}).press("Enter");
+  await expect(page.getByRole("button",{name:/Browser RFC thread.*Точное совпадение по Message-ID/})).toHaveCount(1);
+  await page.getByRole("button",{name:"Сбросить",exact:true}).click();
+  checkpoint("W8A one search field supports exact Message-ID and ordinary content");
   await navigate(accountHash,"Email");
   await page.getByRole("heading",{name:"Новый черновик Email",exact:true}).waitFor();
   checkpoint("W8A Email draft composer mounted");

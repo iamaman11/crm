@@ -3,7 +3,7 @@
 use super::{access::Actor, bind, now_nanos, telegram_inbox::Page};
 use crm_communications::{
     AccountMode, ActorIdentity, EmailAccountId, EmailAddress, EmailDraftContent, EmailDraftId,
-    EmailDraftPartyLink, GrantId, GrantPermission, GrantSubject,
+    EmailDraftPartyLink, EmailSourceId, GrantId, GrantPermission, GrantSubject, MessageDirection,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -523,7 +523,9 @@ pub async fn create_draft(
     if let Some(observation) = observation.as_deref() {
         let (source, _) = get_observation(env, op.actor, &input.account, observation).await?;
         let sender = EmailAddress::try_new(&source.payload.sender).map_err(|_| Error::Storage)?;
-        if source.direction != "inbound" || sender.as_str() != input.content.recipient().as_str() {
+        if source.direction != MessageDirection::Inbound
+            || sender.as_str() != input.content.recipient().as_str()
+        {
             return Err(Error::Invalid);
         }
     }
@@ -768,7 +770,7 @@ pub async fn list_drafts(
 struct ObservationRow {
     message_key: String,
     source_key: String,
-    direction: String,
+    direction: MessageDirection,
     occurred_at: String,
     observed_at: String,
     reference_keys: String,
@@ -784,7 +786,7 @@ struct EmailThreadRow {
     message_count: String,
     message_key: String,
     source_key: String,
-    direction: String,
+    direction: MessageDirection,
     occurred_at: String,
     observed_at: String,
     reference_keys: String,
@@ -831,7 +833,7 @@ pub enum ObservationThreadState {
 #[derive(Clone)]
 pub struct ObservationView {
     pub message_key: String,
-    pub direction: String,
+    pub direction: MessageDirection,
     pub occurred_at: String,
     pub observed_at: String,
     pub payload: ObservationPayload,
@@ -956,9 +958,7 @@ async fn decode_observation(
     } else {
         None
     };
-    if payload.source_id.is_empty() || payload.source_id.chars().any(char::is_control) {
-        return Err(Error::Storage);
-    }
+    let source = EmailSourceId::try_new(&payload.source_id).map_err(|_| Error::Storage)?;
     EmailAddress::try_new(&payload.sender).map_err(|_| Error::Storage)?;
     for recipient in &payload.recipients {
         EmailAddress::try_new(recipient).map_err(|_| Error::Storage)?;
@@ -978,7 +978,7 @@ async fn decode_observation(
             &actor.tenant,
             account.as_str(),
             "source",
-            &payload.source_id,
+            source.as_str(),
         )
         .await
         .map_err(|_| Error::Storage)?
@@ -1121,7 +1121,7 @@ pub(super) enum ThreadProjectionScope {
 pub(super) fn thread_projection(scope: ThreadProjectionScope) -> String {
     let (account_filter, identity) = match scope {
         ThreadProjectionScope::Account => ("AND o.account_id=?2", "?3"),
-        ThreadProjectionScope::Tenant => ("", "?2"),
+        ThreadProjectionScope::Tenant => ("AND ?3 IS NULL", "?2"),
     };
     format!(
         r#"email_visible AS (

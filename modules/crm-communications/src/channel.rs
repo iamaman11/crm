@@ -324,6 +324,23 @@ impl TelegramObservationKey {
     }
 }
 
+/// Opaque adapter source identity. It is not a Party ID or delivery proof.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EmailSourceId(String);
+
+impl EmailSourceId {
+    pub fn try_new(value: &str) -> Result<Self, SdkError> {
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err(invalid("COMMUNICATIONS_EMAIL_SOURCE_ID_INVALID"));
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Email deduplication is by mailbox-scoped Message-ID, independent of
 /// thread resolution and display metadata.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -739,6 +756,49 @@ mod tests {
             EmailMessageId::try_new("<ID@EXAMPLE.test>").unwrap()
                 != EmailMessageId::try_new("<ID@example.test>").unwrap()
         );
+    }
+
+    #[test]
+    fn email_source_and_search_are_literal_and_do_not_create_identity() {
+        let source = EmailSourceId::try_new("Provider/Case-Sensitive").unwrap();
+        assert_eq!(source.as_str(), "Provider/Case-Sensitive");
+        assert!(EmailSourceId::try_new("").is_err());
+        assert!(EmailSourceId::try_new("source\0other").is_err());
+        let query = EmailContentQuery::try_new("  ПРИВЕТ %_  ").unwrap();
+        assert!(query.matches("Текст: привет %_"));
+        assert!(!query.matches("Текст: привет abc"));
+        assert!(EmailContentQuery::try_new(" ").is_err());
+        assert!(EmailContentQuery::try_new("a\nb").is_err());
+        assert!(EmailContentQuery::try_new(&"x".repeat(121)).is_err());
+    }
+
+    #[test]
+    fn long_out_of_order_chain_keeps_one_exact_root() {
+        // Representative domain workload, not a limit on real threads.
+        let ids: Vec<String> = (0..256)
+            .map(|index| format!("<scale-{index}@example.test>"))
+            .collect();
+        let first = email("tenant-a", "mail-a", &ids[0]);
+        let last = email("tenant-a", "mail-a", &ids[255]);
+        let mut graph = EmailThreadGraph::try_new(first.scope()).unwrap();
+        for index in (1..ids.len()).rev() {
+            let item = email("tenant-a", "mail-a", &ids[index]);
+            graph
+                .observe(header(item, &[ids[index - 1].as_str()]))
+                .unwrap();
+        }
+        assert!(matches!(
+            graph.resolve(&last).unwrap(),
+            EmailThreadResolution::PendingReference(_)
+        ));
+        graph.observe(header(first.clone(), &[])).unwrap();
+        for id in ids.iter().skip(1) {
+            let item = email("tenant-a", "mail-a", id);
+            assert!(
+                graph.resolve(&item).unwrap()
+                    == EmailThreadResolution::Resolved(root(first.clone()))
+            );
+        }
     }
 
     #[test]

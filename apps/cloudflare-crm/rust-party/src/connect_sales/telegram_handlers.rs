@@ -1640,10 +1640,9 @@ fn email_observation(
     account: &crm_communications::EmailAccountId,
 ) -> std::result::Result<telegram_wire::EmailObservation, ConnectError> {
     use telegram_wire::EmailObservationDirection as D;
-    let direction = match item.direction.as_str() {
-        "inbound" => D::EMAIL_OBSERVATION_DIRECTION_INBOUND,
-        "outbound" => D::EMAIL_OBSERVATION_DIRECTION_OUTBOUND,
-        _ => return Err(email_error(crate::email_inbox::Error::Storage)),
+    let direction = match item.direction {
+        crm_communications::MessageDirection::Inbound => D::EMAIL_OBSERVATION_DIRECTION_INBOUND,
+        crm_communications::MessageDirection::Outbound => D::EMAIL_OBSERVATION_DIRECTION_OUTBOUND,
     };
     Ok(telegram_wire::EmailObservation {
         observation_id: item.message_key.clone(),

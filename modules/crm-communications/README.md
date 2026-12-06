@@ -140,7 +140,10 @@ search using the mailbox-scoped keyed index after live access checks. Literal
 case-insensitive subject/body/sender/recipient search decrypts only an authorized
 candidate page, advances the cursor even when no matches occur, and rechecks
 access before returning results. No plaintext search index or query persistence
-is introduced; the UI distinguishes candidate-page search from exact lookup. A local reply may
+is introduced; one search field selects exact Message-ID when enclosed in angle
+brackets and otherwise performs content search. Both channels reuse the domain
+MessageDirection enum; the opaque Email source ID is validated independently
+of Party identity. The common Inbox skips Email graph work for Party-only reads. A local reply may
 refer to a stored inbound observation but remains unsent. Optional attachment
 metadata distinguishes unknown inventory from observed empty inventory, uses
 opaque message-scoped identifiers, and never claims file bytes, scanning,
