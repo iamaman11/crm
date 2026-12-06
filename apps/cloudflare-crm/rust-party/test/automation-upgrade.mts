@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {copyFileSync,mkdirSync,mkdtempSync,readdirSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {createTestHarness} from "wrangler";
 
 type Binding=string|number|null;
@@ -15,11 +16,12 @@ type Statement={bind(...values:Binding[]):Statement;all():Promise<Result>};
 type Database={prepare(query:string):Statement};
 
 export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,taskId:string){
- const root=mkdtempSync(join(tmpdir(),"crm-562-d1-"));
- const migrations=join(root,"migrations"),source=join(process.cwd(),"../migrations");
+ const source=fileURLToPath(new URL("../../migrations/",import.meta.url));
  const target="0084_activity_automation_authority.sql";
  const names=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)&&Number(name.slice(0,4))<=80).sort();
  assert.equal(names.length,79);
+ const root=mkdtempSync(join(tmpdir(),"crm-562-d1-"));
+ const migrations=join(root,"migrations");
  mkdirSync(migrations);
  for(const name of names)copyFileSync(join(source,name),join(migrations,name));
  const configPath=join(root,"wrangler.jsonc"),workerName="crm-automation-upgrade-local";
