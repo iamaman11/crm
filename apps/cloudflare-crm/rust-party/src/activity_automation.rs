@@ -54,6 +54,10 @@ pub(super) struct RuleRow {
     pub conditions_json: String,
     #[serde(default)]
     pub wait_after_seconds: i64,
+    #[serde(default)]
+    pub retry_attempt_limit: i64,
+    #[serde(default)]
+    pub retry_delay_seconds: i64,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct RuleInput {
@@ -78,6 +82,10 @@ pub(super) struct RuleInput {
     pub conditions_json: String,
     #[serde(skip_serializing_if = "zero")]
     pub wait_after_seconds: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub retry_attempt_limit: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub retry_delay_seconds: i64,
 }
 pub(super) struct RuleSaved {
     pub rule: RuleRow,
@@ -130,6 +138,10 @@ pub(super) struct RunRow {
     pub condition_outcome: String,
     pub wait_until_unix_millis: i64,
     pub wait_released_at_unix_millis: i64,
+    pub attempt_limit: i64,
+    retry_delay_seconds: i64,
+    pub failure_kind: String,
+    step_history_json: String,
     pub last_error_code: Option<String>,
     pub task_id: String,
     pub task_intent: String,
@@ -174,8 +186,21 @@ pub(super) enum RunDisposition {
     SourceStale,
     ApprovalBlocked,
     WaitingTime,
+    Failed,
 }
+#[derive(Deserialize)]
+pub(super) struct StepEventRow {
+    pub kind: String,
+    pub attempt: i64,
+    pub request_id: String,
+    pub at_unix_millis: i64,
+    pub error_code: String,
+}
+
 impl RunRow {
+    pub(super) fn step_history(&self) -> Result<Vec<StepEventRow>, ConnectError> {
+        serde_json::from_str(&self.step_history_json).map_err(|_| storage())
+    }
     pub(super) fn approval_gate(&self) -> Result<Option<ApprovalGateRow>, ConnectError> {
         self.approval_gate_json
             .as_deref()
@@ -214,7 +239,8 @@ impl RunRow {
                 Ok(RunDisposition::WaitingTime)
             }
             "pending" if self.lease_active == 1 => Ok(RunDisposition::Executing),
-            "pending" if self.attempt_count >= MAX_ATTEMPTS => {
+            "pending" if self.failure_kind == "rejected" => Ok(RunDisposition::Failed),
+            "pending" if self.attempt_count >= self.attempt_limit => {
                 Ok(RunDisposition::AttemptsExhausted)
             }
             "pending" if self.backoff_active == 1 => Ok(RunDisposition::Backoff),
@@ -257,6 +283,8 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         || input.due_after_seconds < 0
         || input.due_after_seconds > 31_536_000
         || !(0..=31_536_000).contains(&input.wait_after_seconds)
+        || !(0..=MAX_ATTEMPTS).contains(&input.retry_attempt_limit)
+        || !(0..=3600).contains(&input.retry_delay_seconds)
         || (input.wait_after_seconds > 0 && trigger == AutomationTrigger::InteractionCreated)
         || input.assignee_email.starts_with("service:")
         || input.assignee_email.trim() != input.assignee_email
@@ -311,6 +339,8 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         approval_expiry_seconds: row.approval_expiry_seconds,
         conditions_json: row.conditions_json.clone(),
         wait_after_seconds: row.wait_after_seconds,
+        retry_attempt_limit: row.retry_attempt_limit,
+        retry_delay_seconds: row.retry_delay_seconds,
     }
 }
 fn digest(input: &RuleInput, version: Option<i64>) -> Result<String, ConnectError> {
@@ -357,7 +387,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -419,9 +449,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,published_at_unix_nanos,published_after_deal_event_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),?,?,?,?)",
@@ -432,7 +462,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,conditions_json=?,wait_after_seconds=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -456,6 +486,8 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
+            JsValue::from_f64(input.retry_attempt_limit as f64),
+            JsValue::from_f64(input.retry_delay_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -476,6 +508,8 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
+            JsValue::from_f64(input.retry_attempt_limit as f64),
+            JsValue::from_f64(input.retry_delay_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
@@ -521,7 +555,7 @@ pub(super) async fn list_rules(
         concat!(
             "SELECT id AS rule_id,version,trigger_kind AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[
@@ -563,7 +597,15 @@ async fn source(
 const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,a.source_type,a.source_id,",
     "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
-    "a.last_error_code,a.task_id,a.task_intent,a.status,a.requested_by,",
+    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
+    "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0) FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS attempt_limit,",
+    "COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0) FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5) AS retry_delay_seconds,",
+    "(SELECT json_group_array(json_object('kind',h.kind,'attempt',h.attempt,'request_id',h.request_id,",
+    "'at_unix_millis',h.at_unix_millis,'error_code',h.error_code)) FROM (",
+    " SELECT kind,attempt,request_id,at_unix_millis,error_code FROM crm_activity_automation_step_history",
+    " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "a.original_request_id,a.task_request_id,",
     "a.created_at_unix_millis,a.completed_at_unix_millis,",
     "EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant",
@@ -939,6 +981,9 @@ async fn execute_claimed(
         RunDisposition::Backoff => {
             return Err(ConnectError::failed_precondition("AUTOMATION_RUN_BACKOFF"));
         }
+        RunDisposition::Failed => {
+            return Err(ConnectError::failed_precondition("AUTOMATION_RUN_REJECTED"));
+        }
         RunDisposition::AttemptsExhausted => {
             return Err(ConnectError::failed_precondition(
                 "AUTOMATION_RUN_ATTEMPTS_EXHAUSTED",
@@ -1103,7 +1148,8 @@ async fn execute_claimed(
         Ok(Err(error)) => {
             if !has_receipt {
                 let code = task_failure_code(&error);
-                release_attempt(db, context.tenant, &row, context.request_id, &code).await?;
+                let kind = task_failure_kind(&error);
+                release_attempt(db, context.tenant, &row, context.request_id, &code, kind).await?;
             }
             return Err(error.connect(context.rpc_method, context.request_id));
         }
@@ -1115,6 +1161,7 @@ async fn execute_claimed(
                     &row,
                     context.request_id,
                     "AUTOMATION_TASK_OWNER_UNAVAILABLE",
+                    "unknown",
                 )
                 .await?;
             }
@@ -1132,7 +1179,7 @@ async fn execute_claimed(
         concat!(
             "UPDATE crm_activity_automation_runs SET status='committed',",
             "task_request_id=?,completed_at_unix_millis=?,lease_until_unix_millis=0,",
-            "next_attempt_at_unix_millis=0,last_error_code=NULL WHERE tenant=?",
+            "next_attempt_at_unix_millis=0,last_error_code=NULL,failure_kind='' WHERE tenant=?",
             " AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND cancel_request_id IS NULL AND source_stale=0 AND (?=1 OR lease_request_id=?)"
         ),
@@ -1171,6 +1218,10 @@ async fn execute_claimed(
 #[derive(Deserialize)]
 struct TenantRef {
     id: String,
+}
+#[derive(Deserialize)]
+struct ScheduledCursor {
+    after_tenant: String,
 }
 #[derive(Deserialize)]
 struct ScheduledRunRef {
@@ -1334,16 +1385,26 @@ pub(super) async fn dispatch_scheduled(
     db: &D1Database,
     now: i64,
 ) -> Result<ScheduledSummary, ConnectError> {
-    let tenants = bind(db, "SELECT id FROM crm_tenants ORDER BY id", &[])
+    let cursor = bind(db, "SELECT after_tenant FROM crm_activity_automation_schedule_cursor WHERE id=1", &[])
         .map_err(|_| storage())?
-        .all()
+        .first::<ScheduledCursor>(None)
         .await
         .map_err(|_| storage())?
-        .results::<TenantRef>()
-        .map_err(|_| storage())?;
+        .ok_or_else(storage)?;
+    let mut after = cursor.after_tenant;
+    let mut tenants = scheduled_tenants(db, &after).await?;
+    if tenants.is_empty() && !after.is_empty() {
+        // CAS prevents a concurrent invocation from rewinding a newer cursor.
+        let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant='' WHERE id=1 AND after_tenant=?", &[JsValue::from_str(&after)])
+            .map_err(|_| storage())?
+            .run()
+            .await;
+        after.clear();
+        tenants = scheduled_tenants(db, &after).await?;
+    }
     let mut total = ScheduledSummary::default();
     for tenant in tenants {
-        let principal = AutomationSystemActor::for_tenant(tenant.id);
+        let principal = AutomationSystemActor::for_tenant(tenant.id.clone());
         match dispatch_tenant(db, &principal, now).await {
             Ok(summary) => {
                 total.recovered += summary.recovered;
@@ -1353,8 +1414,31 @@ pub(super) async fn dispatch_scheduled(
             }
             Err(_) => total.failed += 1,
         }
+        let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant=? WHERE id=1 AND after_tenant=?", &[JsValue::from_str(&tenant.id), JsValue::from_str(&after)])
+            .map_err(|_| storage())?
+            .run()
+            .await;
+        after = tenant.id;
+    }
+    if after != "" {
+        let _ = bind(db, "UPDATE crm_activity_automation_schedule_cursor SET after_tenant='' WHERE id=1 AND after_tenant=? AND NOT EXISTS(SELECT 1 FROM crm_tenants WHERE id>?)", &[JsValue::from_str(&after), JsValue::from_str(&after)])
+            .map_err(|_| storage())?
+            .run()
+            .await;
     }
     Ok(total)
+}
+
+async fn scheduled_tenants(db: &D1Database, after: &str) -> Result<Vec<TenantRef>, ConnectError> {
+    bind(db, "SELECT id FROM crm_tenants WHERE id>? ORDER BY id LIMIT ?", &[
+        JsValue::from_str(after), JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
+    ])
+        .map_err(|_| storage())?
+        .all()
+        .await
+        .map_err(|_| storage())?
+        .results::<TenantRef>()
+        .map_err(|_| storage())
 }
 
 async fn dispatch_tenant(
@@ -1376,7 +1460,10 @@ async fn dispatch_tenant(
             " EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
             "  WHERE t.tenant=crm_activity_automation_runs.tenant",
             "   AND t.key=crm_activity_automation_runs.task_id)",
-            " OR (attempt_count<? AND lease_until_unix_millis<=unixepoch('now')*1000",
+            " OR (failure_kind<>'rejected' AND attempt_count<COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0)",
+            " FROM crm_activity_automation_rule_versions v WHERE v.tenant=crm_activity_automation_runs.tenant",
+            " AND v.rule_id=crm_activity_automation_runs.rule_id AND v.version=crm_activity_automation_runs.rule_version),5)",
+            " AND lease_until_unix_millis<=unixepoch('now')*1000",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
@@ -1394,7 +1481,6 @@ async fn dispatch_tenant(
         ),
         &[
             JsValue::from_str(tenant),
-            JsValue::from_f64(MAX_ATTEMPTS as f64),
             JsValue::from_f64((now / 1_000_000) as f64),
             JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
         ],
@@ -1669,9 +1755,9 @@ async fn acquire_attempt(
             "UPDATE crm_activity_automation_runs SET attempt_count=attempt_count+1,",
             "wait_released_at_unix_millis=CASE WHEN wait_until_unix_millis>0 AND wait_released_at_unix_millis=0 THEN ? ELSE wait_released_at_unix_millis END,",
             "lease_request_id=?,lease_actor=?,lease_until_unix_millis=unixepoch('now')*1000+60000,",
-            "next_attempt_at_unix_millis=unixepoch('now')*1000+60000+(5000<<attempt_count)",
+            "next_attempt_at_unix_millis=unixepoch('now')*1000+60000+(?<<attempt_count)",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
-            " AND cancel_request_id IS NULL AND condition_outcome='matched' AND attempt_count<?",
+            " AND cancel_request_id IS NULL AND condition_outcome='matched' AND failure_kind<>'rejected' AND attempt_count<?",
             " AND wait_until_unix_millis<=?",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r",
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.rule_id=crm_activity_automation_runs.rule_id",
@@ -1693,10 +1779,11 @@ async fn acquire_attempt(
             JsValue::from_f64((now / 1_000_000) as f64),
             JsValue::from_str(request_id),
             JsValue::from_str(actor),
+            JsValue::from_f64((row.retry_delay_seconds * 1000) as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&row.rule_id),
             JsValue::from_str(&row.source_event_id),
-            JsValue::from_f64(MAX_ATTEMPTS as f64),
+            JsValue::from_f64(row.attempt_limit as f64),
             JsValue::from_f64((now / 1_000_000) as f64),
         ],
     )
@@ -1722,6 +1809,7 @@ async fn release_attempt(
     row: &RunRow,
     request_id: &str,
     error_code: &str,
+    failure_kind: &str,
 ) -> Result<(), ConnectError> {
     // A failed release leaves the original expiration + backoff intact.
     // Never undo another attempt or mark a receipt-bearing run as failed.
@@ -1729,7 +1817,7 @@ async fn release_attempt(
         db,
         concat!(
             "UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,",
-            "last_error_code=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(5000<<(attempt_count-1))",
+            "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<(attempt_count-1))",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND lease_request_id=? AND cancel_request_id IS NULL",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
@@ -1738,6 +1826,8 @@ async fn release_attempt(
         ),
         &[
             JsValue::from_str(error_code),
+            JsValue::from_str(failure_kind),
+            JsValue::from_f64((row.retry_delay_seconds * 1000) as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&row.rule_id),
             JsValue::from_str(&row.source_event_id),
@@ -1748,6 +1838,23 @@ async fn release_attempt(
     .run()
     .await;
     Ok(())
+}
+
+fn task_failure_kind(error: &activity_tasks::MutationFailure) -> &'static str {
+    match error {
+        activity_tasks::MutationFailure::Domain { kind, .. } => match kind {
+            ErrorCode::Unavailable | ErrorCode::DeadlineExceeded | ErrorCode::ResourceExhausted => {
+                "retryable"
+            }
+            _ => "rejected",
+        },
+        activity_tasks::MutationFailure::Write(super::diagnostics::MutationFailure::Rejected(error)) => {
+            if error.retryable { "retryable" } else { "rejected" }
+        }
+        activity_tasks::MutationFailure::Write(
+            super::diagnostics::MutationFailure::CommitUnconfirmed { .. },
+        ) => "unknown",
+    }
 }
 
 fn task_failure_code(error: &activity_tasks::MutationFailure) -> String {

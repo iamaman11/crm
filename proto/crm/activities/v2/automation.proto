@@ -103,6 +103,9 @@ message AutomationRule {
   AutomationConditions conditions = 9;
   // Durable independent wait for native scheduled triggers; zero means no wait.
   int64 wait_after_seconds = 10;
+  // Zero preserves the existing five attempts and five-second base backoff.
+  int64 retry_attempt_limit = 11;
+  int64 retry_delay_seconds = 12;
 }
 
 message PutAutomationRuleRequest {
@@ -118,6 +121,9 @@ message PutAutomationRuleRequest {
   AutomationConditions conditions = 9;
   // Durable independent wait for native scheduled triggers; zero means no wait.
   int64 wait_after_seconds = 10;
+  // Zero preserves the existing five attempts and five-second base backoff.
+  int64 retry_attempt_limit = 11;
+  int64 retry_delay_seconds = 12;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -180,6 +186,30 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_CONDITION_FALSE = 13;
   AUTOMATION_RUN_DISPOSITION_CONDITION_UNKNOWN = 14;
   AUTOMATION_RUN_DISPOSITION_WAITING_TIME = 15;
+  AUTOMATION_RUN_DISPOSITION_FAILED = 16;
+}
+enum AutomationStepKind {
+  AUTOMATION_STEP_KIND_UNSPECIFIED = 0;
+  AUTOMATION_STEP_KIND_CLAIMED = 1;
+  AUTOMATION_STEP_KIND_WAITING_TIME = 2;
+  AUTOMATION_STEP_KIND_WAIT_RELEASED = 3;
+  AUTOMATION_STEP_KIND_STARTED = 4;
+  AUTOMATION_STEP_KIND_LEASE_EXPIRED = 5;
+  AUTOMATION_STEP_KIND_REJECTED = 6;
+  AUTOMATION_STEP_KIND_RETRYABLE = 7;
+  AUTOMATION_STEP_KIND_UNKNOWN = 8;
+  AUTOMATION_STEP_KIND_COMMITTED = 9;
+  AUTOMATION_STEP_KIND_CANCELLED = 10;
+  AUTOMATION_STEP_KIND_SOURCE_STALE = 11;
+  AUTOMATION_STEP_KIND_CONDITION_FALSE = 12;
+  AUTOMATION_STEP_KIND_CONDITION_UNKNOWN = 13;
+}
+message AutomationStepEvent {
+  AutomationStepKind kind = 1;
+  int64 attempt = 2;
+  string request_id = 3;
+  int64 at_unix_millis = 4;
+  string error_code = 5;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -212,6 +242,7 @@ message AutomationRun {
   AutomationApprovalGate approval_gate = 25;
   int64 wait_until_unix_millis = 26;
   int64 wait_released_at_unix_millis = 27;
+  repeated AutomationStepEvent step_history = 28;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

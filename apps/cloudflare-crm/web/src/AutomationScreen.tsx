@@ -32,6 +32,8 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Выполняется",detail:"Другой запрос владеет временным правом исполнения.",retry:false};
     case AutomationRunDisposition.WAITING_TIME:
       return {title:"Ожидает срока",detail:"Сохранённое намерение продолжится по Cron после указанного срока.",retry:false};
+    case AutomationRunDisposition.FAILED:
+      return {title:"Действие отклонено",detail:"Исходный владелец отклонил намерение. Автоматический повтор запрещён; проверьте причину.",retry:false};
     case AutomationRunDisposition.BACKOFF:
       return {title:"Пауза перед повтором",detail:"Обновите историю после наступления срока следующей попытки.",retry:false};
     case AutomationRunDisposition.ATTEMPTS_EXHAUSTED:
@@ -143,6 +145,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
   const [executionWait,setExecutionWait]=useState("0");
+  const [attemptLimit,setAttemptLimit]=useState("0");
+  const [retryDelay,setRetryDelay]=useState("0");
   const [enabled,setEnabled]=useState(false);
   const [approvalMode,setApprovalMode]=useState(AutomationApprovalMode.UNSPECIFIED);
   const [firstApprover,setFirstApprover]=useState("");
@@ -218,13 +222,14 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
-    setDelay("0");setExecutionWait("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
+    setDelay("0");setExecutionWait("0");setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
     setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
     setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
+    setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
     setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
       field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
@@ -301,6 +306,12 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Ожидание должно быть от 0 до 31536000 секунд"));
             return;
           }
+          const attempts=Number(attemptLimit),backoff=Number(retryDelay);
+          if(!Number.isSafeInteger(attempts)||attempts<0||attempts>5||
+            !Number.isSafeInteger(backoff)||backoff<0||backoff>3600){
+            void ruleMutation.reportError(new Error("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию"));
+            return;
+          }
           const gated=trigger===AutomationTrigger.DEAL_CREATED&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
@@ -321,6 +332,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
             dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
+            retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
               ...(presence(predicate.operator)?{}:predicate.field===Field.SOURCE_VERSION?
@@ -361,6 +373,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {trigger!==AutomationTrigger.INTERACTION_CREATED&&<TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
             type="number" value={executionWait} required
             onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>}
+          <TextField label="Число попыток (0 — стандартные 5)" type="number" value={attemptLimit} required
+            onChange={e=>{setAttemptLimit(e.target.value);ruleMutation.changed();}}/>
+          <TextField label="Начальная задержка повтора (секунды, 0 — стандартные 5)" type="number" value={retryDelay} required
+            onChange={e=>{setRetryDelay(e.target.value);ruleMutation.changed();}}/>
           <fieldset>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
@@ -484,6 +500,15 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
         {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
           {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}
+        {run.stepHistory.length>0&&<details><summary>История шагов и попыток</summary>
+          <ol>{run.stepHistory.map((step,index)=><li key={index}>
+            {["","Намерение сохранено","Ожидание срока","Ожидание завершено","Попытка начата","Аренда истекла",
+              "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
+              "Источник изменён","Условие ложно","Факт неизвестен"][step.kind]??"Неизвестный шаг"} ·
+            {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
+            {step.errorCode&&" · "+automationErrorLabel(step.errorCode)}
+          </li>)}</ol>
+        </details>}
         {run.lastErrorCode&&<p>Причина последней попытки: {automationErrorLabel(run.lastErrorCode)}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
           <p>Следующая попытка: {new Date(Number(run.nextAttemptAtUnixMillis)).toLocaleString("ru-RU")}</p>}

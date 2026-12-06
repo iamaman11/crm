@@ -8,6 +8,12 @@ ALTER TABLE crm_activity_automation_rules
  CHECK(conditions_json='' OR json_valid(conditions_json));
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN wait_after_seconds INTEGER NOT NULL DEFAULT 0 CHECK(wait_after_seconds BETWEEN 0 AND 31536000);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN retry_attempt_limit INTEGER NOT NULL DEFAULT 0 CHECK(retry_attempt_limit BETWEEN 0 AND 5);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN retry_delay_seconds INTEGER NOT NULL DEFAULT 0 CHECK(retry_delay_seconds BETWEEN 0 AND 3600);
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN failure_kind TEXT NOT NULL DEFAULT '' CHECK(failure_kind IN ('','rejected','retryable','unknown'));
 ALTER TABLE crm_activity_automation_runs
  ADD COLUMN wait_until_unix_millis INTEGER NOT NULL DEFAULT 0 CHECK(wait_until_unix_millis>=0);
 ALTER TABLE crm_activity_automation_runs
@@ -62,7 +68,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -74,7 +80,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -94,7 +100,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -106,7 +112,7 @@ BEGIN
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.update',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -259,3 +265,88 @@ CREATE VIEW crm_activity_automation_approval_state AS
   ON d1.tenant=g.tenant AND d1.run_seq=g.run_seq AND d1.slot=1
  LEFT JOIN crm_activity_automation_approval_decisions d2
   ON d2.tenant=g.tenant AND d2.run_seq=g.run_seq AND d2.slot=2;
+
+-- Only new transitions are recorded. Historical attempts are not invented.
+CREATE TABLE crm_activity_automation_step_history (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ attempt INTEGER NOT NULL CHECK(attempt>=0),
+ kind TEXT NOT NULL CHECK(kind IN ('claimed','waiting_time','wait_released','started','lease_expired',
+  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown')),
+ request_id TEXT NOT NULL,
+ at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>=0),
+ error_code TEXT NOT NULL DEFAULT '',
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_runs(tenant,seq)
+);
+CREATE INDEX idx_crm_automation_step_history_run ON crm_activity_automation_step_history(tenant,run_seq,seq);
+CREATE TRIGGER crm_activity_automation_step_history_immutable_update
+BEFORE UPDATE ON crm_activity_automation_step_history
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_STEP_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_step_history_immutable_delete
+BEFORE DELETE ON crm_activity_automation_step_history
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_STEP_HISTORY_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_activity_automation_step_claim
+AFTER INSERT ON crm_activity_automation_runs
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,0,'claimed',NEW.original_request_id,NEW.created_at_unix_millis);
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ SELECT NEW.tenant,NEW.seq,0,CASE NEW.condition_outcome
+ WHEN 'false' THEN 'condition_false' WHEN 'unknown' THEN 'condition_unknown' ELSE 'waiting_time' END,
+ NEW.original_request_id,NEW.created_at_unix_millis
+ WHERE NEW.condition_outcome<>'matched' OR NEW.wait_until_unix_millis>0;
+END;
+
+CREATE TRIGGER crm_activity_automation_step_attempt
+AFTER UPDATE ON crm_activity_automation_runs WHEN NEW.attempt_count=OLD.attempt_count+1
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ SELECT OLD.tenant,OLD.seq,OLD.attempt_count,'lease_expired',COALESCE(OLD.lease_request_id,OLD.original_request_id),
+ unixepoch('now')*1000 WHERE OLD.lease_until_unix_millis>0;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ SELECT NEW.tenant,NEW.seq,NEW.attempt_count,'wait_released',NEW.lease_request_id,NEW.wait_released_at_unix_millis
+ WHERE OLD.wait_released_at_unix_millis=0 AND NEW.wait_released_at_unix_millis>0;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'started',NEW.lease_request_id,unixepoch('now')*1000);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_failure
+AFTER UPDATE ON crm_activity_automation_runs
+WHEN OLD.lease_until_unix_millis>0 AND NEW.lease_until_unix_millis=0
+ AND NEW.status='pending' AND NEW.cancel_request_id IS NULL AND NEW.source_stale=0 AND NEW.failure_kind<>''
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,error_code)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,NEW.failure_kind,NEW.lease_request_id,
+ unixepoch('now')*1000,COALESCE(NEW.last_error_code,''));
+END;
+
+CREATE TRIGGER crm_activity_automation_step_commit
+AFTER UPDATE ON crm_activity_automation_runs WHEN OLD.status='pending' AND NEW.status='committed'
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'committed',NEW.task_request_id,NEW.completed_at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_cancel
+AFTER UPDATE ON crm_activity_automation_runs WHEN OLD.cancel_request_id IS NULL AND NEW.cancel_request_id IS NOT NULL
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'cancelled',NEW.cancel_request_id,NEW.cancelled_at_unix_millis);
+END;
+
+CREATE TRIGGER crm_activity_automation_step_stale
+AFTER UPDATE ON crm_activity_automation_runs WHEN OLD.source_stale=0 AND NEW.source_stale=1
+BEGIN
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,error_code)
+ VALUES(NEW.tenant,NEW.seq,NEW.attempt_count,'source_stale',NEW.original_request_id,unixepoch('now')*1000,
+ COALESCE(NEW.last_error_code,''));
+END;
+
+-- Cursor is scheduler continuation metadata, never a second queue or owner.
+CREATE TABLE crm_activity_automation_schedule_cursor (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ after_tenant TEXT NOT NULL
+);
+INSERT INTO crm_activity_automation_schedule_cursor(id,after_tenant) VALUES(1,'');

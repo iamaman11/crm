@@ -207,6 +207,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      }
    }finally{await sql("DROP TRIGGER fixture_fail_automation_task");}
    assert.ok(failed);
+   assert.equal(failed.stepHistory.filter(step=>step.kind===4).length,5);
+   assert.equal(failed.stepHistory.filter(step=>step.kind===8).length,5);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",failed.taskId))[0]?.n,0);
    const cancelInput={ruleId,interactionId:exhausted,expectedRuleVersion:1n,precondition:rkey("cancel-exhausted")};
    assert.equal((await fixtureRpcError(dispatch,automation.cancelAutomationRun,viewer,cancelInput)).status,403);
@@ -798,6 +800,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(completed?.status,2);assert.equal(completed?.ruleVersion,1n);
    assert.equal(completed?.waitReleasedAtUnixMillis,BigInt(due));
    assert.equal(completed?.attemptCount,1n);
+   assert.deepEqual(completed?.stepHistory.map(step=>step.kind),[1,2,3,4,9]);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
    assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId))[0]?.subject,baseRule.taskSubject);
    console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,

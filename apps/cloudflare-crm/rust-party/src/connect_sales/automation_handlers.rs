@@ -71,6 +71,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
             conditions_json: Self::conditions_input(input.conditions.as_option())?,
             wait_after_seconds: input.wait_after_seconds,
+            retry_attempt_limit: input.retry_attempt_limit,
+            retry_delay_seconds: input.retry_delay_seconds,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -598,6 +600,8 @@ impl AutomationV2Service {
             due_after_seconds: row.due_after_seconds,
             conditions: Self::conditions(&row.conditions_json)?.into(),
             wait_after_seconds: row.wait_after_seconds,
+            retry_attempt_limit: row.retry_attempt_limit,
+            retry_delay_seconds: row.retry_delay_seconds,
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
@@ -614,6 +618,36 @@ impl AutomationV2Service {
             ..Default::default()
         })
     }
+    fn step_event(
+        row: &automation::StepEventRow,
+    ) -> std::result::Result<auto_wire::AutomationStepEvent, ConnectError> {
+        use auto_wire::AutomationStepKind as Kind;
+        let kind = match row.kind.as_str() {
+            "claimed" => Kind::AUTOMATION_STEP_KIND_CLAIMED,
+            "waiting_time" => Kind::AUTOMATION_STEP_KIND_WAITING_TIME,
+            "wait_released" => Kind::AUTOMATION_STEP_KIND_WAIT_RELEASED,
+            "started" => Kind::AUTOMATION_STEP_KIND_STARTED,
+            "lease_expired" => Kind::AUTOMATION_STEP_KIND_LEASE_EXPIRED,
+            "rejected" => Kind::AUTOMATION_STEP_KIND_REJECTED,
+            "retryable" => Kind::AUTOMATION_STEP_KIND_RETRYABLE,
+            "unknown" => Kind::AUTOMATION_STEP_KIND_UNKNOWN,
+            "committed" => Kind::AUTOMATION_STEP_KIND_COMMITTED,
+            "cancelled" => Kind::AUTOMATION_STEP_KIND_CANCELLED,
+            "source_stale" => Kind::AUTOMATION_STEP_KIND_SOURCE_STALE,
+            "condition_false" => Kind::AUTOMATION_STEP_KIND_CONDITION_FALSE,
+            "condition_unknown" => Kind::AUTOMATION_STEP_KIND_CONDITION_UNKNOWN,
+            _ => return Err(ConnectError::internal("AUTOMATION_STEP_KIND_INVALID")),
+        };
+        Ok(auto_wire::AutomationStepEvent {
+            kind: kind.into(),
+            attempt: row.attempt,
+            request_id: row.request_id.clone(),
+            at_unix_millis: row.at_unix_millis,
+            error_code: row.error_code.clone(),
+            ..Default::default()
+        })
+    }
+
     fn run(
         row: &automation::RunRow,
     ) -> std::result::Result<auto_wire::AutomationRun, ConnectError> {
@@ -651,6 +685,7 @@ impl AutomationV2Service {
             RunDisposition::ReconcileReceipt => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_RECONCILE_RECEIPT
             }
+            RunDisposition::Failed => WireDisposition::AUTOMATION_RUN_DISPOSITION_FAILED,
             RunDisposition::WaitingTime => WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_TIME,
             RunDisposition::Executing => WireDisposition::AUTOMATION_RUN_DISPOSITION_EXECUTING,
             RunDisposition::Backoff => WireDisposition::AUTOMATION_RUN_DISPOSITION_BACKOFF,
@@ -695,7 +730,8 @@ impl AutomationV2Service {
             attempt_count: row.attempt_count,
             wait_until_unix_millis: row.wait_until_unix_millis,
             wait_released_at_unix_millis: row.wait_released_at_unix_millis,
-            attempt_limit: automation::MAX_ATTEMPTS,
+            step_history: row.step_history()?.iter().map(Self::step_event).collect::<Result<Vec<_>, _>>()?,
+            attempt_limit: row.attempt_limit,
             next_attempt_at_unix_millis: row.next_attempt_at_unix_millis,
             lease_until_unix_millis: row.lease_until_unix_millis,
             can_cancel: row.can_cancel(),
