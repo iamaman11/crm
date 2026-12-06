@@ -393,6 +393,7 @@ fn settlement_wire(value: &Settlement) -> wire::OrderSettlement {
         }
         .into(),
         events,
+        next_history_before_version: value.next_history_before_version,
         ..Default::default()
     }
 }
@@ -458,10 +459,23 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         id(&input.order_id)?;
         let db = self.db()?;
-        let value = owner::settlement::get(&db, &self.actor.tenant, &input.order_id)
-            .await
-            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
-            .ok_or_else(|| ConnectError::not_found("ORDERS_NOT_FOUND"))?;
+        if input
+            .history_before_version
+            .is_some_and(|version| version <= 2)
+        {
+            return Err(ConnectError::invalid_argument(
+                "ORDERS_SETTLEMENT_HISTORY_CURSOR_INVALID",
+            ));
+        }
+        let value = owner::settlement::get(
+            &db,
+            &self.actor.tenant,
+            &input.order_id,
+            input.history_before_version,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+        .ok_or_else(|| ConnectError::not_found("ORDERS_NOT_FOUND"))?;
         let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             Some(key) => owner::settlement::evidence(&db, &self.actor.tenant, &input.order_id, key)
                 .await

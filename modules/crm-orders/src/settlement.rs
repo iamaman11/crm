@@ -2,7 +2,6 @@
 use crate::Order;
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 fn invalid(code: &'static str) -> SdkError {
     SdkError::new(
@@ -148,7 +147,15 @@ pub struct Settlement {
     pub currency_precision: u32,
     pub recorded_minor: i64,
     pub match_state: SettlementMatch,
+    // Each persisted receipt carries a constant-size projection. History is
+    // loaded separately from immutable events, never embedded in the receipt.
+    active_count: i64,
+    currency_mismatch_count: i64,
+    last_recorded_at_unix_nanos: i64,
+    #[serde(skip)]
     pub events: Vec<SettlementEvent>,
+    #[serde(skip)]
+    pub next_history_before_version: Option<i64>,
 }
 
 impl Settlement {
@@ -170,53 +177,23 @@ impl Settlement {
             currency_precision: calculation.currency_precision,
             recorded_minor: 0,
             match_state: SettlementMatch::Unknown,
+            active_count: 0,
+            currency_mismatch_count: 0,
+            last_recorded_at_unix_nanos: 0,
             events: Vec::new(),
+            next_history_before_version: None,
         })
-    }
-
-    fn totals(&self, events: &[SettlementEvent]) -> Result<(i64, SettlementMatch), SdkError> {
-        let mut active = BTreeMap::new();
-        for event in events {
-            active.insert((event.source, event.source_reference.as_str()), event);
-        }
-        let mut total = 0i64;
-        let mut any = false;
-        let mut mismatch = false;
-        for event in active.values() {
-            if event.action == SettlementAction::Void {
-                continue;
-            }
-            any = true;
-            if event.fact.currency_code == self.currency_code {
-                total = total
-                    .checked_add(event.fact.amount_minor)
-                    .ok_or_else(|| invalid("ORDERS_SETTLEMENT_AMOUNT_OVERFLOW"))?;
-            } else {
-                mismatch = true;
-            }
-        }
-        let state = if mismatch {
-            SettlementMatch::CurrencyMismatch
-        } else if !any {
-            SettlementMatch::Unknown
-        } else {
-            match total.cmp(&self.order_total_minor) {
-                std::cmp::Ordering::Less => SettlementMatch::Under,
-                std::cmp::Ordering::Equal => SettlementMatch::Matched,
-                std::cmp::Ordering::Greater => SettlementMatch::Over,
-            }
-        };
-        Ok((total, state))
     }
 
     pub fn apply(
         &mut self,
         expected: i64,
         command: &SettlementCommand,
+        previous: Option<&SettlementEvent>,
         actor: &str,
         request_id: &str,
         now: i64,
-    ) -> Result<(), SdkError> {
+    ) -> Result<SettlementEvent, SdkError> {
         if expected != self.version || command.expected_order_version != self.order_version {
             return Err(conflict("ORDERS_SETTLEMENT_VERSION_CONFLICT"));
         }
@@ -225,21 +202,15 @@ impl Settlement {
             || !required(actor, 254)
             || !required(request_id, 120)
             || now <= 0
-            || self
-                .events
-                .last()
-                .is_some_and(|e| now < e.recorded_at_unix_nanos)
+            || now < self.last_recorded_at_unix_nanos
+            || previous.is_some_and(|event| {
+                event.source != command.source
+                    || event.source_reference != command.source_reference
+                    || event.version > self.version
+            })
         {
             return Err(invalid("ORDERS_SETTLEMENT_COMMAND_INVALID"));
         }
-        // Keep the receipt snapshot bounded; a larger ledger is a different scope.
-        if self.events.len() >= 200 {
-            return Err(conflict("ORDERS_SETTLEMENT_HISTORY_LIMIT"));
-        }
-        let previous =
-            self.events.iter().rev().find(|e| {
-                e.source == command.source && e.source_reference == command.source_reference
-            });
         let fact = match (command.action, previous, command.fact.as_ref()) {
             (SettlementAction::Record, None, Some(fact)) => {
                 fact.validate(now)?;
@@ -265,8 +236,7 @@ impl Settlement {
             .version
             .checked_add(1)
             .ok_or_else(|| conflict("ORDERS_SETTLEMENT_VERSION_EXHAUSTED"))?;
-        let mut events = self.events.clone();
-        events.push(SettlementEvent {
+        let event = SettlementEvent {
             version,
             order_version: self.order_version,
             action: command.action,
@@ -277,13 +247,57 @@ impl Settlement {
             actor: actor.to_owned(),
             request_id: request_id.to_owned(),
             recorded_at_unix_nanos: now,
-        });
-        let (recorded_minor, match_state) = self.totals(&events)?;
-        self.events = events;
+        };
+        // Remove the previous active contribution and apply the new one.
+        // Work is constant per command regardless of the history length.
+        let mut recorded_minor = self.recorded_minor;
+        let mut active_count = self.active_count;
+        let mut currency_mismatch_count = self.currency_mismatch_count;
+        if let Some(old) = previous.filter(|old| old.action != SettlementAction::Void) {
+            active_count -= 1;
+            if old.fact.currency_code == self.currency_code {
+                recorded_minor = recorded_minor
+                    .checked_sub(old.fact.amount_minor)
+                    .ok_or_else(|| invalid("ORDERS_SETTLEMENT_AMOUNT_OVERFLOW"))?;
+            } else {
+                currency_mismatch_count -= 1;
+            }
+        }
+        if event.action != SettlementAction::Void {
+            active_count += 1;
+            if event.fact.currency_code == self.currency_code {
+                recorded_minor = recorded_minor
+                    .checked_add(event.fact.amount_minor)
+                    .ok_or_else(|| invalid("ORDERS_SETTLEMENT_AMOUNT_OVERFLOW"))?;
+            } else {
+                currency_mismatch_count += 1;
+            }
+        }
+        if recorded_minor < 0
+            || active_count < 0
+            || currency_mismatch_count < 0
+            || currency_mismatch_count > active_count
+        {
+            return Err(invalid("ORDERS_SETTLEMENT_PROJECTION_INVALID"));
+        }
+        let match_state = if currency_mismatch_count > 0 {
+            SettlementMatch::CurrencyMismatch
+        } else if active_count == 0 {
+            SettlementMatch::Unknown
+        } else {
+            match recorded_minor.cmp(&self.order_total_minor) {
+                std::cmp::Ordering::Less => SettlementMatch::Under,
+                std::cmp::Ordering::Equal => SettlementMatch::Matched,
+                std::cmp::Ordering::Greater => SettlementMatch::Over,
+            }
+        };
         self.version = version;
         self.recorded_minor = recorded_minor;
         self.match_state = match_state;
-        Ok(())
+        self.active_count = active_count;
+        self.currency_mismatch_count = currency_mismatch_count;
+        self.last_recorded_at_unix_nanos = now;
+        Ok(event)
     }
 }
 
@@ -301,7 +315,11 @@ mod tests {
             currency_precision: 2,
             recorded_minor: 0,
             match_state: SettlementMatch::Unknown,
+            active_count: 0,
+            currency_mismatch_count: 0,
+            last_recorded_at_unix_nanos: 0,
             events: Vec::new(),
+            next_history_before_version: None,
         }
     }
 
@@ -322,7 +340,24 @@ mod tests {
     }
 
     fn apply(state: &mut Settlement, command: &SettlementCommand) -> Result<(), SdkError> {
-        state.apply(state.version, command, "admin", "request", 20)
+        let previous = state
+            .events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.source == command.source && event.source_reference == command.source_reference
+            })
+            .cloned();
+        let event = state.apply(
+            state.version,
+            command,
+            previous.as_ref(),
+            "admin",
+            "request",
+            20,
+        )?;
+        state.events.push(event);
+        Ok(())
     }
 
     #[test]
@@ -359,6 +394,29 @@ mod tests {
     }
 
     #[test]
+    fn long_history_does_not_limit_correction_or_void() {
+        let mut state = state();
+        let mut command = command("a", 1, "USD");
+        apply(&mut state, &command).unwrap();
+        command.action = SettlementAction::Correct;
+        for amount in 2..=250 {
+            command.fact.as_mut().unwrap().amount_minor = amount;
+            apply(&mut state, &command).unwrap();
+        }
+        assert_eq!(state.recorded_minor, 250);
+        assert_eq!(state.version, 251);
+        let receipt = serde_json::to_string(&state).unwrap();
+        assert!(!receipt.contains("\"events\""));
+        assert!(receipt.len() < 500);
+        command.action = SettlementAction::Void;
+        command.fact = None;
+        apply(&mut state, &command).unwrap();
+        assert_eq!(state.match_state, SettlementMatch::Unknown);
+        assert_eq!(state.recorded_minor, 0);
+        assert_eq!(state.events.len(), 251);
+    }
+
+    #[test]
     fn stale_invalid_and_overflow_do_not_mutate() {
         let mut state = state();
         let first = command("a", i64::MAX, "USD");
@@ -368,7 +426,7 @@ mod tests {
         assert!(apply(&mut state, &command("unknown", 1, "USD")).is_err());
         assert!(apply(&mut state, &command("b", -1, "USD")).is_err());
         assert!(apply(&mut state, &command("b", 1, "ZZZ")).is_err());
-        assert!(state.apply(1, &first, "admin", "request", 20).is_err());
+        assert!(state.apply(1, &first, None, "admin", "request", 20).is_err());
         assert_eq!(state, previous);
     }
 }

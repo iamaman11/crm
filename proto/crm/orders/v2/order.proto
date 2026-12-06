@@ -219,11 +219,15 @@ message OrderSettlement {
   // Only active evidence in the order currency; no FX.
   crm.core.v2.ExactMoney recorded_amount = 6;
   OrderSettlementMatch match_state = 7;
+  // Newest 50 events, in ascending version order within the page.
   repeated OrderSettlementEvent events = 8;
+  // Pass to GetOrderSettlement to read strictly older events.
+  optional int64 next_history_before_version = 9;
 }
 message GetOrderSettlementRequest {
   string order_id = 1;
   optional string receipt_idempotency_key = 2;
+  optional int64 history_before_version = 3;
 }
 message GetOrderSettlementResponse {
   OrderSettlement settlement = 1;

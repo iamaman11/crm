@@ -68,9 +68,11 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
   const [fulfillmentReference,setFulfillmentReference]=useState("");
   const [cancellationReference,setCancellationReference]=useState("");
   const selectedOrderId=selected?.orderId??"";
+  const [historyBefore,setHistoryBefore]=useState<bigint>();
   const settlement=useQuery(useCallback(async(signal:AbortSignal)=>
-    selectedOrderId?(await api.orders.getOrderSettlement({orderId:selectedOrderId},{signal})).settlement:undefined,
-    [selectedOrderId]));
+    selectedOrderId?(await api.orders.getOrderSettlement({orderId:selectedOrderId,
+      ...(historyBefore!==undefined?{historyBeforeVersion:historyBefore}:{})},{signal})).settlement:undefined,
+    [selectedOrderId,historyBefore]));
   const [settlementAction,setSettlementAction]=useState<OrderSettlementAction>(OrderSettlementAction.RECORD);
   const [settlementSource,setSettlementSource]=useState<OrderSettlementSource>(OrderSettlementSource.BANK_STATEMENT);
   const [settlementReference,setSettlementReference]=useState("");
@@ -82,8 +84,9 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
   const settlementFactRequired=settlementAction===OrderSettlementAction.RECORD||settlementAction===OrderSettlementAction.CORRECT;
   const refreshOrder=async(id:string)=>{
     setSelected((await api.orders.getOrder({orderId:id})).order);
+    setHistoryBefore(undefined);
     await list.reload();
-    if(id===selectedOrderId)await settlement.reload();
+    if(id===selectedOrderId&&historyBefore===undefined)await settlement.reload();
   };
   const mutation=useMutation({
     storageKey:"crm.orders.pending.v1",
@@ -104,6 +107,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
       if(id===selectedOrderId)await settlement.reload();
       mutation.changed();settlementMutation.changed();
       if(id!==selectedOrderId){
+        setHistoryBefore(undefined);
         setSettlementAction(OrderSettlementAction.RECORD);setSettlementReference("");setSettlementEvidence("");
         setSettlementAmount("");setSettlementCurrency("");setSettlementAt("");setSettlementReason("");
       }
@@ -187,6 +191,10 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
             {" · основание: "+event.reason+" · Request: "+event.requestId}
           </p>
         </div>)}
+        {historyBefore!==undefined&&<Button variant="secondary" disabled={busy||settlement.busy}
+          onClick={()=>setHistoryBefore(undefined)}>К последним событиям сверки</Button>}
+        {settlement.data.nextHistoryBeforeVersion!==undefined&&<Button variant="secondary" disabled={busy||settlement.busy}
+          onClick={()=>setHistoryBefore(settlement.data?.nextHistoryBeforeVersion)}>Более ранние события сверки</Button>}
         {canWrite&&<>
           <FormGrid>
             <SelectField label="Действие сверки" value={settlementAction} onChange={e=>

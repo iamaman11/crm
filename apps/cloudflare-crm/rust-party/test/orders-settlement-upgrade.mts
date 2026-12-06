@@ -58,7 +58,7 @@ export async function verifyOrderSettlementUpgrade(cwd:string,sourceEvents:Reado
     await worker.applyD1Migrations("DB");
     assert.deepEqual(await snapshot(),before);
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...names,target]);
-    const fields=["tenant","order_id","version","order_version","action","source","source_reference","actor","request_id","idempotency_key","digest","state"];
+    const fields=["tenant","order_id","version","order_version","action","source","source_reference","actor","request_id","idempotency_key","digest","state","event"];
     assert.equal(evidenceEvents.length,7);
     for(const event of evidenceEvents)await sql("INSERT INTO crm_order_settlement_events("+fields.join(",")+") VALUES("+fields.map(()=>"?").join(",")+")",...fields.map(name=>field(event,name)));
     assert.deepEqual(await sql("SELECT * FROM crm_order_settlement_events ORDER BY version"),evidenceEvents);

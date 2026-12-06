@@ -1,7 +1,7 @@
 //! D1 persistence of operator evidence. A single append commits state,
 //! immutable replay receipt and audit through the migration trigger.
 use super::*;
-use crm_orders::settlement::{Settlement, SettlementCommand};
+use crm_orders::settlement::{Settlement, SettlementCommand, SettlementEvent};
 
 const SETTLEMENT_UNCONFIRMED: &str = "ORDERS_SETTLEMENT_COMMIT_UNCONFIRMED";
 
@@ -21,7 +21,7 @@ fn corrupt() -> worker::Error {
     worker::Error::RustError("ORDERS_SETTLEMENT_SNAPSHOT_CORRUPT".into())
 }
 
-pub(crate) async fn get(
+async fn load(
     db: &D1Database,
     tenant: &str,
     order_id: &str,
@@ -56,6 +56,83 @@ pub(crate) async fn get(
     .transpose()
 }
 
+#[derive(Deserialize)]
+struct HistoryRow {
+    event: String,
+}
+
+const HISTORY_PAGE_SIZE: usize = 50;
+
+async fn history(
+    db: &D1Database,
+    tenant: &str,
+    settlement: &mut Settlement,
+    before: Option<i64>,
+) -> Result<()> {
+    // All events are immutable; pin the query to the snapshot version even
+    // when another command commits between the two D1 reads.
+    let upper = before.map_or(settlement.version, |cursor| {
+        settlement.version.min(cursor.saturating_sub(1))
+    });
+    let rows = bind(
+        db,
+        "SELECT event FROM crm_order_settlement_events WHERE tenant=? AND order_id=? AND version<=CAST(? AS INTEGER) ORDER BY version DESC LIMIT 51",
+        &[text(tenant), text(&settlement.order_id), number(upper)],
+    )?
+    .all()
+    .await?
+    .results::<HistoryRow>()?;
+    let mut events: Vec<SettlementEvent> = rows
+        .into_iter()
+        .map(|row| serde_json::from_str(&row.event).map_err(|_| corrupt()))
+        .collect::<Result<_>>()?;
+    settlement.next_history_before_version = if events.len() > HISTORY_PAGE_SIZE {
+        events.pop();
+        events.last().map(|event| event.version)
+    } else {
+        None
+    };
+    events.reverse();
+    settlement.events = events;
+    Ok(())
+}
+
+pub(crate) async fn get(
+    db: &D1Database,
+    tenant: &str,
+    order_id: &str,
+    before: Option<i64>,
+) -> Result<Option<Settlement>> {
+    let Some(mut settlement) = load(db, tenant, order_id).await? else {
+        return Ok(None);
+    };
+    history(db, tenant, &mut settlement, before).await?;
+    Ok(Some(settlement))
+}
+
+async fn previous(
+    db: &D1Database,
+    tenant: &str,
+    settlement: &Settlement,
+    command: &SettlementCommand,
+) -> Result<Option<SettlementEvent>> {
+    let row = bind(
+        db,
+        "SELECT event FROM crm_order_settlement_events WHERE tenant=? AND order_id=? AND source=? AND source_reference=? AND version<=CAST(? AS INTEGER) ORDER BY version DESC LIMIT 1",
+        &[
+            text(tenant),
+            text(&settlement.order_id),
+            text(command.source.as_str()),
+            text(&command.source_reference),
+            number(settlement.version),
+        ],
+    )?
+    .first::<HistoryRow>(None)
+    .await?;
+    row.map(|row| serde_json::from_str(&row.event).map_err(|_| corrupt()))
+        .transpose()
+}
+
 async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
     bind(
         ctx.db,
@@ -82,11 +159,18 @@ pub(crate) async fn evidence(
     .map(|r| r.map(|v| (v.version, v.original_request_id)))
 }
 
-fn replay(receipt: Receipt, expected_digest: &str) -> WriteResult<SavedSettlement> {
+async fn replay(
+    ctx: &Context<'_>,
+    receipt: Receipt,
+    expected_digest: &str,
+) -> WriteResult<SavedSettlement> {
     if receipt.digest != expected_digest {
         return Err(conflict("ORDERS_SETTLEMENT_IDEMPOTENCY_CONFLICT"));
     }
-    let settlement = serde_json::from_str(&receipt.state).map_err(|_| decode_failed())?;
+    let mut settlement = serde_json::from_str(&receipt.state).map_err(|_| decode_failed())?;
+    history(ctx.db, &ctx.actor.tenant, &mut settlement, None)
+        .await
+        .map_err(read_failed)?;
     Ok(SavedSettlement {
         settlement,
         replayed: true,
@@ -112,23 +196,34 @@ pub(crate) async fn apply(
     }
     let digest = digest(ctx, order_id, expected, "settlement", command)?;
     if let Some(receipt) = prior(ctx).await.map_err(read_failed)? {
-        return replay(receipt, &digest);
+        return replay(ctx, receipt, &digest).await;
     }
-    let mut settlement = get(ctx.db, &ctx.actor.tenant, order_id)
+    let mut settlement = load(ctx.db, &ctx.actor.tenant, order_id)
         .await
         .map_err(read_failed)?
         .ok_or_else(|| rejected("ORDERS_NOT_FOUND", ErrorCategory::NotFound))?;
-    settlement
-        .apply(expected, command, &ctx.actor.identity, ctx.request_id, now)
+    let previous = previous(ctx.db, &ctx.actor.tenant, &settlement, command)
+        .await
+        .map_err(read_failed)?;
+    let event = settlement
+        .apply(
+            expected,
+            command,
+            previous.as_ref(),
+            &ctx.actor.identity,
+            ctx.request_id,
+            now,
+        )
         .map_err(domain)?;
     let state = encode(&settlement).map_err(|_| decode_failed())?;
+    let event = encode(&event).map_err(|_| decode_failed())?;
     let tenant = &ctx.actor.tenant;
     let action = command.action.as_str();
     let source = command.source.as_str();
     let reference = &command.source_reference;
     let write = bind(
         ctx.db,
-        "INSERT INTO crm_order_settlement_events(tenant,order_id,version,order_version,action,source,source_reference,actor,request_id,idempotency_key,digest,state) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND order_id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_order_settlement_events WHERE tenant=? AND order_id=?),1)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND idempotency_key=?) AND (?<>'record' OR NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND source=? AND source_reference=? AND action='record'))",
+        "INSERT INTO crm_order_settlement_events(tenant,order_id,version,order_version,action,source,source_reference,actor,request_id,idempotency_key,digest,state,event) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND order_id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_order_settlement_events WHERE tenant=? AND order_id=?),1)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND idempotency_key=?) AND (?<>'record' OR NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND source=? AND source_reference=? AND action='record'))",
         &[
             text(tenant),
             text(order_id),
@@ -142,6 +237,7 @@ pub(crate) async fn apply(
             text(ctx.key),
             text(&digest),
             text(&state),
+            text(&event),
             text(tenant),
             text(order_id),
             number(command.expected_order_version),
@@ -167,11 +263,16 @@ pub(crate) async fn apply(
     )
     .await?
     {
-        Confirmation::Replayed(receipt) => replay(receipt, &digest),
-        Confirmation::Applied => Ok(SavedSettlement {
-            settlement,
-            replayed: false,
-            original_request_id: None,
-        }),
+        Confirmation::Replayed(receipt) => replay(ctx, receipt, &digest).await,
+        Confirmation::Applied => {
+            history(ctx.db, tenant, &mut settlement, None)
+                .await
+                .map_err(read_failed)?;
+            Ok(SavedSettlement {
+                settlement,
+                replayed: false,
+                original_request_id: None,
+            })
+        }
     }
 }

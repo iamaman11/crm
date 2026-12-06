@@ -183,6 +183,7 @@ export async function verifyOrders(f:Fixture){
   await assert.rejects(sql("UPDATE crm_order_events SET action=? WHERE tenant=? AND order_id=?","tampered","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
   await verifySettlement(f,orderId,cancelOrderId);
+  await verifyLongSettlement(f,cancelOrderId);
   await verifyOrdersBrowser(f);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
     account_owner_resolution:true,versioned_changes:true,cas_race:true,fulfillment_replay:true,
@@ -303,6 +304,67 @@ async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
   console.log(JSON.stringify({event:"crm.native.order-settlement",result:"PASS",exact_money:true,role_tenant:true,
     partial_multiple:true,currency_mismatch:true,duplicate_reference:true,correction_review_void:true,
     cas_race:true,replay_receipt:true,atomic_audit_abort:true,original_order_unchanged:true}));
+}
+
+async function verifyLongSettlement(f:Fixture,orderId:string){
+  const {dispatch,sql,admin,viewer}=f,rpc=OrderService.method;
+  const sourceReference="bank/long/"+randomUUID();
+  const first={orderId,expectedOrderVersion:3n,source:OrderSettlementSource.BANK_STATEMENT,
+    action:OrderSettlementAction.RECORD,sourceReference,
+    fact:{amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),evidenceReference:"statement-long"},
+    reason:"Long evidence history",precondition:pre(1n)};
+  const original=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first);
+  let version=2n;
+  // Real typed RPCs and physical D1, not synthetic history or SQL bypass.
+  for(let amount=2n;amount<=202n;amount++){
+    const response=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+      ...first,action:OrderSettlementAction.CORRECT,fact:{...first.fact,amount:{minorUnits:amount,currencyCode:"USD"}},
+      precondition:pre(version)
+    });
+    version++;
+    assert.equal(response.body.settlement?.version,version);
+    assert.equal(response.body.settlement?.recordedAmount?.minorUnits,amount);
+    assert.ok((response.body.settlement?.events.length??0)<=50);
+  }
+  assert.equal(version,203n);
+  const review={orderId,expectedOrderVersion:3n,source:first.source,sourceReference,
+    action:OrderSettlementAction.REVIEW,reason:"Reviewed beyond 200 events",precondition:pre(version)};
+  const reviewed=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,review);
+  assert.equal(reviewed.body.settlement?.version,204n);
+  const voided=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...review,action:OrderSettlementAction.VOID,reason:"Voided beyond 200 events",precondition:pre(204n)
+  });
+  assert.equal(voided.body.settlement?.version,205n);
+  assert.equal(voided.body.settlement?.matchState,OrderSettlementMatch.UNKNOWN);
+  assert.equal(voided.body.settlement?.recordedAmount?.minorUnits,0n);
+  const replay=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,first);
+  assert.equal(replay.body.receipt?.replayed,true);
+  assert.deepEqual(replay.body.settlement,original.body.settlement,"historical receipt page remains exact");
+  const latest=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement;
+  assert.ok(latest);
+  assert.equal(latest.events.length,50);
+  assert.deepEqual(latest,voided.body.settlement);
+  let cursor=latest.nextHistoryBeforeVersion;
+  const versions=latest.events.map(event=>event.version);
+  while(cursor!==undefined){
+    const page=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId,historyBeforeVersion:cursor})).body.settlement;
+    assert.ok(page);
+    assert.equal(page.version,205n);
+    assert.ok(page.events.length>0&&page.events.length<=50);
+    assert.ok(page.events.every(event=>event.version<cursor!));
+    versions.unshift(...page.events.map(event=>event.version));
+    cursor=page.nextHistoryBeforeVersion;
+  }
+  assert.deepEqual(versions,Array.from({length:204},(_,i)=>BigInt(i+2)));
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrderSettlement,viewer,{orderId,historyBeforeVersion:2n})).status,400);
+  const rows=await sql("SELECT COUNT(*) n,MAX(length(state)) max_state,MAX(length(event)) max_event FROM crm_order_settlement_events WHERE tenant=? AND order_id=?","tenant-a",orderId);
+  assert.equal(rows[0]?.n,204);
+  assert.ok(Number(rows[0]?.max_state)<1000,"receipt projection must stay constant-size");
+  assert.ok(Number(rows[0]?.max_event)<2500);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,204);
+  assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:3,status:"cancelled"}]);
+  console.log(JSON.stringify({event:"crm.native.order-settlement-long-history",result:"PASS",events:204,
+    page_size:50,correction_review_void_after_200:true,historical_receipt:true,constant_size_receipt:true,physical_audit:true}));
 }
 
 async function verifyOrdersBrowser(f:Fixture){

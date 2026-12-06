@@ -1,10 +1,12 @@
 -- Order-owned operator evidence. Existing Orders, quote snapshots and receipts
 -- are untouched. Each event is also its immutable receipt and contains the
--- exact state returned at commit. Source identities are never recycled.
+-- exact constant-size projection at commit. Each evidence event is stored
+-- exactly once; historical receipt pages are reconstructed by version.
+-- Source identities are never recycled.
 CREATE TABLE crm_order_settlement_events (
   tenant TEXT NOT NULL,
   order_id TEXT NOT NULL,
-  version INTEGER NOT NULL CHECK(version BETWEEN 2 AND 201),
+  version INTEGER NOT NULL CHECK(version>=2),
   order_version INTEGER NOT NULL CHECK(order_version>0),
   action TEXT NOT NULL CHECK(action IN ('record','review','correct','void')),
   source TEXT NOT NULL CHECK(source IN ('bank_statement','erp_export','other_external_record')),
@@ -14,6 +16,7 @@ CREATE TABLE crm_order_settlement_events (
   idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
   digest TEXT NOT NULL CHECK(length(digest)=64),
   state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state)='object'),
+  event TEXT NOT NULL CHECK(json_valid(event) AND json_type(event)='object'),
   PRIMARY KEY(tenant,order_id,version),
   UNIQUE(tenant,idempotency_key),
   FOREIGN KEY(tenant,order_id) REFERENCES crm_order_records(tenant,order_id)
@@ -22,7 +25,7 @@ CREATE UNIQUE INDEX crm_order_settlement_source_identity
   ON crm_order_settlement_events(tenant,source,source_reference)
   WHERE action='record';
 CREATE INDEX crm_order_settlement_reference_history
-  ON crm_order_settlement_events(tenant,source,source_reference,version);
+  ON crm_order_settlement_events(tenant,order_id,source,source_reference,version);
 CREATE TRIGGER crm_order_settlement_insert_guard
 BEFORE INSERT ON crm_order_settlement_events BEGIN
   SELECT CASE WHEN NEW.version<>COALESCE((
@@ -47,11 +50,10 @@ BEFORE INSERT ON crm_order_settlement_events BEGIN
     SELECT 1 FROM crm_order_settlement_events e
       WHERE e.tenant=NEW.tenant AND e.order_id=NEW.order_id
         AND e.version=NEW.version-1
-        AND json_extract(e.state,'$.events')=
-          json_extract(json_remove(NEW.state,'$.events[#-1]'),'$.events')
         AND json_extract(e.state,'$.order_total_minor')=json_extract(NEW.state,'$.order_total_minor')
         AND json_extract(e.state,'$.currency_code')=json_extract(NEW.state,'$.currency_code')
         AND json_extract(e.state,'$.currency_precision')=json_extract(NEW.state,'$.currency_precision')
+        AND json_extract(e.event,'$.recorded_at_unix_nanos')<=json_extract(NEW.event,'$.recorded_at_unix_nanos')
   ) THEN RAISE(ABORT,'ORDERS_SETTLEMENT_HISTORY_CONFLICT') END;
   SELECT CASE WHEN NOT EXISTS(
     SELECT 1 FROM crm_order_records o WHERE o.tenant=NEW.tenant AND o.order_id=NEW.order_id
@@ -65,14 +67,21 @@ BEFORE INSERT ON crm_order_settlement_events BEGIN
   SELECT CASE WHEN json_extract(NEW.state,'$.version') IS NOT NEW.version
     OR json_extract(NEW.state,'$.order_id') IS NOT NEW.order_id
     OR json_extract(NEW.state,'$.order_version') IS NOT NEW.order_version
-    OR json_extract(NEW.state,'$.events[#-1].version') IS NOT NEW.version
-    OR json_extract(NEW.state,'$.events[#-1].order_version') IS NOT NEW.order_version
-    OR json_extract(NEW.state,'$.events[#-1].action') IS NOT NEW.action
-    OR json_extract(NEW.state,'$.events[#-1].source') IS NOT NEW.source
-    OR json_extract(NEW.state,'$.events[#-1].source_reference') IS NOT NEW.source_reference
-    OR json_extract(NEW.state,'$.events[#-1].actor') IS NOT NEW.actor
-    OR json_extract(NEW.state,'$.events[#-1].request_id') IS NOT NEW.request_id
-    OR json_array_length(NEW.state,'$.events') IS NOT (NEW.version-1)
+    OR json_extract(NEW.event,'$.version') IS NOT NEW.version
+    OR json_extract(NEW.event,'$.order_version') IS NOT NEW.order_version
+    OR json_extract(NEW.event,'$.action') IS NOT NEW.action
+    OR json_extract(NEW.event,'$.source') IS NOT NEW.source
+    OR json_extract(NEW.event,'$.source_reference') IS NOT NEW.source_reference
+    OR json_extract(NEW.event,'$.actor') IS NOT NEW.actor
+    OR json_extract(NEW.event,'$.request_id') IS NOT NEW.request_id
+    OR json_type(NEW.state,'$.events') IS NOT NULL
+    OR json_type(NEW.state,'$.active_count') IS NOT 'integer'
+    OR json_type(NEW.state,'$.currency_mismatch_count') IS NOT 'integer'
+    OR json_type(NEW.state,'$.recorded_minor') IS NOT 'integer'
+    OR json_extract(NEW.state,'$.active_count') NOT BETWEEN 0 AND NEW.version-1
+    OR json_extract(NEW.state,'$.currency_mismatch_count') NOT BETWEEN 0 AND json_extract(NEW.state,'$.active_count')
+    OR json_extract(NEW.state,'$.recorded_minor')<0
+    OR json_extract(NEW.state,'$.last_recorded_at_unix_nanos') IS NOT json_extract(NEW.event,'$.recorded_at_unix_nanos')
     THEN RAISE(ABORT,'ORDERS_SETTLEMENT_SNAPSHOT_INVALID') END;
 END;
 CREATE TRIGGER crm_order_settlement_immutable_update
