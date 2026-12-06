@@ -326,7 +326,8 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:nextBookVersion,precondition:pre(2n)});
   const newDraft={...draft,priceBookVersionId:nextBookVersion,lines:[{
     $typeName:"crm.sales.v2.QuoteLineInput" as const,
-    catalogItemId:itemId,catalogItemVersionId:nextItemVersion,quantity:"1",discountBps:0
+    catalogItemId:itemId,catalogItemVersionId:nextItemVersion,quantity:"1",discountBps:0,
+    selectedOptionIds:[],selectedBundleIds:[],charges:[]
   }]};
   const revised=await fixtureRpc(dispatch,rpc.reviseQuote,admin,{quoteId:staleAcceptanceId,draft:newDraft,precondition:pre(3n)});
   assert.equal(revised.body.quote?.revision,2n);
