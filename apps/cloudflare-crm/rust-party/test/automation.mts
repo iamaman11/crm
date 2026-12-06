@@ -817,7 +817,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        tenants:ordered.length,batch:pageSize,ticks:elapsed.length,elapsed_ms:elapsed,
        later_tenant_effect_once:true,filtered_pagination:true,read_only:true,tenant_isolation:true}));
    } finally {
-     await sql("DELETE FROM crm_tenants WHERE id LIKE ?",prefix+"%");
+     // Exact fixture identities avoid D1's short LIKE-pattern limit and
+     // cannot delete any other tenant.
+     await sql("DELETE FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants))[0]?.n,0);
    }
    // The next actual Cron wraps the cursor even after the disposable page is removed.
    await tick();
