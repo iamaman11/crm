@@ -33,7 +33,8 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
     priceEntryId:entryId,priceBookId:bookId,priceBookVersionId:bookVersion,
     catalogItemId:itemId,catalogItemVersionId:itemVersion,unitAmount:{minorUnits:5n,currencyCode:"USD"},
-    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
+    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),effectiveTo:ts(Date.now()+7*86400000),
+    promotion:{sourceReference:"fixture-approved-campaign",sourceVersion:7n},precondition:pre(1n)
   })).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,precondition:pre(1n)})).status,200);
   const configurationId="quote-config-"+randomUUID();
@@ -132,6 +133,8 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(calc?.currencyPrecision,2);
   assert.equal(calc?.reviewRequired,true);
   assert.equal(calc?.lines[0]?.priceEntryId,entryId);
+  assert.equal(calc?.lines[0]?.promotion?.sourceReference,"fixture-approved-campaign");
+  assert.equal(calc?.lines[0]?.promotion?.sourceVersion,7n);
   assert.equal(calc?.lines[0]?.catalogItemVersionId,itemVersion);
   assert.equal(calc?.lines[0]?.priceBookVersionId,bookVersion);
   assert.equal(calc?.lines[0]?.configuration?.configurationVersionId,configurationVersion1);
@@ -149,6 +152,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(quoteConfig[0]?.catalog_item_version_id,itemVersion);
   const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
   assert.deepEqual(read.body.quote?.calculation?.economics,calc?.economics);
+  assert.deepEqual(read.body.quote?.calculation?.lines[0]?.promotion,calc?.lines[0]?.promotion);
   assert.equal(read.body.canMutate,false);
   assert.equal(read.body.quote?.actions?.revise,false);
   const submit=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId,precondition:pre(1n)});
@@ -158,6 +162,7 @@ export async function verifySalesQuotes(f:Fixture) {
   const approved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId,precondition:pre(2n)});
   assert.equal(approved.body.quote?.status,QuoteStatus.APPROVED);
   assert.equal(approved.body.quote?.acceptance,undefined);
+  assert.deepEqual(approved.body.quote?.calculation?.lines[0]?.promotion,calc?.lines[0]?.promotion);
   const queue=await fixtureRpc(dispatch,rpc.listQuotes,admin,{allDeals:true,status:QuoteStatus.APPROVED,page:{pageSize:100}});
   assert.ok(queue.body.quotes.some(q=>q.quoteId===quoteId&&q.revision===1n&&q.version===3n));
   assert.ok(queue.body.quotes.every(q=>q.status===QuoteStatus.APPROVED));

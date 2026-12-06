@@ -953,6 +953,51 @@ mod tests {
     }
 
     #[test]
+    fn governed_promotion_is_bound_to_exact_effective_price() {
+        let reference = PromotionReference {
+            source_reference: "approved-campaign".into(),
+            source_version: 7,
+        };
+        let open = entry("open", 90, "1", None, 100, None, None, None, None);
+        assert!(open.with_promotion(Some(reference.clone())).is_err());
+        let candidate = entry("promo", 90, "1", None, 100, Some(200), None, None, None);
+        assert!(
+            candidate
+                .clone()
+                .with_promotion(Some(PromotionReference {
+                    source_version: 0,
+                    ..reference.clone()
+                }))
+                .is_err()
+        );
+        let promotional = candidate.with_promotion(Some(reference.clone())).unwrap();
+        let base = entry("base", 100, "1", None, 200, None, None, None, None);
+        let entries = [promotional, base];
+        let book = book(true);
+        let item = item(CatalogLifecycle::Active, true);
+        let selected = resolve_price(
+            &book,
+            &item,
+            CatalogLifecycle::Active,
+            &entries,
+            &request("1", 199, None, None, None),
+        )
+        .unwrap();
+        assert_eq!(selected.total_amount_minor_units, 90);
+        assert_eq!(selected.promotion, Some(reference));
+        let next = resolve_price(
+            &book,
+            &item,
+            CatalogLifecycle::Active,
+            &entries,
+            &request("1", 200, None, None, None),
+        )
+        .unwrap();
+        assert_eq!(next.total_amount_minor_units, 100);
+        assert!(next.promotion.is_none());
+    }
+
+    #[test]
     fn quantity_is_canonical_and_exact() {
         assert_eq!(parse_quantity("1").unwrap(), 1_000_000);
         assert_eq!(parse_quantity("1.25").unwrap(), 1_250_000);
