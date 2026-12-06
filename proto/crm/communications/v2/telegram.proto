@@ -808,6 +808,9 @@ message EmailObservation {
   EmailObservationDirection direction = 7;
   google.protobuf.Timestamp occurred_at = 8;
   google.protobuf.Timestamp observed_at = 9;
+  // Set only when exact RFC references resolve to one committed root.
+  optional string root_message_id = 10;
+  EmailThreadState thread_state = 11;
 }
 
 message ListEmailObservationsRequest {
@@ -838,6 +841,15 @@ message EmailObservationAttachmentMetadata {
   AttachmentAvailability availability = 5;
 }
 
+message EmailThreadMessage {
+  EmailObservation observation = 1;
+  string body = 2;
+  repeated string in_reply_to = 3;
+  repeated string references = 4;
+  bool attachment_metadata_observed = 5;
+  repeated EmailObservationAttachmentMetadata attachments = 6;
+}
+
 message GetEmailObservationResponse {
   EmailObservation observation = 1;
   string body = 2;
@@ -847,6 +859,8 @@ message GetEmailObservationResponse {
   optional string root_message_id = 6;
   bool attachment_metadata_observed = 7;
   repeated EmailObservationAttachmentMetadata attachments = 8;
+  // Exact-reference members only; ambiguous or pending messages stay isolated.
+  repeated EmailThreadMessage thread_messages = 9;
 }
 
 service EmailInboxService {

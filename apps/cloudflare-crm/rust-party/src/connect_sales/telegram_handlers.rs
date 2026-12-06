@@ -1635,6 +1635,54 @@ fn email_observation(
         direction: direction.into(),
         occurred_at: Some(required(timestamp_nanos(&item.occurred_at))?).into(),
         observed_at: Some(required(timestamp_nanos(&item.observed_at))?).into(),
+        root_message_id: item.root_message_id.clone(),
+        thread_state: match item.thread_state {
+            Some(crate::email_inbox::ObservationThreadState::Root) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_ROOT.into(),
+            Some(crate::email_inbox::ObservationThreadState::Resolved) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_RESOLVED.into(),
+            Some(crate::email_inbox::ObservationThreadState::PendingReference) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_PENDING_REFERENCE.into(),
+            Some(crate::email_inbox::ObservationThreadState::Ambiguous) => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_AMBIGUOUS.into(),
+            None => telegram_wire::EmailThreadState::EMAIL_THREAD_STATE_UNSPECIFIED.into(),
+        },
+        ..Default::default()
+    })
+}
+
+fn email_attachment_metadata(
+    item: &crate::email_inbox::ObservationView,
+) -> std::result::Result<(bool, Vec<telegram_wire::EmailObservationAttachmentMetadata>), ConnectError> {
+    use crm_communications::AttachmentAvailability as A;
+    use telegram_wire::AttachmentAvailability as W;
+    let observed = item.attachments.is_some();
+    let attachments = item.attachments.as_deref().unwrap_or_default().iter().map(|attachment| {
+        let availability = match attachment.metadata.availability() {
+            A::MetadataOnly => W::ATTACHMENT_AVAILABILITY_METADATA_ONLY,
+            A::Quarantined => W::ATTACHMENT_AVAILABILITY_QUARANTINED,
+            A::Deleted => return Err(email_error(crate::email_inbox::Error::Storage)),
+        };
+        Ok(telegram_wire::EmailObservationAttachmentMetadata {
+            attachment_id: attachment.attachment_id.clone(),
+            source_observation_id: item.message_key.clone(),
+            media_type: attachment.metadata.media_type().to_owned(),
+            size_bytes: attachment.metadata.size_bytes(),
+            availability: availability.into(),
+            ..Default::default()
+        })
+    }).collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+    Ok((observed, attachments))
+}
+
+fn email_thread_message(
+    item: &crate::email_inbox::ObservationView,
+    account: &crm_communications::EmailAccountId,
+) -> std::result::Result<telegram_wire::EmailThreadMessage, ConnectError> {
+    let (attachment_metadata_observed, attachments) = email_attachment_metadata(item)?;
+    Ok(telegram_wire::EmailThreadMessage {
+        observation: Some(email_observation(item, account)?).into(),
+        body: item.payload.body.clone(),
+        in_reply_to: item.payload.in_reply_to.clone(),
+        references: item.payload.references.clone(),
+        attachment_metadata_observed,
+        attachments,
         ..Default::default()
     })
 }
@@ -1682,7 +1730,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         use crm_communications::EmailThreadResolution as R;
         use telegram_wire::EmailThreadState as S;
         let account = email_id(req.account_id)?;
-        let (item, resolution) = crate::email_inbox::get_observation(
+        let (item, resolution, thread_messages) = crate::email_inbox::get_observation_thread(
             &self.env,
             &self.actor,
             &account,
@@ -1696,29 +1744,10 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             R::PendingReference(_) => (S::EMAIL_THREAD_STATE_PENDING_REFERENCE, None),
             R::Ambiguous => (S::EMAIL_THREAD_STATE_AMBIGUOUS, None),
         };
-        use crm_communications::AttachmentAvailability as A;
-        use telegram_wire::AttachmentAvailability as W;
-        let attachment_metadata_observed = item.attachments.is_some();
-        let attachments = item
-            .attachments
-            .as_deref()
-            .unwrap_or_default()
+        let (attachment_metadata_observed, attachments) = email_attachment_metadata(&item)?;
+        let thread_messages = thread_messages
             .iter()
-            .map(|attachment| {
-                let availability = match attachment.metadata.availability() {
-                    A::MetadataOnly => W::ATTACHMENT_AVAILABILITY_METADATA_ONLY,
-                    A::Quarantined => W::ATTACHMENT_AVAILABILITY_QUARANTINED,
-                    A::Deleted => return Err(email_error(crate::email_inbox::Error::Storage)),
-                };
-                Ok(telegram_wire::EmailObservationAttachmentMetadata {
-                    attachment_id: attachment.attachment_id.clone(),
-                    source_observation_id: item.message_key.clone(),
-                    media_type: attachment.metadata.media_type().to_owned(),
-                    size_bytes: attachment.metadata.size_bytes(),
-                    availability: availability.into(),
-                    ..Default::default()
-                })
-            })
+            .map(|message| email_thread_message(message, &account))
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         RpcResponse::ok(telegram_wire::GetEmailObservationResponse {
             observation: Some(email_observation(&item, &account)?).into(),
@@ -1729,6 +1758,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             root_message_id: root.map(|key| key.root_message().as_str().to_owned()),
             attachment_metadata_observed,
             attachments,
+            thread_messages,
             ..Default::default()
         })
     }

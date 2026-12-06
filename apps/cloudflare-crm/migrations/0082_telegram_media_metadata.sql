@@ -315,6 +315,33 @@ END;
 CREATE TRIGGER crm_email_observation_no_update BEFORE UPDATE ON crm_email_observations
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_OBSERVATION_IMMUTABLE'); END;
 
+-- Exact RFC reference edges are a mailbox-scoped projection of authenticated
+-- encrypted headers. Missing parents are allowed; they remain pending until
+-- their original observation is committed. This index supports both ancestor
+-- and descendant traversal without subject matching or ciphertext scans.
+CREATE TABLE crm_email_observation_references (
+  tenant TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  referenced_message_key TEXT NOT NULL CHECK(length(referenced_message_key)=64 AND referenced_message_key NOT GLOB '*[^0-9a-f]*'),
+  message_key TEXT NOT NULL CHECK(length(message_key)=64 AND message_key NOT GLOB '*[^0-9a-f]*'),
+  PRIMARY KEY(tenant,account_id,referenced_message_key,message_key),
+  FOREIGN KEY(tenant,account_id,message_key)
+    REFERENCES crm_email_observations(tenant,account_id,message_key)
+);
+CREATE INDEX crm_email_observation_reference_child
+  ON crm_email_observation_references(tenant,account_id,message_key,referenced_message_key);
+CREATE TRIGGER crm_email_observation_reference_project AFTER INSERT ON crm_email_observations BEGIN
+  INSERT OR IGNORE INTO crm_email_observation_references(
+    tenant,account_id,referenced_message_key,message_key
+  )
+  SELECT NEW.tenant,NEW.account_id,r.value,NEW.message_key
+  FROM json_each(NEW.reference_keys) r;
+END;
+CREATE TRIGGER crm_email_observation_reference_no_update BEFORE UPDATE ON crm_email_observation_references
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_observation_reference_no_delete BEFORE DELETE ON crm_email_observation_references
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE'); END;
+
 -- Count durable SENDING fences, not claims, reads or guesses about delivery.
 -- Five post-upgrade fences per intent. Legacy pre-0082 attempts cannot be
 -- reconstructed from lease generations and are not fabricated.
