@@ -89,6 +89,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     dealId:string;pipelineId:string;stageId:string
   }|null>(null);
   const [droppedStageId,setDroppedStageId]=useState("");
+  const [transferPipelineId,setTransferPipelineId]=useState("");
   const [allDealsCursor,setAllDealsCursor]=useState("");
   const [status,setStatus]=useState("");
   const [owner,setOwner]=useState(initialOwner);
@@ -342,6 +343,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     setAdvance(mode==="edit"?undefined:value);
     setCreditTeam("");setCreditTerritory("");
     setDroppedStageId(mode==="advance"?droppedOn:"");
+    setTransferPipelineId("");
     setEditorMode(mode);mutation.changed();
   };
   const editPipeline=async(pipeline?:SalesPipeline,clone=false)=>{
@@ -382,7 +384,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const advancePipeline=pipelines.find(p=>p.pipelineId===advance?.stage?.pipelineId);
   const sourceStage=advancePipeline?.stages.find(s=>s.stageId===advance?.stage?.stageId);
   const forwardStages=advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal>(sourceStage?.ordinal??0))??[];
-  const nextStages=!advancePipeline?.archived&&sourceStage?[
+  const transferPipelines=pipelines.filter(p=>!p.archived&&p.pipelineId!==advancePipeline?.pipelineId&&p.stages.some(s=>!s.archived));
+  const transferPipeline=transferPipelines.find(p=>p.pipelineId===transferPipelineId);
+  const nextStages=transferPipeline?transferPipeline.stages.filter(s=>!s.archived):!advancePipeline?.archived&&sourceStage?[
     ...(sourceStage.rules?.allowSkip===false?forwardStages.slice(0,1):forwardStages),
     ...(sourceStage.rules?.allowRegression?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal<sourceStage.ordinal)??[]:[])
   ]:[];
@@ -906,16 +910,20 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           if(!next)throw Error("Выберите доступный следующий этап");
           const transitionReason=field(data,"transitionReason").trim();
           const skipped=forwardStages.some(s=>s.ordinal<next.ordinal);
-          if(!transitionReason&&(next.ordinal<currentStage.ordinal||(skipped&&sourceStage?.rules?.requireSkipReason)))
-            throw Error("Укажите причину возврата или пропуска этапа");
+          if(!transitionReason&&(transferPipeline||next.ordinal<currentStage.ordinal||(skipped&&sourceStage?.rules?.requireSkipReason)))
+            throw Error("Укажите причину переноса, возврата или пропуска этапа");
+          if(transferPipeline&&!advancePipeline)throw Error("Исходная воронка недоступна");
           return prepareMutation(api.deals.advanceStage,{
             dealId:advance.dealId,
             targetStage:{
-              pipelineId:currentStage.pipelineId,stageId:next.stageId,
+              pipelineId:transferPipeline?.pipelineId??currentStage.pipelineId,stageId:next.stageId,
               ordinal:next.ordinal
             },
             targetStatus:DealStatus.OPEN,precondition,
-            ...(transitionReason?{transitionReasonCode:transitionReason}:{})
+            ...(transitionReason?{transitionReasonCode:transitionReason}:{}),
+            ...(transferPipeline&&advancePipeline?{transfer:{
+              sourceCatalogVersion:advancePipeline.version,targetCatalogVersion:transferPipeline.version
+            }}:{})
           },advance.dealId);
         },async()=>{setEditorMode(null);setAdvance(undefined);setDetailRevision(v=>v+1);await refreshSales();});
       }}><fieldset className={styles.intentFields} disabled={mutation.busy||mutation.pending}><FormGrid>
@@ -959,13 +967,18 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           {ownerChoices.filter(c=>c.eligible).map(c=><option value={c.value} key={c.value}>{c.label}</option>)}
         </SelectField>
       </>:<>
-        <SelectField label="Следующий этап" name="nextStage"
+        {editCapabilities?.manageOpportunityTeam&&transferPipelines.length>0&&<SelectField label="Целевая воронка" value={transferPipelineId}
+          onChange={event=>{setTransferPipelineId(event.target.value);mutation.changed();}}>
+          <option value="">Текущая воронка</option>
+          {transferPipelines.map(p=><option key={p.pipelineId} value={p.pipelineId}>{p.name}</option>)}
+        </SelectField>}
+        <SelectField key={transferPipelineId} label="Следующий этап" name="nextStage"
           defaultValue={nextStages.some(s=>s.stageId===droppedStageId)?droppedStageId:nextStages[0]?.stageId??""} required>
           {nextStages.map(stage=><option value={stage.stageId} key={stage.stageId}>
             {stage.name}</option>)}
         </SelectField>
         <TextField label="Причина перехода" name="transitionReason"/>
-        <p>Причина обязательна при возврате к предыдущему этапу и при настроенном требовании для пропуска. Используйте код без пробелов, например customer.reconsidered.</p>
+        <p>Причина обязательна при переносе в другую воронку, возврате к предыдущему этапу и при настроенном требовании для пропуска. Используйте код без пробелов, например customer.reconsidered.</p>
         {nextStages.length===0&&<p>Доступных переходов нет. Сделку можно завершить на текущем этапе.</p>}
       </>}</FormGrid></fieldset>
         <Button type="submit" disabled={mutation.busy||mutation.pending||editorMode==="advance"&&nextStages.length===0||editorMode==="close"&&!creditReady}>

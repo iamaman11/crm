@@ -163,8 +163,8 @@ function CommercialAttribution({fact,currencies,reversal=false}:{fact:Commercial
   </section>;
 }
 
-export function DealHistory({dealId,accountId,pipeline,currencies,choices=[]}:{
-  dealId:string;accountId:string;pipeline:SalesPipeline|undefined;currencies:CurrencyCatalog;choices?:DealOwnerChoices;
+export function DealHistory({dealId,accountId,pipeline,pipelines=[],currencies,choices=[]}:{
+  dealId:string;accountId:string;pipeline:SalesPipeline|undefined;pipelines?:readonly SalesPipeline[];currencies:CurrencyCatalog;choices?:DealOwnerChoices;
 }){
   const [cursor,setCursor]=useState("");
   const history=useQuery(useCallback(
@@ -172,6 +172,7 @@ export function DealHistory({dealId,accountId,pipeline,currencies,choices=[]}:{
     [dealId,cursor]
   ));
   const next=history.data?.pageInfo?.nextPageToken??"";
+  const catalog=(id:string)=>pipelines.find(p=>p.pipelineId===id)??(pipeline?.pipelineId===id?pipeline:undefined);
   return <section aria-label={"История сделки "+dealId}>
     <h4>История сделки</h4>
     {pipeline&&<p>Названия этапов показаны по текущему справочнику воронки; история хранит исходные коды.</p>}
@@ -181,7 +182,8 @@ export function DealHistory({dealId,accountId,pipeline,currencies,choices=[]}:{
         <strong>{eventLabel(event.kind)}</strong>
         {" · версия "}{event.dealVersion.toString()}
         {" · "}{dateText(event.occurredAt)}
-        <p>Этап: {event.previousStageId?stageLabel(pipeline,event.previousStageId)+" → ":""}{stageLabel(pipeline,event.stageId)}</p>
+        {event.previousPipelineId&&event.previousPipelineId!==event.pipelineId&&<p>Перенос: {catalog(event.previousPipelineId)?.name??event.previousPipelineId} → {catalog(event.pipelineId)?.name??event.pipelineId}</p>}
+        <p>Этап: {event.previousStageId?stageLabel(catalog(event.previousPipelineId??event.pipelineId),event.previousStageId)+" → ":""}{stageLabel(catalog(event.pipelineId),event.stageId)}</p>
         {event.reasonCode&&<p>Причина: {event.reasonCode}</p>}
         {event.initialRouting&&<RoutingExplanation decision={event.initialRouting} choices={choices}/>}
         {event.commercialCloseFact?<CommercialAttribution fact={event.commercialCloseFact} currencies={currencies} reversal={event.kind===DealEventKind.REOPENED}/>:((event.kind===DealEventKind.CLOSED||event.kind===DealEventKind.REOPENED)&&<p>Историческая коммерческая атрибуция неизвестна.</p>)}
@@ -264,7 +266,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
       <MutationNotice state={distribution}/>
       <DealPartners key={deal.dealId} deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices}/>
       <OpportunityTeam deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices} refresh={details.reload}/>
-      <DealHistory key={"history:"+deal.dealId+":"+deal.version} dealId={deal.dealId} accountId={deal.accountId} pipeline={pipeline} currencies={currencies} choices={choices}/>
+      <DealHistory key={"history:"+deal.dealId+":"+deal.version} dealId={deal.dealId} accountId={deal.accountId} pipeline={pipeline} pipelines={pipelines} currencies={currencies} choices={choices}/>
       <InteractionTimeline accountId={deal.accountId} dealId={deal.dealId}/>
     </>}
   </section>;

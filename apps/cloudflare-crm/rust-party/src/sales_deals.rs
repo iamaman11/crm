@@ -82,6 +82,14 @@ pub(super) struct StageInput {
     pub(super) close_reason_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) transition_reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) transfer: Option<TransferInput>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferInput {
+    pub(super) source_catalog_version: i64,
+    pub(super) target_catalog_version: i64,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1541,6 +1549,14 @@ async fn stage_mutation(
             ErrorCategory::InvalidArgument,
         ));
     }
+    // A cross-pipeline transfer changes the commercial work assignment
+    // boundary. It is not implied by the scoped same-pipeline Advance grant.
+    if matches!(&input, StageMutation::Move(value) if value.transfer.is_some()) && !admin {
+        return Ok(rejected(
+            "SALES_PIPELINE_TRANSFER_ADMIN_REQUIRED",
+            ErrorCategory::Authorization,
+        ));
+    }
     // Moving a stage and closing a Deal are distinct delegated permissions.
     let permission = match &input {
         StageMutation::Move(_) => crm_sales::OpportunityPermission::Advance,
@@ -1641,6 +1657,7 @@ async fn stage_mutation(
         return Ok(rejected_sdk(error));
     }
     let mut transition_reason = None;
+    let mut target_catalog = None;
     let outcome = match input {
         StageMutation::Move(value) => {
             if !matches!(value.status, StatusInput::Open) {
@@ -1649,13 +1666,53 @@ async fn stage_mutation(
                     ErrorCategory::InvalidArgument,
                 ));
             }
-            if value.pipeline_id != pipeline.pipeline_id {
-                return Ok(rejected(
-                    "SALES_PIPELINE_CHANGE_FORBIDDEN",
-                    ErrorCategory::InvalidArgument,
-                ));
-            }
-            let Some(catalog_stage) = pipeline
+            let transfer = value.transfer;
+            let destination = if let Some(transfer) = &transfer {
+                if value.pipeline_id == pipeline.pipeline_id
+                    || transfer.source_catalog_version < 1
+                    || transfer.target_catalog_version < 1
+                    || value.close_reason_code.is_some()
+                {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_INPUT_INVALID",
+                        ErrorCategory::InvalidArgument,
+                    ));
+                }
+                if transfer.source_catalog_version != pipeline.version {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_CATALOG_STALE",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                let Some(destination) =
+                    super::sales_pipelines::get(db, tenant, &value.pipeline_id)
+                        .await?
+                        .filter(|destination| !destination.archived)
+                else {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_TARGET_NOT_FOUND",
+                        ErrorCategory::NotFound,
+                    ));
+                };
+                if destination.version != transfer.target_catalog_version {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_CATALOG_STALE",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                Some(destination)
+            } else {
+                if value.pipeline_id != pipeline.pipeline_id {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_CHANGE_FORBIDDEN",
+                        ErrorCategory::InvalidArgument,
+                    ));
+                }
+                None
+            };
+            let Some(catalog_stage) = destination
+                .as_ref()
+                .unwrap_or(&pipeline)
                 .stage(&value.stage_id)
                 .filter(|stage| !stage.archived)
             else {
@@ -1671,13 +1728,6 @@ async fn stage_mutation(
                 Ok(x) => x,
                 Err(code) => return Ok(rejected(code, ErrorCategory::InvalidArgument)),
             };
-            let reason = match value.close_reason_code {
-                Some(code) => match ReasonCode::try_new(code) {
-                    Ok(v) => Some(v),
-                    Err(e) => return Ok(rejected(e.code, ErrorCategory::InvalidArgument)),
-                },
-                None => None,
-            };
             let move_reason = match value
                 .transition_reason_code
                 .map(ReasonCode::try_new)
@@ -1686,33 +1736,54 @@ async fn stage_mutation(
                 Ok(value) => value,
                 Err(error) => return Ok(rejected_sdk(error)),
             };
-            let policy = pipeline.transition_policy(source_stage, catalog_stage);
-            if target.ordinal() < source_stage.ordinal && !policy.allow_regression {
-                return Ok(rejected(
-                    "SALES_STAGE_REGRESSION_FORBIDDEN",
-                    ErrorCategory::Conflict,
-                ));
-            }
-            if let Err(error) =
-                pipeline.check_transition_reason(source_stage, catalog_stage, move_reason.as_ref())
-            {
-                return Ok(rejected_sdk(error));
-            }
-            transition_reason = move_reason;
             let default_probability =
                 match BasisPoints::try_new(catalog_stage.probability_basis_points) {
                     Ok(value) => value,
                     Err(e) => return Ok(rejected(e.code, ErrorCategory::InvalidArgument)),
                 };
-            deal.advance_stage(AdvanceDealStage {
-                expected_version,
-                target_stage: target,
-                target_stage_probability: Some(default_probability),
-                target_status: DealStatus::Open,
-                close_reason_code: reason,
-                occurred_at_unix_nanos: now_nanos(),
-                policy,
-            })
+            if let Some(destination) = destination {
+                if move_reason.is_none() {
+                    return Ok(rejected(
+                        "SALES_STAGE_TRANSITION_REASON_REQUIRED",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                transition_reason = move_reason;
+                target_catalog = Some((destination.pipeline_id, destination.version));
+                deal.transfer_stage(expected_version, target, default_probability, now_nanos())
+            } else {
+                let reason = match value.close_reason_code {
+                    Some(code) => match ReasonCode::try_new(code) {
+                        Ok(v) => Some(v),
+                        Err(e) => return Ok(rejected(e.code, ErrorCategory::InvalidArgument)),
+                    },
+                    None => None,
+                };
+                let policy = pipeline.transition_policy(source_stage, catalog_stage);
+                if target.ordinal() < source_stage.ordinal && !policy.allow_regression {
+                    return Ok(rejected(
+                        "SALES_STAGE_REGRESSION_FORBIDDEN",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                if let Err(error) = pipeline.check_transition_reason(
+                    source_stage,
+                    catalog_stage,
+                    move_reason.as_ref(),
+                ) {
+                    return Ok(rejected_sdk(error));
+                }
+                transition_reason = move_reason;
+                deal.advance_stage(AdvanceDealStage {
+                    expected_version,
+                    target_stage: target,
+                    target_stage_probability: Some(default_probability),
+                    target_status: DealStatus::Open,
+                    close_reason_code: reason,
+                    occurred_at_unix_nanos: now_nanos(),
+                    policy,
+                })
+            }
         }
         StageMutation::Close(value) => {
             if matches!(value.outcome, StatusInput::Open) {
@@ -1788,6 +1859,15 @@ async fn stage_mutation(
         &pipeline.pipeline_id,
         pipeline.version,
     );
+    if let Some((id, version)) = &target_catalog {
+        super::sales_pipelines::append_version_guard(
+            &mut update_sql,
+            &mut update_values,
+            tenant,
+            id,
+            *version,
+        );
+    }
     let update = bind(db, &update_sql, &update_values)?;
     let mut writes = vec![update];
     if let Some(task) = &prepared.task {
@@ -2007,6 +2087,8 @@ pub(super) struct DealEventRow {
     pub(super) action: String,
     pub(super) pipeline_id: String,
     pub(super) previous_stage_id: Option<String>,
+    pub(super) previous_pipeline_id: Option<String>,
+    pub(super) previous_catalog_version: Option<i64>,
     pub(super) stage_id: String,
     pub(super) previous_status: Option<String>,
     pub(super) status: String,
@@ -2032,7 +2114,7 @@ pub(super) async fn list_events(
     size: usize,
 ) -> Result<(Vec<DealEventRow>, Option<String>)> {
     let mut rows=bind(db,
-        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
+        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.previous_pipeline_id,e.previous_catalog_version,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(id),

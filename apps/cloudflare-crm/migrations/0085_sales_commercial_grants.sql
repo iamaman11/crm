@@ -273,13 +273,16 @@ END;
 
 -- Preserve the original single Sales event writer and its immutable history.
 -- A move reason is not a close reason; do not rewrite older events.
+ALTER TABLE crm_sales_deal_events ADD COLUMN previous_pipeline_id TEXT;
+ALTER TABLE crm_sales_deal_events ADD COLUMN previous_catalog_version INTEGER;
 DROP TRIGGER crm_sales_deal_changed_event;
 CREATE TRIGGER crm_sales_deal_changed_event
 AFTER UPDATE ON crm_sales_deal_records WHEN NEW.version>OLD.version BEGIN
  INSERT INTO crm_sales_deal_events(
    tenant,deal_id,deal_version,action,pipeline_id,previous_stage_id,
    stage_id,previous_stage_ordinal,stage_ordinal,previous_status,status,
-   reason_code,actor,request_id,occurred_at_unix_nanos,catalog_version,commercial_close_fact,opportunity_team_after
+   reason_code,actor,request_id,occurred_at_unix_nanos,catalog_version,commercial_close_fact,opportunity_team_after,
+   previous_pipeline_id,previous_catalog_version
  ) VALUES(
    NEW.tenant,NEW.id,NEW.version,
    CASE
@@ -319,6 +322,9 @@ AFTER UPDATE ON crm_sales_deal_records WHEN NEW.version>OLD.version BEGIN
       THEN json_extract(OLD.state,'$.close_outcome.commercial_fact')
      ELSE NULL END,
    CASE WHEN COALESCE(json_extract(OLD.state,'$.opportunity_team'),'[]')<>COALESCE(json_extract(NEW.state,'$.opportunity_team'),'[]')
-     THEN COALESCE(json_extract(NEW.state,'$.opportunity_team'),'[]') ELSE NULL END
+     THEN COALESCE(json_extract(NEW.state,'$.opportunity_team'),'[]') ELSE NULL END,
+   json_extract(OLD.state,'$.stage.pipeline_id'),
+   (SELECT version FROM crm_sales_pipeline_records p
+      WHERE p.tenant=OLD.tenant AND p.id=json_extract(OLD.state,'$.stage.pipeline_id'))
  );
 END;

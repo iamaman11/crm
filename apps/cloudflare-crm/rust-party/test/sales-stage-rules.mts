@@ -143,5 +143,42 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   })).status,409);
   assert.equal((await fixtureRpcError(dispatch,sales.getPipeline,tenantB,{pipelineId:copyId})).status,404);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a","w8d-clone-stale"))[0]?.n,0);
-  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true}));
+  const transferRequest={...move({pipelineId:copyId,stageId:"initial",ordinal:1},7n,"w8d-stage-transfer"),
+    transfer:{sourceCatalogVersion:2n,targetCatalogVersion:2n},transitionReasonCode:"pipeline.reassigned"};
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,viewer,transferRequest)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
+    ...transferRequest,transfer:{sourceCatalogVersion:1n,targetCatalogVersion:2n}
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,{
+    ...transferRequest,transfer:{sourceCatalogVersion:2n,targetCatalogVersion:1n}
+  })).status,409);
+  const plainMove=move({pipelineId:copyId,stageId:"initial",ordinal:1},7n,"w8d-stage-transfer");
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,plainMove)).status,400);
+  const noReason={...plainMove,transfer:transferRequest.transfer};
+  assert.equal((await fixtureRpcError(dispatch,sales.advanceStage,admin,noReason)).status,409);
+  const moved=await fixtureRpc(dispatch,sales.advanceStage,admin,transferRequest);
+  assert.equal(moved.status,200,formatRpcFailure(moved));
+  assert.equal(moved.body.deal?.dealId,dealId);
+  assert.equal(moved.body.deal?.version,8n);
+  assert.equal(moved.body.deal?.stage?.pipelineId,copyId);
+  assert.equal(moved.body.deal?.accountId,accountId);
+  assert.deepEqual(moved.body.deal?.amount,regressed.body.deal?.amount);
+  assert.deepEqual(moved.body.deal?.opportunityTeam,regressed.body.deal?.opportunityTeam);
+  assert.equal((await fixtureRpc(dispatch,sales.advanceStage,admin,transferRequest)).body.receipt?.replayed,true);
+  const transferEvent=(await fixtureRpc(dispatch,sales.listDealEvents,viewer,{dealId,page:{pageSize:10}})).body.events[0];
+  assert.equal(transferEvent?.previousPipelineId,pipelineId);
+  assert.equal(transferEvent?.previousCatalogVersion,2n);
+  assert.equal(transferEvent?.pipelineId,copyId);
+  assert.equal(transferEvent?.catalogVersion,2n);
+  assert.equal(transferEvent?.reasonCode,"pipeline.reassigned");
+  assert.equal((await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId,stageId:"qualified"})).body.totalCount,0n);
+  assert.equal((await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId:copyId,stageId:"initial"})).body.totalCount,1n);
+  // An emptied active stage can now be archived through the existing guarded
+  // catalog update; no destructive stage rebase or duplicate Deal is required.
+  const archived=await fixtureRpc(dispatch,sales.updatePipeline,admin,{
+    pipelineId,name:"Changed source",stages:stages.map(s=>s.stageId==="qualified"?{...s,archived:true}:s),
+    precondition:{expectedVersion:2n,idempotencyKey:"w8d-stage-source-archive"}
+  });
+  assert.equal(archived.status,200,formatRpcFailure(archived));
+  console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true}));
 }

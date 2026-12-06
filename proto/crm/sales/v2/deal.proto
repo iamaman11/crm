@@ -164,6 +164,11 @@ message SetOpportunityParticipantResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message PipelineTransfer {
+  int64 source_catalog_version = 1;
+  int64 target_catalog_version = 2;
+}
+
 message AdvanceStageRequest {
   string deal_id = 1;
   DealStage target_stage = 2;
@@ -172,6 +177,8 @@ message AdvanceStageRequest {
   crm.core.v2.MutationPrecondition precondition = 5;
   // A move reason is independent of the close outcome.
   optional string transition_reason_code = 6;
+  // Explicit administrator transfer; absent means same-pipeline move only.
+  PipelineTransfer transfer = 7;
 }
 
 message AdvanceStageResponse {
@@ -254,6 +261,8 @@ message DealEvent {
   CommercialCloseFact commercial_close_fact = 15;
   // Present only when the roster changed, including an empty revocation.
   OpportunityTeamSnapshot opportunity_team_after = 16;
+  optional string previous_pipeline_id = 17;
+  optional int64 previous_catalog_version = 18;
 }
 message ListDealEventsRequest {
   string deal_id = 1;

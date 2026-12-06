@@ -3609,6 +3609,13 @@ impl sale_wire::DealService for SalesV2Service {
                 status,
                 close_reason_code: input.close_reason_code,
                 transition_reason_code: input.transition_reason_code,
+                transfer: input
+                    .transfer
+                    .as_option()
+                    .map(|value| sales_deals::TransferInput {
+                        source_catalog_version: value.source_catalog_version,
+                        target_catalog_version: value.target_catalog_version,
+                    }),
             },
             &key,
             &self.d1()?,
@@ -3886,6 +3893,8 @@ impl sale_wire::DealService for SalesV2Service {
                     kind: kind.into(),
                     pipeline_id: row.pipeline_id,
                     previous_stage_id: row.previous_stage_id.unwrap_or_default(),
+                    previous_pipeline_id: row.previous_pipeline_id,
+                    previous_catalog_version: row.previous_catalog_version,
                     stage_id: row.stage_id,
                     previous_status: previous_status.into(),
                     status: status(&row.status)?.into(),

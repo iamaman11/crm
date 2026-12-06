@@ -881,6 +881,40 @@ impl Deal {
         Ok(())
     }
 
+    /// Moving to another pipeline is a distinct, explicit operation. The
+    /// Sales owner checks both catalog revisions, stage criteria and actor.
+    /// No account, owner, commercial facts or roster is recreated.
+    pub fn transfer_stage(
+        &mut self,
+        expected_version: i64,
+        target: DealStage,
+        target_probability: BasisPoints,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_version(expected_version)?;
+        self.require_monotonic_time(occurred_at_unix_nanos)?;
+        if self.status != DealStatus::Open {
+            return Err(conflict(
+                "SALES_DEAL_ALREADY_CLOSED",
+                "a closed deal cannot change pipeline",
+            ));
+        }
+        if self.stage.pipeline_id == target.pipeline_id {
+            return Err(invalid(
+                "SALES_PIPELINE_TRANSFER_UNCHANGED",
+                "deal.target_stage.pipeline_id",
+                "a transfer requires a different pipeline",
+            ));
+        }
+        if matches!(self.probability, ProbabilityEstimate::StageDefault(_)) {
+            self.probability = ProbabilityEstimate::StageDefault(target_probability);
+        }
+        self.stage = target;
+        self.updated_at_unix_nanos = occurred_at_unix_nanos;
+        self.version += 1;
+        Ok(())
+    }
+
     pub fn close(&mut self, command: CloseDeal) -> Result<(), SdkError> {
         self.close_with_credit(command, crate::CloseCreditContext::default())
     }
@@ -1143,6 +1177,50 @@ mod tests {
             occurred_at_unix_nanos: 10,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn transfer_changes_only_stage_and_version_and_retains_manual_probability() {
+        let mut deal = open_deal();
+        let before = deal.clone();
+        let target = DealStage::try_new(
+            PipelineId::try_new("pipeline.other").unwrap(),
+            StageId::try_new("qualification").unwrap(),
+            1,
+        )
+        .unwrap();
+        let probability = BasisPoints::try_new(6000).unwrap();
+        assert!(
+            deal.transfer_stage(2, target.clone(), probability, 11)
+                .is_err()
+        );
+        assert_eq!(deal.snapshot(), before.snapshot());
+        deal.transfer_stage(1, target.clone(), probability, 11)
+            .unwrap();
+        assert_eq!(deal.stage(), &target);
+        assert_eq!(deal.deal_id(), before.deal_id());
+        assert_eq!(deal.account(), before.account());
+        assert_eq!(deal.owner(), before.owner());
+        assert_eq!(deal.amount(), before.amount());
+        assert_eq!(deal.probability(), before.probability());
+        assert_eq!(deal.version(), 2);
+        assert!(deal.transfer_stage(2, target, probability, 12).is_err());
+        let mut derived = open_deal();
+        derived.probability = ProbabilityEstimate::StageDefault(probability);
+        derived
+            .transfer_stage(
+                1,
+                DealStage::try_new(
+                    PipelineId::try_new("pipeline.other").unwrap(),
+                    StageId::try_new("qualified").unwrap(),
+                    2,
+                )
+                .unwrap(),
+                BasisPoints::try_new(7000).unwrap(),
+                11,
+            )
+            .unwrap();
+        assert_eq!(derived.probability(), BasisPoints::try_new(7000).unwrap());
     }
 
     #[test]
