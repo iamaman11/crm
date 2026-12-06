@@ -386,6 +386,51 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.QuoteService.ExpireQuote
+    - id: sales.quote_grant.issue
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.IssueQuoteGrant
+    - id: sales.quote_grant.revoke
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.RevokeQuoteGrant
+    - id: sales.quote_grant.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.GetQuoteGrant
+    - id: sales.quote_grant.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.ListQuoteGrants
+    - id: sales.quote_grant.check
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.CheckQuoteGrant
+    - id: sales.partner_registration.register
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.RegisterDealPartner
+    - id: sales.partner_registration.decide
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.DecideDealPartner
+    - id: sales.partner_registration.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetDealPartner
+    - id: sales.partner_registration.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.ListDealPartners
   events:
     - id: sales.deal.created
       version: 1.0.0
@@ -406,6 +451,8 @@ provides:
     - sales.lead
     - sales.deal
     - sales.quote
+    - sales.quote_grant
+    - sales.partner_registration
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
@@ -445,6 +492,8 @@ storage:
     - sales.lead
     - sales.deal
     - sales.quote
+    - sales.quote_grant
+    - sales.partner_registration
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
@@ -470,6 +519,8 @@ lifecycle:
     - sales.lead
     - sales.deal
     - sales.quote
+    - sales.quote_grant
+    - sales.partner_registration
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
