@@ -26,6 +26,8 @@ pub(super) struct MessageRecord {
     archived_text_hash: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     media_kind: Option<crate::runtime_contract::RuntimeMediaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment: Option<crate::runtime_contract::RuntimeAttachment>,
     deleted: bool,
 }
 
@@ -500,6 +502,7 @@ impl ProofJournal {
                         edited_at: message.edited_at,
                         text: message.text.clone(),
                         media_kind: message.media_kind,
+                        attachment: message.attachment.clone(),
                         deleted: message.deleted,
                     })
                     .collect::<Vec<_>>();
@@ -952,6 +955,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 text: Some(text.to_string()),
                 archived_text_hash: None,
                 media_kind: None,
+                attachment: None,
                 deleted: false,
             },
         ),
@@ -962,6 +966,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             sent_at,
             edited_at,
             media_kind,
+            attachment,
             caption,
         } => upsert_message(
             snapshot,
@@ -977,6 +982,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 text: caption.as_ref().map(|value| value.to_string()),
                 archived_text_hash: None,
                 media_kind: Some(*media_kind),
+                attachment: attachment.clone(),
                 deleted: false,
             },
         ),
@@ -993,6 +999,7 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             }
             message.archived_text_hash = None;
             message.media_kind = None;
+            message.attachment = None;
             if !message.deleted {
                 message.change_revision = snapshot
                     .revision
@@ -1050,6 +1057,7 @@ fn upsert_message(
         || next.message_id != id
         || next.sent_at <= 0
         || next.edited_at.is_some_and(|date| date < next.sent_at)
+        || next.attachment.as_ref().is_some_and(|metadata| !metadata.valid())
     {
         return Err(StoreError::InvalidState);
     }
@@ -1070,6 +1078,7 @@ fn upsert_message(
         if current.edited_at == next.edited_at && !legacy_unsupported {
             if let Some(hash) = current.archived_text_hash {
                 return if current.media_kind == next.media_kind
+                    && (current.attachment == next.attachment || current.attachment.is_none())
                     && next
                         .text
                         .as_deref()
@@ -1079,6 +1088,9 @@ fn upsert_message(
                 } else {
                     Err(StoreError::InvalidState)
                 };
+            }
+            if current.attachment.is_none() {
+                next.attachment = None;
             }
             next.change_revision = current.change_revision;
             return if current == &next {
@@ -1408,6 +1420,11 @@ mod tests {
             sent_at: 101,
             edited_at: None,
             media_kind: RuntimeMediaKind::Document,
+            attachment: Some(crate::runtime_contract::RuntimeAttachment {
+                source_id: "9223372036854775807".into(),
+                media_type: Some("application/pdf".into()),
+                size_bytes: Some("12345".into()),
+            }),
             caption: Some(Zeroizing::new("caption".into())),
         };
         journal
@@ -1417,6 +1434,10 @@ mod tests {
         let (items, cursor, _, _) = journal.messages_after(None, 10).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].media_kind, Some(RuntimeMediaKind::Document));
+        assert_eq!(
+            items[0].attachment.as_ref().unwrap().source_id,
+            "9223372036854775807"
+        );
         assert_eq!(items[0].text.as_deref(), Some("caption"));
         journal.acknowledge_messages(cursor.unwrap()).unwrap();
         journal
@@ -1440,6 +1461,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert!(items[0].deleted);
         assert!(items[0].media_kind.is_none());
+        assert!(items[0].attachment.is_none());
         assert!(items[0].text.is_none());
     }
 

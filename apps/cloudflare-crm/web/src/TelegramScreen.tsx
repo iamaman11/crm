@@ -57,6 +57,11 @@ function Message({item}:{item:TelegramConversationEntry}){
           value.mediaKind===TelegramMediaKind.DOCUMENT?"Документ: файл недоступен в CRM":
           "Содержимое недоступно в CRM"
         }</small>}
+        {value.attachment&&<small>
+          {value.attachment.mediaType??"Тип файла неизвестен"}
+          {value.attachment.sizeBytes!==undefined?" · "+value.attachment.sizeBytes.toString()+" байт":" · Размер неизвестен"}
+          {" · Только метаданные; скачивание недоступно"}
+        </small>}
         <small>{dateText(value.occurredAt)}{value.status===TelegramMessageStatus.EDITED?" · изменено":""}
           {value.actorIdentity?" · "+value.actorIdentity:""}</small>
       </div>

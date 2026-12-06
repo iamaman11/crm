@@ -2,7 +2,8 @@
 //! The proof never asks Grammers to advance session update state automatically.
 
 use crate::{
-    NativeTransport, ProviderError, auth::IdentitySession, runtime_contract::RuntimeMediaKind,
+    NativeTransport, ProviderError, auth::IdentitySession,
+    runtime_contract::{RuntimeAttachment, RuntimeMediaKind},
 };
 use grammers_client::peer::{Peer, User};
 use grammers_session::{Session, types::PeerInfo};
@@ -112,6 +113,7 @@ pub enum RecoveryEvent {
         sent_at: i32,
         edited_at: Option<i32>,
         media_kind: RuntimeMediaKind,
+        attachment: Option<RuntimeAttachment>,
         caption: Option<Zeroizing<String>>,
     },
     Deleted {
@@ -576,6 +578,32 @@ fn append_message(
         tl::enums::MessageMedia::Document(_) => RuntimeMediaKind::Document,
         _ => RuntimeMediaKind::Unsupported,
     });
+    let attachment = message.media.as_ref().and_then(|media| match media {
+        tl::enums::MessageMedia::Document(value) => {
+            let Some(tl::enums::Document::Document(document)) = value.document.as_ref() else {
+                return None;
+            };
+            let metadata = RuntimeAttachment {
+                source_id: document.id.to_string(),
+                media_type: RuntimeAttachment::valid_media_type(&document.mime_type)
+                    .then(|| document.mime_type.to_ascii_lowercase()),
+                size_bytes: (document.size >= 0).then(|| document.size.to_string()),
+            };
+            metadata.valid().then_some(metadata)
+        }
+        tl::enums::MessageMedia::Photo(value) => {
+            let Some(tl::enums::Photo::Photo(photo)) = value.photo.as_ref() else {
+                return None;
+            };
+            let metadata = RuntimeAttachment {
+                source_id: photo.id.to_string(),
+                media_type: None,
+                size_bytes: None,
+            };
+            metadata.valid().then_some(metadata)
+        }
+        _ => None,
+    });
     let text = Zeroizing::new(message.message);
     if text.trim().is_empty() || media_kind.is_some() {
         page.events.push(RecoveryEvent::UnsupportedMessage {
@@ -585,6 +613,7 @@ fn append_message(
             sent_at: message.date,
             edited_at: message.edit_date,
             media_kind: media_kind.unwrap_or(RuntimeMediaKind::Unsupported),
+            attachment,
             caption: (!text.trim().is_empty()).then_some(text),
         });
     } else {

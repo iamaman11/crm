@@ -1,6 +1,19 @@
 -- Provider-observed content type only. No file bytes or download/scan authority.
 ALTER TABLE crm_telegram_messages ADD COLUMN media_kind TEXT
   CHECK(media_kind IS NULL OR (media_kind IN ('photo','document','unsupported') AND state<>'tombstoned'));
+-- Only provider-observed identifiers and validated descriptive metadata.
+-- No file_reference/access_hash, URL or bytes are retained.
+ALTER TABLE crm_telegram_messages ADD COLUMN media_source_id TEXT
+  CHECK(media_source_id IS NULL OR (media_kind IS NOT NULL AND media_kind IN ('photo','document')
+    AND state<>'tombstoned' AND length(media_source_id) BETWEEN 1 AND 20
+    AND CAST(CAST(media_source_id AS INTEGER) AS TEXT)=media_source_id
+    AND CAST(media_source_id AS INTEGER)<>0));
+ALTER TABLE crm_telegram_messages ADD COLUMN media_type TEXT
+  CHECK(media_type IS NULL OR (media_source_id IS NOT NULL AND media_kind='document'
+    AND length(media_type) BETWEEN 3 AND 255 AND state<>'tombstoned'));
+ALTER TABLE crm_telegram_messages ADD COLUMN media_size_bytes INTEGER
+  CHECK(media_size_bytes IS NULL OR (media_source_id IS NOT NULL AND media_kind='document'
+    AND media_size_bytes>=0 AND state<>'tombstoned'));
 
 -- Local Email account registry. This is not a provider identity proof:
 -- no transport credentials, verified sender or external send state exist here.

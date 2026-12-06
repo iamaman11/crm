@@ -82,7 +82,7 @@ export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer
 export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb";
 export type {
   TelegramAccount, TelegramAccountGrant, TelegramConversation, TelegramMessage,
-  TelegramOutboxItem, TelegramConversationEntry,
+  TelegramOutboxItem, TelegramConversationEntry, TelegramAttachmentMetadata,
 } from "../gen/crm/communications/v2/telegram_pb";
 export type { EmailAccount, EmailAccountGrant, EmailDraft } from "../gen/crm/communications/v2/telegram_pb";
 export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission, EmailDraftState } from "../gen/crm/communications/v2/telegram_pb";
@@ -101,7 +101,7 @@ export {
   TelegramAccountMode, TelegramAccountStatus, TelegramAccountPermission,
   TelegramAccountGrantStatus, TelegramConnectionPhase,
   TelegramConversationStatus, TelegramConversationLinkSource,
-  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramMediaKind, TelegramOutboxStatus,
+  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramMediaKind, TelegramOutboxStatus, AttachmentAvailability,
 } from "../gen/crm/communications/v2/telegram_pb";
 export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";

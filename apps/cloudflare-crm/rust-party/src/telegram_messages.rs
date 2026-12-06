@@ -434,7 +434,7 @@ pub(crate) async fn email_draft_digest(
     Ok(result)
 }
 
-fn stable_id(prefix: &str, parts: &[&str]) -> String {
+pub(crate) fn stable_id(prefix: &str, parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
@@ -1192,6 +1192,16 @@ async fn upsert_runtime_message(
             RuntimeMediaKind::Unsupported => "unsupported",
         })
     };
+    let attachment = message.attachment.take();
+    if attachment.as_ref().is_some_and(|metadata| {
+        message.deleted || !matches!(media_kind, Some("photo" | "document")) || !metadata.valid()
+    }) {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let attachment = attachment.as_ref();
+    let media_source_id = attachment.map(|value| value.source_id.as_str());
+    let media_type = attachment.and_then(|value| value.media_type.as_deref());
+    let media_size = attachment.and_then(|value| value.size_bytes.as_deref());
     let text = message
         .text
         .take()
@@ -1339,9 +1349,9 @@ async fn upsert_runtime_message(
                 "INSERT INTO crm_telegram_messages \
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
-                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id,media_kind) \
+                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id,media_kind,media_source_id,media_type,media_size_bytes) \
                  SELECT ?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
-                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?,? \
+                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER) \
                  WHERE EXISTS (SELECT 1 FROM crm_telegram_accounts a \
                    WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
                    AND a.status IN ('active','sync_gap'))",
@@ -1367,6 +1377,9 @@ async fn upsert_runtime_message(
                     JsValue::from_str(&recorded_by),
                     JsValue::from_str(&stored_request_id),
                     media_kind.map_or(JsValue::NULL, JsValue::from_str),
+                    media_source_id.map_or(JsValue::NULL, JsValue::from_str),
+                    media_type.map_or(JsValue::NULL, JsValue::from_str),
+                    media_size.map_or(JsValue::NULL, JsValue::from_str),
                     JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&account.generation),
@@ -1406,7 +1419,7 @@ async fn upsert_runtime_message(
             let update = bind(
                 db,
                 "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL,media_kind=NULL,\
-                 encryption_key_version=NULL,deleted_at=CAST(? AS INTEGER),version=version+1,\
+                 media_source_id=NULL,media_type=NULL,media_size_bytes=NULL,encryption_key_version=NULL,deleted_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
                  WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
                  AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
@@ -1455,7 +1468,7 @@ async fn upsert_runtime_message(
             let update = bind(
                 db,
                 "UPDATE crm_telegram_messages SET state='edited',body_ciphertext=?,body_nonce=?,media_kind=?,\
-                 encryption_key_version=CAST(? AS INTEGER),edited_at=CAST(? AS INTEGER),version=version+1,\
+                 media_source_id=?,media_type=?,media_size_bytes=CAST(? AS INTEGER),encryption_key_version=CAST(? AS INTEGER),edited_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
                  WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
                  AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
@@ -1465,6 +1478,9 @@ async fn upsert_runtime_message(
                     ciphertext.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
                     nonce.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
                     media_kind.map_or(JsValue::NULL, JsValue::from_str),
+                    media_source_id.map_or(JsValue::NULL, JsValue::from_str),
+                    media_type.map_or(JsValue::NULL, JsValue::from_str),
+                    media_size.map_or(JsValue::NULL, JsValue::from_str),
                     version.map_or(JsValue::NULL, |value| JsValue::from_f64(f64::from(value))),
                     JsValue::from_str(&edited_at.unwrap_or(now).to_string()),
                     JsValue::from_str(request_id),
@@ -2887,6 +2903,7 @@ mod tests {
             edited_at: None,
             text: None,
             media_kind: None,
+            attachment: None,
             deleted: true,
         }];
         assert!(validate_page_cursor(Some(previous), &items, Some(next), true, 2).is_ok());

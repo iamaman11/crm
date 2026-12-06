@@ -15,6 +15,8 @@ import {
   TelegramConversationStatus,
   TelegramMessageStatus,
   TelegramMessageOrigin,
+  TelegramMediaKind,
+  AttachmentAvailability,
 } from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import { fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -455,14 +457,22 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     cipher.final(), cipher.getAuthTag()]);
   await sql("INSERT INTO crm_telegram_messages " +
     "(tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,state," +
-    "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id,media_kind) " +
+    "body_ciphertext,body_nonce,encryption_key_version,occurred_at,recorded_at,version,recorded_by,request_id,media_kind,media_source_id,media_type,media_size_bytes) " +
     "VALUES('tenant-a',?,?,79,801,'inbound','telegram','received'," +
-    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?,'document')",
+    "X'" + encrypted.toString("hex") + "',X'" + nonce.toString("hex") + "',1,CAST(? AS INTEGER),CAST(? AS INTEGER),1,?,?,'document','9223372036854775807','application/pdf',12345)",
     inboundId, conversationId, inboundAt, inboundAt, runtime, randomUUID());
   const mediaTimeline = await fixtureRpc(dispatch, inbox.listMessages, viewer, {conversationId, page:{pageSize:50}});
   const media = mediaTimeline.body.entries.find(({entry}) => entry.case === "message" && entry.value.messageId === inboundId);
   assert.ok(media && media.entry.case === "message");
-  assert.equal(media.entry.value.mediaKind, 2);
+  assert.equal(media.entry.value.mediaKind, TelegramMediaKind.DOCUMENT);
+  assert.equal(media.entry.value.attachment?.sourceMessageId, inboundId);
+  assert.equal(media.entry.value.attachment?.providerSourceId, "9223372036854775807");
+  assert.equal(media.entry.value.attachment?.mediaType, "application/pdf");
+  assert.equal(media.entry.value.attachment?.sizeBytes, 12345n);
+  assert.equal(media.entry.value.attachment?.availability, AttachmentAvailability.METADATA_ONLY);
+  assert.ok(media.entry.value.attachment?.attachmentId.startsWith("telegram-attachment-"));
+  const deniedMedia = await fixtureRpcError(dispatch, inbox.listMessages, tenantB, {conversationId});
+  assert.equal(deniedMedia.status, 403);
   assert.equal(media.entry.value.bodyText, "Synthetic Telegram inbound");
   // Project the same inbound observation into the shared inbox, then use
   // the real signed mutation to clear it. A read RPC cannot change the count.

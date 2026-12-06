@@ -163,6 +163,22 @@ message TelegramConversation {
   google.protobuf.Timestamp updated_at = 15;
 }
 
+enum AttachmentAvailability {
+  ATTACHMENT_AVAILABILITY_UNSPECIFIED = 0;
+  ATTACHMENT_AVAILABILITY_METADATA_ONLY = 1;
+}
+
+// Exact source observation. The identifier is not a storage/download handle.
+message TelegramAttachmentMetadata {
+  string attachment_id = 1;
+  string source_message_id = 2;
+  string provider_source_id = 3;
+  TelegramMediaKind media_kind = 4;
+  optional string media_type = 5;
+  optional uint64 size_bytes = 6;
+  AttachmentAvailability availability = 7;
+}
+
 message TelegramMessage {
   string message_id = 1;
   string conversation_id = 2;
@@ -183,6 +199,7 @@ message TelegramMessage {
   google.protobuf.Timestamp deleted_at = 15;
   int64 version = 16;
   TelegramMediaKind media_kind = 17;
+  TelegramAttachmentMetadata attachment = 18;
 }
 
 message TelegramOutboxItem {

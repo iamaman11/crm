@@ -995,6 +995,40 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                 Some("unsupported") => M::TELEGRAM_MEDIA_KIND_UNSUPPORTED,
                 _ => return Err(ConnectError::internal("TELEGRAM_MEDIA_KIND_INVALID")),
             };
+            let attachment = row
+                .media_source_id
+                .as_deref()
+                .map(|source| {
+                    use crate::telegram_runtime_contract::RuntimeAttachment;
+                    let metadata = RuntimeAttachment {
+                        source_id: source.to_owned(),
+                        media_type: row.media_type.clone(),
+                        size_bytes: row.media_size_bytes.clone(),
+                    };
+                    if !metadata.valid()
+                        || !matches!(
+                            media_kind,
+                            M::TELEGRAM_MEDIA_KIND_PHOTO | M::TELEGRAM_MEDIA_KIND_DOCUMENT
+                        )
+                        || status == S::TELEGRAM_MESSAGE_STATUS_TOMBSTONED
+                    {
+                        return Err(ConnectError::internal("TELEGRAM_ATTACHMENT_INVALID"));
+                    }
+                    Ok(telegram_wire::TelegramAttachmentMetadata {
+                        attachment_id: crate::telegram_messages::stable_id(
+                            "telegram-attachment",
+                            &[&row.id, source],
+                        ),
+                        source_message_id: row.id.clone(),
+                        provider_source_id: source.to_owned(),
+                        media_kind: media_kind.into(),
+                        media_type: metadata.media_type,
+                        size_bytes: optional_number(metadata.size_bytes.as_deref())?,
+                        availability: telegram_wire::AttachmentAvailability::ATTACHMENT_AVAILABILITY_METADATA_ONLY.into(),
+                        ..Default::default()
+                    })
+                })
+                .transpose()?;
             Entry::Message(
                 telegram_wire::TelegramMessage {
                     message_id: row.id,
@@ -1011,6 +1045,7 @@ fn timeline_entry(item: TimelineView) -> InboxResult<telegram_wire::TelegramConv
                     body_text,
                     status: status.into(),
                     media_kind: media_kind.into(),
+                    attachment: attachment.into(),
                     occurred_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
                     recorded_at: Some(required(
                         row.recorded_at.as_deref().and_then(timestamp_nanos),

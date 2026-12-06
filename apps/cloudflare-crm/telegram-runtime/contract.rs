@@ -180,6 +180,48 @@ pub enum RuntimeMediaKind {
     Unsupported,
 }
 
+/// Provider file identity and descriptive metadata, never a download handle.
+/// Decimal strings preserve exact integers across the JavaScript boundary.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeAttachment {
+    pub source_id: String,
+    pub media_type: Option<String>,
+    pub size_bytes: Option<String>,
+}
+
+impl RuntimeAttachment {
+    pub fn valid_media_type(value: &str) -> bool {
+        let Some((kind, subtype)) = value.split_once('/') else {
+            return false;
+        };
+        let token = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 127
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!##[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeMessage {^_.+-".contains(&byte))
+        };
+        token(kind) && token(subtype)
+    }
+
+    pub fn valid(&self) -> bool {
+        self.source_id
+            .parse::<i64>()
+            .ok()
+            .is_some_and(|id| id != 0 && id.to_string() == self.source_id)
+            && self.media_type.as_deref().is_none_or(Self::valid_media_type)
+            && self.size_bytes.as_deref().is_none_or(|value| {
+                value
+                    .parse::<i64>()
+                    .ok()
+                    .is_some_and(|size| size >= 0 && size.to_string() == value)
+            })
+    }
+}
+
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeMessage {
@@ -191,6 +233,8 @@ pub struct RuntimeMessage {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_kind: Option<RuntimeMediaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<RuntimeAttachment>,
     pub deleted: bool,
 }
 
