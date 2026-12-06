@@ -160,13 +160,19 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             original_references: comparison
                 .original_references
                 .into_iter()
-                .map(|r| identity_wire::OriginalReferenceSummary {
-                    party_id: r.party_id,
-                    resource_kind: r.resource_kind,
-                    reference_count: r.reference_count,
-                    ..Default::default()
+                .map(|r| {
+                    let reference_count = r
+                        .reference_count
+                        .parse::<u64>()
+                        .map_err(|_| ConnectError::internal("IDENTITY_REFERENCE_COUNT_INVALID"))?;
+                    Ok(identity_wire::OriginalReferenceSummary {
+                        party_id: r.party_id,
+                        resource_kind: r.resource_kind,
+                        reference_count,
+                        ..Default::default()
+                    })
                 })
-                .collect(),
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
             ..Default::default()
         })
     }

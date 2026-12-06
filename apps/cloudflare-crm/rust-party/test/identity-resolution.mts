@@ -259,6 +259,24 @@ export async function verifyIdentityResolution(
  const afterDownstream=await Promise.all(downstreamTables.map(async table=>
    await count("SELECT COUNT(*) AS n FROM "+table)));
  assert.deepEqual(afterDownstream,beforeDownstream,"canonical lineage never rewires other owners");
+ console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
+   generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
+   replay_receipt:true,immutable_history:true,canonical_resolve:true,
+   reversible:true,downstream_unchanged:true,audit_atomic:true,
+   adapter_failure_unconfirmed:true,same_key_recovery:true}));
+}
+
+/** Separate disposable tenant keeps scale rows away from legacy bounded CSV
+ * and browser fixture datasets. No production identity or Access change. */
+export async function verifyIdentityCandidateScale(
+ dispatch: RpcDispatch, sql: Sql, admin: string, viewer: string, foreignViewer: string,
+) {
+ const methods=IdentityResolutionService.method;
+ const count=async(statement:string,...bindings:string[])=>{
+   const [row]=await sql(statement,...bindings);
+   assert.ok(typeof row?.n==="number","Expected a D1 count");
+   return row.n;
+ };
  // Seed a group of distinct same-name Parties using the original typed owner.
  // Names alone must not create candidate evidence. With 16 shared-email
  // contacts there are 120 pairs, exceeding the former 100-pair cap.
@@ -278,8 +296,8 @@ export async function verifyIdentityResolution(
    const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,
      {page:{pageSize:25,pageToken}});
    return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
- });
- assert.equal(nameOnly.length,matches.length,"Names alone do not add email candidates");
+ },25);
+ assert.equal(nameOnly.length,0,"Names alone do not add email candidates");
  const seedId=scalePrefix+"contact-0";
  for(const [index,partyId] of scaleParties.entries()){
    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
@@ -295,36 +313,35 @@ export async function verifyIdentityResolution(
    "INSERT INTO crm_contact_point_records(tenant,id,party_id,state,version,idem_key,idem_digest,request_id,actor) "+
    "SELECT r.tenant,ids.id,r.party_id,json_set(r.state,'$.contact_point_id',ids.id,'$.normalized_value',ids.email,'$.display_value',ids.email),"+
    "r.version,ids.id||'-key',lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor "+
-   "FROM ids CROSS JOIN crm_contact_point_records r WHERE r.tenant='tenant-a' AND r.id=?",
+   "FROM ids CROSS JOIN crm_contact_point_records r WHERE r.tenant='tenant-identity-scale' AND r.id=?",
    scalePrefix,seedId);
- const totalContacts=await count("SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant='tenant-a'");
+ const totalContacts=await count("SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant='tenant-identity-scale'");
  assert.ok(totalContacts>300);
- const scaleAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+ const scaleAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
  const started=performance.now();
  const scaled=await collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,
      {page:{pageSize:25,pageToken}});
    assert.ok(body.candidates.length<=25);
    return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
- });
+ },25);
  const elapsed=Math.round(performance.now()-started);
  const scalePairs=scaled.map(c=>[c.firstParty?.partyId,c.secondParty?.partyId].join("|"));
- assert.equal(scalePairs.length,matches.length+120);
+ assert.equal(scalePairs.length,120);
  assert.equal(new Set(scalePairs).size,scalePairs.length);
  const pairKeys=scaled.map(c=>[c.firstParty?.partyId??"",c.secondParty?.partyId??""] as const);
  for(let k=1;k<pairKeys.length;k++){
    const [a,b]=pairKeys[k-1]!,[c,d]=pairKeys[k]!;
    assert.ok(a<c||(a===c&&b<d),"candidate pages follow strict pair order");
  }
- assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),scaleAudit);
- assert.equal((await fixtureRpc(dispatch,methods.findSharedEmailCandidates,tenantB,
-   {page:{pageSize:25}})).body.candidates.length,0);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),scaleAudit);
+ await sendFixtureRpc(dispatch,methods.compareParties,foreignViewer,{
+   firstPartyId:scaleParties[0]!,secondPartyId:scaleParties[1]!},404);
+ const foreignPage=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,foreignViewer,
+   {page:{pageSize:25}});
+ assert.ok(foreignPage.body.candidates.every(c=>!c.firstParty?.partyId.startsWith(scalePrefix)&&
+   !c.secondParty?.partyId.startsWith(scalePrefix)));
  console.log(JSON.stringify({event:"crm.native-w8-identity-candidate-scale",result:"PASS",
    contacts:totalContacts,pairs:scalePairs.length,page_size:25,elapsed_ms:elapsed,
    no_name_only_match:true,no_read_audit:true,tenant_isolation:true}));
- console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
-   generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
-   replay_receipt:true,immutable_history:true,canonical_resolve:true,
-   reversible:true,downstream_unchanged:true,audit_atomic:true,
-   adapter_failure_unconfirmed:true,same_key_recovery:true}));
 }

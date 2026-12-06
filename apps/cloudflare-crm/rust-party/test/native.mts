@@ -35,7 +35,7 @@ import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
 import {verifyCustomerDataOperationsJobs} from "./customer-data-operations-jobs.mts";
-import {verifyIdentityResolution} from "./identity-resolution.mts";
+import {verifyIdentityResolution,verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
@@ -370,6 +370,13 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
+  // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    "identity-scale-admin@example.test","tenant-identity-scale","admin",
+    "identity-scale-viewer@example.test","tenant-identity-scale","viewer");
+  await verifyIdentityCandidateScale(rpcFetch,sql,jwt("identity-scale-admin@example.test"),
+    jwt("identity-scale-viewer@example.test"),viewer);
   // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});

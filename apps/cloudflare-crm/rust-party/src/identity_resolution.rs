@@ -158,7 +158,7 @@ pub(super) async fn candidates_typed(
 pub(super) struct OriginalReferenceSummary {
     pub(super) party_id: String,
     pub(super) resource_kind: String,
-    pub(super) reference_count: u64,
+    pub(super) reference_count: String,
 }
 
 async fn original_reference_inventory(
@@ -208,7 +208,7 @@ async fn original_reference_inventory(
              FROM selected p JOIN crm_customer_data_export_selection c
                ON c.tenant=p.tenant AND c.party_id=p.party_id GROUP BY p.party_id
          )
-         SELECT party_id,resource_kind,reference_count FROM counts
+         SELECT party_id,resource_kind,CAST(reference_count AS TEXT) AS reference_count FROM counts
            WHERE reference_count>0 ORDER BY party_id,resource_kind",
         &[
             JsValue::from_str(tenant),
