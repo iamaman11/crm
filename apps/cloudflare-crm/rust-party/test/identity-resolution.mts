@@ -82,6 +82,9 @@ export async function verifyIdentityResolution(
    ["quality_evaluation","SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=?",false],
    ["quality_finding","SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant=? AND party_id=?",false],
    ["export_selection","SELECT COUNT(*) AS n FROM crm_customer_data_export_selection WHERE tenant=? AND party_id=?",false],
+   ["import_row","SELECT COUNT(*) AS n FROM crm_customer_data_import_rows WHERE tenant=? AND json_extract(state,'$.prepared_party.party_id')=?",false],
+   ["privacy_case","SELECT COUNT(*) AS n FROM crm_privacy_case_records WHERE tenant=? AND (json_extract(state,'$.subject_binding.submitted_party_id')=? OR json_extract(state,'$.subject_binding.canonical_party_id')=?)",true],
+   ["telegram_conversation","SELECT COUNT(*) AS n FROM crm_telegram_conversations WHERE tenant=? AND party_id=?",false],
  ] as const;
  for(const partyId of [compare.firstPartyId,compare.secondPartyId]){
    for(const [resourceKind,query,repeat] of ownerQueries){
@@ -177,6 +180,10 @@ export async function verifyIdentityResolution(
    await assertUnconfirmed(await sendFixtureRpc(dispatch, methods.mergeParty, admin, intent, 503), "IDENTITY_MERGE_COMMIT_UNCONFIRMED");
    assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_receipts WHERE tenant=? AND key=?",
      "tenant-a",intent.precondition.idempotencyKey),0);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_reference_snapshots WHERE tenant=? AND operation_id=?",
+     "tenant-a",mergeOpId),0);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_identity_merge_original_references WHERE tenant=? AND operation_id=?",
+     "tenant-a",mergeOpId),0);
  } finally {await sql("DROP TRIGGER fixture_identity_rollback");}
  const merged=await fixtureRpc(dispatch, methods.mergeParty,admin,intent);
  assert.equal(merged.body.operation?.active,true);
@@ -217,6 +224,18 @@ export async function verifyIdentityResolution(
  assert.equal(got.body.operation?.operationId,mergeOpId);
  assert.equal(got.body.confirmedMutation?.resourceVersion,1n);
  assert.ok(got.body.confirmedMutation?.originalRequestId);
+ const committedSnapshot=got.body.originalReferenceSnapshot;
+ assert.ok(committedSnapshot);
+ assert.equal(committedSnapshot.scopeVersion,1);
+ assert.deepEqual(committedSnapshot.references,referencePreview.body.originalReferences);
+ const exactReferences=await sql("SELECT party_id,resource_kind,record_key,observed_version "+
+   "FROM crm_identity_merge_original_references WHERE tenant=? AND operation_id=? ORDER BY party_id,resource_kind,record_key",
+   "tenant-a",mergeOpId);
+ assert.deepEqual(exactReferences,[{party_id:mergeSourceId,resource_kind:"contact_point",record_key:originalContactId,observed_version:1}]);
+ await assert.rejects(async()=>sql("UPDATE crm_identity_merge_original_references SET observed_version=2 WHERE tenant=? AND operation_id=?",
+   "tenant-a",mergeOpId),/IDENTITY_REFERENCE_SNAPSHOT_IMMUTABLE/);
+ await assert.rejects(async()=>sql("INSERT INTO crm_identity_merge_original_references(tenant,operation_id,party_id,resource_kind,record_key,observed_version) VALUES(?,?,?,?,?,1)",
+   "tenant-a",mergeOpId,mergeSourceId,"contact_point","fixture-forbidden"),/IDENTITY_REFERENCE_SNAPSHOT_IMMUTABLE/);
  await sendFixtureRpc(dispatch, methods.getMergeOperation,tenantB,{operationId:mergeOpId},404);
  const history=await fixtureRpc(dispatch, methods.listMergeOperationsByParty,viewer,{
    partyId:mergeSourceId,page:{pageSize:10}
@@ -289,11 +308,26 @@ export async function verifyIdentityResolution(
  const afterDownstream=await Promise.all(downstreamTables.map(async table=>
    await count("SELECT COUNT(*) AS n FROM "+table)));
  assert.deepEqual(afterDownstream,beforeDownstream,"canonical lineage never rewires other owners");
+ assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:mergeOpId})).body.originalReferenceSnapshot,
+   committedSnapshot,"Unmerge preserves the original reference snapshot");
+ // Create a subsequent source-side reference; current comparison changes,
+ // but historical inventory and original receipt must remain byte-stable.
+ const laterContactId="merge-later-contact-"+randomUUID();
+ await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+   contactPointId:laterContactId,partyId:mergeSourceId,kind:ContactPointKind.EMAIL,
+   value:"merge-later-"+randomUUID()+"@example.test",preferred:false,
+   precondition:{idempotencyKey:"merge-later-"+randomUUID()}});
+ const changedComparison=await fixtureRpc(dispatch,methods.compareParties,viewer,previewPair);
+ assert.ok(changedComparison.body.originalReferences.some(r=>r.partyId===mergeSourceId&&
+   r.resourceKind==="contact_point"&&r.referenceCount===2n));
+ assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:mergeOpId})).body.originalReferenceSnapshot,
+   committedSnapshot);
  console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
    generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
    replay_receipt:true,immutable_history:true,canonical_resolve:true,
    reversible:true,downstream_unchanged:true,audit_atomic:true,
-   adapter_failure_unconfirmed:true,same_key_recovery:true}));
+   adapter_failure_unconfirmed:true,same_key_recovery:true,
+   original_reference_snapshot:true,reference_snapshot_immutable:true,history_after_later_write:true}));
 }
 
 /** Separate disposable tenant keeps scale rows away from legacy bounded CSV

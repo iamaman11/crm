@@ -98,9 +98,17 @@ message GetMergeOperationRequest {
   string operation_id = 1;
   optional string receipt_idempotency_key = 2;
 }
+// Immutable, versioned inventory of the known direct owner reference kinds.
+// No resource payload or private compound source key is returned by this read.
+// Absence means legacy/unknown; scope version 1 is not an exhaustive cross-owner graph.
+message MergeReferenceSnapshot {
+  uint32 scope_version = 1;
+  repeated OriginalReferenceSummary references = 2;
+}
 message GetMergeOperationResponse {
   MergeOperation operation = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  MergeReferenceSnapshot original_reference_snapshot = 3;
 }
 message ListMergeOperationsByPartyRequest {
   string party_id = 1;

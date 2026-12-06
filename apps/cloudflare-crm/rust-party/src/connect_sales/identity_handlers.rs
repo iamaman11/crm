@@ -302,9 +302,29 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 }).transpose()?
             }
         };
+        let snapshot =
+            identity_resolution::reference_snapshot(&db, &self.actor.tenant, id.as_str())
+                .await
+                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        let snapshot = snapshot.map(|(scope_version, references)| {
+            identity_wire::MergeReferenceSnapshot {
+                scope_version,
+                references: references
+                    .into_iter()
+                    .map(|reference| identity_wire::OriginalReferenceSummary {
+                        party_id: reference.party_id,
+                        resource_kind: reference.resource_kind,
+                        reference_count: reference.reference_count,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        });
         RpcResponse::ok(identity_wire::GetMergeOperationResponse {
             operation: Some(Self::merge_wire(&operation)).into(),
             confirmed_mutation: confirmed_mutation.into(),
+            original_reference_snapshot: snapshot.into(),
             ..Default::default()
         })
     }

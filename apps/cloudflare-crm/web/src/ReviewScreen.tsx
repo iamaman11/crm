@@ -8,7 +8,8 @@ import {partyHref} from "./routes";
 const referenceLabels:Record<string,string>={account:"Клиенты",contact_point:"Контакты",relationship:"Связи",
   consent:"Согласия",source_identity:"Идентификаторы источника",lead:"Лиды",lead_history:"История лидов",
   support_case:"Обращения",quality_evaluation:"Проверки качества",quality_finding:"Замечания качества",
-  export_selection:"Выборки экспорта"};
+  export_selection:"Выборки экспорта",import_row:"Строки импорта",privacy_case:"Privacy-обращения",
+  telegram_conversation:"Связанные диалоги Telegram"};
 
 export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [cursor,setCursor]=useState("");
@@ -19,6 +20,8 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [unmergeReason,setUnmergeReason]=useState("incorrect_merge");
   const quality=useReadAction<Awaited<ReturnType<typeof api.dataQuality.evaluatePartyName>>>();
   const comparison=useReadAction<Awaited<ReturnType<typeof api.identityResolution.compareParties>>>();
+  const referenceHistory=useReadAction<Awaited<ReturnType<typeof api.identityResolution.getMergeOperation>>>();
+  const [referenceOperationId,setReferenceOperationId]=useState("");
   const candidates=useQuery(useCallback((signal:AbortSignal)=>api.identityResolution.findSharedEmailCandidates({page:{pageSize:25,pageToken:cursor}},{signal}),[cursor]));
   const focusPartyId=comparison.data?.firstParty?.partyId??initialPartyId;
   const lineage=useQuery(useCallback(async(signal:AbortSignal)=>focusPartyId?
@@ -161,6 +164,24 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
             {" · версия "}{field.sourcePartyVersion.toString()}
             {" · "}{field.evidenceRef==="operator_selected_survivor_v1"?"выбор оператора (правило v1)":field.evidenceRef}
           </li>)}</ul>}
+        <Button variant="secondary" disabled={referenceHistory.busy} onClick={()=>{
+          setReferenceOperationId(operation.operationId);
+          void referenceHistory.run(signal=>api.identityResolution.getMergeOperation({
+            operationId:operation.operationId
+          },{signal}));
+        }}>Снимок исходных ссылок</Button>
+        {referenceOperationId===operation.operationId&&referenceHistory.error&&
+          <FeedbackPanel tone="danger" title={referenceHistory.error}/>}
+        {referenceOperationId===operation.operationId&&referenceHistory.data?.operation?.operationId===operation.operationId&&
+          (referenceHistory.data.originalReferenceSnapshot?
+            <div><p>Состав известных прямых ссылок в момент объединения (правило v{referenceHistory.data.originalReferenceSnapshot.scopeVersion}).
+              Косвенные связи не включены; оригинальные записи не переносились.</p>
+              {referenceHistory.data.originalReferenceSnapshot.references.length===0?
+                <p>Прямых ссылок в проверенных типах не было.</p>:
+                <ul>{referenceHistory.data.originalReferenceSnapshot.references.map(r=><li key={r.partyId+":"+r.resourceKind}>
+                  <a href={partyHref(r.partyId)}>Участник</a>{" · "}{referenceLabels[r.resourceKind]??r.resourceKind}: {r.referenceCount.toString()}
+                </li>)}</ul>}</div>:
+            <p>Для прежнего решения исторический снимок не записан.</p>)}
         {operation.active&&<>
           <SelectField label="Причина отмены" value={unmergeReason}
             onChange={e=>{setUnmergeReason(e.target.value);unmergeMutation.changed();}}>

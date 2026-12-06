@@ -224,6 +224,21 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_customer_data_export_selection WHERE tenant=? AND party_id=?",
         false,
     ),
+    (
+        "import_row",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_customer_data_import_rows WHERE tenant=? AND json_extract(state,'$.prepared_party.party_id')=?",
+        false,
+    ),
+    (
+        "privacy_case",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_privacy_case_records WHERE tenant=? AND (json_extract(state,'$.subject_binding.submitted_party_id')=? OR json_extract(state,'$.subject_binding.canonical_party_id')=?)",
+        true,
+    ),
+    (
+        "telegram_conversation",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_telegram_conversations WHERE tenant=? AND party_id=?",
+        false,
+    ),
 ];
 
 async fn original_reference_inventory(
@@ -272,6 +287,62 @@ async fn original_reference_inventory(
     }
     inventory.sort_by(|a, b| (&a.party_id, &a.resource_kind).cmp(&(&b.party_id, &b.resource_kind)));
     Ok(inventory)
+}
+
+#[derive(Deserialize)]
+struct StoredReferenceSummary {
+    party_id: String,
+    resource_kind: String,
+    reference_count: String,
+}
+
+#[derive(Deserialize)]
+struct StoredReferenceSnapshot {
+    scope_version: u32,
+}
+
+/// Read the immutable commit-time inventory. A legacy merge has no header;
+/// do not reconstruct historical evidence from current owner records.
+pub(super) async fn reference_snapshot(
+    db: &D1Database,
+    tenant: &str,
+    operation_id: &str,
+) -> Result<Option<(u32, Vec<OriginalReferenceSummary>)>> {
+    let args = [JsValue::from_str(tenant), JsValue::from_str(operation_id)];
+    let Some(header) = bind(
+        db,
+        "SELECT scope_version FROM crm_identity_merge_reference_snapshots
+         WHERE tenant=? AND operation_id=?",
+        &args,
+    )?
+    .first::<StoredReferenceSnapshot>(None)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let rows = bind(
+        db,
+        "SELECT party_id,resource_kind,CAST(COUNT(*) AS TEXT) AS reference_count
+         FROM crm_identity_merge_original_references
+         WHERE tenant=? AND operation_id=?
+         GROUP BY party_id,resource_kind ORDER BY party_id,resource_kind",
+        &args,
+    )?
+    .all()
+    .await?
+    .results::<StoredReferenceSummary>()?;
+    let mut summaries = Vec::with_capacity(rows.len());
+    for row in rows {
+        summaries.push(OriginalReferenceSummary {
+            party_id: row.party_id,
+            resource_kind: row.resource_kind,
+            reference_count: row
+                .reference_count
+                .parse::<u64>()
+                .map_err(|_| worker::Error::RustError("IDENTITY_REFERENCE_COUNT_INVALID".into()))?,
+        });
+    }
+    Ok(Some((header.scope_version, summaries)))
 }
 
 pub(super) struct PartyComparison {
