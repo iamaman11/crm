@@ -345,7 +345,13 @@ pub(super) async fn list(
         .map_err(|_|storage())?.all().await.map_err(|_|storage())?;
     let rows = result.results::<Row>().map_err(|_| storage())?;
     if !q.is_empty() {
-        super::diagnostics::search_read("SearchArticles", f.request_id, f.size, rows.len(), &result);
+        super::diagnostics::search_read(
+            "SearchArticles",
+            f.request_id,
+            f.size,
+            rows.len(),
+            &result,
+        );
     }
     rows.iter().map(|r| decode(&r.state)).collect()
 }
