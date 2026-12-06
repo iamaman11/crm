@@ -27,8 +27,34 @@ fn invalid() -> worker::Error {
 
 // Static phases only: never emit D1 error text, account IDs, Party IDs,
 // provider data, or plaintext. Preserve failure propagation.
-fn inventory_failure(phase: &'static str) -> worker::Error {
-    worker::console_log!("COMMUNICATIONS_PRIVACY_INVENTORY_FAILURE phase={}", phase);
+fn inventory_failure(phase: &'static str, error: Option<&worker::Error>) -> worker::Error {
+    // Classify only stable SQLite failure categories. Never log the raw D1
+    // error because providers may echo bound values or query text.
+    let reason = error
+        .map(|error| {
+            let message = error.to_string().to_ascii_lowercase();
+            if message.contains("no such table") {
+                "schema_table"
+            } else if message.contains("no such column") {
+                "schema_column"
+            } else if message.contains("ambiguous column") {
+                "schema_ambiguous_column"
+            } else if message.contains("syntax error") {
+                "sql_syntax"
+            } else if message.contains("no such function") {
+                "sql_function"
+            } else if message.contains("constraint") {
+                "constraint"
+            } else {
+                "other"
+            }
+        })
+        .unwrap_or("domain");
+    worker::console_log!(
+        "COMMUNICATIONS_PRIVACY_INVENTORY_FAILURE phase={} reason={}",
+        phase,
+        reason
+    );
     invalid()
 }
 
@@ -48,7 +74,7 @@ pub(super) async fn inventory(
     let mut after_id = String::new();
     let retention =
         RetentionPolicyId::try_new(crm_communications::PRIVACY_RECORD_RETENTION_POLICY_ID)
-            .map_err(|_| inventory_failure("retention"))?;
+            .map_err(|_| inventory_failure("retention", None))?;
     loop {
         // One statement per page, exact stable key ordering. No message
         // ciphertext, provider username or customer content is selected.
@@ -72,14 +98,14 @@ pub(super) async fn inventory(
               JsValue::from_str(tenant),JsValue::from_str(party),
               JsValue::from_str(&after_kind),JsValue::from_str(&after_kind),JsValue::from_str(&after_id),
               JsValue::from_f64(f64::from(PAGE_SIZE))])
-            .map_err(|_| inventory_failure("bind"))?;
+            .map_err(|error| inventory_failure("bind", Some(&error)))?;
         let response = statement
             .all()
             .await
-            .map_err(|_| inventory_failure("query"))?;
+            .map_err(|error| inventory_failure("query", Some(&error)))?;
         let rows = response
             .results::<ResourceRow>()
-            .map_err(|_| inventory_failure("decode"))?;
+            .map_err(|error| inventory_failure("decode", Some(&error)))?;
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < PAGE_SIZE as usize;
         for row in rows {
