@@ -8,9 +8,9 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 
 type Fixture={
   dispatch:RpcDispatch; sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string; viewer:string; tenantB:string; jwt:(email:string)=>string; base:string;
+  admin:string; viewer:string; tenantB:string; jwt:(email:string)=>string; base:string; sourceSha:string;
 };
-export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,base}:Fixture){
+export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,base,sourceSha}:Fixture){
   const m=KnowledgeService.method;
   const suffix=randomUUID(),articleId="knowledge-"+suffix;
   const reviewerEmail="knowledge-reviewer-"+suffix+"@example.test";
@@ -127,7 +127,13 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
   assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle.replace("Café","café"),page:{pageSize:25}})).body.revisions.length,16);
   assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:discoveryTitle.normalize("NFD")})).body.revisions.length,0);
   assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:"я".repeat(200)})).body.revisions.length,0);
-  assert.equal((await fixtureRpcError(dispatch,m.searchArticles,viewer,{query:"я".repeat(201)})).status,400);
+  for(const char of ["x","я","😀"]){
+    assert.equal((await fixtureRpc(dispatch,m.searchArticles,viewer,{query:char.repeat(200)})).body.revisions.length,0);
+    assert.equal((await fixtureRpcError(dispatch,m.searchArticles,viewer,{query:char.repeat(201)})).status,400);
+  }
+  for(const query of ["bad\nquery","bad\u0085query"]){
+    assert.equal((await fixtureRpcError(dispatch,m.searchArticles,viewer,{query})).status,400);
+  }
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),auditBefore);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_knowledge_receipts WHERE tenant='tenant-a'"),receiptsBefore);
   const browser=await chromium.launch({headless:true});
@@ -170,10 +176,19 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
     const mobile=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
     try{
       const discovery=await mobile.newPage();
+      await discovery.goto(base+"/#search?"+new URLSearchParams({query:"bad\u0085query",source:"knowledge"}));
+      await discovery.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
       await discovery.goto(base+"/#search?"+new URLSearchParams({query:discoveryTitle,source:"knowledge"}));
       const region=discovery.getByRole("region",{name:"Найденные статьи"});
       await region.getByRole("link",{name:discoveryTitle,exact:true}).first().waitFor();
       assert.equal(await region.getByRole("link",{name:discoveryTitle,exact:true}).count(),15);
+      const queryField=discovery.getByLabel("Поиск по CRM",{exact:true});
+      const submit=discovery.getByRole("button",{name:"Найти",exact:true});
+      await queryField.fill("x".repeat(201));
+      assert.equal(await submit.isEnabled(),false);
+      await queryField.fill("😀".repeat(200));
+      assert.equal(await submit.isEnabled(),true);
+      await queryField.fill(discoveryTitle);
       assert.equal(await discovery.getByRole("region",{name:"Найденные документы"}).count(),0);
       assert.equal(await region.getByText(content.body,{exact:true}).count(),0);
       const rpcPattern="**"+fixtureRpcPath(m.searchArticles);
@@ -213,4 +228,8 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
   const denied=await fixtureRpcError(dispatch,m.retireArticleRevision,reviewer,{...en3,precondition:pre("inactive",3n)});
   assert.ok([401,403,404].includes(denied.status));
   assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,admin,en3)).body.revision?.status,Status.PUBLISHED);
+  console.log(JSON.stringify({event:"crm.search-discovery.knowledge",result:"PASS",source_sha:sourceSha,
+    published_only:true,tenant_ab:true,viewer_admin_parity:true,unicode_bounds:true,literal_normalization:true,
+    page_sizes:[15,1],no_read_audit_receipt:true,query_failure_retry_empty:true,
+    mobile_filter_open_back_reload:true,retired_source_denied:true}));
 }

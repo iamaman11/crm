@@ -194,8 +194,13 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{discoveryQuery:issued.number})).body.documents.map(d=>d.documentId),[winner.documentId]);
   assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{numberQuery:abandonedId})).body.documents.length,0);
   assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,tenantB,{discoveryQuery:marker})).body.documents.length,0);
-  assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{discoveryQuery:"я".repeat(201)})).status,400);
-  assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{discoveryQuery:"bad\nquery"})).status,400);
+  for(const char of ["x","я","😀"]){
+    assert.equal((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{discoveryQuery:char.repeat(200)})).body.documents.length,0);
+    assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{discoveryQuery:char.repeat(201)})).status,400);
+  }
+  for(const discoveryQuery of ["bad\nquery","bad\u0085query"]){
+    assert.equal((await fixtureRpcError(dispatch,rpc.listDocuments,viewer,{discoveryQuery})).status,400);
+  }
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),discoveryAudit);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=?","tenant-a"),discoveryReceipts);
 
@@ -341,6 +346,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(new Set(numbers.map(n=>n.number)).size,numbers.length);
   assert.deepEqual(numbers.map(n=>n.sequence),numbers.map((_,i)=>i+1));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.search-discovery.documents",result:"PASS",source_sha:f.sourceSha,
+    number_id_title:true,deterministic_keyset:true,tenant_ab:true,viewer_admin_parity:true,
+    unicode_bounds:true,no_read_audit_receipt:true,mobile_filter_open_back_reload:true,
+    historical_version_current_cancellation:true}));
   console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true,direct_pdf_text_parity:true,template_preview:true}));
   return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
 }

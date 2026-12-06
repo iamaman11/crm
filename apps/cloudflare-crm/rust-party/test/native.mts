@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {verifyPartyNameQuality} from "./data-quality.mts";
 import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-quality-stewardship.mts";
 import {verifyKnowledge} from "./knowledge.mts";
+import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
@@ -201,7 +202,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  // Immutable configuration only: no provider I/O or Party mutation.
  await verifyEnrichment({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
- await verifyKnowledge({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,base});
+ await verifyKnowledge({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,base,sourceSha});
 
  const {linkedTaskId}=await verifyAccountOverview({
    dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,partyId:id,contactId,
@@ -361,5 +362,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
+  // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
+  await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
+    reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
 
 });

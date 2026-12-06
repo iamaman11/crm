@@ -807,6 +807,7 @@ pub(super) struct Filter<'a> {
     pub source: &'a str,
     pub number_query: &'a str,
     pub discovery_query: &'a str,
+    pub request_id: &'a str,
     pub issued_from: Option<i64>,
     pub issued_until: Option<i64>,
     pub newest_first: bool,
@@ -862,7 +863,7 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
     let kind = f.kind.map(Kind::as_str).unwrap_or("");
     let status = f.status.map(Status::as_str).unwrap_or("");
     let sort = if f.newest_first { "1" } else { "0" };
-    let rows = bind(db,concat!(
+    let result = bind(db,concat!(
         "SELECT state FROM (SELECT h.*, COALESCE(CAST(json_extract(h.state,'$.issued_at_ms') AS INTEGER),0) issue_ms FROM crm_document_heads h WHERE tenant=?)",
         " WHERE ((?='0' AND document_id>?) OR (?='1' AND (issue_ms<CAST(? AS INTEGER) OR (issue_ms=CAST(? AS INTEGER) AND document_id>?))))",
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
@@ -875,7 +876,11 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
         text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
         text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
         number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
-        .map_err(|_| storage())?.all().await.map_err(|_| storage())?.results::<Row>().map_err(|_| storage())?;
+        .map_err(|_| storage())?.all().await.map_err(|_| storage())?;
+    let rows = result.results::<Row>().map_err(|_| storage())?;
+    if !f.discovery_query.is_empty() {
+        super::diagnostics::search_read("ListDocuments", f.request_id, f.size, rows.len(), &result);
+    }
     rows.into_iter().map(|r| decode(&r.state)).collect()
 }
 #[derive(Deserialize)]

@@ -46,7 +46,7 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
   return <>
     <PageHeader title="Поиск по CRM"
       description="Найдите участника, клиента, сделку, задачу, публикацию или коммерческий документ."/>
-    <SearchField label="Поиск по CRM" submitted={query}
+    <SearchField label="Поиск по CRM" submitted={query} globalQuery
       onSearch={value=>navigateTo(searchHref(value,source))} caseHint="Поиск зависит от правил исходного раздела."/>
     <SelectField label="Источник поиска" value={source} onChange={event=>{
       const value=event.target.value;if(isSearchSource(value))navigateTo(searchHref(query,value));

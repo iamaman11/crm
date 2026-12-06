@@ -476,6 +476,7 @@ impl wire::DocumentService for DocumentsV2Service {
                 source: &input.source_id,
                 number_query: &input.number_query,
                 discovery_query: &input.discovery_query,
+                request_id: &self.request_id,
                 issued_from: input.issued_from_unix_millis,
                 issued_until: input.issued_until_unix_millis,
                 newest_first: input.newest_first,

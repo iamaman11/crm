@@ -37,6 +37,7 @@ export type SearchSource=typeof searchSources[number];
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
 export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
+export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
 export type Route =
@@ -129,7 +130,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const selected=sources[0]??"all",cursor=cursors[0]??"";
     let unknownParameter=false;
     params.forEach((_,key)=>{if(!["query","source","cursor"].includes(key))unknownParameter=true;});
-    if(queries.length>1||sources.length>1||cursors.length>1||unknownParameter||[...query].length>200||
+    if(queries.length>1||sources.length>1||cursors.length>1||unknownParameter||!isDiscoveryQuery(query)||
        !isSearchSource(selected)||(cursors.length>0&&(!query.trim()||!cursor||
        (selected!=="knowledge"&&selected!=="documents")||
        !/^[A-Za-z0-9_.:-]{1,180}$/.test(cursor))))
