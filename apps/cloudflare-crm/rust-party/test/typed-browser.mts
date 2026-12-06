@@ -1991,7 +1991,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    checkpoint("M2 Deal search across pipelines, full page→Back without owner catalog refetch, no-results and reset");
    await page.getByLabel("Воронка продаж",{exact:true}).selectOption(alternatePipelineId);
    await page.getByRole("button",{name:"Настроить воронку",exact:true}).click();
-   await page.getByRole("button",{name:"Удалить этап 1",exact:true}).click();
+   await page.getByRole("button",{name:"Удалить этап",exact:true}).first().click();
    await page.getByLabel("Новый этап для Первичный контакт",{exact:true}).selectOption({label:"Квалификация"});
    await page.getByLabel("Причина миграции Первичный контакт",{exact:true}).fill("catalog.reconfigured");
    await mutation(page.getByRole("button",{name:"Сохранить воронку",exact:true}),DealService.method.updatePipeline);
