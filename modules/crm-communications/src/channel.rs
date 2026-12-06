@@ -780,11 +780,7 @@ mod tests {
             graph.resolve(&c).unwrap(),
             EmailThreadResolution::PendingReference(_)
         ));
-        assert!(
-            graph
-                .observe(header(b, &["<other@example.test>"]))
-                .is_err()
-        );
+        assert!(graph.observe(header(b, &["<other@example.test>"])).is_err());
         graph.observe(header(a.clone(), &[])).unwrap();
         assert!(graph.resolve(&c).unwrap() == EmailThreadResolution::Resolved(root(a)));
     }
