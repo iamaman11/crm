@@ -32,17 +32,28 @@ fn inventory_failure(phase: &'static str, error: Option<&worker::Error>) -> work
     // error because providers may echo bound values or query text.
     let reason = error
         .map(|error| {
-            let message = error.to_string().to_ascii_lowercase();
+            let message = format!("{error} {error:?}").to_ascii_lowercase();
             if message.contains("no such table") {
                 "schema_table"
             } else if message.contains("no such column") {
                 "schema_column"
             } else if message.contains("ambiguous column") {
                 "schema_ambiguous_column"
-            } else if message.contains("syntax error") {
+            } else if message.contains("syntax error") || message.contains("near \\x22") {
                 "sql_syntax"
             } else if message.contains("no such function") {
                 "sql_function"
+            } else if message.contains("wrong number of arguments")
+                || message.contains("binding parameter")
+                || message.contains("bind parameter")
+            {
+                "sql_binding"
+            } else if message.contains("datatype mismatch") {
+                "sql_type"
+            } else if message.contains("too many sql variables") {
+                "sql_parameter_limit"
+            } else if message.contains("database is locked") || message.contains("busy") {
+                "database_busy"
             } else if message.contains("constraint") {
                 "constraint"
             } else {
