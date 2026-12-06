@@ -120,7 +120,7 @@ const {dealId,saleCreate,foreignSaleContactId,salesCreated}=await verifySalesCre
  dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,contactId,pagingPersonId
 });
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
-await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId});
+await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId,base,sourceSha});
 const {saleUpdated}=await verifySalesUpdate({
  dispatch:rpcFetch,sql,admin,viewer,knownService,dealId,foreignSaleContactId,saleCreate,salesCreated
 });

@@ -170,6 +170,7 @@ export async function verifySalesQuotes(f:Fixture) {
   const grantInput={grantId,quoteId,quoteRevision:1n,quoteVersion:3n,subject:"native-viewer@example.test",
     action:QuoteGrantAction.VIEW_QUOTE,expiresAt:ts(Date.now()+60_000),precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,viewer,grantInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,expiresAt:ts(Date.now()-1000)})).status,400);
   const issued=await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput);
   assert.equal(issued.body.grant?.version,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput)).body.receipt?.replayed,true);
@@ -183,9 +184,14 @@ export async function verifySalesQuotes(f:Fixture) {
   const grantRead=await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey});
   assert.equal(grantRead.body.confirmedMutation?.originalRequestId,issued.body.receipt?.requestId);
   assert.ok((await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1}})).body.grants.some(g=>g.grantId===grantId));
-  const revoked=await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId,quoteId,precondition:pre(1n)});
-  assert.equal(revoked.body.grant?.version,2n);
-  assert.ok(revoked.body.grant?.revokedAt);
+  const [revoked,concurrentCheck]=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.revokeQuoteGrant,admin,{grantId,quoteId,precondition:pre(1n)}),
+    fixtureRpcRace(dispatch,rpc.checkQuoteGrant,viewer,check)
+  ]);
+  assert.equal(revoked.status,200);
+  assert.equal(revoked.body?.grant?.version,2n);
+  assert.ok(revoked.body?.grant?.revokedAt);
+  assert.ok([200,403].includes(concurrentCheck.status));
   assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,check)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,expectedGrantVersion:2n})).status,403);
   const staleGrantId="quote-grant-"+randomUUID();

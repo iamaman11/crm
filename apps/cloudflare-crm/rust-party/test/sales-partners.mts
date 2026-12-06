@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
 import {DealService,PartnerContribution,PartnerDecision} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -7,11 +8,11 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;dealId:string;customerAccountId:string;
+  admin:string;viewer:string;tenantB:string;dealId:string;customerAccountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"partner-"+randomUUID()});
 const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
-export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,dealId,customerAccountId}:Fixture){
+export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,dealId,customerAccountId,base,sourceSha}:Fixture){
   const rpc=DealService.method;
   const deal=(await fixtureRpc(dispatch,rpc.getDeal,viewer,{dealId})).body.deal!;
   const accounts=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? AND json_extract(state,'$.status')='active' ORDER BY id LIMIT 2","tenant-a",customerAccountId);
@@ -87,4 +88,54 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getDeal,viewer,{dealId})).body.deal,deal);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_partner_registration_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.registration_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.deal_id=?","tenant-a",dealId))[0]?.n,6);
   console.log(JSON.stringify({event:"crm.native.partner-registration",result:"PASS",source_conflict:true,influence_separate:true,replay:true,tenant:true,audit:true}));
+  // Both operations use the same D1 commit boundary. A registration that
+  // loses to revocation cannot append an event or its audit.
+  const winner=loser===a?b:a;
+  const raceGrantId="partner-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:raceGrantId,partnerAccountId:winner.partnerAccountId,precondition:key()});
+  const raceRegistration={...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:raceGrantId,version:1n}};
+  const raceRevoke={grantId:raceGrantId,dealId,precondition:{...key(),expectedVersion:1n}};
+  const [submittedRace,revokedRace]=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.registerDealPartner,viewer,raceRegistration),
+    fixtureRpcRace(dispatch,rpc.revokeDealPartnerGrant,admin,raceRevoke)
+  ]);
+  assert.equal(revokedRace.status,200);
+  assert.ok([200,403,409].includes(submittedRace.status));
+  const effect=await sql("SELECT COUNT(*) n FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=?","tenant-a",raceRegistration.registrationId);
+  assert.equal(effect[0]?.n,submittedRace.status===200?1:0);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...raceRegistration,registrationId:"partner-"+randomUUID(),precondition:key()})).status,403);
+  console.log(JSON.stringify({event:"crm.native.partner-grant-revoke-race",result:"PASS",no_post_revoke_effect:true,registration_status:submittedRace.status}));
+  const browser=await chromium.launch({headless:true});
+  try {
+    const adminContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"});
+    try {
+      const page=await adminContext.newPage();
+      const grantsResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/ListDealPartnerGrants"));
+      await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+      assert.equal((await grantsResponse).headers()["x-crm-source-sha"],sourceSha);
+      const panel=page.getByRole("region",{name:"Права регистрации партнёров",exact:true});
+      await panel.getByLabel("Организация для права партнёра",{exact:true}).selectOption(winner.partnerAccountId);
+      await panel.getByLabel("Получатель права регистрации",{exact:true}).selectOption(issue.subject);
+      await panel.getByLabel("Срок действия права партнёра",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
+      await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).click();
+      await panel.getByText(/native-viewer@example.test.*Не отозвано/).waitFor();
+      await page.reload();
+      await panel.getByText(/native-viewer@example.test.*Не отозвано/).waitFor();
+      await panel.getByRole("button",{name:"Отозвать право регистрации",exact:true}).click();
+      await panel.getByText(/native-viewer@example.test.*Не отозвано/).waitFor({state:"detached"});
+    } finally {await adminContext.close();}
+    const viewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
+    try {
+      const page=await viewerContext.newPage();
+      await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+      const panel=page.getByRole("region",{name:"Права регистрации партнёров",exact:true});
+      await panel.getByText(/native-viewer@example.test.*Отозвано/).first().waitFor();
+      assert.equal(await panel.getByRole("button",{name:"Подать регистрацию по праву",exact:true}).count(),0);
+      assert.equal(await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).count(),0);
+      await page.reload();
+      await panel.getByText(/native-viewer@example.test.*Отозвано/).first().waitFor();
+      assert.equal(await panel.getByRole("button",{name:"Подать регистрацию по праву",exact:true}).count(),0);
+    } finally {await viewerContext.close();}
+  } finally {await browser.close();}
+  console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true}));
 }

@@ -203,8 +203,12 @@ export async function verifyOrders(f:Fixture){
   assert.equal(cancelled.body.intent?.version,2n);
   assert.ok(cancelled.body.intent?.cancelledAt);
   assert.equal((await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,cancel)).body.receipt?.replayed,true);
-  const next=await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,competing);
-  assert.equal(next.body.intent?.version,1n);
+  const intentRace=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.requestOrderReturnIntent,admin,competing),
+    fixtureRpcRace(dispatch,rpc.requestOrderReturnIntent,admin,{...competing,intentId:"return-"+randomUUID(),precondition:key()})
+  ]);
+  assert.deepEqual(intentRace.map(result=>result.status).sort(),[200,409]);
+  assert.equal(intentRace.find(result=>result.status===200)?.body?.intent?.version,1n);
   assert.equal((await fixtureRpcError(dispatch,rpc.getOrderReturnIntent,tenantB,{intentId})).status,404);
   const recovered=await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId,receiptIdempotencyKey:request.precondition.idempotencyKey});
   assert.equal(recovered.body.confirmedMutation?.resourceVersion,1n);
