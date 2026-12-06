@@ -159,6 +159,7 @@ pub(super) struct RunRow {
     pub interaction_id: String,
     pub source_stale: i64,
     pub condition_outcome: String,
+    pub manual_initiator_version: i64,
     condition_evidence_json: String,
     pub wait_until_unix_millis: i64,
     pub wait_released_at_unix_millis: i64,
@@ -330,7 +331,6 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         || !(0..=MAX_ATTEMPTS).contains(&input.retry_attempt_limit)
         || !(0..=1).contains(&input.approval_join_any)
         || !(0..=3600).contains(&input.retry_delay_seconds)
-        || (input.wait_after_seconds > 0 && trigger == AutomationTrigger::InteractionCreated)
         || (input.wait_calendar_id.is_empty() != (input.wait_calendar_version == 0))
         || input.wait_calendar_version < 0
         || (!input.wait_calendar_id.is_empty() && input.wait_after_seconds == 0)
@@ -351,15 +351,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         join_any: input.approval_join_any == 1,
     };
     approval
-        .validate(matches!(
-            trigger,
-            AutomationTrigger::DealCreated
-                | AutomationTrigger::DealChanged
-                | AutomationTrigger::CaseAssignmentChanged
-                | AutomationTrigger::HealthThresholdCrossed
-                | AutomationTrigger::TaskAssignmentChanged
-                | AutomationTrigger::TaskOverdue
-        ))
+        .validate(true)
         .map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(
         ActorId::try_new(input.assignee_email.clone())
@@ -764,7 +756,7 @@ const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,",
     "CASE WHEN a.source_task_assignment_id<>'' THEN 'task_assignment_changed' WHEN a.source_health_id<>'' THEN 'health_threshold_crossed' WHEN a.source_case_id<>'' THEN 'case_assignment_changed' WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,",
-    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
+    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),'') AS wait_calendar_id,",
@@ -785,7 +777,9 @@ const RUN_SELECT: &str = concat!(
     "EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant",
     " AND r.rule_id=a.rule_id AND r.version=a.rule_version) AS rule_current,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant",
-    " AND v.rule_id=a.rule_id AND v.version=a.rule_version) AS publisher_authorized,",
+    " AND v.rule_id=a.rule_id AND v.version=a.rule_version)",
+    " AND (a.manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m",
+    " WHERE m.tenant=a.tenant AND m.run_seq=a.seq)) AS publisher_authorized,",
     "EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant",
     " AND u.email=json_extract(a.task_intent,'$.assignee_email') AND u.active=1)",
     " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis,",
@@ -954,13 +948,16 @@ pub(super) async fn execute_interaction(
             ));
         }
         let domain = check(&wire_input(&rule), rule.version)?;
+        let now = now_nanos();
         let plan = domain
-            .plan(AutomationSource::InteractionCreated(&original), now_nanos())
+            .plan(AutomationSource::InteractionCreated(&original), now)
             .map_err(|error| ConnectError::invalid_argument(error.code))?
             .ok_or_else(|| {
                 ConnectError::failed_precondition("ACTIVITIES_AUTOMATION_NOT_ELIGIBLE")
             })?;
         let condition_outcome = plan.condition_outcome;
+        let (wait_until, scheduling_error) =
+            scheduled_wait(db, tenant, &rule, now, condition_outcome).await?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,
@@ -985,10 +982,12 @@ pub(super) async fn execute_interaction(
                 "INSERT INTO crm_activity_automation_runs",
                 "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,interaction_id,task_id,",
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-                "requested_by,original_request_id,created_at_unix_millis)",
-                " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?",
+                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version)",
+                " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' THEN COALESCE(u.version,0) ELSE 0 END",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
+                " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
                 " WHERE r.tenant=? AND r.id=? AND r.version=? AND r.enabled=1",
                 " AND s.source_id=? AND s.event_type='crm.activities.interaction_created.v1'",
                 " ON CONFLICT DO NOTHING"
@@ -1004,6 +1003,14 @@ pub(super) async fn execute_interaction(
                 JsValue::from_str(&principal.identity),
                 JsValue::from_str(request_id),
                 JsValue::from_f64(js_sys::Date::now()),
+                JsValue::from_f64(wait_until as f64),
+                JsValue::from_str(if scheduling_error.is_some() {
+                    "rejected"
+                } else {
+                    ""
+                }),
+                scheduling_error.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+                JsValue::from_str(&principal.identity),
                 JsValue::from_str(tenant),
                 JsValue::from_str(rule_id.as_str()),
                 JsValue::from_f64(expected_version as f64),
@@ -1128,8 +1135,8 @@ async fn execute_claimed(
         RunDisposition::WaitingTime if context.now / 1_000_000 < row.wait_until_unix_millis => {
             return Ok(RunSaved {
                 original_request_id: Some(row.original_request_id.clone()),
+                replayed: row.original_request_id != context.request_id,
                 run: row,
-                replayed: true,
             });
         }
         RunDisposition::WaitingTime => {}
@@ -1175,9 +1182,11 @@ async fn execute_claimed(
         RunDisposition::ApprovalBlocked => {
             // Claim is durable, but a wait/decline/expiry is never a Task attempt.
             return Ok(RunSaved {
-                original_request_id: None,
+                original_request_id: (row.manual_initiator_version > 0)
+                    .then(|| row.original_request_id.clone()),
+                replayed: row.manual_initiator_version > 0
+                    && row.original_request_id != context.request_id,
                 run: row,
-                replayed: false,
             });
         }
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
@@ -1795,7 +1804,7 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT rule_id,source_event_id FROM crm_activity_automation_runs",
-            " WHERE tenant=? AND source_type IN ('deal_created','task_overdue')",
+            " WHERE tenant=? AND (source_type IN ('deal_created','task_overdue') OR manual_initiator_version>0)",
             " AND status='pending' AND source_stale=0 AND cancel_request_id IS NULL AND condition_outcome='matched' AND (",
             " EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
             "  WHERE t.tenant=crm_activity_automation_runs.tenant",
@@ -1808,6 +1817,8 @@ async fn dispatch_tenant(
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
+            " AND (manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m",
+            " WHERE m.tenant=crm_activity_automation_runs.tenant AND m.run_seq=crm_activity_automation_runs.seq))",
             " AND wait_until_unix_millis<=?",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r",
             "  WHERE r.tenant=crm_activity_automation_runs.tenant",
@@ -2500,6 +2511,8 @@ async fn acquire_attempt(
             " WHERE v.tenant=crm_activity_automation_runs.tenant",
             " AND v.rule_id=crm_activity_automation_runs.rule_id",
             " AND v.version=crm_activity_automation_runs.rule_version)",
+            " AND (manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m",
+            " WHERE m.tenant=crm_activity_automation_runs.tenant AND m.run_seq=crm_activity_automation_runs.seq))",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
@@ -3058,7 +3071,9 @@ pub(super) async fn confirmed_request(
             .filter(|b| b.rule_id == run.rule_id && b.source_event_id == run.source_event_id)
             .and(run.cancel_request_id.clone()));
     }
-    if run.condition_outcome != "matched" {
+    if run.condition_outcome != "matched"
+        || (run.status == "pending" && run.manual_initiator_version > 0)
+    {
         let binding = run_request(db, tenant, key).await?;
         return Ok(binding
             .filter(|b| b.rule_id == run.rule_id && b.source_event_id == run.source_event_id)

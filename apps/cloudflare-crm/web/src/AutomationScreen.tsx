@@ -21,7 +21,7 @@ function runDisposition(value:AutomationRunDisposition) {
     case AutomationRunDisposition.CONDITION_UNKNOWN:
       return {title:"Недостаточно данных",detail:"Неизвестный факт не разрешает выполнение. Решение сохранено.",retry:false};
     case AutomationRunDisposition.AUTHORITY_MISSING:
-      return {title:"Полномочие отозвано",detail:"Полномочие автора закреплённой версии больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.",retry:false};
+      return {title:"Полномочие отозвано",detail:"Полномочие автора закреплённой версии или инициатора отложенного запуска больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.",retry:false};
     case AutomationRunDisposition.WAITING_ASSIGNEE:
       return {title:"Ожидает ответственного",detail:"Ответственный неактивен. Восстановите доступ и обновите историю.",retry:false};
     case AutomationRunDisposition.RULE_SUPERSEDED:
@@ -367,7 +367,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Срок должен быть от 0 до 31536000 секунд"));
             return;
           }
-          const executionSeconds=trigger===AutomationTrigger.INTERACTION_CREATED?0:Number(executionWait);
+          const executionSeconds=Number(executionWait);
           if(!Number.isSafeInteger(executionSeconds)||executionSeconds<0||executionSeconds>31_536_000){
             void ruleMutation.reportError(new Error("Ожидание должно быть от 0 до 31536000 секунд"));
             return;
@@ -378,7 +378,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию"));
             return;
           }
-          const gated=(trigger!==AutomationTrigger.INTERACTION_CREATED)&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
+          const gated=approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
             expiry<=wait||expiry>2_592_000||!firstApprover||
@@ -422,8 +422,6 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             Деактивация правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
-              if(next===AutomationTrigger.INTERACTION_CREATED)resetApproval();
-              if(next===AutomationTrigger.INTERACTION_CREATED)setWaitCalendar(undefined);
               ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
@@ -444,10 +442,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <TextField label="Срок после выполнения (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
-          {trigger!==AutomationTrigger.INTERACTION_CREATED&&<TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
+          <TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
             type="number" value={executionWait} required
-            onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>}
-          {trigger!==AutomationTrigger.INTERACTION_CREATED&&Number(executionWait)>0&&<>
+            onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>
+          {Number(executionWait)>0&&<>
             <SelectField label="Рабочий календарь ожидания" value={selectedCalendar}
               onChange={event=>{
                 const selected=calendarOptions.find(calendar=>calendarKey(calendar.calendarId,calendar.version)===event.target.value);
@@ -534,8 +532,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               setConditions(old=>[...old,[newPredicate()]]);ruleMutation.changed();
             }}>Добавить группу ИЛИ</Button>
           </fieldset>
-          {(trigger!==AutomationTrigger.INTERACTION_CREATED)&&<fieldset>
-            <legend>Согласование автоматического запуска</legend>
+          <fieldset>
+            <legend>Согласование запуска</legend>
             <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
@@ -564,7 +562,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               <TextField label="Истечение от запуска (секунды)" type="number" value={approvalExpiry}
                 onChange={e=>{setApprovalExpiry(e.target.value);ruleMutation.changed();}}/>
             </>}
-          </fieldset>}
+          </fieldset>
           <p><label><input type="checkbox" checked={enabled} onChange={e=>{
             setEnabled(e.target.checked);ruleMutation.changed();
           }}/> Активировать правило</label></p>

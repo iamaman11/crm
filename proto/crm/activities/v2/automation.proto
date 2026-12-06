@@ -191,9 +191,9 @@ message ListAutomationRulesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-// Manual signed-admin execution. It is intentionally NOT a Cron or hidden
-// browser callback. Durable run source/intent and original Task receipt allow
-// recovery after a lost acknowledgement.
+// Manual signed-admin claim. Ordinary rules execute synchronously; explicitly
+// deferred rules may continue on native Cron with pinned initiator authority.
+// Durable intent and the original Task receipt allow lost-ack recovery.
 message RunInteractionAutomationRequest {
   string rule_id = 1;
   string interaction_id = 2;

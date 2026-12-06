@@ -3,6 +3,7 @@ import {randomUUID} from "node:crypto";
 import {AutomationService,AutomationApprovalMode as Mode,AutomationApprovalDecision as Decision,
   AutomationApprovalGateStatus as Gate,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -244,6 +245,74 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   })).status,200);
   console.log(JSON.stringify({event:"crm.native-w8-automation-publisher-fence",result:"PASS",revoked:true,
     restored_does_not_revive:true,zero_effect:true,closed_ui:true}));
+  // A signed manual claim may opt into the existing native wait/approval
+  // engine, but only with the original initiating member revision pinned.
+  const initiator="w8-manual-initiator-"+suffix+"@example.test";
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.provisionMember,admin,{
+    email:initiator,role:MemberRole.ADMIN,precondition:key("manual-member")
+  })).status,200);
+  const manualRule="w8-manual-deferred-"+suffix;
+  const manualPut={ruleId:manualRule,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:true,
+    taskSubject:"W8 manual durable approval",assigneeEmail:first,dueAfterSeconds:0n,waitAfterSeconds:120n,
+    approvalPolicy:{mode:Mode.SINGLE,firstApprover:first,secondApprover:"",delaySeconds:0n,expirySeconds:3600n},
+    precondition:key("manual-rule")};
+  assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,manualPut)).status,200);
+  const manualSource=async(label:string,token:string)=>{
+    const sourceId="w8-manual-"+label+"-"+suffix;
+    assert.equal((await fixtureRpc(dispatch,InteractionService.method.createInteraction,admin,{
+      interactionId:sourceId,accountId,kind:1,text:"W8 manual deferred "+label,
+      occurredAt:{seconds:1700000000n,nanos:0},precondition:key(label+"-source")
+    })).status,200);
+    const input={ruleId:manualRule,interactionId:sourceId,expectedRuleVersion:1n,precondition:key(label+"-run")};
+    const saved=await fixtureRpc(dispatch,methods.runInteractionAutomation,token,input);
+    assert.equal(saved.status,200,JSON.stringify(saved.errorBody));
+    const run=saved.body.run;assert.ok(run?.approvalGate);
+    assert.equal(run.approvalGate.status,Gate.WAITING_APPROVAL);
+    assert.equal(run.attemptCount,0n);assert.ok(run.waitUntilUnixMillis>0n);
+    assert.equal(await count(run.taskId),0);
+    const read={ruleId:manualRule,sourceType:AutomationTrigger.INTERACTION_CREATED,sourceId,expectedRuleVersion:1n};
+    const get=async()=>(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,read)).body.run;
+    const proof=await fixtureRpc(dispatch,methods.getAutomationRun,viewer,{
+      ...read,receiptIdempotencyKey:input.precondition.idempotencyKey
+    });
+    assert.equal(proof.body.confirmedMutation?.originalRequestId,run.originalRequestId);
+    assert.equal((await fixtureRpc(dispatch,methods.runInteractionAutomation,token,input)).body.receipt?.replayed,true);
+    const vote={ruleId:manualRule,sourceType:AutomationTrigger.INTERACTION_CREATED,sourceId,
+      ruleVersion:1n,expectedTaskId:run.taskId,decision:Decision.APPROVE,precondition:key(label+"-vote")};
+    assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,viewer,vote)).status,403);
+    assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,vote)).status,200);
+    return {run,get,read,input};
+  };
+  const authorized=await manualSource("manual-authorized",admin);
+  const revoked=await manualSource("manual-revoked",jwt(initiator));
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+    email:initiator,active:false,precondition:key("manual-revoke",1n)
+  })).status,200);
+  const tickAt=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+  await reloadAutomationWorker();
+  await tickAt(Number(authorized.run.waitUntilUnixMillis)-1);
+  assert.equal(await count(authorized.run.taskId),0);
+  await tickAt(Number(authorized.run.waitUntilUnixMillis));
+  await tickAt(Number(revoked.run.waitUntilUnixMillis)+1);
+  assert.equal((await authorized.get())?.status,2);assert.equal(await count(authorized.run.taskId),1);
+  assert.equal((await revoked.get())?.disposition,12);assert.equal(await count(revoked.run.taskId),0);
+  assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+    email:initiator,active:true,precondition:key("manual-restore",2n)
+  })).status,200);
+  await tickAt(Number(revoked.run.waitUntilUnixMillis)+2);
+  assert.equal((await revoked.get())?.disposition,12);assert.equal(await count(revoked.run.taskId),0);
+  assert.equal((await fixtureRpcError(dispatch,methods.runInteractionAutomation,admin,{
+    ...revoked.input,precondition:key("manual-bypass")
+  })).status,400);
+  assert.equal((await fixtureRpc(dispatch,methods.cancelAutomationRun,admin,{
+    ...revoked.read,precondition:key("manual-cancel")
+  })).status,200);
+  assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+    ...manualPut,enabled:false,precondition:key("manual-disable",1n)
+  })).status,200);
+  console.log(JSON.stringify({event:"crm.native-w8-manual-deferred",result:"PASS",
+    signed_manual_claim:true,claim_receipt:true,approval:true,wait_before_due:true,closed_ui:true,reload:true,
+    one_effect:true,initiator_revocation:true,restoration_fenced:true,manual_retry_fenced:true}));
   console.log(JSON.stringify({event:"crm.native-f2-durable-approvals",result:"PASS",serial:true,parallel:true,
     native_worker_reload_join:true,partial_decision_persisted:true,approval_receipt_replayed:true,
     signed_authority:true,receipt_recovery:true,expiry:true,cancellation:true,revocation_fenced:true,

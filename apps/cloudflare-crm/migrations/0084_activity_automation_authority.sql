@@ -270,6 +270,35 @@ ALTER TABLE crm_activity_automation_runs
  ADD COLUMN condition_evidence_json TEXT NOT NULL DEFAULT ''
  CHECK(condition_evidence_json='' OR (json_valid(condition_evidence_json) AND json_type(condition_evidence_json)='array'));
 
+-- Only explicitly deferred manual claims opt into native continuation.
+-- Zero keeps all frozen manual runs under the original signed retry contract.
+ALTER TABLE crm_activity_automation_runs
+ ADD COLUMN manual_initiator_version INTEGER NOT NULL DEFAULT 0
+ CHECK(manual_initiator_version>=0 AND (manual_initiator_version=0 OR source_type='interaction_created'));
+
+CREATE VIEW crm_activity_automation_manual_authority AS
+ SELECT a.tenant,a.seq AS run_seq
+ FROM crm_activity_automation_runs a
+ JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=a.requested_by
+ WHERE a.manual_initiator_version>0 AND u.version=a.manual_initiator_version
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%';
+
+CREATE TRIGGER crm_activity_automation_manual_authority_claim
+BEFORE INSERT ON crm_activity_automation_runs
+WHEN NEW.source_type='interaction_created' AND EXISTS(
+ SELECT 1 FROM crm_activity_automation_rules r
+ WHERE r.tenant=NEW.tenant AND r.id=NEW.rule_id AND r.version=NEW.rule_version
+ AND (r.wait_after_seconds>0 OR r.approval_mode<>'none'))
+ AND (NEW.manual_initiator_version<=0 OR NOT EXISTS(
+ SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.requested_by
+ AND u.version=NEW.manual_initiator_version AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_MANUAL_INITIATOR_AUTHORITY_MISSING'); END;
+
+CREATE TRIGGER crm_activity_automation_manual_authority_immutable
+BEFORE UPDATE ON crm_activity_automation_runs
+WHEN NEW.manual_initiator_version IS NOT OLD.manual_initiator_version
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_MANUAL_INITIATOR_IMMUTABLE'); END;
+
 ALTER TABLE crm_activity_automation_rule_versions
  ADD COLUMN publisher_member_version INTEGER NOT NULL DEFAULT 0
  CHECK(publisher_member_version>=0);
@@ -389,6 +418,8 @@ WHEN EXISTS(
  AND (
   NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v
    WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version)
+  OR (a.manual_initiator_version>0 AND NOT EXISTS(
+   SELECT 1 FROM crm_activity_automation_manual_authority m WHERE m.tenant=a.tenant AND m.run_seq=a.seq))
   OR (NEW.actor<>'service:crm-automation' AND NOT EXISTS(
    SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor
    AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'
@@ -409,7 +440,7 @@ WHEN NOT (
  (NEW.approval_mode='none' AND NEW.first_approver='' AND NEW.second_approver=''
   AND NEW.approval_delay_seconds=0 AND NEW.approval_expiry_seconds=0)
  OR (NEW.approval_mode IN ('single','serial','parallel')
-  AND NEW.trigger_kind IN ('deal_created','task_overdue')
+  AND NEW.trigger_kind IN ('deal_created','task_overdue','interaction_created')
   AND length(NEW.first_approver) BETWEEN 3 AND 254
   AND trim(NEW.first_approver)=NEW.first_approver AND NEW.first_approver NOT LIKE 'service:%'
   AND ((NEW.approval_mode='single' AND NEW.second_approver='')
@@ -434,7 +465,7 @@ WHEN NOT (
  (NEW.approval_mode='none' AND NEW.first_approver='' AND NEW.second_approver=''
   AND NEW.approval_delay_seconds=0 AND NEW.approval_expiry_seconds=0)
  OR (NEW.approval_mode IN ('single','serial','parallel')
-  AND NEW.trigger_kind IN ('deal_created','task_overdue')
+  AND NEW.trigger_kind IN ('deal_created','task_overdue','interaction_created')
   AND length(NEW.first_approver) BETWEEN 3 AND 254
   AND trim(NEW.first_approver)=NEW.first_approver AND NEW.first_approver NOT LIKE 'service:%'
   AND ((NEW.approval_mode='single' AND NEW.second_approver='')
@@ -603,6 +634,8 @@ CREATE VIEW crm_activity_automation_approval_state AS
   WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant
    AND r.rule_id=a.rule_id AND r.version=a.rule_version) THEN 'superseded'
   WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version) THEN 'authority_missing'
+  WHEN a.manual_initiator_version>0 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m
+   WHERE m.tenant=a.tenant AND m.run_seq=a.seq) THEN 'authority_missing'
   WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
    AND u.email=g.first_approver AND u.active=1 AND u.role='admin' AND u.version=g.first_member_version)
    OR (g.second_approver<>'' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
