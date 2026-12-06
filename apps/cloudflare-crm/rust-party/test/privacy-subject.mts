@@ -186,7 +186,6 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "A verified subject with no linked Telegram identity has an empty Communications inventory");
  assert.deepEqual(preview.body.missingOwnerModuleIds,[]);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment")?.resourceCount,0);
- assert.ok(!preview.body.missingOwnerModuleIds.includes("crm.consents"));
  assert.ok(preview.body.owners.every(o=>o.pageCount>=1));
  const scopedConsents=preview.body.resources.filter(x=>x.ownerModuleId==="crm.consents");
  assert.deepEqual(scopedConsents.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedConsents);
