@@ -1072,8 +1072,8 @@ fn upsert_message(
                 return if current.media_kind == next.media_kind
                     && next
                         .text
-                    .as_deref()
-                    .is_some_and(|text| text_hash(text) == hash)
+                        .as_deref()
+                        .is_some_and(|text| text_hash(text) == hash)
                 {
                     Ok(())
                 } else {
