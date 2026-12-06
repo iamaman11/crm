@@ -140,10 +140,13 @@ export async function verifyAutomationUpgrade(sourceSql:SourceSql,ruleId:string,
   assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...names,target]);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_rule_authority WHERE tenant=? AND rule_id=?",tenant,ruleId))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_step_history"))[0]?.n,0);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_evidence_json=''"))[0]?.n,5);
+  await assert.rejects(sql("UPDATE crm_activity_automation_runs SET condition_evidence_json='[]' WHERE tenant=? AND task_id=?",tenant,taskId));
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_evidence_json=''"))[0]?.n,5);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE condition_outcome='matched' AND wait_until_unix_millis=0 AND failure_kind=''"))[0]?.n,5);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.automation.populated-d1-upgrade",result:"PASS",prior_migrations:names.length,
    preserved_tables:tables.length,legacy_runs:5,legacy_approval_gates:2,legacy_approval_decisions:2,
-   partial_serial_parallel_preserved:true,committed_receipt:true,cancelled_receipt:true,foreign_key_check:true}));
+   partial_serial_parallel_preserved:true,legacy_evidence_not_invented:true,condition_evidence_immutable:true,committed_receipt:true,cancelled_receipt:true,foreign_key_check:true}));
  }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }
