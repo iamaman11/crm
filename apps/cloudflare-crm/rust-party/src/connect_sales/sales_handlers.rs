@@ -1600,7 +1600,7 @@ impl sale_wire::DealService for SalesV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, sale_wire::ListDealPartnerGrantsRequest>,
     ) -> ServiceResult<sale_wire::ListDealPartnerGrantsResponse> {
-        self.list_partner_grant(req.to_owned_message()).await
+        self.list_partner_grants(req.to_owned_message()).await
     }
 
     #[worker::send]
