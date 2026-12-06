@@ -1684,10 +1684,9 @@ async fn stage_mutation(
                         ErrorCategory::Conflict,
                     ));
                 }
-                let Some(destination) =
-                    super::sales_pipelines::get(db, tenant, &value.pipeline_id)
-                        .await?
-                        .filter(|destination| !destination.archived)
+                let Some(destination) = super::sales_pipelines::get(db, tenant, &value.pipeline_id)
+                    .await?
+                    .filter(|destination| !destination.archived)
                 else {
                     return Ok(rejected(
                         "SALES_PIPELINE_TRANSFER_TARGET_NOT_FOUND",
