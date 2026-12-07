@@ -530,7 +530,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.</p>}
           {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
             <AccountPicker label="Клиент для задачи по импорту" value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);ruleMutation.changed();}}/>
-            <p>Один итог на импорт: завершён полностью, частично или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.</p>
+            <p>Один итог на импорт: завершён полностью, частично, все строки отклонены или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.</p>
           </>}
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
             <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
@@ -626,7 +626,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                       <option value={Field.CURRENT_OWNER_KIND}>Новый тип владельца (actor / team)</option>
                     </>}
                     {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
-                      <option value={Field.IMPORT_OUTCOME}>Итог (completed / partial / cancelled)</option>
+                      <option value={Field.IMPORT_OUTCOME}>Итог (completed / partial / rejected / cancelled)</option>
                       <option value={Field.IMPORT_SUCCEEDED_ROWS}>Успешные строки</option>
                       <option value={Field.IMPORT_INVALID_ROWS}>Отклонённые строки</option>
                       <option value={Field.IMPORT_TOTAL_ROWS}>Всего строк</option>
@@ -764,7 +764,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
         {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>Исходная задача: {run.sourceRecordId}</p>}
-        {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
+        {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":run.importResult.outcome==="rejected"?"Все строки отклонены":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
         {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">

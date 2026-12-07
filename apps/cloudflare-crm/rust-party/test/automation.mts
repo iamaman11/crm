@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
+import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AutomationConditionField, AutomationConditionOperator, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
@@ -1639,6 +1641,97 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const row of timerObserved)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...newTimer,enabled:false,precondition:key("timer-disable",2n)})).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-publication-windows",result:"PASS",unclaimed_event_kept:true,unclaimed_due_kept:true,old_new_boundaries:true,reload:true,one_receipt_per_source:true}));
+ }
+
+ // P189: actual signed import owner RPCs and the native scheduled callback.
+ {
+   const suffix=randomUUID(),person="w8-import-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-import-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
+   const jobs=CustomerDataOperationsService.method,source=CustomerDataOperationsSourceService.method;
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{email:person,role:1,precondition:key("person")})).status,200);
+   const registered=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{displayName:"W8 terminal import "+suffix,precondition:key("register")});
+   const sourceId=registered.body.source?.sourceId;assert.ok(sourceId);
+   const sha=(bytes:Uint8Array)=>new Uint8Array(createHash("sha256").update(bytes).digest());
+   const create=async(label:string,lines:string[])=>{
+     const bytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+lines.join("\r\n")+"\r\n");
+     const artifact=(await fixtureRpc(dispatch,source.createPartyImportSourceArtifact,admin,{expectedSizeBytes:BigInt(bytes.length),expectedSha256:sha(bytes),precondition:key(label+"-artifact")})).body.sourceArtifact;
+     assert.ok(artifact);
+     assert.equal((await fixtureRpc(dispatch,source.appendPartyImportSourceChunk,admin,{artifactId:artifact.artifactId,chunkIndex:1,chunkSha256:sha(bytes),chunkBytes:bytes,precondition:key(label+"-chunk")})).status,200);
+     assert.equal((await fixtureRpc(dispatch,source.finalizePartyImportSourceArtifact,admin,{artifactId:artifact.artifactId,precondition:key(label+"-final")})).status,200);
+     const jobId="w8-import-"+label+"-"+suffix;
+     const created=await fixtureRpc(dispatch,source.createPartyImportJobFromSourceArtifact,admin,{importJobId:jobId,artifactId:artifact.artifactId,sourceId,sourceName:"W8 import "+suffix,sourceSystemId:sourceId,
+       parserProfile:{format:ImportSourceFormat.CSV,encoding:ImportTextEncoding.UTF8,delimiterAscii:44,quoteAscii:34,headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,parserVersion:ImportParserVersion.CSV_V1,canonicalizationVersion:ImportCanonicalizationVersion.V1},
+       mapping:{partyKindColumn:"kind",displayNameColumn:"display_name",sourceExternalIdColumn:"party_id"},
+       partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,precondition:key(label+"-job")});
+     assert.equal(created.status,200,formatRpcFailure(created));let job=created.body.importJob;assert.ok(job);
+     for(let start=1;start<=job.totalRows;){
+       const result=await fixtureRpc(dispatch,jobs.validatePartyImportRows,admin,{importJobId:jobId,startRowPosition:start,maxRows:20,expectedVersion:job.version,precondition:key(label+"-validate-"+start)});
+       assert.equal(result.status,200,formatRpcFailure(result));assert.ok(result.body.importJob);assert.ok(result.body.importRows.length);
+       start+=result.body.importRows.length;job=result.body.importJob;
+     }
+     const finalized=await fixtureRpc(dispatch,jobs.finalizePartyImportValidation,admin,{importJobId:jobId,expectedVersion:job.version,precondition:key(label+"-validated")});
+     assert.equal(finalized.status,200,formatRpcFailure(finalized));assert.ok(finalized.body.importJob);return finalized.body.importJob;
+   };
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const ruleId="w8-import-rule-"+suffix;
+   const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId:accountId,
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"partial"},
+       {field:AutomationConditionField.IMPORT_INVALID_ROWS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:1n}]}]}};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...put,precondition:key("viewer")})).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,importAccountId:"missing-"+suffix,precondition:key("missing-account")})).status,400);
+   const rule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...put,precondition:key("rule")});
+   assert.equal(rule.status,200,formatRpcFailure(rule));assert.equal(rule.body.rule?.importAccountId,accountId);
+   const job=await create("partial",Array.from({length:21},(_,i)=>"w8-ext-"+suffix+"-"+i+","+(i===20?"unsupported-kind":"person")+",Import Party "+i));
+   assert.equal(job.invalidRows,1);assert.equal(job.validRows,20);
+   const execute=(version:bigint,label:string)=>({importJobId:job.importJobId,expectedVersion:version,precondition:key(label)});
+   const batch=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,execute(job.version,"batch1"));
+   assert.equal(batch.status,200,formatRpcFailure(batch));const executing=batch.body.importJob;assert.ok(executing);
+   assert.equal(executing.checkpointRowPosition,20);
+   const physical=()=>sql("SELECT version,outcome,total_rows,succeeded_rows,invalid_rows,checkpoint,original_request_id,receipt_key FROM crm_activity_automation_import_results WHERE tenant=? AND job_id=?","tenant-a",job.importJobId);
+   await tick();assert.deepEqual(await physical(),[]);
+   const last=execute(executing.version,"batch2");
+   // Abort the terminal receipt projection itself: the original terminal
+   // job transition must roll back together with receipt and event.
+   await sql("CREATE TRIGGER fixture_fail_import_result BEFORE INSERT ON crm_activity_automation_import_results BEGIN SELECT RAISE(ABORT,'fixture terminal event unavailable'); END;");
+   try {assert.ok((await fixtureRpcError(dispatch,jobs.startPartyImportExecution,admin,last)).status>=400);}
+   finally {await sql("DROP TRIGGER fixture_fail_import_result");}
+   assert.deepEqual(await physical(),[]);
+   const recovery=(await fixtureRpc(dispatch,jobs.getPartyImportJob,admin,{importJobId:job.importJobId})).body.importJob;
+   assert.equal(recovery?.checkpointRowPosition,20);assert.equal(recovery?.status,ImportJobStatus.EXECUTING);
+   const completed=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,last);
+   assert.equal(completed.status,200,formatRpcFailure(completed));assert.equal(completed.body.importJob?.status,ImportJobStatus.COMPLETED);
+   const evidence=await physical();assert.equal(evidence.length,1);
+   assert.deepEqual([evidence[0]?.outcome,evidence[0]?.total_rows,evidence[0]?.succeeded_rows,evidence[0]?.invalid_rows,evidence[0]?.checkpoint],["partial",21,20,1,21]);
+   assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,last)).status,200);
+   assert.deepEqual(await physical(),evidence);
+   // Change the enabled rule before Cron. The original published condition
+   // and account destination must be retained for this terminal event.
+   const next={...put,taskSubject:"New rule "+suffix,conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"completed"}]}]}};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,precondition:key("edit",1n)})).status,200);
+   await reloadAutomationWorker();await Promise.all([tick(),tick()]);await tick();
+   const read={ruleId,sourceType:AutomationTrigger.IMPORT_FINISHED,sourceId:job.importJobId,expectedRuleVersion:1n};
+   const run=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;assert.ok(run);
+   assert.equal(run.status,2);assert.equal(run.sourceVersion,completed.body.importJob?.version);
+   assert.equal(run.sourceRecordId,job.importJobId);
+   assert.equal(run.importResult?.outcome,"partial");assert.equal(run.importResult?.invalidRows,1n);assert.equal(run.importResult?.succeededRows,20n);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+   const effect=()=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId);
+   assert.equal((await effect())[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:run.taskId})).body.task?.subject,put.taskSubject);
+   await reloadAutomationWorker();await tick();assert.equal((await effect())[0]?.n,1);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run,run);
+   const full=await create("full",["w8-full-"+suffix+",person,Complete import"]);
+   assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:full.importJobId,expectedVersion:full.version,precondition:key("full-execute")})).status,200);
+   const cancelled=await create("cancel",["w8-cancel-"+suffix+",person,Cancel import"]);
+   assert.equal((await fixtureRpc(dispatch,jobs.cancelPartyImportJob,admin,{importJobId:cancelled.importJobId,expectedVersion:cancelled.version,precondition:key("cancel-execute")})).status,200);
+   await tick();await tick();
+   const fullRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:full.importJobId,expectedRuleVersion:2n})).body.run;
+   assert.equal(fullRun?.importResult?.outcome,"completed");assert.equal(fullRun?.status,2);
+   const cancelledRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:cancelled.importJobId,expectedRuleVersion:2n})).body.run;
+   assert.equal(cancelledRun?.importResult?.outcome,"cancelled");assert.equal(cancelledRun?.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",cancelledRun!.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-import-terminal-result",result:"PASS",signed_original_import:true,nonterminal_no_event:true,partial_counts:true,terminal_receipt_atomic:true,fault_recovery:true,original_rule_revision:true,full_and_cancelled_distinct:true,condition_no_action:true,tenant_isolation:true,duplicate_tick_once:true,reload:true}));
  }
 
 }

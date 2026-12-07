@@ -14,7 +14,7 @@ CREATE TABLE crm_activity_automation_import_results (
  tenant TEXT NOT NULL,
  job_id TEXT NOT NULL,
  version INTEGER NOT NULL CHECK(version>0),
- outcome TEXT NOT NULL CHECK(outcome IN ('completed','partial','cancelled')),
+ outcome TEXT NOT NULL CHECK(outcome IN ('completed','partial','rejected','cancelled')),
  total_rows INTEGER NOT NULL CHECK(total_rows BETWEEN 1 AND 100000),
  succeeded_rows INTEGER NOT NULL CHECK(succeeded_rows BETWEEN 0 AND total_rows),
  invalid_rows INTEGER NOT NULL CHECK(invalid_rows BETWEEN 0 AND total_rows-succeeded_rows),
@@ -25,7 +25,8 @@ CREATE TABLE crm_activity_automation_import_results (
  FOREIGN KEY(tenant,job_id) REFERENCES crm_customer_data_import_jobs(tenant,id),
  FOREIGN KEY(tenant,receipt_key) REFERENCES crm_customer_data_operation_receipts(tenant,key),
  CHECK(outcome='cancelled' OR (checkpoint=total_rows AND succeeded_rows+invalid_rows=total_rows
- AND ((outcome='completed' AND invalid_rows=0) OR (outcome='partial' AND invalid_rows>0))))
+ AND ((outcome='completed' AND invalid_rows=0) OR (outcome='partial' AND invalid_rows>0 AND succeeded_rows>0)
+ OR (outcome='rejected' AND invalid_rows=total_rows))))
 );
 CREATE INDEX crm_automation_import_result_tenant ON crm_activity_automation_import_results(tenant,seq);
 CREATE TRIGGER crm_activity_automation_import_result_receipt
@@ -36,6 +37,7 @@ CREATE TRIGGER crm_activity_automation_import_result_receipt
  (tenant,job_id,version,outcome,total_rows,succeeded_rows,invalid_rows,checkpoint,original_request_id,receipt_key)
  SELECT j.tenant,j.id,j.version,
  CASE WHEN j.status='cancelled' THEN 'cancelled'
+ WHEN json_extract(j.state,'$.invalid_rows')=json_extract(j.state,'$.total_rows') THEN 'rejected'
  WHEN json_extract(j.state,'$.invalid_rows')>0 THEN 'partial' ELSE 'completed' END,
  json_extract(j.state,'$.total_rows'),json_extract(j.state,'$.succeeded_rows'),
  json_extract(j.state,'$.invalid_rows'),json_extract(j.state,'$.checkpoint_row_position'),
@@ -47,6 +49,20 @@ CREATE TRIGGER crm_activity_automation_import_result_receipt
  AND json_extract(NEW.result_state,'$.checkpoint')=json_extract(j.state,'$.checkpoint_row_position'))
  OR (NEW.operation='import.job.cancel' AND j.status='cancelled'));
  END;
+CREATE TRIGGER crm_activity_automation_import_result_guard
+ BEFORE INSERT ON crm_activity_automation_import_results
+ WHEN NOT EXISTS(SELECT 1 FROM crm_customer_data_operation_receipts q
+ JOIN crm_customer_data_import_jobs j ON j.tenant=q.tenant AND j.id=json_extract(q.result_state,'$.job_id')
+ WHERE q.tenant=NEW.tenant AND q.key=NEW.receipt_key AND q.original_request_id=NEW.original_request_id
+ AND j.id=NEW.job_id AND j.version=NEW.version AND j.request_id=q.original_request_id
+ AND NEW.total_rows=json_extract(j.state,'$.total_rows')
+ AND NEW.succeeded_rows=json_extract(j.state,'$.succeeded_rows')
+ AND NEW.invalid_rows=json_extract(j.state,'$.invalid_rows')
+ AND NEW.checkpoint=json_extract(j.state,'$.checkpoint_row_position')
+ AND ((q.operation='import.execution.start' AND j.status='completed' AND NEW.outcome<>'cancelled'
+ AND json_extract(q.result_state,'$.checkpoint')=NEW.checkpoint)
+ OR (q.operation='import.job.cancel' AND j.status='cancelled' AND NEW.outcome='cancelled')))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_RESULT_INVALID'); END;
 CREATE TRIGGER crm_activity_automation_import_result_no_update
  BEFORE UPDATE ON crm_activity_automation_import_results
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_RESULT_IMMUTABLE'); END;

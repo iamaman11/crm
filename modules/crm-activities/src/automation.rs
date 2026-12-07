@@ -237,7 +237,7 @@ impl ConditionPredicate {
                 self.integer_operand.is_none()
                     && matches!(
                         self.text_operand.as_deref(),
-                        Some("completed" | "partial" | "cancelled")
+                        Some("completed" | "partial" | "rejected" | "cancelled")
                     )
             }
             (
@@ -794,9 +794,15 @@ impl AutomationRule {
                     }
                     "partial" => {
                         facts.checkpoint == facts.total_rows
+                            && facts.succeeded_rows > 0
                             && facts.invalid_rows > 0
                             && facts.succeeded_rows.checked_add(facts.invalid_rows)
                                 == Some(facts.total_rows)
+                    }
+                    "rejected" => {
+                        facts.checkpoint == facts.total_rows
+                            && facts.invalid_rows == facts.total_rows
+                            && facts.succeeded_rows == 0
                     }
                     "cancelled" => true,
                     _ => false,
