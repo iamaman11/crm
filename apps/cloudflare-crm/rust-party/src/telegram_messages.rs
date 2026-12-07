@@ -695,7 +695,7 @@ pub(crate) async fn recover_reply_receipt(
     validate_reply_input(key, "receipt")?;
     super::telegram_inbox::get_conversation(env, actor, conversation_id).await?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
-    let access = super::telegram_accounts::read_grant_exists();
+    let access = super::telegram_accounts::read_grant_exists("?");
     let sql = format!(
         "SELECT r.original_request_id,CAST(r.resource_version AS TEXT) AS version \
          FROM crm_telegram_mutation_receipts r JOIN crm_telegram_outbox o \

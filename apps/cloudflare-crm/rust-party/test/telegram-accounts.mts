@@ -702,7 +702,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const runtime = "service:telegram-runtime";
   for (const [id, peer, name] of [
     [conversationId, "801", "Inbox fixture primary"],
-    [anotherConversation, "802", "Inbox fixture second"],
+    [anotherConversation, "802", "Inbox fixture second native-a@example.test"],
   ] as const) {
     const req = randomUUID();
     await sql("INSERT INTO crm_telegram_conversations " +
@@ -851,11 +851,69 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.deepEqual(channelParty.body.entries.map(row=>row.target.value),[linkInput.draftId]);
   const channelSearch = await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{search:"Inbox fixture primary"});
   assert.deepEqual(channelSearch.body.entries.map(row=>row.target.value),[conversationId]);
+  // Search text must never occupy the signed actor's SQL binding.
+  const identitySearch="native-a@example.test";
+  const authorizedIdentitySearch=await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{search:identitySearch});
+  assert.ok(authorizedIdentitySearch.body.entries.some(row=>
+    row.target.case==="telegramConversationId"&&row.target.value===anotherConversation));
+  for(const token of [owner,tenantB]){
+    const unauthorizedIdentitySearch=await fixtureRpc(dispatch,inbox.listChannelInbox,token,{search:identitySearch});
+    assert.ok(!unauthorizedIdentitySearch.body.entries.some(row=>
+      row.target.case==="telegramConversationId"&&row.target.value===anotherConversation),
+      "searching for an authorized identity cannot confer its Telegram READ grant");
+  }
   const channelForeign = await fixtureRpc(dispatch,inbox.listChannelInbox,tenantB,{search:emailId});
   assert.deepEqual(channelForeign.body.entries,[]);
   const channelRevoked = await fixtureRpc(dispatch,inbox.listChannelInbox,emailReaderJwt,{search:emailId});
   assert.deepEqual(channelRevoked.body.entries,[]);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),beforeIndexAudit);
+
+  // Representative signed D1 scale: many independent roots plus a deep,
+  // reverse-arrival chain. Measure real queries; these are fixture sizes,
+  // not application limits. No plaintext index and no sleep.
+  const scaleIds=Array.from({length:32},(_,index)=>"<scale-"+index+"-"+randomUUID()+"@example.test>");
+  const scaleRoots=Array.from({length:32},(_,index)=>"<root-"+index+"-"+randomUUID()+"@example.test>");
+  let scaleLatest="";
+  for(let index=scaleIds.length-1;index>=0;index--){
+    const id=scaleIds[index];
+    assert.ok(id);
+    const previous=scaleIds[index-1];
+    const key=await seedObservation(id,previous?[previous]:[],String(1000+index),"Scale chain");
+    if(index===scaleIds.length-1)scaleLatest=key;
+  }
+  for(const [index,id] of scaleRoots.entries()){
+    await seedObservation(id,[],String(2000+index),"Scale root");
+  }
+  const scaleAudit=Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n);
+  const started=performance.now();
+  const scaleThreads=new Set<string>();
+  let scaleToken="",scalePages=0;
+  do{
+    const page=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
+      accountId:emailId,page:{pageSize:7,pageToken:scaleToken},
+    });
+    for(const thread of page.body.threads){
+      assert.ok(!scaleThreads.has(thread.threadId),"thread pagination must not repeat a root");
+      scaleThreads.add(thread.threadId);
+      if(thread.latestObservation?.observationId===scaleLatest)assert.equal(thread.messageCount,32n);
+    }
+    const next=page.body.pageInfo?.nextPageToken??"";
+    assert.ok(!next||next!==scaleToken,"thread cursor must advance");
+    scaleToken=next;
+    scalePages++;
+  }while(scaleToken);
+  assert.equal(scaleThreads.size,38,"five existing threads plus 32 roots and one resolved chain");
+  const listElapsed=Math.round(performance.now()-started);
+  const detailStarted=performance.now();
+  const scaleDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
+    accountId:emailId,observationId:scaleLatest,
+  });
+  assert.equal(scaleDetail.body.threadMessages.length,32);
+  assert.equal(scaleDetail.body.rootMessageId,scaleIds[0]);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),scaleAudit);
+  console.log(JSON.stringify({event:"crm.native-communications-email-scale",result:"PASS",
+    added_observations:64,chain_messages:32,threads:scaleThreads.size,pages:scalePages,
+    list_elapsed_ms:listElapsed,detail_elapsed_ms:Math.round(performance.now()-detailStarted)}));
 
   // Seed a synthetic provider observation using the same account-scoped
   // authenticated encryption as the owner. The D1 trigger issues the permit.

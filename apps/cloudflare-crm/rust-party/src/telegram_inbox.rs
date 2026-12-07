@@ -128,7 +128,7 @@ pub async fn list_conversations(
         ConversationId::try_new(id).map_err(|_| OwnerConnectionError::InvalidInput)?;
     }
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "SELECT {CONVERSATION_COLUMNS} FROM crm_telegram_conversations c \
          JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
@@ -261,7 +261,7 @@ pub async fn list_channel_inbox(
         }
     }
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?2");
     let email_threads =
         super::email_inbox::thread_projection(super::email_inbox::ThreadProjectionScope::Tenant);
     let sql = format!(
@@ -342,7 +342,7 @@ pub async fn get_conversation(
     conversation_id: &ConversationId,
 ) -> Result<ConversationView> {
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "SELECT {CONVERSATION_COLUMNS} FROM crm_telegram_conversations c \
          JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
@@ -437,7 +437,7 @@ pub async fn list_messages(
     // Unknown and inaccessible direct URLs receive the same denial.
     get_conversation(env, actor, conversation_id).await?;
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     // ACL is applied inside the statement before pagination and decryption.
     // A provider message may have been observed before its exact receipt.
     // Project the late acceptance without rewriting the original observation
@@ -558,7 +558,7 @@ pub async fn get_outbox(
     crm_communications::OutboxId::try_new(outbox_id)
         .map_err(|_| OwnerConnectionError::InvalidInput)?;
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "SELECT 'outbox' AS kind,o.outbox_id AS id,'outbox:'||o.outbox_id AS sort_id,\
          CAST(o.created_at AS TEXT) AS sort_at,o.account_id,o.conversation_id,\
@@ -759,7 +759,7 @@ pub async fn link_party(
     let next = expected_version
         .checked_add(1)
         .ok_or(OwnerConnectionError::VersionConflict)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "UPDATE crm_telegram_conversations AS c SET party_id=?,contact_point_id=?,\
          party_link_source='manual_review',version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
@@ -850,7 +850,7 @@ pub async fn assign_conversation(
     let next = expected_version
         .checked_add(1)
         .ok_or(OwnerConnectionError::VersionConflict)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "UPDATE crm_telegram_conversations AS c SET assigned_kind=?,assigned_id=?,\
          version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,\
@@ -935,7 +935,7 @@ pub async fn mark_conversation_read(
     let next = expected_version
         .checked_add(1)
         .ok_or(OwnerConnectionError::VersionConflict)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "UPDATE crm_telegram_conversations AS c SET unread_count=0,version=version+1,\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,\
