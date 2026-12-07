@@ -174,7 +174,9 @@ pub(super) fn prepare_approved_disclosure(
     )
 }
 
-pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<PartyRelationship>> {
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<PartyRelationship>> {
     result
         .results::<Row>()?
         .into_iter()

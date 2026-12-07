@@ -1906,10 +1906,9 @@ pub(super) async fn saved_privacy_export(
     else {
         return Ok(None);
     };
-    let reference = crm_customer_privacy::decode_access_export_reference(
-        row.reference_state.as_bytes(),
-    )
-    .map_err(sdk_error)?;
+    let reference =
+        crm_customer_privacy::decode_access_export_reference(row.reference_state.as_bytes())
+            .map_err(sdk_error)?;
     let invalid = || worker::Error::RustError("PRIVACY_EXPORT_INTEGRITY_FAILED".into());
     let artifact = reference.artifact().ok_or_else(invalid)?;
     let hash: [u8; 32] = Sha256::digest(row.payload.as_bytes()).into();
@@ -1935,9 +1934,7 @@ pub(super) async fn persist_privacy_export(
     payload: &str,
     trace: &str,
 ) -> Result<std::result::Result<(SavedPrivacyExport, bool), parties::MutationFailure>> {
-    use crm_customer_privacy::{
-        ACCESS_EXPORT_MANIFEST_MEDIA_TYPE, encode_access_export_reference,
-    };
+    use crm_customer_privacy::{ACCESS_EXPORT_MANIFEST_MEDIA_TYPE, encode_access_export_reference};
     let job_id = reference.export_job_id().clone();
     let file_id = crm_module_sdk::FileId::try_new(format!(
         "privacy-export-artifact-{}",
@@ -1967,9 +1964,9 @@ pub(super) async fn persist_privacy_export(
     {
         return Ok(Err(precondition("PRIVACY_EXPORT_ARTIFACT_TOO_LARGE")));
     }
-    let artifact = reference.artifact().ok_or_else(|| {
-        worker::Error::RustError("PRIVACY_EXPORT_ARTIFACT_MISSING".into())
-    })?;
+    let artifact = reference
+        .artifact()
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_EXPORT_ARTIFACT_MISSING".into()))?;
     let result = bind(
         db,
         "INSERT INTO crm_customer_data_privacy_exports
@@ -2005,7 +2002,9 @@ pub(super) async fn persist_privacy_export(
         return Ok(Ok((saved, !applied)));
     }
     if result.is_err() {
-        return Ok(Err(precondition("PRIVACY_EXPORT_WRITE_UNCONFIRMED_OR_REVOKED")));
+        return Ok(Err(precondition(
+            "PRIVACY_EXPORT_WRITE_UNCONFIRMED_OR_REVOKED",
+        )));
     }
     Ok(Err(precondition("PRIVACY_EXPORT_AUTHORIZATION_CHANGED")))
 }

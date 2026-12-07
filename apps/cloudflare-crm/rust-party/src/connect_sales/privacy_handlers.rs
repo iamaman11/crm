@@ -63,9 +63,7 @@ impl PrivacyV2Service {
                     .parties
                     .into_iter()
                     .find(|association| association.party_id == subject_id)
-                    .ok_or_else(|| {
-                        ConnectError::internal("Privacy account association missing")
-                    })?;
+                    .ok_or_else(|| ConnectError::internal("Privacy account association missing"))?;
                 Ok(privacy_wire::PrivacyAccountAssociationDisclosure {
                     account_id: wire.account_id,
                     source_version: wire.version,
@@ -81,9 +79,10 @@ impl PrivacyV2Service {
             .map(|relationship| {
                 let wire = RelationshipV2Service::convert(relationship)?;
                 let subject_is_from = wire.from_party_id == subject_id;
-                let kind = wire.r#type.as_option().ok_or_else(|| {
-                    ConnectError::internal("Privacy relationship type missing")
-                })?;
+                let kind = wire
+                    .r#type
+                    .as_option()
+                    .ok_or_else(|| ConnectError::internal("Privacy relationship type missing"))?;
                 Ok(privacy_wire::PrivacyRelationshipDisclosure {
                     relationship_id: wire.relationship_id,
                     source_version: wire.version,
@@ -1319,35 +1318,40 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, privacy_wire::SavePrivacyExportRequest>,
     ) -> ServiceResult<privacy_wire::SavePrivacyExportResponse> {
-        use crm_customer_privacy::PrivacyAccessExportReference;
         use super::super::customer_data_operations_jobs as exports;
+        use crm_customer_privacy::PrivacyAccessExportReference;
         let input = req.to_owned_message();
         let id = Self::id(&input.case_id)?;
         let version = u64::try_from(input.expected_case_version)
             .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
         if version == 0 || input.plan_digest.len() != 32 {
-            return Err(ConnectError::invalid_argument("PRIVACY_EXPORT_INPUT_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "PRIVACY_EXPORT_INPUT_INVALID",
+            ));
         }
         let db = self.d1()?;
         let review = customer_privacy::reviewed_plan(&db, &self.actor, id.as_str())
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .map_err(|failure| failure.connect("SavePrivacyExport", &self.request_id))?;
-        if review.case.version() != version || review.plan.digest().as_slice() != input.plan_digest {
-            return Err(ConnectError::aborted("PRIVACY_EXPORT_APPROVED_PLAN_CONFLICT"));
+        if review.case.version() != version || review.plan.digest().as_slice() != input.plan_digest
+        {
+            return Err(ConnectError::aborted(
+                "PRIVACY_EXPORT_APPROVED_PLAN_CONFLICT",
+            ));
         }
         let manifest = review
             .contact_disclosure_manifest()
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-            .ok_or_else(|| ConnectError::failed_precondition("PRIVACY_EXPORT_APPROVED_PLAN_REQUIRED"))?;
+            .ok_or_else(|| {
+                ConnectError::failed_precondition("PRIVACY_EXPORT_APPROVED_PLAN_REQUIRED")
+            })?;
         let approval = review.approved_retention.as_ref().ok_or_else(|| {
             ConnectError::failed_precondition("PRIVACY_EXPORT_APPROVED_PLAN_REQUIRED")
         })?;
-        let reference = PrivacyAccessExportReference::prepare(
-            manifest,
-            approval.evaluated_at_unix_nanos(),
-        )
-        .map_err(|_| ConnectError::internal("PRIVACY_EXPORT_REFERENCE_INVALID"))?;
+        let reference =
+            PrivacyAccessExportReference::prepare(manifest, approval.evaluated_at_unix_nanos())
+                .map_err(|_| ConnectError::internal("PRIVACY_EXPORT_REFERENCE_INVALID"))?;
         let existing = exports::saved_privacy_export(&db, &self.actor, version, &reference)
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
@@ -1379,20 +1383,21 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .map_err(|failure| failure.connect("SavePrivacyExport", &self.request_id))?
         };
-        let bundle: privacy_wire::PrivacyDisclosureBundle =
-            serde_json::from_str(&file.payload)
-                .map_err(|_| ConnectError::internal("PRIVACY_EXPORT_JSON_INVALID"))?;
+        let bundle: privacy_wire::PrivacyDisclosureBundle = serde_json::from_str(&file.payload)
+            .map_err(|_| ConnectError::internal("PRIVACY_EXPORT_JSON_INVALID"))?;
         if bundle.case_id != id.as_str()
             || bundle.case_version != input.expected_case_version
             || bundle.plan_digest != input.plan_digest
             || bundle.approval_retention_digest != approval.digest().as_slice()
             || bundle.manifest_digest != file.reference.manifest().digest().as_slice()
-            || bundle.disclosed_item_count as usize
-                + bundle.unresolved_items.len() != file.reference.manifest().items().len()
+            || bundle.disclosed_item_count as usize + bundle.unresolved_items.len()
+                != file.reference.manifest().items().len()
         {
             return Err(ConnectError::internal("PRIVACY_EXPORT_PAYLOAD_INVALID"));
         }
-        let artifact = file.reference.artifact()
+        let artifact = file
+            .reference
+            .artifact()
             .ok_or_else(|| ConnectError::internal("PRIVACY_EXPORT_ARTIFACT_MISSING"))?;
         RpcResponse::ok(privacy_wire::SavePrivacyExportResponse {
             export_job_id: file.reference.export_job_id().as_str().to_owned(),
@@ -1523,9 +1528,13 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let completed_targets =
-            u32::try_from(contact_targets.iter().filter(|target| target.completed).count())
-                .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?;
+        let completed_targets = u32::try_from(
+            contact_targets
+                .iter()
+                .filter(|target| target.completed)
+                .count(),
+        )
+        .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?;
         let remaining_targets = u32::try_from(contact_targets.len())
             .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?
             - completed_targets;
