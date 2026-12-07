@@ -886,16 +886,13 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         .map_err(|failure| failure.connect("GetOwnPrivacyScopeCapture", &self.request_id))?;
         let comparison = if input.compare_current {
             if let Some(saved) = saved.as_ref() {
-                let compared = customer_privacy::compare_scope_capture(
-                    &self.d1()?,
-                    &self.actor,
-                    saved,
-                )
-                .await
-                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-                .map_err(|failure| {
-                    failure.connect("GetOwnPrivacyScopeCapture", &self.request_id)
-                })?;
+                let compared =
+                    customer_privacy::compare_scope_capture(&self.d1()?, &self.actor, saved)
+                        .await
+                        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                        .map_err(|failure| {
+                            failure.connect("GetOwnPrivacyScopeCapture", &self.request_id)
+                        })?;
                 Some(privacy_wire::PrivacyScopeComparison {
                     unchanged: compared.unchanged(),
                     added_resources: compared.added,

@@ -1339,8 +1339,18 @@ pub(super) async fn compare_scope_capture(
         .map(|hold| Ok((hold.hold_id().as_str(), encode_hold(hold)?)))
         .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
     Ok(Ok(ScopeComparison {
-        added: count(after.keys().filter(|key| !before.contains_key(*key)).count())?,
-        removed: count(before.keys().filter(|key| !after.contains_key(*key)).count())?,
+        added: count(
+            after
+                .keys()
+                .filter(|key| !before.contains_key(*key))
+                .count(),
+        )?,
+        removed: count(
+            before
+                .keys()
+                .filter(|key| !after.contains_key(*key))
+                .count(),
+        )?,
         changed: count(
             before
                 .iter()

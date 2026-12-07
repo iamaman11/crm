@@ -404,8 +404,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(sameCapture.comparison?.executionAuthorized,false);
  assert.deepEqual(sameCapture.comparison?.partialOwnerModuleIds,["crm.customer-data-operations","crm.customer-enrichment"]);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeComparison);
- await sendFixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId,compareCurrent:true},403);
- await sendFixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId,compareCurrent:true},404);
+ assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId,compareCurrent:true})).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId,compareCurrent:true})).body.code,"not_found");
  assert.equal(recoveredCapture.confirmedMutation?.originalRequestId,captured.body.receipt?.originalRequestId);
  assert.equal(recoveredCapture.confirmedMutation?.resourceVersion,1n);
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId})).body.code,"permission_denied");
@@ -492,6 +492,17 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    x.retentionPolicyId==="crm.identity_resolution.merge_lineage"));
  assert.ok(!afterUndo.resources.some(x=>x.resourceId===relatedParty),
    "No counterparty identifier disclosed after unmerge");
+ const beforeLineageCompare=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+ const lineageCompare=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   captureId,compareCurrent:true})).body;
+ assert.deepEqual(lineageCompare.capture,captured.body.capture);
+ assert.equal(lineageCompare.comparison?.unchanged,false);
+ assert.equal(lineageCompare.comparison?.addedResources,1);
+ assert.ok(lineageCompare.comparison?.changedOwnerModuleIds.includes("crm.identity-resolution"));
+ assert.equal(lineageCompare.comparison?.executionAuthorized,false);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeLineageCompare);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-scope-comparison",result:"PASS",
+   exact_capture:true,read_only:true,hold_change:true,new_lineage:true,tenant_isolation:true,execution_authorized:false}));
  const r4Cancelled=await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
    caseId:ownCaseId,
    precondition:{expectedVersion:3n,idempotencyKey:"r4-privacy-cancel-after-verify"}

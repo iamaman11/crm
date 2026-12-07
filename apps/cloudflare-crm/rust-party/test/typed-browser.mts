@@ -2567,9 +2567,15 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toBeVisible();
    await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toBeVisible();
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",tenantA,scopeCaptureId))[0]).n,1);
+   const auditBeforeCompare=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await page.getByRole("button",{name:"Сверить сохранённый состав с текущими данными",exact:true}).click();
+   await expect(page.getByText("Сохранённый состав изменился. Перед планированием требуется новое наблюдение.",{exact:true})).toBeVisible();
+   await expect(page.getByText("Изменились действующие Legal Hold.",{exact:true})).toBeVisible();
+   await expect(page.getByText("Сверка не разрешает исполнение полного плана.",{exact:true})).toBeVisible();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),auditBeforeCompare);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
-   checkpoint("W8 Legal Hold place/release, reload, live and immutable captured scope, D1 versions and audit, original Party unchanged");
+   checkpoint("W8 Legal Hold place/release, reload, live and immutable captured scope comparison, D1 versions and audit, original Party unchanged");
 
    const beforePrivacyExports=new Set((await sql("SELECT id FROM crm_privacy_case_records WHERE tenant=?",tenantA)).map(x=>x.id));
    await page.getByRole("button",{name:"Новое обращение",exact:true}).click();
