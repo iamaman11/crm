@@ -3177,6 +3177,8 @@ async fn privacy_source_row_inventory(
         unbound: u64,
         artifacts: u64,
         artifact_chunks: u64,
+        bindings: u64,
+        binding_versions: u64,
     }
     // Read the same owner roots independently of paged joins. Only a
     // completeness flag is exposed, not other subjects' counts or IDs.
@@ -3190,7 +3192,9 @@ async fn privacy_source_row_inventory(
                WHERE a.tenant=?1 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_import_jobs j
                  WHERE j.tenant=a.tenant AND j.artifact_id=a.id)) AS unbound,
              (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1) AS artifacts,
-             (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks",
+             (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks,
+             (SELECT COUNT(*) FROM crm_party_source_identities WHERE tenant=?1) AS bindings,
+             (SELECT COALESCE(SUM(party_version),0) FROM crm_party_source_identities WHERE tenant=?1) AS binding_versions",
             &[JsValue::from_str(tenant)],
         )?
         .first::<SourceCensus>(None)
@@ -3332,6 +3336,8 @@ async fn privacy_source_row_inventory(
         || before.unbound != after.unbound
         || before.artifacts != after.artifacts
         || before.artifact_chunks != after.artifact_chunks
+        || before.bindings != after.bindings
+        || before.binding_versions != after.binding_versions
         || observed_jobs != after.jobs
         || observed_versions != after.job_versions
     {
@@ -3350,12 +3356,10 @@ async fn privacy_source_row_inventory(
     })
 }
 
-/// A deliberately partial, reference-only inventory. Completed import rows,
-/// prepared rows with existing exact source identity, invalid diagnostics
-/// addressing a known source identity, and export selection/execution items
-/// have subject references, as do exact confirmed source rows. Unbound
-/// uploads and unresolved identities remain outside scope. Only a
-/// subject-bound export job and artifact may be emitted in their entirety.
+/// Reference-only inventory of original Customer Data owner records.
+/// Shared objects have opaque subject references rather than raw IDs.
+/// Unbound uploads or unresolved source rows prevent a complete proof.
+/// Scope completeness is not authority to disclose or destroy shared bytes.
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -3563,11 +3567,47 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
+            let emitted = row.execution.chunk_index.is_some();
             resources.extend(privacy_export_execution_inventory(
                 tenant,
                 &item,
                 row.execution,
             )?);
+            let job = read_export_job(db, tenant, &row.job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            if job.job_id().as_str() != row.job_id {
+                return Err(invalid());
+            }
+            if job.specification().scope().privacy_subject().is_none() {
+                resources.push(privacy_shared_reference(
+                    tenant,
+                    party_id,
+                    "export-job-reference",
+                    &row.job_id,
+                    u64::try_from(job.version()).map_err(|_| invalid())?,
+                    &selection_retention,
+                )?);
+                if emitted {
+                    if let Some(artifact) = job.artifact() {
+                        resources.push(privacy_shared_reference(
+                            tenant,
+                            party_id,
+                            "export-artifact-reference",
+                            artifact.artifact_id().as_str(),
+                            1,
+                            &selection_retention,
+                        )?);
+                    }
+                }
+            } else if job
+                .specification()
+                .scope()
+                .privacy_subject()
+                .is_some_and(|subject| subject.party_id().as_str() != party_id)
+            {
+                return Err(invalid());
+            }
             subject_exports.insert(row.job_id.clone());
             after_job = row.job_id;
         }
@@ -3912,9 +3952,10 @@ pub(super) async fn privacy_scope_inventory(
         }
     }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let complete = !source.unresolved_source_data;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "customer-data-subject-reference-preview-v6",
+            "customer-data-subject-reference-preview-v7",
             tenant,
             party_id,
             import_cursor,
@@ -3931,7 +3972,7 @@ pub(super) async fn privacy_scope_inventory(
         .map_err(|_| invalid())?,
     )
     .into();
-    let proof = ContributionCompletenessProof::new(false, pages, count, count, digest)
+    let proof = ContributionCompletenessProof::new(complete, pages, count, count, digest)
         .map_err(|_| invalid())?;
     Ok((resources, proof))
 }

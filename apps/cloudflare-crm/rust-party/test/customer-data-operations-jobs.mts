@@ -824,6 +824,30 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:inboundKey},
   })).body.checkpoint;
   assert.equal(inbound?.sequence,1n);
+  const contact=ContactPointService.method,privacy=PrivacyCaseService.method;
+  const contactPointId="privacy-data-contact";
+  await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+    contactPointId,partyId:ownParty,kind:1,value:"privacy-data-admin@example.test",preferred:false,
+    precondition:{idempotencyKey:"privacy-data-contact-create"},
+  });
+  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+    contactPointId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-contact-verify"},
+  });
+  const caseId="privacy-data-case";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId,kind:2,precondition:{idempotencyKey:"privacy-data-case-create"},
+  });
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-case-submit"},
+  });
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId,partyId:ownParty,contactPointId,
+    precondition:{expectedVersion:2n,idempotencyKey:"privacy-data-case-verify"},
+  });
+  const knownScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+  assert.equal(knownScope.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,false,
+    "Fully attributed local source rows and receipts prove owner scope");
+  assert.equal(knownScope.complete,false,"Owner completeness is not an approved global snapshot");
   // A second validation-only job has the same authoritative source identity
   // for two existing subjects and a third as-yet-unresolved identifier.
   const secondBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
@@ -873,26 +897,6 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const ownSelection=selection.find(row=>row.party_id===ownParty);
   const otherSelection=selection.find(row=>row.party_id===other.party_id);
   assert.ok(ownSelection&&otherSelection);
-  const contact=ContactPointService.method,privacy=PrivacyCaseService.method;
-  const contactPointId="privacy-data-contact";
-  await fixtureRpc(dispatch,contact.createContactPoint,admin,{
-    contactPointId,partyId:ownParty,kind:1,value:"privacy-data-admin@example.test",preferred:false,
-    precondition:{idempotencyKey:"privacy-data-contact-create"},
-  });
-  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
-    contactPointId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-contact-verify"},
-  });
-  const caseId="privacy-data-case";
-  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
-    caseId,kind:2,precondition:{idempotencyKey:"privacy-data-case-create"},
-  });
-  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
-    caseId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-case-submit"},
-  });
-  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
-    caseId,partyId:ownParty,contactPointId,
-    precondition:{expectedVersion:2n,idempotencyKey:"privacy-data-case-verify"},
-  });
   const outbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
   const ownOutbound=outbound.find(record=>record.partyId===ownParty);
   const otherOutbound=outbound.find(record=>record.partyId===other.party_id);
@@ -978,7 +982,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     (String(row.operation).startsWith("import.")&&sourceJobs.includes(String(row.job_id)))||
     (String(row.operation).startsWith("export.")&&row.job_id===exportJob.exportJobId));
   assert.ok(ownReceipts.length>0);
-  assert.equal(owner.resourceCount,13+sourceJobs.length+sourceArtifacts.length+ownReceipts.length);
+  assert.equal(owner.resourceCount,15+sourceJobs.length+sourceArtifacts.length+ownReceipts.length);
   assert.deepEqual(resources.map(row=>({type:row.resourceType,id:row.resourceId,version:Number(row.resourceVersion)})).sort(sortEvidence),[
     ...[job,preparedJob,conflictJob,unvalidatedJob].map(j=>({type:"crm.customer-data-operations.import-job-reference",
       id:sharedRef(ownParty,"import-job-reference",j.importJobId),version:Number(j.version)})),
@@ -986,6 +990,10 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
       id:sharedRef(ownParty,"source-artifact-reference",id),version:1})),
     ...ownReceipts.map(row=>({type:"crm.customer-data-operations.operation-receipt-reference",
       id:sharedRef(ownParty,"operation-receipt-reference",String(row.key)),version:1})),
+    {type:"crm.customer-data-operations.export-job-reference",
+      id:sharedRef(ownParty,"export-job-reference",exportJob.exportJobId),version:Number(exportJob.version)},
+    {type:"crm.customer-data-operations.export-artifact-reference",
+      id:sharedRef(ownParty,"export-artifact-reference",exportJob.artifactId),version:1},
     ...sourceJobs.map(id=>({type:"crm.customer-data-operations.import-source-row",id:sourceRowRef(id,1),version:1})),
     {type:"crm.customer-data-operations.export-execution-outcome",id:String(ownExecution.outcome_id),version:1},
     {type:"crm.customer-data-operations.export-execution-stage",id:String(ownExecution.stage_id),version:1},
@@ -1022,6 +1030,13 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual({...repeated,holdEvaluatedAtUnixNanos:preview.holdEvaluatedAtUnixNanos},preview);
   assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,viewer,{caseId})).body.code,"permission_denied");
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
+  // An unbound upload is not attributed from a display name or leaked as a
+  // subject artifact. It keeps discovery incomplete until classified.
+  const unboundArtifact=await uploadArtifact(dispatch,admin,bytes,"privacy-data-unbound");
+  const withUnbound=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+  assert.equal(withUnbound.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,true);
+  assert.ok(!withUnbound.resources.some(row=>row.resourceId===unboundArtifact||
+    row.resourceId===sharedRef(ownParty,"source-artifact-reference",unboundArtifact)));
   // Reuse the durable export owner, but select only the verified Party.
   const scopeExport={exportJobId:"privacy-data-own-export",kindFilter:PartyExportKind.PERSON,maximumResources:1,
     privacyCaseId:caseId,expectedPrivacyCaseVersion:3n,precondition:{idempotencyKey:"privacy-data-own-export-create"}};
