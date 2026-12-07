@@ -1277,9 +1277,7 @@ impl ScopeComparison {
 // Finalize the canonical aggregation from the immutable saved observation,
 // not from an unverified caller-provided list. The comparison is read-only;
 // neither the aggregate nor its digest authorizes an owner mutation.
-fn finalize_observed_scope(
-    preview: &ScopePreview,
-) -> Result<crm_customer_privacy::ScopeSnapshot> {
+fn finalize_observed_scope(preview: &ScopePreview) -> Result<crm_customer_privacy::ScopeSnapshot> {
     let invalid = || worker::Error::RustError("PRIVACY_SCOPE_FINALIZATION_INVALID".into());
     let subject = preview.case.subject_binding().ok_or_else(invalid)?;
     let registry = OwnerScopeRegistry::canonical_v2().map_err(|_| invalid())?;
