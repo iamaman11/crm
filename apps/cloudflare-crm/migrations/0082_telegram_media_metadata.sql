@@ -85,7 +85,7 @@ CREATE VIEW crm_email_account_access AS
 CREATE TABLE crm_email_mutation_receipts (
   tenant TEXT NOT NULL REFERENCES crm_tenants(id),
   idempotency_key TEXT NOT NULL,
-  operation TEXT NOT NULL CHECK(operation IN ('account.create','grant.create','grant.revoke','draft.create')),
+  operation TEXT NOT NULL CHECK(operation IN ('account.create','grant.create','grant.revoke','draft.create','observation.read')),
   account_id TEXT NOT NULL,
   resource_id TEXT NOT NULL,
   resource_version INTEGER NOT NULL CHECK(resource_version>0),
@@ -279,6 +279,11 @@ CREATE TRIGGER crm_email_receipt_insert_guard BEFORE INSERT ON crm_email_mutatio
       AND d.version=NEW.resource_version AND d.actor_identity=NEW.actor_identity
       AND d.idempotency_key=NEW.idempotency_key AND d.payload_digest=NEW.payload_digest
       AND d.request_id=NEW.original_request_id))
+  OR (NEW.operation='observation.read' AND EXISTS (SELECT 1 FROM crm_email_read_marks m
+    WHERE m.tenant=NEW.tenant AND m.account_id=NEW.account_id AND m.message_key=NEW.resource_id
+      AND NEW.resource_version=1 AND m.actor_identity=NEW.actor_identity
+      AND m.idempotency_key=NEW.idempotency_key AND m.payload_digest=NEW.payload_digest
+      AND m.request_id=NEW.original_request_id))
  ) THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_RECEIPT_RESOURCE_MISMATCH') END;
 END;
 
@@ -348,6 +353,40 @@ CREATE TRIGGER crm_email_observation_reference_no_update BEFORE UPDATE ON crm_em
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE'); END;
 CREATE TRIGGER crm_email_observation_reference_no_delete BEFORE DELETE ON crm_email_observation_references
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE'); END;
+
+-- Explicit local read marker, scoped to the current human, not provider state.
+CREATE TABLE crm_email_read_marks (
+  tenant TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  message_key TEXT NOT NULL,
+  actor_identity TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
+  request_id TEXT NOT NULL,
+  PRIMARY KEY(tenant,account_id,message_key,actor_identity),
+  FOREIGN KEY(tenant,account_id,message_key) REFERENCES crm_email_observations(tenant,account_id,message_key)
+);
+CREATE TRIGGER crm_email_read_mark_guard BEFORE INSERT ON crm_email_read_marks BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_email_account_access x
+   WHERE x.tenant=NEW.tenant AND x.account_id=NEW.account_id AND x.identity=NEW.actor_identity)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_READ_SCOPE_INVALID') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_email_mutation_receipts r
+   WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;
+END;
+CREATE TRIGGER crm_email_read_mark_no_update BEFORE UPDATE ON crm_email_read_marks
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_READ_MARK_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_read_mark_no_delete BEFORE DELETE ON crm_email_read_marks
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_READ_MARK_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_read_mark_receipt AFTER INSERT ON crm_email_read_marks BEGIN
+ INSERT INTO crm_email_mutation_receipts(tenant,idempotency_key,operation,account_id,resource_id,
+   resource_version,actor_identity,payload_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idempotency_key,'observation.read',NEW.account_id,NEW.message_key,
+   1,NEW.actor_identity,NEW.payload_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.observation.read',
+   NEW.message_key,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
 
 -- Count durable SENDING fences, not claims, reads or guesses about delivery.
 -- Five post-upgrade fences per intent. Legacy pre-0082 attempts cannot be

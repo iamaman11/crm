@@ -21,7 +21,7 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   const body="Local browser email "+runId;
   const methods=EmailInboxService.method;
   const save=async(button:string,method:typeof methods.createEmailAccount|typeof methods.createEmailGrant|
-    typeof methods.createEmailDraft|typeof methods.revokeEmailGrant)=>{
+    typeof methods.createEmailDraft|typeof methods.revokeEmailGrant|typeof methods.markEmailObservationRead)=>{
     const response=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(method))&&r.request().method()==="POST");
     await page.getByRole("button",{name:button,exact:true}).click();
     await assertMutation(await response,method.name);
@@ -93,6 +93,10 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await page.getByText(rootBody,{exact:true}).waitFor();
   await page.getByText(childBody,{exact:true}).waitFor();
   checkpoint("W8A Email Inbox groups exact RFC references and opens complete thread");
+  const markResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(methods.markEmailObservationRead))&&r.request().method()==="POST");
+  await page.getByRole("button",{name:"Отметить прочитанным",exact:true}).first().click();
+  await assertMutation(await markResponse,methods.markEmailObservationRead.name);
+  await expect(page.getByText("Прочитано мной",{exact:true})).toHaveCount(1);
   await reloadDocument();
   await page.getByText(rootBody,{exact:true}).waitFor();
   await page.getByText(childBody,{exact:true}).waitFor();
@@ -102,7 +106,8 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),
     "Email thread detail must not overflow on mobile");
   await page.setViewportSize({width:1280,height:720});
-  checkpoint("W8A Email full thread survives reload and mobile layout");
+  await expect(page.getByText("Прочитано мной",{exact:true})).toHaveCount(1);
+  checkpoint("W8A Email full thread and local read state survive reload and mobile layout");
   await page.getByRole("textbox",{name:"Поиск писем",exact:true}).fill(rootBody.toUpperCase());
   await page.getByRole("textbox",{name:"Поиск писем",exact:true}).press("Enter");
   const contentHit=page.getByRole("button",{name:/Browser RFC thread.*Совпадение по содержимому/});
@@ -185,6 +190,6 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await viewerPage.getByRole("heading",{name:"Аккаунт недоступен по текущим правам",exact:true}).waitFor();
   await expect(viewerPage.getByText(body,{exact:true})).toHaveCount(0);
   const receipts=await sql("SELECT operation FROM crm_email_mutation_receipts WHERE tenant=? AND account_id=? ORDER BY operation",tenantA,accountId);
-  assert.deepEqual(receipts.map(row=>row.operation),["account.create","draft.create","grant.create","grant.revoke"]);
+  assert.deepEqual(receipts.map(row=>row.operation),["account.create","draft.create","grant.create","grant.revoke","observation.read"]);
   checkpoint("W8A Email local account, grant, encrypted draft, mobile, reload, viewer and tenant denial, revoke");
 }

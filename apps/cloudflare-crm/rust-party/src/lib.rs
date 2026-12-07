@@ -2577,6 +2577,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.EmailInboxService/MarkEmailObservationRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.communications.v2.EmailInboxService/GetEmailObservation",
         RpcPolicy {
             permission: RpcPermission::Read,

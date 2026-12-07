@@ -1657,6 +1657,7 @@ fn email_observation(
         observed_at: Some(required(timestamp_nanos(&item.observed_at))?).into(),
         root_message_id: item.root_message_id.clone(),
         thread_state: email_thread_state_wire(item.thread_state).into(),
+        read_by_me: item.read_by_me,
         ..Default::default()
     })
 }
@@ -1709,6 +1710,29 @@ fn email_thread_message(
 }
 
 impl telegram_wire::EmailInboxService for EmailInboxV2Service {
+    #[worker::send]
+    async fn mark_email_observation_read(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::MarkEmailObservationReadRequest>,
+    ) -> ServiceResult<telegram_wire::MarkEmailObservationReadResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let saved = crate::email_inbox::mark_observation_read(
+            &self.env,
+            &self.email_op(&key),
+            &email_id(&input.account_id)?,
+            &input.observation_id,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::MarkEmailObservationReadResponse {
+            observation_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn list_email_observations(
         &self,
@@ -1793,13 +1817,13 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         use crm_communications::EmailThreadResolution as R;
         use telegram_wire::EmailThreadState as S;
         let account = email_id(req.account_id)?;
-        let limit = inbox_page_size(req.thread_page.page_size)?;
+        let limit = inbox_page_size(req.page.page_size)?;
         let (item, resolution, thread_page) = crate::email_inbox::get_observation_thread(
             &self.env,
             &self.actor,
             &account,
             req.observation_id,
-            req.thread_page.page_token,
+            req.page.page_token,
             limit,
         )
         .await
@@ -1826,7 +1850,7 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             attachment_metadata_observed,
             attachments,
             thread_messages,
-            thread_page_info: Some(core_v2::PageInfo {
+            page_info: Some(core_v2::PageInfo {
                 next_page_token: thread_page.next_page_token.unwrap_or_default(),
                 ..Default::default()
             })

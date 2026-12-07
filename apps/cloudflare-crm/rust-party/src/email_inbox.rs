@@ -86,9 +86,9 @@ async fn lookup(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Stor
         "SELECT resource_id,CAST(resource_version AS TEXT) AS resource_version,operation,\
          payload_digest,original_request_id FROM crm_email_mutation_receipts r \
          WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idempotency_key=?3 \
-         AND ((r.operation='draft.create' AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+         AND ((r.operation IN ('draft.create','observation.read') AND EXISTS(SELECT 1 FROM crm_email_account_access x \
            WHERE x.tenant=r.tenant AND x.account_id=r.account_id AND x.identity=?2)) \
-         OR (r.operation<>'draft.create' AND EXISTS (SELECT 1 FROM crm_users \
+         OR (r.operation NOT IN ('draft.create','observation.read') AND EXISTS (SELECT 1 FROM crm_users \
            WHERE tenant_id=?1 AND email=?2 AND active=1 AND role='admin')))",
         &[j(&actor.tenant), j(&actor.identity), j(key)],
     )
@@ -840,6 +840,7 @@ pub struct ObservationView {
     pub attachments: Option<Vec<ObservationAttachmentView>>,
     pub thread_state: Option<ObservationThreadState>,
     pub root_message_id: Option<String>,
+    pub read_by_me: bool,
 }
 
 pub struct EmailThreadSummaryView {
@@ -1014,7 +1015,92 @@ async fn decode_observation(
         attachments,
         thread_state: None,
         root_message_id: None,
+        read_by_me: false,
     })
+}
+
+/// Read-only batch lookup of local reader marks. The live account access
+/// predicate also protects the metadata; callers recheck before returning.
+async fn read_marks(
+    db: &D1Database,
+    actor: &Actor,
+    account: &EmailAccountId,
+    keys: Vec<&str>,
+) -> Result<std::collections::BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct Mark {
+        message_key: String,
+    }
+    let keys = serde_json::to_string(&keys).map_err(|_| Error::Storage)?;
+    let rows = bind(
+        db,
+        "SELECT m.message_key FROM json_each(?4) k JOIN crm_email_read_marks m \
+         ON m.tenant=?1 AND m.account_id=?2 AND m.actor_identity=?3 AND m.message_key=k.value \
+         WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
+           WHERE x.tenant=m.tenant AND x.account_id=m.account_id AND x.identity=?3)",
+        &[j(&actor.tenant), j(account.as_str()), j(&actor.identity), j(&keys)],
+    )
+    .map_err(|_| Error::Storage)?
+    .all()
+    .await
+    .map_err(|_| Error::Storage)?
+    .results::<Mark>()
+    .map_err(|_| Error::Storage)?;
+    Ok(rows.into_iter().map(|row| row.message_key).collect())
+}
+
+/// Mark an observation explicitly; first insert is the sole version-1
+/// transition. Existing receipts recover lost responses without another write.
+pub async fn mark_observation_read(
+    env: &Env,
+    op: &Mutation<'_>,
+    account: &EmailAccountId,
+    message_key: &str,
+) -> Result<StoredReceipt> {
+    if !valid_observation_key(message_key) {
+        return Err(Error::Invalid);
+    }
+    let db = human_db(env, op.actor)?;
+    draft_access(&db, op.actor, account, false).await?;
+    let hash = digest(&["observation.read", account.as_str(), message_key]);
+    let validate = |saved: StoredReceipt| {
+        if saved.operation != "observation.read" || saved.payload_digest != hash {
+            Err(Error::Conflict)
+        } else {
+            Ok(saved)
+        }
+    };
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    let result = bind(
+        &db,
+        "INSERT INTO crm_email_read_marks(tenant,account_id,message_key,actor_identity,idempotency_key,payload_digest,request_id) \
+         SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM crm_email_observations o \
+           WHERE o.tenant=?1 AND o.account_id=?2 AND o.message_key=?3) \
+         AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=?1 AND x.account_id=?2 AND x.identity=?4) \
+         ON CONFLICT DO NOTHING",
+        &[
+            j(&op.actor.tenant),
+            j(account.as_str()),
+            j(message_key),
+            j(&op.actor.identity),
+            j(op.key),
+            j(&hash),
+            j(op.request_id),
+        ],
+    )
+    .map_err(|_| Error::Storage)?
+    .run()
+    .await;
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    draft_access(&db, op.actor, account, false).await?;
+    match result {
+        Ok(_) => Err(Error::Conflict),
+        Err(_) => Err(Error::Unconfirmed),
+    }
 }
 
 fn set_thread_resolution(
@@ -1103,7 +1189,15 @@ async fn resolve_page_threads(
         let (_, headers) = observation_headers(actor, account, &view.payload)?;
         graph.observe(headers).map_err(|_| Error::Storage)?;
     }
+    let marks = read_marks(
+        db,
+        actor,
+        account,
+        items.iter().map(|item| item.message_key.as_str()).collect(),
+    )
+    .await?;
     for item in items {
+        item.read_by_me = marks.contains(&item.message_key);
         let (key, _) = observation_headers(actor, account, &item.payload)?;
         let resolution = graph.resolve(&key).map_err(|_| Error::Storage)?;
         set_thread_resolution(item, &resolution);
@@ -1331,8 +1425,19 @@ pub async fn list_threads(
             roots.insert(root.message_key, root.payload.message_id);
         }
     }
+    let marks = read_marks(
+        &db,
+        actor,
+        account,
+        items
+            .iter()
+            .map(|item| item.latest.message_key.as_str())
+            .collect(),
+    )
+    .await?;
     draft_access(&db, actor, account, false).await?;
     for item in &mut items {
+        item.latest.read_by_me = marks.contains(&item.latest.message_key);
         item.latest.root_message_id = match item.state {
             ObservationThreadState::Root => Some(item.latest.payload.message_id.clone()),
             ObservationThreadState::Resolved => {
@@ -1545,7 +1650,10 @@ pub async fn get_observation(
             target = Some((view, key));
         }
     }
-    let (view, key) = target.ok_or(Error::Forbidden)?;
+    let (mut view, key) = target.ok_or(Error::Forbidden)?;
+    view.read_by_me = read_marks(&db, actor, account, vec![message_key])
+        .await?
+        .contains(message_key);
     let resolution = graph
         .ok_or(Error::Storage)?
         .resolve(&key)

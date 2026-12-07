@@ -212,8 +212,11 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   useEffect(()=>{setThreadPage({observationId:selected,token:""});},[selected]);
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
     api.emailInbox.getEmailObservation({accountId,observationId:selected,
-      threadPage:{pageSize:25,pageToken:threadCursor}},{signal}):Promise.resolve(undefined),
+      page:{pageSize:25,pageToken:threadCursor}},{signal}):Promise.resolve(undefined),
   [accountId,selected,threadCursor]));
+  const refreshRead=async()=>{await Promise.all([list.reload(),detail.reload()]);};
+  const markRead=useMutation({storageKey:"crm.email.read.pending.v1:"+accountId,readOnlyRecovery:true,
+    lookup:lookupEmailReceipt,refresh:refreshRead});
   const threadLabel=(state:EmailThreadState,count:bigint)=>{
     if(state===EmailThreadState.ROOT||state===EmailThreadState.RESOLVED){
       const lastTwo=count%100n,last=count%10n;
@@ -242,7 +245,7 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
         onClick={()=>navigateTo(emailHref({accountId,observationId:item.latestObservation.observationId}))}>
         <strong>{item.latestObservation.subject||"(без темы)"}</strong>
         <small>{item.latestObservation.sender} · {dateText(item.latestObservation.occurredAt)} · {
-          exactMessageId?"Точное совпадение по Message-ID":contentQuery?"Совпадение по содержимому":threadLabel(item.state,item.messageCount)}</small>
+          exactMessageId?"Точное совпадение по Message-ID":contentQuery?"Совпадение по содержимому":threadLabel(item.state,item.messageCount)} · {item.latestObservation.readByMe?"Прочитано мной":"Не прочитано мной"}</small>
       </button>
     </li>)}</ul>
     {!list.busy&&!list.error&&list.data?.items.length===0&&<p>{exactMessageId?"Письмо с таким Message-ID не найдено.":contentQuery?
@@ -266,6 +269,12 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
           <p>От: {observation.sender} · {dateText(observation.occurredAt)}</p>
           <p>Кому: {observation.recipients.join(", ")}</p>
           <p>Message-ID: {observation.messageId}</p>
+          <p>{observation.readByMe?"Прочитано мной":"Не прочитано мной"}</p>
+          {!observation.readByMe&&<Button variant="secondary" disabled={markRead.busy||markRead.pending||detail.stale}
+            onClick={()=>void markRead.runIntent(()=>prepareMutation(
+              (input:Parameters<typeof api.emailInbox.markEmailObservationRead>[0])=>api.emailInbox.markEmailObservationRead(input),
+              {accountId,observationId:observation.observationId,precondition:{idempotencyKey:markRead.key}},
+              observation.observationId),refreshRead)}>Отметить прочитанным</Button>}
           {message.inReplyTo.length>0&&<small>In-Reply-To: {message.inReplyTo.join(" ")}</small>}
           {message.references.length>0&&<small>References: {message.references.join(" ")}</small>}
           <div className={styles.bubble}><p>{message.body}</p></div>
@@ -279,9 +288,10 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
               </li>)}</ul>}
         </li>;
       })}</ol>
-      <Paging next={detail.data.threadPageInfo?.nextPageToken??""} busy={detail.busy}
+      <MutationNotice state={markRead}/>
+      <Paging next={detail.data.pageInfo?.nextPageToken??""} busy={detail.busy}
         onFirst={()=>setThreadPage({observationId:selected,token:""})}
-        onNext={()=>setThreadPage({observationId:selected,token:detail.data?.threadPageInfo?.nextPageToken??""})}/>
+        onNext={()=>setThreadPage({observationId:selected,token:detail.data?.pageInfo?.nextPageToken??""})}/>
     </>}</>}
   </Card>
     {account.canReply&&!detail.busy&&!detail.error&&detail.data?.observation?.direction===EmailObservationDirection.INBOUND&&

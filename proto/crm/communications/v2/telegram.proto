@@ -814,6 +814,8 @@ message EmailObservation {
   // Set only when exact RFC references resolve to one committed root.
   optional string root_message_id = 10;
   EmailThreadState thread_state = 11;
+  // Local CRM reader only, not a remote mailbox flag or delivery receipt.
+  bool read_by_me = 12;
 }
 
 message ListEmailThreadsRequest {
@@ -855,7 +857,7 @@ message GetEmailObservationRequest {
   string account_id = 1;
   string observation_id = 2;
   // Chronological keyset page within the resolved thread, not the mailbox.
-  crm.core.v2.PageRequest thread_page = 3;
+  crm.core.v2.PageRequest page = 3;
 }
 
 // Opaque, message-scoped metadata identity, never a download handle.
@@ -888,10 +890,24 @@ message GetEmailObservationResponse {
   repeated EmailObservationAttachmentMetadata attachments = 8;
   // Exact-reference members only; ambiguous or pending messages stay isolated.
   repeated EmailThreadMessage thread_messages = 9;
-  crm.core.v2.PageInfo thread_page_info = 10;
+  crm.core.v2.PageInfo page_info = 10;
+}
+
+message MarkEmailObservationReadRequest {
+  string account_id = 1;
+  string observation_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message MarkEmailObservationReadResponse {
+  string observation_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 
 service EmailInboxService {
+  rpc MarkEmailObservationRead(MarkEmailObservationReadRequest) returns (MarkEmailObservationReadResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc ListEmailThreads(ListEmailThreadsRequest) returns (ListEmailThreadsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

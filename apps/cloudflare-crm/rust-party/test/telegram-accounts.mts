@@ -216,6 +216,25 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   ]),[[parentMessageId,"Parent body"],[childMessageId,"Child body"]],
     "thread detail returns all exact-reference messages in chronological order");
   assert.deepEqual(resolvedObservation.body.attachments,pendingObservation.body.attachments);
+  assert.equal(resolvedObservation.body.observation?.readByMe,false);
+  const markEmailInput={accountId:emailId,observationId:childObservation,
+    precondition:{idempotencyKey:randomUUID()}};
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,tenantB,markEmailInput)).status,403);
+  const markEmail=await fixtureRpc(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput);
+  receipt(markEmail.body.receipt,markEmail,1n);
+  const markReplayEmail=await fixtureRpc(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput);
+  assert.equal(markReplayEmail.body.receipt?.replayed,true);
+  assert.equal(markReplayEmail.body.receipt?.originalRequestId,markEmail.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,
+    {...markEmailInput,observationId:parentObservation})).status,400);
+  const readerMarked=await fixtureRpc(dispatch,emailRpc.getEmailObservation,emailReaderJwt,
+    {accountId:emailId,observationId:childObservation});
+  assert.equal(readerMarked.body.observation?.readByMe,true);
+  assert.deepEqual(readerMarked.body.threadMessages.map(item=>item.observation?.readByMe),[false,true]);
+  const ownerUnmarked=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,
+    {accountId:emailId,observationId:childObservation});
+  assert.equal(ownerUnmarked.body.observation?.readByMe,false);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id=? AND action='communications.email.observation.read'",childObservation))[0]?.n),1);
   const parentDetails=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId:parentObservation});
   assert.equal(parentDetails.body.attachmentMetadataObserved,false);
   assert.deepEqual(parentDetails.body.attachments,[]);
@@ -439,6 +458,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     ...revokeEmailInput, precondition: { ...revokeEmailInput.precondition, idempotencyKey: randomUUID() },
   });
   assert.equal(staleRevoke.status, 400);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput)).status,403);
+  const revokedMarkReceipt=await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,emailReaderJwt,
+    {receiptIdempotencyKey:markEmailInput.precondition.idempotencyKey});
+  assert.equal(revokedMarkReceipt.body.confirmedMutation,undefined);
   const revokedEmailRead = await fixtureRpc(dispatch, emailRpc.listEmailAccounts, emailReaderJwt, emailPage);
   assert.equal(revokedEmailRead.body.accounts.length, 0);
   const revokedDraftRead = await fixtureRpcError(dispatch, emailRpc.getEmailDraft, emailReaderJwt, { accountId: emailId, draftId });
@@ -916,7 +939,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   let detailToken="",detailPages=0,firstDetailToken="";
   do{
     const scaleDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
-      accountId:emailId,observationId:scaleLatest,threadPage:{pageSize:7,pageToken:detailToken},
+      accountId:emailId,observationId:scaleLatest,page:{pageSize:7,pageToken:detailToken},
     });
     assert.equal(scaleDetail.body.rootMessageId,scaleIds[0]);
     assert.ok(scaleDetail.body.threadMessages.length<=7);
@@ -924,7 +947,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
       assert.ok(entry.observation?.messageId);
       threadIds.push(entry.observation.messageId);
     }
-    const next=scaleDetail.body.threadPageInfo?.nextPageToken??"";
+    const next=scaleDetail.body.pageInfo?.nextPageToken??"";
     assert.ok(!next||next!==detailToken);
     if(!detailToken)firstDetailToken=next;
     detailToken=next;
@@ -933,16 +956,16 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.deepEqual(threadIds,scaleIds,"thread detail must preserve exact chronological order across pages");
   assert.equal(detailPages,5);
   assert.ok(firstDetailToken);
-  for(const threadPage of [{pageSize:101},{pageSize:7,pageToken:"invalid"}]){
+  for(const page of [{pageSize:101},{pageSize:7,pageToken:"invalid"}]){
     assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,owner,{
-      accountId:emailId,observationId:scaleLatest,threadPage,
+      accountId:emailId,observationId:scaleLatest,page,
     })).status,400);
   }
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,owner,{
-    accountId:emailId,observationId:parentObservation,threadPage:{pageSize:7,pageToken:firstDetailToken},
+    accountId:emailId,observationId:parentObservation,page:{pageSize:7,pageToken:firstDetailToken},
   })).status,400,"cursor from a different thread must be rejected");
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{
-    accountId:emailId,observationId:scaleLatest,threadPage:{pageSize:7,pageToken:firstDetailToken},
+    accountId:emailId,observationId:scaleLatest,page:{pageSize:7,pageToken:firstDetailToken},
   })).status,403);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),scaleAudit);
   console.log(JSON.stringify({event:"crm.native-communications-email-scale",result:"PASS",

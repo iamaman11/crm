@@ -189,6 +189,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.ListEmailObservations
+    - id: communications.email.mark-observation-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.MarkEmailObservationRead
     - id: communications.email.get-observation
       version: 1.0.0
       binding:

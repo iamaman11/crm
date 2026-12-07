@@ -168,3 +168,7 @@ original journal rejects another invocation and only an exact mapping resolves
 it. Concurrent CRM requests recover the immutable original request ID instead
 of deriving replay from D1 change-count metadata. The native fault test injects
 the provider response boundary, not a physical Telegram effect.
+
+Email read status is a monotonic explicit local mark per authenticated human and
+observation, with atomic original receipt and audit. Ordinary reads never mark
+messages, and a local mark is not a remote mailbox flag or delivery receipt.
