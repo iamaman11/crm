@@ -1225,12 +1225,9 @@ pub(super) fn thread_projection(scope: ThreadProjectionScope) -> String {
     // a missing parent or a cycle and must still be classified as ambiguous
     // or pending, not silently joined to the selected root.
     let (prefix, source, account_filter, identity) = match scope {
-        ThreadProjectionScope::Account => (
-            "",
-            "crm_email_observations o",
-            "AND o.account_id=?2",
-            "?3",
-        ),
+        ThreadProjectionScope::Account => {
+            ("", "crm_email_observations o", "AND o.account_id=?2", "?3")
+        }
         ThreadProjectionScope::Tenant => ("", "crm_email_observations o", "AND ?3 IS NULL", "?2"),
         ThreadProjectionScope::RootComponent => (
             r#"email_component(key) AS (
