@@ -1031,7 +1031,8 @@ impl Suggestion {
             && self.retrieved_at_unix_ms == receipt.retrieved_at_unix_ms()
             && self.purpose_code == request.policy_evidence().purpose_code
             && self.legal_basis_code == request.policy_evidence().legal_basis_code
-            && self.consent_evidence_reference == request.policy_evidence().consent_evidence_reference
+            && self.consent_evidence_reference
+                == request.policy_evidence().consent_evidence_reference
     }
 
     pub fn proposed_value_digest(&self) -> &[u8; 32] {
@@ -1274,6 +1275,20 @@ impl ReviewDecision {
 
     pub const fn kind(&self) -> ReviewDecisionKind {
         self.kind
+    }
+
+    pub fn matches_suggestion(&self, suggestion: &Suggestion) -> bool {
+        self.suggestion_id == *suggestion.suggestion_id()
+            && self.target_resource_version == suggestion.target().resource_version
+            && self.proposed_value_digest == *suggestion.proposed_value_digest()
+    }
+
+    pub const fn decided_at_unix_ms(&self) -> u64 {
+        self.decided_at_unix_ms
+    }
+
+    pub fn safe_reason_code(&self) -> &str {
+        &self.safe_reason_code
     }
 }
 

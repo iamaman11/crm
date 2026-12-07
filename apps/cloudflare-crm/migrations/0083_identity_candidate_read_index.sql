@@ -702,6 +702,91 @@ CREATE TRIGGER crm_enrichment_request_finished AFTER UPDATE ON crm_enrichment_re
    ELSE 'customer_enrichment.response.commit' END,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 
+-- Immutable review decisions, with a per-suggestion optimistic sequence.
+-- The review row is its own receipt. It never writes the Party master.
+CREATE TABLE crm_enrichment_review_decisions (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ request_id TEXT NOT NULL,
+ response_receipt_id TEXT NOT NULL,
+ suggestion_id TEXT NOT NULL,
+ request_version INTEGER NOT NULL CHECK(request_version>0),
+ version INTEGER NOT NULL CHECK(version>0),
+ decision_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ trace TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ policy_decision_id TEXT NOT NULL CHECK(length(policy_decision_id)>0),
+ PRIMARY KEY(tenant,suggestion_id,version),
+ UNIQUE(tenant,decision_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,request_id) REFERENCES crm_enrichment_requests(tenant,id)
+);
+CREATE INDEX crm_enrichment_review_request ON crm_enrichment_review_decisions(tenant,request_id,suggestion_id,version);
+CREATE TRIGGER crm_enrichment_review_guard BEFORE INSERT ON crm_enrichment_review_decisions BEGIN
+ SELECT CASE WHEN NEW.version!=COALESCE((SELECT MAX(d.version) FROM crm_enrichment_review_decisions d
+   WHERE d.tenant=NEW.tenant AND d.suggestion_id=NEW.suggestion_id),0)+1
+  OR json_extract(NEW.state,'$.decision_id') IS NOT NEW.decision_id
+  OR json_extract(NEW.state,'$.suggestion_id') IS NOT NEW.suggestion_id
+  OR json_extract(NEW.state,'$.reviewed_by') IS NOT NEW.actor
+  OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
+  OR json_extract(NEW.state,'$.kind') NOT IN ('accepted','rejected')
+  OR json_extract(NEW.state,'$.safe_reason_code') IS NOT CASE json_extract(NEW.state,'$.kind')
+    WHEN 'accepted' THEN 'review.accepted' ELSE 'review.rejected' END
+  OR json_extract(NEW.state,'$.approval_evidence_reference') IS NOT NULL
+  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant
+    AND u.active=1 AND u.role='admin' AND instr(u.email,'@')>0 AND u.email NOT LIKE 'service:%')
+  OR NOT EXISTS(
+   SELECT 1 FROM crm_enrichment_requests q
+   JOIN crm_enrichment_request_receipts r ON r.tenant=q.tenant AND r.provider_receipt_id=NEW.response_receipt_id
+   JOIN json_each(r.suggestion_states) s
+   WHERE q.tenant=NEW.tenant AND q.id=NEW.request_id AND q.version=NEW.request_version
+    AND q.status='suggestions_materialized' AND json_extract(q.state,'$.response_receipt_id')=NEW.response_receipt_id
+    AND r.version=q.version AND json_extract(r.state,'$.request_id')=q.id
+    AND json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
+    AND json_extract(NEW.state,'$.target_resource_version')=json_extract(s.value,'$.target.resource_version')
+    AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
+    AND json_extract(NEW.state,'$.decided_at_unix_ms')>=json_extract(q.state,'$.updated_at_unix_ms')
+    AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(s.value,'$.expires_at_unix_ms')
+    AND json_extract(NEW.state,'$.expires_at_unix_ms')=CASE json_extract(NEW.state,'$.kind')
+      WHEN 'accepted' THEN json_extract(s.value,'$.fresh_until_unix_ms') ELSE json_extract(s.value,'$.expires_at_unix_ms') END
+    AND (json_extract(NEW.state,'$.kind')='rejected' OR (
+     json_extract(NEW.state,'$.decided_at_unix_ms')>=json_extract(s.value,'$.effective_at_unix_ms')
+     AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(s.value,'$.fresh_until_unix_ms')
+     AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(q.state,'$.expires_at_unix_ms')
+     AND json_extract(q.state,'$.policy_evidence.legal_basis_code')='consent.affirmative'
+     AND EXISTS(SELECT 1 FROM crm_contact_point_records c JOIN crm_party_records p ON p.tenant=c.tenant AND p.id=c.party_id
+       WHERE c.tenant=q.tenant AND c.id=q.authorization_contact_id AND c.party_id=q.party_id
+       AND c.version=q.authorization_contact_version AND p.version=json_extract(q.state,'$.target.resource_version')
+       AND json_extract(p.state,'$.kind')='person'
+       AND json_extract(c.state,'$.kind')='email' AND json_extract(c.state,'$.status')='active'
+       AND json_extract(c.state,'$.normalized_value')=json_extract(q.state,'$.requested_by')
+       AND json_extract(c.state,'$.verification.state')='verified'
+       AND json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%'
+       AND (json_extract(c.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
+       AND (json_extract(c.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER)))
+     AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=q.tenant AND m.status='active'
+       AND (m.source_party=q.party_id OR m.survivor_party=q.party_id))
+     AND EXISTS(SELECT 1 FROM crm_enrichment_profiles p WHERE p.tenant=q.tenant AND p.id=json_extract(q.state,'$.provider_profile_version_id')
+       AND json_extract(p.state,'$.effective_at_unix_ms')<=json_extract(NEW.state,'$.decided_at_unix_ms')
+       AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR json_extract(p.state,'$.expires_at_unix_ms')>json_extract(NEW.state,'$.decided_at_unix_ms'))
+       AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(q.state,'$.policy_evidence.purpose_code')))
+    ))
+  )
+ THEN RAISE(ABORT,'ENRICHMENT_REVIEW_BINDING_INVALID') END;
+END;
+CREATE TRIGGER crm_enrichment_review_audit AFTER INSERT ON crm_enrichment_review_decisions BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE json_extract(NEW.state,'$.kind')
+   WHEN 'accepted' THEN 'customer_enrichment.review.accept' ELSE 'customer_enrichment.review.reject' END,
+   NEW.suggestion_id,datetime('now'),NEW.trace,NEW.actor);
+END;
+CREATE TRIGGER crm_enrichment_review_no_update BEFORE UPDATE ON crm_enrichment_review_decisions
+BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REVIEW_IMMUTABLE'); END;
+CREATE TRIGGER crm_enrichment_review_no_delete BEFORE DELETE ON crm_enrichment_review_decisions
+BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REVIEW_IMMUTABLE'); END;
+
 -- Legal holds, immutable original owner state and receipts.
 CREATE TABLE crm_privacy_legal_holds (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),

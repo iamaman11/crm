@@ -833,9 +833,14 @@ pub(super) async fn check_request_authorization(
     let now = now_nanos as u64 / 1_000_000;
     let status = if value.policy_evidence().legal_basis_code != "consent.affirmative" {
         AuthorizationStatus::NotRecorded
-    } else if value.status() != EnrichmentRequestStatus::Queued {
+    } else if !matches!(
+        value.status(),
+        EnrichmentRequestStatus::Queued | EnrichmentRequestStatus::SuggestionsMaterialized
+    ) {
         AuthorizationStatus::RequestClosed
-    } else if now >= value.deadline_at_unix_ms() || now >= value.expires_at_unix_ms() {
+    } else if now >= value.expires_at_unix_ms()
+        || value.status() == EnrichmentRequestStatus::Queued && now >= value.deadline_at_unix_ms()
+    {
         AuthorizationStatus::WindowElapsed
     } else if let (Some(contact_id), Some(expected)) = (
         row.authorization_contact_id.as_deref(),
@@ -1141,6 +1146,279 @@ pub(super) async fn latest_response_evidence(
         return Err(invalid_response_evidence());
     }
     Ok(evidence)
+}
+
+#[derive(Deserialize)]
+struct StoredReview {
+    request_id: String,
+    response_receipt_id: String,
+    suggestion_id: String,
+    version: i64,
+    decision_id: String,
+    state: String,
+    idem_digest: String,
+    trace: String,
+}
+
+pub(super) struct ReviewSaved {
+    pub(super) request_id: String,
+    pub(super) response_receipt_id: String,
+    pub(super) decision: crm_customer_enrichment::ReviewDecision,
+    pub(super) version: i64,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: String,
+}
+
+fn decode_review(row: StoredReview, replayed: bool) -> Result<ReviewSaved> {
+    let decision = crm_customer_enrichment::decode_review_decision_state(row.state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    if decision.decision_id().as_str() != row.decision_id
+        || decision.suggestion_id().as_str() != row.suggestion_id
+        || row.version <= 0
+    {
+        return Err(invalid_response_evidence());
+    }
+    Ok(ReviewSaved {
+        request_id: row.request_id,
+        response_receipt_id: row.response_receipt_id,
+        decision,
+        version: row.version,
+        replayed,
+        original_request_id: row.trace,
+    })
+}
+
+const REVIEW_COLUMNS: &str =
+    "request_id,response_receipt_id,suggestion_id,version,decision_id,state,idem_digest,trace";
+
+async fn stored_review_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<StoredReview>> {
+    bind(
+        db,
+        &format!("SELECT {REVIEW_COLUMNS} FROM crm_enrichment_review_decisions WHERE tenant=? AND idem_key=?"),
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<StoredReview>(None)
+    .await
+}
+
+pub(super) async fn review_by_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<ReviewSaved>> {
+    stored_review_receipt(db, tenant, key)
+        .await?
+        .map(|row| decode_review(row, true))
+        .transpose()
+}
+
+pub(super) async fn latest_review(
+    db: &D1Database,
+    tenant: &str,
+    suggestion: &crm_customer_enrichment::Suggestion,
+) -> Result<Option<ReviewSaved>> {
+    let row = bind(
+        db,
+        &format!("SELECT {REVIEW_COLUMNS} FROM crm_enrichment_review_decisions WHERE tenant=? AND suggestion_id=? ORDER BY version DESC LIMIT 1"),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(suggestion.suggestion_id().as_str()),
+        ],
+    )?
+    .first::<StoredReview>(None)
+    .await?;
+    let saved = row.map(|row| decode_review(row, false)).transpose()?;
+    if saved.as_ref().is_some_and(|review| {
+        review.request_id != suggestion.request_id().as_str()
+            || review.response_receipt_id != suggestion.response_receipt_id().as_str()
+            || !review.decision.matches_suggestion(suggestion)
+    }) {
+        return Err(invalid_response_evidence());
+    }
+    Ok(saved)
+}
+
+pub(super) struct ReviewInput<'a> {
+    pub(super) request_id: &'a str,
+    pub(super) suggestion_id: &'a str,
+    pub(super) request_version: i64,
+    pub(super) expected_review_version: i64,
+    pub(super) kind: crm_customer_enrichment::ReviewDecisionKind,
+}
+
+// This is the local human review policy only. It cannot grant dispatch or
+// owner application. A negative decision remains possible for stale values.
+pub(super) async fn review_suggestion(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: ReviewInput<'_>,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<ReviewSaved, Failure>> {
+    use crm_customer_enrichment::{
+        ApprovalRequirement, ReviewDecision, ReviewDecisionKind, SuggestionReviewPolicyDecision,
+        encode_review_decision_state,
+    };
+    let tenant = actor.tenant.as_str();
+    if actor.role != "admin" || super::contact_points::signed_human_email(&actor.identity).is_none() {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_HUMAN_REVIEW_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    let hash = digest(
+        "enrichment-review-v1",
+        &(
+            input.request_id,
+            input.suggestion_id,
+            input.request_version,
+            input.expected_review_version,
+            input.kind,
+            &actor.identity,
+        ),
+    );
+    let replay = |row: StoredReview| {
+        if row.idem_digest != hash {
+            return Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+        }
+        Ok(Ok(decode_review(row, true)?))
+    };
+    if let Some(row) = stored_review_receipt(db, tenant, key).await? {
+        return replay(row);
+    }
+    let Some(row) = stored_request(db, tenant, input.request_id).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REQUEST_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let value = row.value()?;
+    if row.version != input.request_version
+        || value.status() != EnrichmentRequestStatus::SuggestionsMaterialized
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REVIEW_REQUEST_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let evidence = latest_response_evidence(db, tenant, &value, row.version)
+        .await?
+        .ok_or_else(invalid_response_evidence)?;
+    let Some(suggestion) = evidence
+        .suggestions
+        .iter()
+        .find(|suggestion| suggestion.suggestion_id().as_str() == input.suggestion_id)
+    else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_SUGGESTION_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    if latest_review(db, tenant, suggestion)
+        .await?
+        .map_or(0, |review| review.version)
+        != input.expected_review_version
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REVIEW_VERSION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let now = super::now_nanos() as u64 / 1_000_000;
+    if input.kind == ReviewDecisionKind::Accepted {
+        let authorization = check_request_authorization(db, tenant, &row, &value).await?;
+        if !matches!(authorization.status, AuthorizationStatus::Current)
+            || !authorization.configuration_blockers.is_empty()
+            || !suggestion.is_fresh_at(now)
+        {
+            return Ok(Err(Failure::domain(
+                "ENRICHMENT_REVIEW_ACCEPTANCE_BLOCKED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+    }
+    let expires_at = match input.kind {
+        ReviewDecisionKind::Accepted => suggestion.fresh_until_unix_ms(),
+        ReviewDecisionKind::Rejected => suggestion.expires_at_unix_ms(),
+    };
+    let policy = SuggestionReviewPolicyDecision::Allowed {
+        decision_id: format!("enrichment-review-policy:{}", digest("review-policy-v1", &hash)),
+        policy_version: "1.0.0".to_owned(),
+        acceptance_approval_requirement: ApprovalRequirement::NotRequired,
+    };
+    let reviewed_by = ActorId::try_new(actor.identity.clone())
+        .map_err(|_| worker::Error::RustError("ENRICHMENT_REVIEW_ACTOR_INVALID".into()))?;
+    let decision = match ReviewDecision::decide(
+        suggestion,
+        reviewed_by,
+        input.kind,
+        policy.policy_version(),
+        match input.kind {
+            ReviewDecisionKind::Accepted => "review.accepted",
+            ReviewDecisionKind::Rejected => "review.rejected",
+        },
+        policy.acceptance_approval_requirement().expect("allowed local review"),
+        None,
+        now,
+        Some(expires_at),
+    ) {
+        Ok(decision) => decision,
+        Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::FailedPrecondition))),
+    };
+    let encoded = String::from_utf8(
+        encode_review_decision_state(&decision)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid_response_evidence())?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_enrichment_review_decisions(tenant,request_id,response_receipt_id,suggestion_id,request_version,version,decision_id,state,idem_key,idem_digest,trace,actor,policy_decision_id)
+         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ?=COALESCE((SELECT MAX(version) FROM crm_enrichment_review_decisions WHERE tenant=? AND suggestion_id=?),0)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.request_id),
+            JsValue::from_str(evidence.receipt.receipt_id().as_str()),
+            JsValue::from_str(input.suggestion_id),
+            JsValue::from_f64(input.request_version as f64),
+            JsValue::from_f64((input.expected_review_version + 1) as f64),
+            JsValue::from_str(decision.decision_id().as_str()),
+            JsValue::from_str(&encoded),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(policy.decision_id()),
+            JsValue::from_f64(input.expected_review_version as f64),
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.suggestion_id),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        stored_review_receipt(db, tenant, key),
+        "ENRICHMENT_REVIEW_VERSION_CONFLICT",
+        "ENRICHMENT_REVIEW_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(row)) => return replay(row),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(ReviewSaved {
+        request_id: input.request_id.to_owned(),
+        response_receipt_id: evidence.receipt.receipt_id().as_str().to_owned(),
+        decision,
+        version: input.expected_review_version + 1,
+        replayed: false,
+        original_request_id: trace.to_owned(),
+    }))
 }
 
 // Exact subject-linked requests and immutable receipt snapshots, including
