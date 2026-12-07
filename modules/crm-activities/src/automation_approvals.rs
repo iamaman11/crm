@@ -163,14 +163,32 @@ mod tests {
     fn escalation_requires_distinct_human_slot_and_deadline() {
         let value = policy(ApprovalMode::Single);
         assert!(value.validate_escalation(0, "", 0).is_ok());
-        assert!(value.validate_escalation(1, "backup@example.test", 20).is_ok());
-        assert!(value.validate_escalation(2, "backup@example.test", 20).is_err());
-        assert!(value.validate_escalation(1, "alice@example.test", 20).is_err());
+        assert!(
+            value
+                .validate_escalation(1, "backup@example.test", 20)
+                .is_ok()
+        );
+        assert!(
+            value
+                .validate_escalation(2, "backup@example.test", 20)
+                .is_err()
+        );
+        assert!(
+            value
+                .validate_escalation(1, "alice@example.test", 20)
+                .is_err()
+        );
         assert!(value.validate_escalation(1, "service:fake", 20).is_err());
-        assert!(value.validate_escalation(1, "backup@example.test", 60).is_err());
-        assert!(policy(ApprovalMode::Serial)
-            .validate_escalation(2, "backup@example.test", 20)
-            .is_ok());
+        assert!(
+            value
+                .validate_escalation(1, "backup@example.test", 60)
+                .is_err()
+        );
+        assert!(
+            policy(ApprovalMode::Serial)
+                .validate_escalation(2, "backup@example.test", 20)
+                .is_ok()
+        );
     }
 
     #[test]
