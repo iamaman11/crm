@@ -628,9 +628,19 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     {...pinnedInput,expectedMappingVersionId:job.mappingVersionId})).body.importJob;
   assert.equal(pinned?.mappingVersionId,job.mappingVersionId);
   assert.deepEqual(pinned?.mapping,job.mapping);
+  // Both jobs use the same content-addressed mapping. Verify every
+  // matching job, in owner key order, with a one-row page boundary.
+  assert.equal(crossBatchJob.mappingVersionId,remapJob.mappingVersionId);
   const pinnedPage=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,viewer,{
     sourceId,mappingVersionId:remapJob.mappingVersionId,page:{pageSize:1}})).body;
-  assert.equal(pinnedPage.importJobs[0]?.importJobId,remapJob.importJobId);
+  assert.deepEqual(pinnedPage.importJobs.map(j=>j.importJobId),[crossBatchJob.importJobId]);
+  assert.equal(pinnedPage.importJobs[0]?.mappingVersionId,remapJob.mappingVersionId);
+  assert.ok(pinnedPage.pageInfo?.nextPageToken);
+  const pinnedNext=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,viewer,{
+    sourceId,mappingVersionId:remapJob.mappingVersionId,page:{pageSize:1,pageToken:pinnedPage.pageInfo.nextPageToken}})).body;
+  assert.deepEqual(pinnedNext.importJobs.map(j=>j.importJobId),[remapJob.importJobId]);
+  assert.equal(pinnedNext.importJobs[0]?.mappingVersionId,remapJob.mappingVersionId);
+  assert.equal(pinnedNext.pageInfo?.nextPageToken??"","");
   assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,viewer,{
     sourceId:"missing-source",mappingVersionId:job.mappingVersionId,page:{pageSize:1}})).body.importJobs.length,0);
   console.log(JSON.stringify({event:"crm.native-w8-import-mapping-pin",result:"PASS",exact_version:true,mismatch_no_write:true,source_filter_before_limit:true}));
