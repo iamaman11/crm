@@ -565,7 +565,7 @@ pub(super) async fn import_source_batch(
     }
 
     let mut statements = Vec::with_capacity(rows.len() * 3 + 2);
-    let mut observations = Vec::with_capacity(rows.len());
+    let mut observations = Vec::with_capacity(rows.len() * 2);
     let mut party_ids = BTreeSet::new();
     let mut external_ids = BTreeSet::new();
     let mut created = 0;
@@ -687,21 +687,27 @@ pub(super) async fn import_source_batch(
             )
         };
         let (observed_version, observed_name, observation_kind) = observed;
-        let value_digest = format!("{:x}", Sha256::digest(observed_name.as_bytes()));
-        observations.push(bind(
-            db,
-            "INSERT INTO crm_party_source_field_observations(tenant,operation_key,source_id,external_id_sha256,party_id,party_version,field_path,value_sha256,observation_kind) VALUES(?,?,?,?,?,?,'display_name',?,?)",
-            &[
-                JsValue::from_str(tenant),
-                JsValue::from_str(operation_key),
-                JsValue::from_str(source_id),
-                JsValue::from_str(&row.external_id_sha256),
-                JsValue::from_str(&row.party_id),
-                JsValue::from_f64(observed_version as f64),
-                JsValue::from_str(&value_digest),
-                JsValue::from_str(observation_kind),
-            ],
-        )?);
+        for (field_path, value) in [
+            ("display_name", observed_name.as_str()),
+            ("kind", party_kind_key(row.kind)),
+        ] {
+            let value_digest = format!("{:x}", Sha256::digest(value.as_bytes()));
+            observations.push(bind(
+                db,
+                "INSERT INTO crm_party_source_field_observations(tenant,operation_key,source_id,external_id_sha256,party_id,party_version,field_path,value_sha256,observation_kind) VALUES(?,?,?,?,?,?,?,?,?)",
+                &[
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(operation_key),
+                    JsValue::from_str(source_id),
+                    JsValue::from_str(&row.external_id_sha256),
+                    JsValue::from_str(&row.party_id),
+                    JsValue::from_f64(observed_version as f64),
+                    JsValue::from_str(field_path),
+                    JsValue::from_str(&value_digest),
+                    JsValue::from_str(observation_kind),
+                ],
+            )?);
+        }
     }
     statements.push(bind(
         db,
@@ -966,10 +972,7 @@ pub(super) async fn list_page_typed(
 ) -> Result<(Vec<Party>, Option<String>)> {
     // The original codec stores kind as top-level snake_case JSON.
     // Filter before LIMIT so a page cursor never skips matching records.
-    let filter = kind.map(|value| match value {
-        PartyKind::Person => "person",
-        PartyKind::Organization => "organization",
-    });
+    let filter = kind.map(party_kind_key);
     let mut query = "SELECT id,state FROM crm_party_records WHERE tenant=? AND id>?".to_owned();
     let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if let Some(value) = filter {
@@ -1004,10 +1007,18 @@ pub(super) async fn list_page_typed(
     Ok((items, next))
 }
 
+fn party_kind_key(kind: PartyKind) -> &'static str {
+    match kind {
+        PartyKind::Person => "person",
+        PartyKind::Organization => "organization",
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct SourceFieldObservationSummary {
     pub(super) party_id: String,
     pub(super) source_id: String,
+    pub(super) field_path: String,
     pub(super) bound_party_version: i64,
     pub(super) latest_observed_party_version: i64,
     pub(super) observation_count: String,
@@ -1023,28 +1034,34 @@ pub(super) async fn source_field_observations(
     tenant: &str,
     party: &Party,
 ) -> Result<Vec<SourceFieldObservationSummary>> {
-    let value_digest = format!("{:x}", Sha256::digest(party.display_name().as_bytes()));
+    let name_digest = format!("{:x}", Sha256::digest(party.display_name().as_bytes()));
+    let kind_digest = format!(
+        "{:x}",
+        Sha256::digest(party_kind_key(party.kind()).as_bytes())
+    );
     bind(
         db,
-        "SELECT b.party_id,b.source_id,MAX(b.party_version) AS bound_party_version,
+        "WITH fields(field_path,value_sha256) AS (VALUES ('display_name',?),('kind',?))
+         SELECT b.party_id,b.source_id,f.field_path,MAX(b.party_version) AS bound_party_version,
           COALESCE(MAX(o.party_version),0) AS latest_observed_party_version,
           CAST(COUNT(o.operation_key) AS TEXT) AS observation_count,
-          MAX(CASE WHEN o.party_version=? AND o.value_sha256=? THEN 1 ELSE 0 END)
+          MAX(CASE WHEN o.party_version=? AND o.value_sha256=f.value_sha256 THEN 1 ELSE 0 END)
             AS current_value_observed,
-          MAX(CASE WHEN o.party_version=? AND o.value_sha256=?
+          MAX(CASE WHEN o.party_version=? AND o.value_sha256=f.value_sha256
             AND o.observation_kind='created_from_source' THEN 1 ELSE 0 END)
             AS current_value_created_from_source
-         FROM crm_party_source_identities b
+         FROM crm_party_source_identities b CROSS JOIN fields f
          LEFT JOIN crm_party_source_field_observations o
            ON o.tenant=b.tenant AND o.source_id=b.source_id
            AND o.external_id_sha256=b.external_id_sha256 AND o.party_id=b.party_id
+           AND o.field_path=f.field_path
          WHERE b.tenant=? AND b.party_id=?
-         GROUP BY b.party_id,b.source_id ORDER BY b.source_id",
+         GROUP BY b.party_id,b.source_id,f.field_path ORDER BY b.source_id,f.field_path",
         &[
+            JsValue::from_str(&name_digest),
+            JsValue::from_str(&kind_digest),
             JsValue::from_f64(party.version() as f64),
-            JsValue::from_str(&value_digest),
             JsValue::from_f64(party.version() as f64),
-            JsValue::from_str(&value_digest),
             JsValue::from_str(tenant),
             JsValue::from_str(party.party_id().as_str()),
         ],
@@ -1184,7 +1201,7 @@ pub(super) async fn privacy_source_inventory(
                 || row.binding_matches != 1
                 || row.receipt_matches != 1
                 || row.party_version <= 0
-                || row.field_path != "display_name"
+                || !matches!(row.field_path.as_str(), "display_name" | "kind")
             {
                 return Err(invalid());
             }

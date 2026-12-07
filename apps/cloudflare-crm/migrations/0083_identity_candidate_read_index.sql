@@ -48,7 +48,7 @@ CREATE TABLE crm_party_source_field_observations (
  external_id_sha256 TEXT NOT NULL,
  party_id TEXT NOT NULL,
  party_version INTEGER NOT NULL CHECK(party_version>0),
- field_path TEXT NOT NULL CHECK(field_path='display_name'),
+ field_path TEXT NOT NULL CHECK(field_path IN ('display_name','kind')),
  value_sha256 TEXT NOT NULL CHECK(length(value_sha256)=64 AND value_sha256 NOT GLOB '*[^0-9a-f]*'),
  observation_kind TEXT NOT NULL CHECK(observation_kind IN ('created_from_source','matched_source_value')),
  PRIMARY KEY(tenant,operation_key,party_id,field_path),
@@ -70,7 +70,7 @@ BEFORE INSERT ON crm_party_source_field_observations BEGIN
      AND (NEW.observation_kind='matched_source_value'
        OR (NEW.party_version=1 AND p.request_id=r.request_id AND b.request_id=r.request_id))
      AND (SELECT COUNT(*) FROM crm_party_source_field_observations o
-       WHERE o.tenant=r.tenant AND o.operation_key=r.key)<r.row_count
+       WHERE o.tenant=r.tenant AND o.operation_key=r.key AND o.field_path=NEW.field_path)<r.row_count
  ) THEN RAISE(ABORT,'PARTY_SOURCE_FIELD_EVIDENCE_CONFLICT') END;
 END;
 CREATE TRIGGER crm_party_source_field_observation_no_update

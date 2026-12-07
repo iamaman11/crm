@@ -37,7 +37,7 @@ message OriginalReferenceSummary {
   uint64 reference_count = 3;
 }
 
-// Exact version/value observations from committed named-source imports.
+// Exact version/value observations for display_name and kind from committed named-source imports.
 // Latest observed version 0 means no historical field evidence (legacy).
 // Matching a field value neither proves identity nor changes its author.
 message SourceFieldObservationSummary {

@@ -179,22 +179,22 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
               comparison.data.firstParty.displayName:comparison.data?.secondParty?.displayName??r.partyId}</a>
             {" · "}{referenceLabels[r.resourceKind]??r.resourceKind}: {r.referenceCount.toString()}
           </li>)}</ul>}
-        <h3>Источники имени и версии</h3>
+        <h3>Источники полей и версии</h3>
         <p>Совпадение версии и значения означает наблюдение источником, но не независимое подтверждение личности.</p>
         {comparison.data.sourceFieldObservations.length===0?
-          <p>Доказательства именованного источника отсутствуют; происхождение имени не установлено.</p>:
+          <p>Доказательства именованного источника отсутствуют; происхождение имени и типа не установлено.</p>:
           <ul>{comparison.data.sourceFieldObservations.map(r=><li key={r.partyId+":"+r.sourceId+":"+r.fieldPath}>
-            <a href={partyHref(r.partyId)}>Участник</a>{" · источник "}{r.sourceId}
+            <a href={partyHref(r.partyId)}>Участник</a>{" · "}{r.fieldPath==="display_name"?"Имя или название":r.fieldPath==="kind"?"Тип участника":r.fieldPath}{" · источник "}{r.sourceId}
             {" · версия привязки "}{r.boundPartyVersion.toString()}
             {" · "}{r.observationCount===0n?"Историческое доказательство отсутствует":
               "Последнее наблюдение версии "+r.latestObservedPartyVersion.toString()}
-            {" · "}{r.currentValueCreatedFromSource?"Текущее имя создано этим импортом":
+            {" · "}{r.currentValueCreatedFromSource?"Текущее значение создано этим импортом":
               r.currentValueObserved?"Текущее значение наблюдалось; авторство не установлено":
                 "Текущая версия не подтверждена источником"}
           </li>)}</ul>}
         {[comparison.data.firstParty,comparison.data.secondParty].map(p=>
           p&&!comparison.data?.sourceFieldObservations.some(r=>r.partyId===p.partyId)&&
-            <p key={p.partyId}><a href={partyHref(p.partyId)}>{p.displayName}</a>: происхождение имени не установлено.</p>)}
+            <p key={p.partyId}><a href={partyHref(p.partyId)}>{p.displayName}</a>: происхождение имени и типа не установлено.</p>)}
         {nameReview&&<p>Приоритет имени ({nameReview.rule}): {nameReview.outcome==="preferred"?
           <>предпочтение <a href={partyHref(nameReview.preferredPartyId??"")}>записи с подтверждённым происхождением</a>.</>:
           nameReview.outcome==="equal_values"?"Имена совпадают; приоритет не нужен.":

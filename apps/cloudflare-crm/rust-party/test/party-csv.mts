@@ -505,15 +505,15 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
    "SELECT version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",versionGuardPartyId
  );
  assert.ok(typeof initialVersionRow?.version==="number");
- const readFieldEvidence=async()=>{
+ const readFieldEvidence=async(fieldPath="display_name")=>{
    const before=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
    const response=await fixtureRpc(dispatch,IdentityResolutionService.method.compareParties,viewer,{
      firstPartyId:versionGuardPartyId,secondPartyId:sourcePreview2.body.targetPartyIds[1]!
    });
    assert.equal(response.body.identityConfirmed,false);
-   const item=response.body.sourceFieldObservations.find(r=>r.partyId===versionGuardPartyId&&r.sourceId===sourceId);
+   const item=response.body.sourceFieldObservations.find(r=>r.partyId===versionGuardPartyId&&r.sourceId===sourceId&&r.fieldPath===fieldPath);
    assert.ok(item);
-   assert.equal(item.fieldPath,"display_name");
+   assert.equal(item.fieldPath,fieldPath);
    assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),before);
    return item;
  };
@@ -524,6 +524,10 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(conflictingNames.displayNameReview?.outcome,"conflict");
  assert.equal(conflictingNames.displayNameReview?.preferredPartyId,undefined);
  const originalFieldEvidence=await readFieldEvidence();
+ const originalKindEvidence=await readFieldEvidence("kind");
+ assert.equal(originalKindEvidence.currentValueObserved,true);
+ assert.equal(originalKindEvidence.currentValueCreatedFromSource,true);
+ assert.equal(originalKindEvidence.latestObservedPartyVersion,BigInt(initialVersionRow.version));
  assert.equal(originalFieldEvidence.currentValueObserved,true);
  assert.equal(originalFieldEvidence.currentValueCreatedFromSource,true);
  assert.equal(originalFieldEvidence.latestObservedPartyVersion,BigInt(initialVersionRow.version));
@@ -547,6 +551,9 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  );
  assert.equal(restoredVersionRow?.version,initialVersionRow.version+2);
  const historicalFieldEvidence=await readFieldEvidence();
+ const historicalKindEvidence=await readFieldEvidence("kind");
+ assert.equal(historicalKindEvidence.currentValueObserved,false,"No observation of the exact current version");
+ assert.equal(historicalKindEvidence.observationCount,originalKindEvidence.observationCount);
  assert.equal(historicalFieldEvidence.currentValueObserved,false,"Restoring the same value does not prove a new version");
  assert.equal(historicalFieldEvidence.currentValueCreatedFromSource,false);
  assert.equal(historicalFieldEvidence.latestObservedPartyVersion,originalFieldEvidence.latestObservedPartyVersion);
@@ -579,12 +586,17 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(refreshedVersionApply.body.createdCount,0);
  assert.equal(refreshedVersionApply.body.replayedCount,3);
  const refreshedFieldEvidence=await readFieldEvidence();
+ const refreshedKindEvidence=await readFieldEvidence("kind");
+ assert.equal(refreshedKindEvidence.currentValueObserved,true);
+ assert.equal(refreshedKindEvidence.currentValueCreatedFromSource,false);
+ assert.equal(refreshedKindEvidence.observationCount,originalKindEvidence.observationCount+1n);
+ assert.equal(refreshedKindEvidence.latestObservedPartyVersion,BigInt(initialVersionRow.version+2));
  assert.equal(refreshedFieldEvidence.currentValueObserved,true);
  assert.equal(refreshedFieldEvidence.currentValueCreatedFromSource,false,"Observation is not authorship");
  assert.equal(refreshedFieldEvidence.latestObservedPartyVersion,BigInt(initialVersionRow.version+2));
  assert.equal(refreshedFieldEvidence.observationCount,originalFieldEvidence.observationCount+1n);
  const [fieldProof]=await sql(
-   "SELECT party_version,value_sha256,observation_kind FROM crm_party_source_field_observations WHERE tenant=? AND operation_key=? AND party_id=?",
+   "SELECT party_version,value_sha256,observation_kind FROM crm_party_source_field_observations WHERE tenant=? AND operation_key=? AND party_id=? AND field_path='display_name'",
    "tenant-a","csv-source-version-refreshed",versionGuardPartyId);
  assert.deepEqual(fieldProof,{party_version:initialVersionRow.version+2,
    value_sha256:createHash("sha256").update("Source Person").digest("hex"),observation_kind:"matched_source_value"});
@@ -597,6 +609,11 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  });
  assert.equal(fieldReplay.status,200,formatRpcFailure(fieldReplay));
  assert.deepEqual(await readFieldEvidence(),refreshedFieldEvidence);
+ assert.deepEqual(await readFieldEvidence("kind"),refreshedKindEvidence);
+ const [kindProof]=await sql(
+   "SELECT value_sha256,observation_kind FROM crm_party_source_field_observations WHERE tenant=? AND operation_key=? AND party_id=? AND field_path='kind'",
+   "tenant-a","csv-source-version-refreshed",versionGuardPartyId);
+ assert.deepEqual(kindProof,{value_sha256:createHash("sha256").update("person").digest("hex"),observation_kind:"matched_source_value"});
  const identity=IdentityResolutionService.method;
  const beforeNameReviewAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
  const preferredName=(await fixtureRpc(dispatch,identity.compareParties,viewer,sameKindPair)).body;
@@ -691,7 +708,7 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  // A failure in the evidence write occurs after the Party/binding rows
  // and operation receipt, and must roll back that entire D1 batch.
  await sql("CREATE TRIGGER fixture_fail_field_observation BEFORE INSERT ON crm_party_source_field_observations "+
-   "WHEN NEW.external_id_sha256='"+rollbackSourceDigest+"' BEGIN SELECT RAISE(ABORT,'fixture field observation failure'); END;");
+   "WHEN NEW.external_id_sha256='"+rollbackSourceDigest+"' AND NEW.field_path='kind' BEGIN SELECT RAISE(ABORT,'fixture field observation failure'); END;");
  try {
    await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.applyPartyImport,knownService,rollbackSourceInput,503),
      "IMPORT_WRITE_UNCONFIRMED");
@@ -705,7 +722,7 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  const rollbackSourceRetry=await fixtureRpc(dispatch,methods.applyPartyImport,knownService,rollbackSourceInput);
  assert.equal(rollbackSourceRetry.status,200,formatRpcFailure(rollbackSourceRetry));
  assert.equal(rollbackSourceRetry.body.createdCount,2);
- assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant='tenant-a' AND operation_key='"+rollbackSourceKey+"'"),2);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant='tenant-a' AND operation_key='"+rollbackSourceKey+"'"),4);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.csv_import_identity.bind'"),7);
  // Pilot CRM, Other Pilot, Atomic Receipt Source and Rollback Source are tenant-A sources.
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='customer_data.csv_import_source.register'"),4);

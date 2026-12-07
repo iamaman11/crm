@@ -865,7 +865,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const sourceObservations=await sql("SELECT party_id,operation_key,source_id,external_id_sha256,field_path "+
     "FROM crm_party_source_field_observations WHERE tenant=? ORDER BY party_id,operation_key,field_path",tenant);
   assert.equal(sourceBindings.length,2);
-  assert.equal(sourceObservations.length,2);
+  assert.equal(sourceObservations.length,4);
   const opaque=(parts:unknown[])=>"source-evidence-"+createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   const expectedEvidence=[
     ...sourceBindings.map(row=>({party:row.party_id,type:"crm.parties.source-identity",

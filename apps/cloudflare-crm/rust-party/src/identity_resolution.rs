@@ -394,7 +394,9 @@ fn name_review(
     let provenance = |party: &Party| {
         observations
             .iter()
-            .filter(|row| row.party_id == party.party_id().as_str())
+            .filter(|row| {
+                row.party_id == party.party_id().as_str() && row.field_path == "display_name"
+            })
             .map(|row| {
                 NameProvenance::from_observation(
                     row.current_value_observed == 1,

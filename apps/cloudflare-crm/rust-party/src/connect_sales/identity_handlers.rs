@@ -396,7 +396,7 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             source_field_observations.push(identity_wire::SourceFieldObservationSummary {
                 party_id: row.party_id,
                 source_id: row.source_id,
-                field_path: "display_name".to_owned(),
+                field_path: row.field_path,
                 bound_party_version: row.bound_party_version,
                 latest_observed_party_version: row.latest_observed_party_version,
                 observation_count: count,
