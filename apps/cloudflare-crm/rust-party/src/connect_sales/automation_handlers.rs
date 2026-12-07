@@ -90,6 +90,13 @@ impl auto_wire::AutomationService for AutomationV2Service {
             } else {
                 0
             },
+            approval_escalation_slot: policy.map(|value| value.escalation_slot).unwrap_or_default(),
+            approval_escalation_approver: policy
+                .map(|value| value.escalation_approver.clone())
+                .unwrap_or_default(),
+            approval_escalation_after_seconds: policy
+                .map(|value| value.escalation_after_seconds)
+                .unwrap_or_default(),
             conditions_json: Self::conditions_input(input.conditions.as_option())?,
             wait_after_seconds: input.wait_after_seconds,
             retry_attempt_limit: input.retry_attempt_limit,
@@ -812,6 +819,10 @@ impl AutomationV2Service {
             join_any: row.join_any == 1,
             first_delegate: row.first_delegate.clone(),
             second_delegate: row.second_delegate.clone(),
+            escalation_slot: row.escalation_slot,
+            escalation_approver: row.escalation_approver.clone(),
+            escalation_due_unix_millis: row.escalation_due_unix_millis,
+            escalated_at_unix_millis: row.escalated_at_unix_millis,
             first_decision: Self::approval_decision(row.first_decision.as_deref())?.into(),
             second_decision: Self::approval_decision(row.second_decision.as_deref())?.into(),
             not_before_unix_millis: row.not_before_unix_millis,
@@ -888,6 +899,9 @@ impl AutomationV2Service {
                     delay_seconds: row.approval_delay_seconds,
                     expiry_seconds: row.approval_expiry_seconds,
                     join_any: row.approval_join_any == 1,
+                    escalation_slot: row.approval_escalation_slot,
+                    escalation_approver: row.approval_escalation_approver.clone(),
+                    escalation_after_seconds: row.approval_escalation_after_seconds,
                     ..Default::default()
                 })
             }
@@ -914,6 +928,7 @@ impl AutomationV2Service {
             "condition_false" => Kind::AUTOMATION_STEP_KIND_CONDITION_FALSE,
             "condition_unknown" => Kind::AUTOMATION_STEP_KIND_CONDITION_UNKNOWN,
             "approval_delegated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_DELEGATED,
+            "approval_escalated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_ESCALATED,
             "approval_granted" => Kind::AUTOMATION_STEP_KIND_APPROVAL_GRANTED,
             "approval_rejected" => Kind::AUTOMATION_STEP_KIND_APPROVAL_REJECTED,
             _ => return Err(ConnectError::internal("AUTOMATION_STEP_KIND_INVALID")),

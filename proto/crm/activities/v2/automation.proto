@@ -39,6 +39,10 @@ message AutomationApprovalPolicy {
   int64 expiry_seconds = 5;
   // Only for PARALLEL: either approval suffices; both rejections reject.
   bool join_any = 6;
+  // Optional one-hop escalation of an undecided slot before expiry.
+  int64 escalation_slot = 7;
+  string escalation_approver = 8;
+  int64 escalation_after_seconds = 9;
 }
 enum AutomationApprovalDecision {
   AUTOMATION_APPROVAL_DECISION_UNSPECIFIED = 0;
@@ -76,6 +80,10 @@ message AutomationApprovalGate {
   bool join_any = 12;
   string first_delegate = 13;
   string second_delegate = 14;
+  int64 escalation_slot = 15;
+  string escalation_approver = 16;
+  int64 escalation_due_unix_millis = 17;
+  int64 escalated_at_unix_millis = 18;
 }
 // Conditions use only frozen source facts. OR of AND groups with explicit
 // negation; incompatible operands and unknown enum values are rejected.
@@ -288,6 +296,7 @@ enum AutomationStepKind {
   AUTOMATION_STEP_KIND_APPROVAL_DELEGATED = 14;
   AUTOMATION_STEP_KIND_APPROVAL_GRANTED = 15;
   AUTOMATION_STEP_KIND_APPROVAL_REJECTED = 16;
+  AUTOMATION_STEP_KIND_APPROVAL_ESCALATED = 17;
 }
 message AutomationStepEvent {
   AutomationStepKind kind = 1;

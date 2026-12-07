@@ -54,6 +54,12 @@ pub(super) struct RuleRow {
     #[serde(default)]
     pub approval_join_any: i64,
     #[serde(default)]
+    pub approval_escalation_slot: i64,
+    #[serde(default)]
+    pub approval_escalation_approver: String,
+    #[serde(default)]
+    pub approval_escalation_after_seconds: i64,
+    #[serde(default)]
     pub conditions_json: String,
     #[serde(default)]
     pub wait_after_seconds: i64,
@@ -103,6 +109,12 @@ pub(super) struct RuleInput {
     pub approval_expiry_seconds: i64,
     #[serde(skip_serializing_if = "zero")]
     pub approval_join_any: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub approval_escalation_slot: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub approval_escalation_approver: String,
+    #[serde(skip_serializing_if = "zero")]
+    pub approval_escalation_after_seconds: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub conditions_json: String,
     #[serde(skip_serializing_if = "zero")]
@@ -151,6 +163,10 @@ pub(super) struct ApprovalGateRow {
     pub join_any: i64,
     pub first_delegate: String,
     pub second_delegate: String,
+    pub escalation_slot: i64,
+    pub escalation_approver: String,
+    pub escalation_due_unix_millis: i64,
+    pub escalated_at_unix_millis: i64,
     pub first_decision: Option<String>,
     pub second_decision: Option<String>,
     pub not_before_unix_millis: i64,
@@ -510,6 +526,13 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         join_any: input.approval_join_any == 1,
     };
     approval.validate(true).map_err(|e| invalid_code(e.code))?;
+    approval
+        .validate_escalation(
+            input.approval_escalation_slot,
+            &input.approval_escalation_approver,
+            input.approval_escalation_after_seconds,
+        )
+        .map_err(|e| invalid_code(e.code))?;
     let owner = TaskOwner::Actor(
         ActorId::try_new(input.assignee_email.clone())
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"))?,
@@ -547,6 +570,9 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         approval_delay_seconds: row.approval_delay_seconds,
         approval_expiry_seconds: row.approval_expiry_seconds,
         approval_join_any: row.approval_join_any,
+        approval_escalation_slot: row.approval_escalation_slot,
+        approval_escalation_approver: row.approval_escalation_approver.clone(),
+        approval_escalation_after_seconds: row.approval_escalation_after_seconds,
         conditions_json: row.conditions_json.clone(),
         wait_after_seconds: row.wait_after_seconds,
         retry_attempt_limit: row.retry_attempt_limit,
@@ -607,7 +633,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -734,7 +760,11 @@ pub(super) async fn put(
         }
     }
     if input.enabled && input.approval_mode != "none" {
-        for email in [&input.first_approver, &input.second_approver] {
+        for email in [
+            &input.first_approver,
+            &input.second_approver,
+            &input.approval_escalation_approver,
+        ] {
             if !email.is_empty()
                 && !super::access_members::get(db, tenant, email)
                     .await
@@ -765,9 +795,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -781,7 +811,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -815,6 +845,9 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_delay_seconds as f64),
             JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_f64(input.approval_join_any as f64),
+            JsValue::from_f64(input.approval_escalation_slot as f64),
+            JsValue::from_str(&input.approval_escalation_approver),
+            JsValue::from_f64(input.approval_escalation_after_seconds as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
@@ -860,6 +893,9 @@ pub(super) async fn put(
             JsValue::from_f64(input.approval_delay_seconds as f64),
             JsValue::from_f64(input.approval_expiry_seconds as f64),
             JsValue::from_f64(input.approval_join_any as f64),
+            JsValue::from_f64(input.approval_escalation_slot as f64),
+            JsValue::from_str(&input.approval_escalation_approver),
+            JsValue::from_f64(input.approval_escalation_after_seconds as f64),
             JsValue::from_str(&input.conditions_json),
             JsValue::from_f64(input.wait_after_seconds as f64),
             JsValue::from_f64(input.retry_attempt_limit as f64),
@@ -923,7 +959,7 @@ pub(super) async fn list_rules(
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[
@@ -1002,6 +1038,8 @@ const RUN_SELECT: &str = concat!(
     "g.gate_status AS approval_status,CASE WHEN g.run_seq IS NULL THEN NULL ELSE json_object(",
     "'mode',g.mode,'first_approver',g.first_approver,'second_approver',g.second_approver,",
     "'join_any',g.join_any,'first_delegate',g.first_delegate,'second_delegate',g.second_delegate,",
+    "'escalation_slot',g.escalation_slot,'escalation_approver',g.escalation_approver,",
+    "'escalation_due_unix_millis',g.escalation_due_unix_millis,'escalated_at_unix_millis',g.escalated_at_unix_millis,",
     "'first_decision',g.first_decision,'second_decision',g.second_decision,",
     "'not_before_unix_millis',g.not_before_unix_millis,'expires_at_unix_millis',g.expires_at_unix_millis,",
     "'gate_status',g.gate_status,'pinned_subject',json_extract(a.task_intent,'$.subject'),",
@@ -2017,6 +2055,30 @@ async fn dispatch_tenant(
 ) -> Result<ScheduledSummary, ConnectError> {
     let tenant = principal.tenant();
     let mut summary = ScheduledSummary::default();
+    // Only the existing native callback can transfer due, undecided slots.
+    // The D1 guard rechecks exact authority and terminal state atomically.
+    let escalation_request_id = super::native_request_id().map_err(|_| storage())?;
+    bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_approval_escalations",
+            "(tenant,run_seq,slot,approver,member_version,request_id,at_unix_millis)",
+            " SELECT tenant,run_seq,escalation_slot,escalation_approver,escalation_member_version,?,",
+            " CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)",
+            " FROM crm_activity_automation_escalation_ready WHERE tenant=? AND escalation_due_unix_millis<=?",
+            " ORDER BY escalation_due_unix_millis,run_seq LIMIT ? ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(&escalation_request_id),
+            JsValue::from_str(tenant),
+            JsValue::from_f64((now / 1_000_000) as f64),
+            JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await
+    .map_err(|_| storage())?;
     // Recover durable pending runs before discovering new sources. A Task
     // receipt takes priority over lease expiry so a lost acknowledgement is
     // reconciled immediately without incrementing attempts or making a Task.
@@ -3245,6 +3307,7 @@ pub(super) async fn decide_approval(
             || input.delegate_email == gate.second_approver
             || input.delegate_email == gate.first_delegate
             || input.delegate_email == gate.second_delegate
+            || input.delegate_email == gate.escalation_approver
         {
             return Err(invalid("AUTOMATION_DELEGATE_NOT_DISTINCT"));
         }

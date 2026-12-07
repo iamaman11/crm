@@ -32,10 +32,11 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   const tick=async()=>{const r=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
     assert.equal(r.outcome,"ok");assert.equal(r.noRetry,false);};
   const count=async(taskId:string)=>Number((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",taskId))[0]?.n);
-  async function scenario(label:string,mode:Mode,delaySeconds=0n,expirySeconds=3600n,joinAny=false){
+  async function scenario(label:string,mode:Mode,delaySeconds=0n,expirySeconds=3600n,joinAny=false,
+    escalation?:{escalationSlot:bigint;escalationApprover:string;escalationAfterSeconds:bigint}){
     const ruleId="f2-rule-"+label+"-"+suffix,sourceId="f2-deal-"+label+"-"+suffix;
     const put={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"F2 "+label,assigneeEmail:first,dueAfterSeconds:3600n,
-      approvalPolicy:{mode,firstApprover:first,secondApprover:mode===Mode.SINGLE?"":second,delaySeconds,expirySeconds,joinAny},
+      approvalPolicy:{mode,firstApprover:first,secondApprover:mode===Mode.SINGLE?"":second,delaySeconds,expirySeconds,joinAny,...escalation},
       precondition:key(label+"-rule")};
     const published=await fixtureRpcRace(dispatch,methods.putAutomationRule,admin,put);
     assert.equal(published.status,200,JSON.stringify(published.errorBody));
@@ -54,6 +55,48 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
       {...put,enabled:false,precondition:key(label+"-disable",1n)})).status,200);
     return {read,get,run,input,disable};
   }
+  // Escalation transfers an undecided slot, never a vote. D1 time is
+  // authoritative; the scheduler may not use a future timestamp to transfer early.
+  const escalation={escalationSlot:1n,escalationApprover:second,escalationAfterSeconds:5n};
+  const escalated=await scenario("escalation",Mode.SINGLE,0n,3600n,false,escalation);
+  const due=Number(escalated.run.approvalGate!.escalationDueUnixMillis);
+  const transfers=()=>sql("SELECT x.* FROM crm_activity_automation_approval_escalations x JOIN crm_activity_automation_runs r ON r.tenant=x.tenant AND r.seq=x.run_seq WHERE r.tenant=? AND r.task_id=?","tenant-a",escalated.run.taskId);
+  assert.equal(escalated.run.approvalGate?.escalationApprover,second);
+  assert.equal(escalated.run.approvalGate?.escalatedAtUnixMillis,0n);
+  assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,reviewer,escalated.input("too-early"))).status,403);
+  const early=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(due-1)});
+  assert.equal(early.outcome,"ok");assert.deepEqual(await transfers(),[]);
+  await reloadAutomationWorker();
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,due-Date.now()+150)));
+  await Promise.all([tick(),tick()]);await tick();
+  const physical=await transfers();assert.equal(physical.length,1);
+  const transferred=(await escalated.get()).run;assert.ok(transferred?.approvalGate);
+  assert.equal(transferred.approvalGate.firstDelegate,second);
+  assert.ok(transferred.approvalGate.escalatedAtUnixMillis>=BigInt(due));
+  assert.equal(transferred.approvalGate.firstDecision,Decision.UNSPECIFIED);
+  assert.equal(transferred.attemptCount,0n);assert.equal(await count(escalated.run.taskId),0);
+  await reloadAutomationWorker();assert.deepEqual(await transfers(),physical);
+  assert.deepEqual((await escalated.get()).run,transferred);
+  assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,admin,escalated.input("old-actor"))).status,403);
+  const vote=escalated.input("backup-vote");
+  assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,viewer,vote)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,tenantB,vote)).status,404);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,vote)).status,200);
+  assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,vote)).body.receipt?.replayed,true);
+  await tick();await tick();assert.equal(await count(escalated.run.taskId),1);
+  assert.equal((await escalated.get()).run?.approvalGate?.status,Gate.COMMITTED);
+  assert.deepEqual(await transfers(),physical);
+  assert.equal(Number((await sql("SELECT COUNT(*) n FROM crm_activity_automation_step_history h JOIN crm_activity_automation_runs r ON r.tenant=h.tenant AND r.seq=h.run_seq WHERE r.tenant=? AND r.task_id=? AND h.kind='approval_escalated'","tenant-a",escalated.run.taskId))[0]?.n),1);
+  await escalated.disable();
+  const cancelledEscalation=await scenario("cancel-escalation",Mode.SINGLE,0n,3600n,false,escalation);
+  assert.equal((await fixtureRpc(dispatch,methods.cancelAutomationRun,admin,{...cancelledEscalation.read,precondition:key("cancel-escalation-run")})).status,200);
+  const cancelDue=Number(cancelledEscalation.run.approvalGate!.escalationDueUnixMillis);
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,cancelDue-Date.now()+150)));
+  await tick();assert.equal((await cancelledEscalation.get()).run?.approvalGate?.escalatedAtUnixMillis,0n);
+  assert.equal(await count(cancelledEscalation.run.taskId),0);await cancelledEscalation.disable();
+  console.log(JSON.stringify({event:"crm.native-w8-approval-escalation",result:"PASS",before_due_no_transfer:true,
+    duplicate_tick_once:true,reload:true,original_approver_denied:true,viewer_tenant_denied:true,
+    no_automatic_vote:true,one_task_receipt:true,cancel_fenced:true}));
   // Serial: no second vote before the first; no service, Viewer or cross-tenant vote.
   const serial=await scenario("serial",Mode.SERIAL,12n);
   const a=serial.input("first"),b=serial.input("second");

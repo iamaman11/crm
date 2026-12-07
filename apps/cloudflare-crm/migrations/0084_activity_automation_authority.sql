@@ -68,6 +68,29 @@ ALTER TABLE crm_activity_automation_rules
  AND schedule_calendar_interval BETWEEN 1 AND 120 AND schedule_calendar_count BETWEEN 1 AND 256
  AND json_array_length(schedule_occurrences_json)=schedule_calendar_count
  AND json_extract(schedule_occurrences_json,'$[0]')=schedule_start_millis)));
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN approval_escalation_slot INTEGER NOT NULL DEFAULT 0 CHECK(approval_escalation_slot IN (0,1,2));
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN approval_escalation_approver TEXT NOT NULL DEFAULT '';
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN approval_escalation_after_seconds INTEGER NOT NULL DEFAULT 0
+ CHECK((approval_escalation_slot=0 AND approval_escalation_approver='' AND approval_escalation_after_seconds=0)
+ OR (approval_mode<>'none' AND (approval_escalation_slot=1 OR
+ (approval_escalation_slot=2 AND approval_mode IN ('serial','parallel')))
+ AND length(approval_escalation_approver) BETWEEN 3 AND 254
+ AND trim(approval_escalation_approver)=approval_escalation_approver
+ AND approval_escalation_approver NOT LIKE 'service:%'
+ AND approval_escalation_approver NOT IN (first_approver,second_approver)
+ AND approval_escalation_after_seconds>0 AND approval_escalation_after_seconds<approval_expiry_seconds));
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_slot INTEGER NOT NULL DEFAULT 0 CHECK(escalation_slot IN (0,1,2));
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_approver TEXT NOT NULL DEFAULT '';
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_member_version INTEGER NOT NULL DEFAULT 0 CHECK(escalation_member_version>=0);
+ALTER TABLE crm_activity_automation_approval_gates
+ ADD COLUMN escalation_due_unix_millis INTEGER NOT NULL DEFAULT 0 CHECK(escalation_due_unix_millis>=0);
+
 ALTER TABLE crm_activity_automation_runs
  ADD COLUMN source_schedule_millis INTEGER NOT NULL DEFAULT 0
  CHECK(source_schedule_millis>=0 AND (source_schedule_millis=0 OR
@@ -401,7 +424,9 @@ BEGIN
     'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
+   'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -420,7 +445,9 @@ BEGIN
     'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
+   'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -447,7 +474,9 @@ BEGIN
     'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
+   'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
   NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
@@ -466,7 +495,9 @@ BEGIN
     'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
    'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
    'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
-   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
+   'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.update',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
@@ -520,6 +551,8 @@ WHEN NOT (
     AND u.email=NEW.first_approver AND u.active=1 AND u.role='admin')
    AND (NEW.second_approver='' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
     AND u.email=NEW.second_approver AND u.active=1 AND u.role='admin'))
+   AND (NEW.approval_escalation_slot=0 OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+    AND u.email=NEW.approval_escalation_approver AND u.active=1 AND u.role='admin'))
   )))
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_POLICY_INVALID'); END;
@@ -545,6 +578,8 @@ WHEN NOT (
     AND u.email=NEW.first_approver AND u.active=1 AND u.role='admin')
    AND (NEW.second_approver='' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
     AND u.email=NEW.second_approver AND u.active=1 AND u.role='admin'))
+   AND (NEW.approval_escalation_slot=0 OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+    AND u.email=NEW.approval_escalation_approver AND u.active=1 AND u.role='admin'))
   )))
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_POLICY_INVALID'); END;
@@ -557,14 +592,20 @@ WHEN NEW.condition_outcome='matched' AND NEW.failure_kind<>'rejected' AND EXISTS
 BEGIN
  INSERT INTO crm_activity_automation_approval_gates
  (tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,
-  not_before_unix_millis,expires_at_unix_millis,join_any)
+  not_before_unix_millis,expires_at_unix_millis,join_any,
+  escalation_slot,escalation_approver,escalation_member_version,escalation_due_unix_millis)
  SELECT NEW.tenant,NEW.seq,r.approval_mode,r.first_approver,r.second_approver,
   COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.first_approver
    AND u.active=1 AND u.role='admin'),0),
   COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.second_approver
    AND u.active=1 AND u.role='admin'),0),
   NEW.created_at_unix_millis+r.approval_delay_seconds*1000,
-  NEW.created_at_unix_millis+r.approval_expiry_seconds*1000,r.approval_join_any
+  NEW.created_at_unix_millis+r.approval_expiry_seconds*1000,r.approval_join_any,
+  r.approval_escalation_slot,r.approval_escalation_approver,
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.approval_escalation_approver
+   AND u.active=1 AND u.role='admin'),0),
+  CASE WHEN r.approval_escalation_slot=0 THEN 0
+   ELSE NEW.created_at_unix_millis+r.approval_escalation_after_seconds*1000 END
  FROM crm_activity_automation_rules r
  WHERE r.tenant=NEW.tenant AND r.id=NEW.rule_id AND r.version=NEW.rule_version
  AND r.approval_mode<>'none';
@@ -684,10 +725,32 @@ CREATE TRIGGER crm_activity_automation_delegation_immutable_delete
 BEFORE DELETE ON crm_activity_automation_approval_delegations
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_DELEGATION_IMMUTABLE'); END;
 
+-- One immutable automatic transfer per run, separate from a human delegation
+-- receipt namespace. This row never represents a vote or a permission grant.
+CREATE TABLE crm_activity_automation_approval_escalations (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ slot INTEGER NOT NULL CHECK(slot IN (1,2)),
+ approver TEXT NOT NULL,
+ member_version INTEGER NOT NULL CHECK(member_version>0),
+ request_id TEXT NOT NULL,
+ at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>0),
+ PRIMARY KEY(tenant,run_seq),
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_approval_gates(tenant,run_seq)
+);
+CREATE TRIGGER crm_activity_automation_escalation_immutable_update
+BEFORE UPDATE ON crm_activity_automation_approval_escalations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ESCALATION_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_escalation_immutable_delete
+BEFORE DELETE ON crm_activity_automation_approval_escalations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ESCALATION_IMMUTABLE'); END;
+
 DROP VIEW crm_activity_automation_approval_state;
 CREATE VIEW crm_activity_automation_approval_state AS
  SELECT g.*,d1.decision AS first_decision,d2.decision AS second_decision,
- COALESCE(l1.delegate_email,'') AS first_delegate,COALESCE(l2.delegate_email,'') AS second_delegate,
+ COALESCE(l1.delegate_email,CASE WHEN x.slot=1 THEN x.approver END,'') AS first_delegate,
+ COALESCE(l2.delegate_email,CASE WHEN x.slot=2 THEN x.approver END,'') AS second_delegate,
+ COALESCE(x.at_unix_millis,0) AS escalated_at_unix_millis,
  CASE
   WHEN a.status='committed' THEN 'committed'
   WHEN EXISTS(SELECT 1 FROM crm_activity_task_receipts t
@@ -710,6 +773,9 @@ CREATE VIEW crm_activity_automation_approval_state AS
    AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=l.tenant
     AND u.email=l.delegate_email AND u.active=1 AND u.role='admin' AND u.version=l.delegate_member_version))
    THEN 'authority_missing'
+  WHEN x.run_seq IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=x.tenant
+   AND u.email=x.approver AND u.active=1 AND u.role='admin' AND u.version=x.member_version)
+   THEN 'authority_missing'
   WHEN (g.join_any=0 AND (d1.decision IS NOT 'approve'
    OR (g.mode<>'single' AND d2.decision IS NOT 'approve')))
    OR (g.join_any=1 AND d1.decision IS NOT 'approve' AND d2.decision IS NOT 'approve') THEN 'waiting_approval'
@@ -725,7 +791,30 @@ CREATE VIEW crm_activity_automation_approval_state AS
  LEFT JOIN crm_activity_automation_approval_delegations l1
   ON l1.tenant=g.tenant AND l1.run_seq=g.run_seq AND l1.slot=1
  LEFT JOIN crm_activity_automation_approval_delegations l2
-  ON l2.tenant=g.tenant AND l2.run_seq=g.run_seq AND l2.slot=2;
+  ON l2.tenant=g.tenant AND l2.run_seq=g.run_seq AND l2.slot=2
+ LEFT JOIN crm_activity_automation_approval_escalations x
+  ON x.tenant=g.tenant AND x.run_seq=g.run_seq;
+
+CREATE VIEW crm_activity_automation_escalation_ready AS
+ SELECT g.tenant,g.run_seq,g.escalation_slot,g.escalation_approver,g.escalation_member_version,g.escalation_due_unix_millis
+ FROM crm_activity_automation_approval_state g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ WHERE g.escalation_slot>0 AND g.escalated_at_unix_millis=0 AND g.gate_status='waiting_approval'
+ AND a.status='pending' AND a.source_stale=0 AND a.cancel_request_id IS NULL
+ AND g.escalation_due_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+ AND ((g.escalation_slot=1 AND g.first_decision IS NULL AND g.first_delegate='')
+ OR (g.escalation_slot=2 AND g.second_decision IS NULL AND g.second_delegate=''
+  AND (g.mode='parallel' OR g.first_decision='approve')))
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
+  AND u.email=g.escalation_approver AND u.active=1 AND u.role='admin' AND u.version=g.escalation_member_version);
+CREATE TRIGGER crm_activity_automation_escalation_guard
+BEFORE INSERT ON crm_activity_automation_approval_escalations
+WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_escalation_ready g
+ WHERE g.tenant=NEW.tenant AND g.run_seq=NEW.run_seq AND g.escalation_slot=NEW.slot
+ AND g.escalation_approver=NEW.approver AND g.escalation_member_version=NEW.member_version
+ AND NEW.at_unix_millis>=g.escalation_due_unix_millis
+ AND NEW.at_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ESCALATION_NOT_ALLOWED'); END;
 
 -- Only new transitions are recorded. Historical attempts are not invented.
 CREATE TABLE crm_activity_automation_step_history (
@@ -734,7 +823,7 @@ CREATE TABLE crm_activity_automation_step_history (
  run_seq INTEGER NOT NULL,
  attempt INTEGER NOT NULL CHECK(attempt>=0),
  kind TEXT NOT NULL CHECK(kind IN ('claimed','waiting_time','wait_released','started','lease_expired',
-  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected')),
+  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected','approval_escalated')),
  request_id TEXT NOT NULL,
  at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>=0),
  error_code TEXT NOT NULL DEFAULT '',
@@ -851,7 +940,7 @@ WHEN NOT EXISTS(
  AND ((NEW.slot=1 AND NEW.actor=g.first_approver AND g.first_decision IS NULL AND g.first_delegate='')
  OR (NEW.slot=2 AND NEW.actor=g.second_approver AND g.mode<>'single' AND g.second_decision IS NULL
   AND g.second_delegate='' AND (g.mode='parallel' OR g.first_decision='approve')))
- AND NEW.delegate_email NOT IN (g.first_approver,g.second_approver,g.first_delegate,g.second_delegate)
+ AND NEW.delegate_email NOT IN (g.first_approver,g.second_approver,g.first_delegate,g.second_delegate,g.escalation_approver)
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.delegate_email
   AND u.active=1 AND u.role='admin' AND u.version=NEW.delegate_member_version)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
@@ -874,6 +963,16 @@ BEGIN
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
  INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
  VALUES(NEW.tenant,NEW.run_seq,0,'approval_delegated',NEW.request_id,NEW.decided_at_unix_millis);
+END;
+CREATE TRIGGER crm_activity_automation_escalation_audit
+AFTER INSERT ON crm_activity_automation_approval_escalations
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.escalate',
+ a.task_id,datetime('now'),NEW.request_id,'service:crm-automation'
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
+ INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)
+ VALUES(NEW.tenant,NEW.run_seq,0,'approval_escalated',NEW.request_id,NEW.at_unix_millis);
 END;
 CREATE TRIGGER crm_activity_automation_step_approval
 AFTER INSERT ON crm_activity_automation_approval_decisions

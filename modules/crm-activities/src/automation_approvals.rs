@@ -61,6 +61,29 @@ fn human_identity(value: &str) -> bool {
 }
 
 impl ApprovalPolicy {
+    /// A single explicit escalation target may take one undecided slot.
+    /// The original expiry, join and required human vote remain unchanged.
+    pub fn validate_escalation(
+        &self,
+        slot: i64,
+        approver: &str,
+        after_seconds: i64,
+    ) -> Result<(), SdkError> {
+        if slot == 0 && approver.is_empty() && after_seconds == 0 {
+            return Ok(());
+        }
+        if self.mode == ApprovalMode::None
+            || !(slot == 1 || (slot == 2 && self.mode != ApprovalMode::Single))
+            || !human_identity(approver)
+            || approver == self.first_approver
+            || approver == self.second_approver
+            || !(1..self.expiry_seconds).contains(&after_seconds)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     /// Membership and current Admin role are separately enforced by Access/D1.
     pub fn validate(&self, supports_approval: bool) -> Result<(), SdkError> {
         if self.mode == ApprovalMode::None {
@@ -134,6 +157,20 @@ mod tests {
         assert!(any.validate(true).is_ok());
         any.mode = ApprovalMode::Serial;
         assert!(any.validate(true).is_err());
+    }
+
+    #[test]
+    fn escalation_requires_distinct_human_slot_and_deadline() {
+        let value = policy(ApprovalMode::Single);
+        assert!(value.validate_escalation(0, "", 0).is_ok());
+        assert!(value.validate_escalation(1, "backup@example.test", 20).is_ok());
+        assert!(value.validate_escalation(2, "backup@example.test", 20).is_err());
+        assert!(value.validate_escalation(1, "alice@example.test", 20).is_err());
+        assert!(value.validate_escalation(1, "service:fake", 20).is_err());
+        assert!(value.validate_escalation(1, "backup@example.test", 60).is_err());
+        assert!(policy(ApprovalMode::Serial)
+            .validate_escalation(2, "backup@example.test", 20)
+            .is_ok());
     }
 
     #[test]

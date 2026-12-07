@@ -195,6 +195,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
         {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
         {" · "}{rule.approvalPolicy.joinAny?"Достаточно одного одобрения":"Все требуемые решения"}
         {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.; истечение {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
+      {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
     </>}
   </section>;
 }
@@ -229,6 +230,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [secondApprover,setSecondApprover]=useState("");
   const [approvalDelay,setApprovalDelay]=useState("0");
   const [approvalExpiry,setApprovalExpiry]=useState("86400");
+  const [escalationSlot,setEscalationSlot]=useState("0");
+  const [escalationApprover,setEscalationApprover]=useState("");
+  const [escalationAfter,setEscalationAfter]=useState("3600");
   const [conditions,setConditions]=useState<ConditionDraft[][]>([]);
   const [trigger,setTrigger]=useState<AutomationTrigger>(AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
@@ -308,6 +312,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const resetApproval=()=>{
     setApprovalMode(AutomationApprovalMode.UNSPECIFIED);setJoinAny(false);setFirstApprover("");
     setSecondApprover("");setApprovalDelay("0");setApprovalExpiry("86400");
+    setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
@@ -337,6 +342,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     setSecondApprover(rule.approvalPolicy?.secondApprover??"");
     setApprovalDelay(String(rule.approvalPolicy?.delaySeconds??0n));
     setApprovalExpiry(String(rule.approvalPolicy?.expirySeconds??86400n));
+    setEscalationSlot(String(rule.approvalPolicy?.escalationSlot??0n));
+    setEscalationApprover(rule.approvalPolicy?.escalationApprover??"");
+    setEscalationAfter(String(rule.approvalPolicy?.escalationAfterSeconds||3600n));
     ruleMutation.changed();
   };
   const pending=ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
@@ -376,6 +384,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
           {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.;
           срок согласования {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
+        {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
         {isAdmin&&<>
           <Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>Редактировать</Button>{" "}
@@ -420,6 +429,14 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Выберите разных согласующих и допустимые сроки ожидания и истечения."));
             return;
           }
+          const escalate=gated&&escalationSlot!=="0";
+          const escalationSeconds=Number(escalationAfter);
+          if(escalate&&(!escalationApprover||[firstApprover,secondApprover].includes(escalationApprover)||
+            !Number.isSafeInteger(escalationSeconds)||escalationSeconds<1||escalationSeconds>=expiry||
+            (escalationSlot==="2"&&approvalMode===AutomationApprovalMode.SINGLE))){
+            void ruleMutation.reportError(new Error("Эскалация: отдельный администратор и срок до истечения согласования."));
+            return;
+          }
           if(conditions.some(group=>group.length===0||group.some(predicate=>
             !presence(predicate.operator)&&(!predicate.value.trim()||
               (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
@@ -462,7 +479,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             }))}))}}:{}),
             ...(gated?{approvalPolicy:{mode:approvalMode,firstApprover,
               secondApprover:approvalMode===AutomationApprovalMode.SINGLE?"":secondApprover,
-              delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry),joinAny:approvalMode===AutomationApprovalMode.PARALLEL&&joinAny}}:{}),
+              delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry),joinAny:approvalMode===AutomationApprovalMode.PARALLEL&&joinAny,
+              ...(escalate?{escalationSlot:BigInt(escalationSlot),escalationApprover,escalationAfterSeconds:BigInt(escalationSeconds)}:{})}}:{}),
             precondition:{idempotencyKey:ruleMutation.key,
               ...(editing?{expectedVersion:editing.version}:{})}
           },id),async()=>{
@@ -622,7 +640,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
-                if(next===AutomationApprovalMode.SINGLE)setSecondApprover("");if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);ruleMutation.changed();}}>
+                if(next===AutomationApprovalMode.SINGLE){setSecondApprover("");if(escalationSlot==="2")setEscalationSlot("0");}if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);ruleMutation.changed();}}>
               <option value={AutomationApprovalMode.UNSPECIFIED}>Без согласования</option>
               <option value={AutomationApprovalMode.SINGLE}>Один согласующий</option>
               <option value={AutomationApprovalMode.SERIAL}>Последовательно, два согласующих</option>
@@ -646,6 +664,21 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                 onChange={e=>{setApprovalDelay(e.target.value);ruleMutation.changed();}}/>
               <TextField label="Истечение от запуска (секунды)" type="number" value={approvalExpiry}
                 onChange={e=>{setApprovalExpiry(e.target.value);ruleMutation.changed();}}/>
+              <SelectField label="Эскалация ожидающего согласования" value={escalationSlot}
+                onChange={e=>{setEscalationSlot(e.target.value);ruleMutation.changed();}}>
+                <option value="0">Нет</option><option value="1">Первый согласующий</option>
+                {approvalMode!==AutomationApprovalMode.SINGLE&&<option value="2">Второй согласующий</option>}
+              </SelectField>
+              {escalationSlot!=="0"&&<>
+                <SelectField label="Резервный согласующий" value={escalationApprover}
+                  onChange={e=>{setEscalationApprover(e.target.value);ruleMutation.changed();}}>
+                  <option value="">Выберите администратора</option>
+                  {approvers.filter(m=>![firstApprover,secondApprover].includes(m.email))
+                    .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                </SelectField>
+                <TextField label="Эскалация от запуска (секунды)" type="number" value={escalationAfter}
+                  onChange={e=>{setEscalationAfter(e.target.value);ruleMutation.changed();}}/>
+              </>}
             </>}
           </fieldset>
           <p><label><input type="checkbox" checked={enabled} onChange={e=>{
@@ -714,6 +747,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {gate.secondApprover&&<p>{gate.secondApprover}{gate.secondDelegate&&" → "+gate.secondDelegate}: {decisionLabel(gate.secondDecision)}</p>}
           <p>Не ранее: {new Date(Number(gate.notBeforeUnixMillis)).toLocaleString("ru-RU")} ·
             Истекает: {new Date(Number(gate.expiresAtUnixMillis)).toLocaleString("ru-RU")}</p>
+          {gate.escalationSlot>0n&&<p>Эскалация: шаг {gate.escalationSlot.toString()} → {gate.escalationApprover} ·
+            {gate.escalatedAtUnixMillis>0n?" передано "+new Date(Number(gate.escalatedAtUnixMillis)).toISOString():
+              " срок "+new Date(Number(gate.escalationDueUnixMillis)).toISOString()}</p>}
           {canDecide&&<>
             <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE)}>Одобрить запуск</Button>{" "}
             <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT)}>Отклонить запуск</Button>
@@ -721,7 +757,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               <SelectField label="Передать свой голос действующему администратору" value={delegateByRun[run.taskId]??""}
                 onChange={event=>setDelegateByRun(old=>({...old,[run.taskId]:event.target.value}))}>
                 <option value="">Выберите администратора</option>
-                {approvers.filter(m=>![gate.firstApprover,gate.secondApprover,gate.firstDelegate,gate.secondDelegate].includes(m.email))
+                {approvers.filter(m=>![gate.firstApprover,gate.secondApprover,gate.firstDelegate,gate.secondDelegate,gate.escalationApprover].includes(m.email))
                   .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
               </SelectField>
               <Button variant="secondary" disabled={pending||!delegateByRun[run.taskId]}
@@ -737,7 +773,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <ol>{run.stepHistory.map((step,index)=><li key={index}>
             {["","Намерение сохранено","Ожидание срока","Ожидание завершено","Попытка начата","Аренда истекла",
               "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
-              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено"][step.kind]??"Неизвестный шаг"} ·
+              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования"][step.kind]??"Неизвестный шаг"} ·
             {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
             {step.errorCode&&" · "+automationErrorLabel(step.errorCode)}
           </li>)}</ol>
