@@ -1635,6 +1635,14 @@ impl ApplicationAttempt {
         &self.target_idempotency_key
     }
 
+    pub fn matches_review(&self, suggestion: &Suggestion, decision: &ReviewDecision) -> bool {
+        self.suggestion_id == *suggestion.suggestion_id()
+            && self.review_decision_id == *decision.decision_id()
+            && self.target == *suggestion.target()
+            && self.proposed_value_digest == *suggestion.proposed_value_digest()
+            && decision.matches_suggestion(suggestion)
+    }
+
     pub fn recorded_outcome(&self) -> Option<&RecordedApplicationOutcome> {
         self.recorded_outcome.as_ref()
     }

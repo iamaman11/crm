@@ -791,7 +791,7 @@ pub(super) async fn create_typed(
     request_id: &str,
 ) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
     let tenant = &actor.tenant;
-    if !(8..=120).contains(&key.len()) {
+    if key.starts_with("customer-enrichment-apply-") || !(8..=120).contains(&key.len()) {
         return Ok(Err(MutationFailure::domain(
             "IDEMPOTENCY_KEY_REQUIRED",
             ErrorCode::InvalidArgument,
@@ -884,7 +884,7 @@ pub(super) async fn update_typed(
     request_id: &str,
 ) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
     let tenant = &actor.tenant;
-    if !(8..=120).contains(&key.len()) {
+    if key.starts_with("customer-enrichment-apply-") || !(8..=120).contains(&key.len()) {
         return Ok(Err(MutationFailure::domain(
             "IDEMPOTENCY_KEY_REQUIRED",
             ErrorCode::InvalidArgument,
@@ -916,34 +916,19 @@ pub(super) async fn update_typed(
     if let Some(old) = previous(db, tenant, key).await? {
         return replay(old);
     }
-    let Some(mut party) = current? else {
+    let Some(party) = current? else {
         return Ok(Err(MutationFailure::domain(
             "NOT_FOUND",
             ErrorCode::NotFound,
         )));
     };
-    if let Err(e) = party.apply_update(UpdateParty {
-        expected_version,
-        display_name: name,
-        occurred_at_unix_nanos: now_nanos(),
-    }) {
-        let status = if e.code == "PARTIES_PARTY_VERSION_CONFLICT" {
-            ErrorCode::Aborted
-        } else {
-            ErrorCode::InvalidArgument
-        };
-        return Ok(Err(MutationFailure::domain(e.code, status)));
-    }
-    let state = String::from_utf8(
-        encode_party_state(&party).map_err(|e| worker::Error::RustError(e.code))?,
-    )
-    .map_err(|e| worker::Error::RustError(e.to_string()))?;
-    let result = bind(db,
-        "UPDATE crm_party_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,search_name=? WHERE tenant=? AND id=? AND version=?",
-        &[JsValue::from_str(&state), JsValue::from_f64(party.version() as f64),
-          JsValue::from_str(key), JsValue::from_str(&hash),
-          JsValue::from_str(request_id), JsValue::from_str(&actor.identity), JsValue::from_str(&crm_core_contracts::nfc_text_key(party.display_name())), JsValue::from_str(tenant),
-          JsValue::from_str(id), JsValue::from_f64(expected_version as f64)])?.run().await;
+    let (party, statement) = match prepare_update(
+        db, actor, party, id, name, expected_version, key, &hash, request_id,
+    )? {
+        Ok(prepared) => prepared,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let result = statement.run().await;
     match super::d1_write::confirm(
         result,
         previous(db, tenant, key),
@@ -962,6 +947,95 @@ pub(super) async fn update_typed(
         original_request_id: Some(request_id.to_owned()),
     }))
 }
+// The original Party owner prepares exactly the same domain mutation for its
+// public command and the atomic Enrichment owner capability.
+#[allow(clippy::too_many_arguments)]
+fn prepare_update(
+    db: &D1Database,
+    actor: &access::Actor,
+    mut party: Party,
+    id: &str,
+    name: String,
+    expected_version: i64,
+    key: &str,
+    hash: &str,
+    request_id: &str,
+) -> Result<std::result::Result<(Party, worker::d1::D1PreparedStatement), MutationFailure>> {
+    let tenant = &actor.tenant;
+    if let Err(e) = party.apply_update(UpdateParty {
+        expected_version,
+        display_name: name,
+        occurred_at_unix_nanos: now_nanos(),
+    }) {
+        let status = if e.code == "PARTIES_PARTY_VERSION_CONFLICT" {
+            ErrorCode::Aborted
+        } else {
+            ErrorCode::InvalidArgument
+        };
+        return Ok(Err(MutationFailure::domain(e.code, status)));
+    }
+    let state = String::from_utf8(
+        encode_party_state(&party).map_err(|e| worker::Error::RustError(e.code))?,
+    )
+    .map_err(|e| worker::Error::RustError(e.to_string()))?;
+    let statement = bind(db,
+        "UPDATE crm_party_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,search_name=? WHERE tenant=? AND id=? AND version=?",
+        &[JsValue::from_str(&state), JsValue::from_f64(party.version() as f64),
+          JsValue::from_str(key), JsValue::from_str(hash),
+          JsValue::from_str(request_id), JsValue::from_str(&actor.identity), JsValue::from_str(&crm_core_contracts::nfc_text_key(party.display_name())), JsValue::from_str(tenant),
+          JsValue::from_str(id), JsValue::from_f64(expected_version as f64)])?;
+    Ok(Ok((party, statement)))
+}
+
+// The last statement is the original Enrichment owner's guarded commit row.
+// Its failure aborts the Party update, original receipt and both audit entries.
+pub(super) async fn commit_enrichment_application(
+    db: &D1Database,
+    actor: &access::Actor,
+    command: &crm_customer_enrichment::PartyDisplayNameApplicationRequest,
+    trace: &str,
+    completion: worker::d1::D1PreparedStatement,
+) -> Result<std::result::Result<(), MutationFailure>> {
+    if command.tenant_id.as_str() != actor.tenant
+        || command.actor_id.as_str() != actor.identity
+        || actor.role != "admin"
+        || !command.target_idempotency_key.starts_with("customer-enrichment-apply-")
+    {
+        return Ok(Err(MutationFailure::domain(
+            "ENRICHMENT_APPLICATION_OWNER_AUTHORITY_INVALID",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    let id = command.party_id.as_str();
+    let Some(party) = stored(db, &actor.tenant, id).await? else {
+        return Ok(Err(MutationFailure::domain("NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let hash = digest(
+        "update",
+        id,
+        &command.reviewed_display_name,
+        command.expected_party_resource_version,
+    );
+    let (_, statement) = match prepare_update(
+        db,
+        actor,
+        party,
+        id,
+        command.reviewed_display_name.clone(),
+        command.expected_party_resource_version,
+        &command.target_idempotency_key,
+        &hash,
+        trace,
+    )? {
+        Ok(prepared) => prepared,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    // Acknowledgement is not proof: the caller always reads the exact
+    // Enrichment commit row after this batch, including an unknown outcome.
+    let _ = db.batch(vec![statement, completion]).await;
+    Ok(Ok(()))
+}
+
 pub(super) async fn list_page_typed(
     db: &D1Database,
     tenant: &str,
