@@ -1635,6 +1635,22 @@ impl ApplicationAttempt {
         &self.target_idempotency_key
     }
 
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+
+    pub fn target(&self) -> &TargetSnapshot {
+        &self.target
+    }
+
+    pub fn suggestion_id(&self) -> &SuggestionId {
+        &self.suggestion_id
+    }
+
+    pub fn review_decision_id(&self) -> &ReviewDecisionId {
+        &self.review_decision_id
+    }
+
     pub fn matches_review(&self, suggestion: &Suggestion, decision: &ReviewDecision) -> bool {
         self.suggestion_id == *suggestion.suggestion_id()
             && self.review_decision_id == *decision.decision_id()

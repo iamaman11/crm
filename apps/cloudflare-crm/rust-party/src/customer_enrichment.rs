@@ -1373,6 +1373,21 @@ pub(super) async fn review_suggestion(
             ErrorCode::NotFound,
         )));
     };
+    if applications_for_response(
+        db,
+        tenant,
+        &value,
+        &evidence,
+        &reviews_for_response(db, tenant, &value, &evidence).await?,
+    )
+    .await?
+    .contains_key(input.suggestion_id)
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_SUGGESTION_ALREADY_APPLIED",
+            ErrorCode::Aborted,
+        )));
+    }
     if latest_review(db, tenant, suggestion)
         .await?
         .map_or(0, |review| review.version)
@@ -1484,6 +1499,382 @@ pub(super) async fn review_suggestion(
         replayed: false,
         original_request_id: trace.to_owned(),
     }))
+}
+
+#[derive(Deserialize)]
+struct StoredApplication {
+    request_id: String,
+    suggestion_id: String,
+    decision_id: String,
+    attempt_id: String,
+    state: String,
+    target_key: String,
+    idem_digest: String,
+    trace: String,
+    owner_state: String,
+    owner_trace: String,
+}
+
+pub(super) struct ApplicationSaved {
+    pub(super) request_id: String,
+    pub(super) attempt: crm_customer_enrichment::ApplicationAttempt,
+    pub(super) resulting_party_version: i64,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: String,
+}
+
+const APPLICATION_COLUMNS: &str =
+    "a.request_id,a.suggestion_id,a.decision_id,a.attempt_id,a.state,a.target_key,a.idem_digest,a.trace,
+     r.state AS owner_state,r.original_request_id AS owner_trace";
+
+fn decode_application(
+    row: StoredApplication,
+    tenant: &str,
+    replayed: bool,
+) -> Result<ApplicationSaved> {
+    use crm_customer_enrichment::{ApplicationOutcome, decode_application_attempt_state};
+    let attempt = decode_application_attempt_state(row.state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let owner = crm_parties::decode_party_state(row.owner_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let Some(recorded) = attempt.recorded_outcome() else {
+        return Err(invalid_response_evidence());
+    };
+    let ApplicationOutcome::Succeeded {
+        business_transaction_id,
+        resulting_target_version,
+    } = &recorded.outcome
+    else {
+        return Err(invalid_response_evidence());
+    };
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.attempt_id().as_str() != row.attempt_id
+        || attempt.suggestion_id().as_str() != row.suggestion_id
+        || attempt.review_decision_id().as_str() != row.decision_id
+        || attempt.target_idempotency_key().as_str() != row.target_key
+        || business_transaction_id.as_str() != row.trace
+        || row.owner_trace != row.trace
+        || owner.party_id().as_str() != attempt.target().resource_id
+        || u64::try_from(owner.version()).ok() != Some(*resulting_target_version)
+        || attempt.target().resource_version.checked_add(1) != Some(*resulting_target_version)
+    {
+        return Err(invalid_response_evidence());
+    }
+    Ok(ApplicationSaved {
+        request_id: row.request_id,
+        attempt,
+        resulting_party_version: owner.version(),
+        replayed,
+        original_request_id: row.trace,
+    })
+}
+
+async fn stored_application_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<StoredApplication>> {
+    bind(
+        db,
+        &format!(
+            "SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
+             JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+             WHERE a.tenant=? AND a.idem_key=?"
+        ),
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<StoredApplication>(None)
+    .await
+}
+
+pub(super) async fn application_by_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<ApplicationSaved>> {
+    stored_application_receipt(db, tenant, key)
+        .await?
+        .map(|row| decode_application(row, tenant, true))
+        .transpose()
+}
+
+pub(super) async fn applications_for_response(
+    db: &D1Database,
+    tenant: &str,
+    request: &EnrichmentRequest,
+    evidence: &ResponseEvidence,
+    reviews: &std::collections::BTreeMap<String, ReviewSaved>,
+) -> Result<std::collections::BTreeMap<String, ApplicationSaved>> {
+    let rows = bind(
+        db,
+        &format!(
+            "SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
+             JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+             WHERE a.tenant=? AND a.request_id=?"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(request.request_id().as_str()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StoredApplication>()?;
+    let mut applications = std::collections::BTreeMap::new();
+    for row in rows {
+        let saved = decode_application(row, tenant, false)?;
+        let suggestion = evidence
+            .suggestions
+            .iter()
+            .find(|suggestion| suggestion.suggestion_id() == saved.attempt.suggestion_id())
+            .ok_or_else(invalid_response_evidence)?;
+        let review = reviews
+            .get(suggestion.suggestion_id().as_str())
+            .ok_or_else(invalid_response_evidence)?;
+        if saved.request_id != request.request_id().as_str()
+            || !saved.attempt.matches_review(suggestion, &review.decision)
+            || applications
+                .insert(suggestion.suggestion_id().as_str().to_owned(), saved)
+                .is_some()
+        {
+            return Err(invalid_response_evidence());
+        }
+    }
+    Ok(applications)
+}
+
+pub(super) struct ApplicationInput<'a> {
+    pub(super) request_id: &'a str,
+    pub(super) suggestion_id: &'a str,
+    pub(super) decision_id: &'a str,
+    pub(super) request_version: i64,
+    pub(super) review_version: i64,
+}
+
+pub(super) async fn apply_suggestion(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: ApplicationInput<'_>,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<ApplicationSaved, Failure>> {
+    use crm_customer_enrichment::{
+        ApplicationAttempt, EnrichmentPolicyDecision, PartyDisplayNameApplicationResult,
+        PartySnapshot, ReviewDecisionKind, encode_application_attempt_state,
+    };
+    let tenant = actor.tenant.as_str();
+    if actor.role != "admin" || super::contact_points::signed_human_email(&actor.identity).is_none()
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_HUMAN_APPLICATION_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    let hash = digest(
+        "enrichment-application-v1",
+        &(
+            input.request_id,
+            input.suggestion_id,
+            input.decision_id,
+            input.request_version,
+            input.review_version,
+            &actor.identity,
+        ),
+    );
+    let replay = |row: StoredApplication, replayed: bool| {
+        if row.idem_digest != hash {
+            return Ok(Err(Failure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            )));
+        }
+        Ok(Ok(decode_application(row, tenant, replayed)?))
+    };
+    // Read immutable success first, even if the current authorization has
+    // since been withdrawn. Never perform a second write for an unknown result.
+    if let Some(row) = stored_application_receipt(db, tenant, key).await? {
+        return replay(row, true);
+    }
+    let Some(row) = stored_request(db, tenant, input.request_id).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REQUEST_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let value = row.value()?;
+    if row.version != input.request_version
+        || value.status() != EnrichmentRequestStatus::SuggestionsMaterialized
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_APPLICATION_REQUEST_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let evidence = latest_response_evidence(db, tenant, &value, row.version)
+        .await?
+        .ok_or_else(invalid_response_evidence)?;
+    let Some(suggestion) = evidence
+        .suggestions
+        .iter()
+        .find(|suggestion| suggestion.suggestion_id().as_str() == input.suggestion_id)
+    else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_SUGGESTION_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let reviews = reviews_for_response(db, tenant, &value, &evidence).await?;
+    let applications = applications_for_response(db, tenant, &value, &evidence, &reviews).await?;
+    if applications.contains_key(input.suggestion_id) {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_SUGGESTION_ALREADY_APPLIED",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(review) = reviews.get(input.suggestion_id) else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_ACCEPTED_REVIEW_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    if review.version != input.review_version
+        || review.decision.decision_id().as_str() != input.decision_id
+        || review.decision.kind() != ReviewDecisionKind::Accepted
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_APPLICATION_REVIEW_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let authorization = check_request_authorization(db, tenant, &row, &value).await?;
+    if !matches!(authorization.status, AuthorizationStatus::Current)
+        || !authorization.configuration_blockers.is_empty()
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_APPLICATION_AUTHORIZATION_BLOCKED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let party = super::parties::stored(db, tenant, &value.target().resource_id)
+        .await?
+        .ok_or_else(invalid_response_evidence)?;
+    let now = super::now_nanos() as u64 / 1_000_000;
+    let snapshot = PartySnapshot {
+        party_id: crm_module_sdk::RecordId::try_new(party.party_id().as_str())
+            .map_err(|_| invalid_response_evidence())?,
+        display_name: party.display_name().to_owned(),
+        resource_version: party.version(),
+        observed_at_unix_ms: now as i64,
+    };
+    let actor_id = ActorId::try_new(actor.identity.clone())
+        .map_err(|_| invalid_response_evidence())?;
+    let policy = EnrichmentPolicyDecision::Allowed {
+        decision_id: format!(
+            "enrichment-application-policy:{}",
+            digest("application-policy-v1", &hash)
+        ),
+        policy_version: "1.0.0".to_owned(),
+    };
+    let mut attempt = match ApplicationAttempt::plan(
+        value.tenant_id().clone(),
+        suggestion,
+        &review.decision,
+        0,
+        now,
+    ) {
+        Ok(attempt) => attempt,
+        Err(error) => {
+            return Ok(Err(Failure::domain(
+                error.code,
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+    };
+    let command = match attempt.party_display_name_command(
+        &value,
+        suggestion,
+        &review.decision,
+        &snapshot,
+        actor_id,
+        &policy,
+        now,
+    ) {
+        Ok(command) => command,
+        Err(error) => {
+            return Ok(Err(Failure::domain(
+                error.code,
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+    };
+    let resulting_version = command
+        .expected_party_resource_version
+        .checked_add(1)
+        .ok_or_else(invalid_response_evidence)?;
+    // Prepare the expected outcome, not a reported effect. The SQL guard
+    // requires the exact original Party receipt, value, version and trace;
+    // only successful readback of that atomic row can confirm this outcome.
+    attempt
+        .record_party_display_name_result(
+            PartyDisplayNameApplicationResult::Applied {
+                business_transaction_id: trace.to_owned(),
+                resulting_party_resource_version: resulting_version,
+            },
+            now,
+        )
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let encoded = String::from_utf8(
+        encode_application_attempt_state(&attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid_response_evidence())?;
+    let completion = bind(
+        db,
+        "INSERT INTO crm_enrichment_applications(tenant,request_id,suggestion_id,decision_id,request_version,review_version,attempt_id,state,target_key,policy_decision_id,idem_key,idem_digest,trace,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.request_id),
+            JsValue::from_str(input.suggestion_id),
+            JsValue::from_str(input.decision_id),
+            JsValue::from_f64(input.request_version as f64),
+            JsValue::from_f64(input.review_version as f64),
+            JsValue::from_str(attempt.attempt_id().as_str()),
+            JsValue::from_str(&encoded),
+            JsValue::from_str(attempt.target_idempotency_key().as_str()),
+            JsValue::from_str(policy.decision_id()),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?;
+    let result =
+        super::parties::commit_enrichment_application(db, actor, &command, trace, completion)
+            .await;
+    // Even a concurrent retry may have committed between preparation and
+    // owner CAS. Read the original application receipt before classifying it.
+    match stored_application_receipt(db, tenant, key).await {
+        Ok(Some(saved)) => {
+            let replayed = saved.trace != trace;
+            replay(saved, replayed)
+        }
+        Ok(None) => match result {
+            Ok(Err(failure)) => Ok(Err(failure)),
+            _ => Ok(Err(Failure::Write(
+                super::diagnostics::MutationFailure::CommitUnconfirmed {
+                    code: "ENRICHMENT_APPLICATION_WRITE_UNCONFIRMED",
+                    reason: super::diagnostics::ReceiptUncertainty::NotFound,
+                },
+            ))),
+        },
+        Err(_) => Ok(Err(Failure::Write(
+            super::diagnostics::MutationFailure::CommitUnconfirmed {
+                code: "ENRICHMENT_APPLICATION_WRITE_UNCONFIRMED",
+                reason: super::diagnostics::ReceiptUncertainty::ReadFailed,
+            },
+        ))),
+    }
 }
 
 // Exact subject-linked requests and immutable receipt snapshots, including
