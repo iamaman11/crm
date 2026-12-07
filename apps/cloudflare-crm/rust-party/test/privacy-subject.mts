@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { fromJson } from "@bufbuild/protobuf";
 import { PrivacyCaseKind, PrivacyCaseService, PrivacyDisclosureBundleSchema } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -11,7 +10,7 @@ import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import { decodeFixtureDetail, fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { decodeFixtureDetail, decodeFixtureJson, fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records, string } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
@@ -1005,7 +1004,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(file.disclosedItemCount,bundle.disclosedItemCount);
  assert.equal(file.unresolvedItemCount,bundle.unresolvedItems.length);
  assert.deepEqual(Buffer.from(file.contentSha256),createHash("sha256").update(file.jsonBytes).digest());
- const payload=fromJson(PrivacyDisclosureBundleSchema,JSON.parse(Buffer.from(file.jsonBytes).toString("utf8")));
+ const payload=decodeFixtureJson(PrivacyDisclosureBundleSchema,Buffer.from(file.jsonBytes).toString("utf8"));
  assert.deepEqual(payload,bundle);
  const savedRows=await sql("SELECT id,file_id,payload,size_bytes,content_sha256 FROM crm_customer_data_privacy_exports WHERE tenant=? AND case_id=?","tenant-a",accessCaseId);
  assert.equal(savedRows.length,1);

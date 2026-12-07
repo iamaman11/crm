@@ -2014,8 +2014,12 @@ pub(super) async fn persist_privacy_export(
     }
     let used_key = bind(
         db,
-        "SELECT 1 AS present FROM crm_customer_data_privacy_exports WHERE tenant=? AND idem_key=?",
-        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
+        "SELECT 1 AS present FROM crm_customer_data_privacy_exports WHERE tenant=? AND idem_key=? AND id<>?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(job_id.as_str()),
+        ],
     )?
     .first::<ExistingRow>(None)
     .await?;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, fromJsonString, toBinary } from "@bufbuild/protobuf";
 import type { DescMessage, DescMethod, DescMethodUnary, MessageInitShape, MessageShape } from "@bufbuild/protobuf";
 
 export { codeFromString as parseFixtureConnectCode } from "@connectrpc/connect/protocol-connect";
@@ -114,6 +114,10 @@ export async function fixtureRpcError<I extends DescMessage, O extends DescMessa
   assert.ok(response.status >= 400, `${method.name} must reject the request`);
   const body = await decodeFixtureError(response, method);
   return {status: response.status, headers: response.headers, body};
+}
+
+export function decodeFixtureJson<M extends DescMessage>(schema: M, json: string): MessageShape<M> {
+  return fromJsonString(schema, json);
 }
 
 export function decodeFixtureDetail<M extends DescMessage>(
