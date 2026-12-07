@@ -2557,6 +2557,44 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("dialog").waitFor({state:"hidden"});
    checkpoint("W8 Legal Hold place/release, reload, live verified scope, D1 versions and audit, original Party unchanged");
 
+   const beforePrivacyExports=new Set((await sql("SELECT id FROM crm_privacy_case_records WHERE tenant=?",tenantA)).map(x=>x.id));
+   await page.getByRole("button",{name:"Новое обращение",exact:true}).click();
+   await page.getByLabel("Вид обращения",{exact:true}).selectOption("2");
+   await mutation(page.getByRole("button",{name:"Создать обращение",exact:true}),PrivacyCaseService.method.createPrivacyCase);
+   const newExportCases=(await sql("SELECT id FROM crm_privacy_case_records WHERE tenant=?",tenantA)).filter(x=>!beforePrivacyExports.has(x.id));
+   assert.equal(newExportCases.length,1);
+   const exportCaseId=string(newExportCases[0]?.id);
+   const exportCaseCard=page.locator("section").filter({has:page.getByText("ID: "+exportCaseId,{exact:true})});
+   await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   await mutation(page.getByRole("button",{name:"Подать запрос",exact:true}),PrivacyCaseService.method.submitPrivacyCase);
+   await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   await selectPagedPicker(page,"Мой участник (Person)",privacyPartyId);
+   await page.getByLabel("ID проверенного email ContactPoint",{exact:true}).fill(ownContactId);
+   await mutation(page.getByRole("button",{name:"Подтвердить свою личность",exact:true}),PrivacyCaseService.method.verifyOwnPrivacyCaseSubject);
+   await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   await mutation(page.getByRole("button",{name:"Создать экспорт исходной записи",exact:true}),CustomerDataExportService.method.createPartyExportJob);
+   const caseJobs=await sql("SELECT id FROM crm_customer_data_export_jobs WHERE tenant=? AND json_extract(state,'$.specification.scope.privacy_subject.case_id')=?",tenantA,exportCaseId);
+   assert.equal(caseJobs.length,1);
+   const caseJobId=string(caseJobs[0]?.id);
+   const caseJob=page.getByRole("article",{name:"Экспорт обращения "+caseJobId});
+   await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   await reloadDocument();
+   await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   await mutation(caseJob.getByRole("button",{name:"Выполнить экспорт обращения",exact:true}),CustomerDataExportService.method.startPartyExportExecution);
+   await expect(caseJob).toContainText("Файл сформирован");
+   const caseDownloadPending=page.waitForEvent("download");
+   await caseJob.getByRole("button",{name:"Скачать CSV исходной записи",exact:true}).click();
+   const caseDownload=await caseDownloadPending;
+   assert.equal(caseDownload.suggestedFilename(),"crm-parties-"+caseJobId+".csv");
+   assert.equal(await caseDownload.failure(),null);
+   const caseCsv=await readFile(await caseDownload.path(),"utf8");
+   assert.ok(caseCsv.includes(privacyPartyId)&&caseCsv.includes(privacyPersonName));
+   assert.ok(!caseCsv.includes(otherPartyId)&&!caseCsv.includes(partyId));
+   assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenantA,caseJobId),[{party_id:privacyPartyId}]);
+   assert.equal(record((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant=? AND id=?",tenantA,exportCaseId))[0]).version,3);
+   await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   checkpoint("W8 Privacy partial Party export: exact verified subject, reload, existing durable job, verified CSV, case remains open");
+
    }else{
      checkpoint("R4a human-only positive verification reserved for signed human browser; service principal cannot verify");
    }

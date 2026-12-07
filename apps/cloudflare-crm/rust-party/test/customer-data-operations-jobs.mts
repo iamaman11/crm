@@ -990,6 +990,14 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     privacyCaseId:caseId,page:{pageSize:10}})).body.exportJobs;
   assert.deepEqual(filtered.map(j=>j.exportJobId),[ownExport.exportJobId]);
   assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId})).body.privacyCase?.version,3n);
+  const staleExport={...scopeExport,exportJobId:"privacy-data-stale-export",precondition:{idempotencyKey:"privacy-data-stale-export-create"}};
+  const staleCreated=await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,staleExport);
+  await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
+    caseId,precondition:{expectedVersion:3n,idempotencyKey:"privacy-data-case-cancel"}});
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:staleExport.exportJobId,expectedVersion:staleCreated.body.exportJob!.version,
+    precondition:{idempotencyKey:"privacy-data-stale-export-start"}})).body.code,"aborted");
+  assert.deepEqual(await sql("SELECT chunk_index FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,staleExport.exportJobId),[]);
   console.log(JSON.stringify({event:"crm.native-w8-privacy-party-export",result:"PASS",exact_subject:true,
     case_version_pinned:true,creation_receipt:true,artifact_bytes:true,full_privacy_completed:false}));
   console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",

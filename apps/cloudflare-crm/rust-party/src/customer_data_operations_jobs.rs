@@ -1932,17 +1932,15 @@ pub(super) async fn privacy_export_scope(
             "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
         )));
     }
-    let scope = PartyExportScope::for_privacy_case(
-        case.case_id().clone(),
-        case_version,
-        party_id,
-    )
-    .map_err(sdk_error)?;
+    let scope = PartyExportScope::for_privacy_case(case.case_id().clone(), case_version, party_id)
+        .map_err(sdk_error)?;
     Ok(Ok(scope))
 }
 
 fn export_creation_digest(export_job_id: &str, specification: &PartyExportSpecification) -> String {
-    if specification.profile().fields().len() == 4 && specification.scope().privacy_subject().is_none() {
+    if specification.profile().fields().len() == 4
+        && specification.scope().privacy_subject().is_none()
+    {
         let kind_filter = specification.scope().kind_filter();
         let maximum_resources = specification.scope().maximum_resources();
         digest(&format!(
@@ -1975,8 +1973,7 @@ pub(super) async fn export_creation_proof(
     }
     let result: ReceiptResult = serde_json::from_str(&row.result_state)
         .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_EXPORT_RECEIPT_INVALID".into()))?;
-    if result.job_id.as_deref() != Some(job.job_id().as_str())
-        || row.original_request_id.is_empty()
+    if result.job_id.as_deref() != Some(job.job_id().as_str()) || row.original_request_id.is_empty()
     {
         return Ok(None);
     }
@@ -2245,7 +2242,9 @@ pub(super) async fn start_export_execution(
             })?
             .min(MAX_EXPORT_SELECTION);
         let rows = if let Some(subject) = job.specification().scope().privacy_subject() {
-            let Some(party) = parties::stored(db, &actor.tenant, subject.party_id().as_str()).await? else {
+            let Some(party) =
+                parties::stored(db, &actor.tenant, subject.party_id().as_str()).await?
+            else {
                 return Ok(Err(missing("PRIVACY_EXPORT_SUBJECT_NOT_FOUND")));
             };
             if party.kind() != DomainPartyKind::Person {
@@ -2261,7 +2260,8 @@ pub(super) async fn start_export_execution(
                 kind_filter,
                 "",
             )
-            .await?.0
+            .await?
+            .0
         };
         if rows.len() > maximum_resources {
             return Ok(Err(precondition(

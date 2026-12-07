@@ -239,9 +239,21 @@ impl CustomerDataOperationsJobsV2Service {
             export_job_id: job.job_id().as_str().to_owned(),
             kind_filter: kind_filter.into(),
             maximum_resources: job.specification().scope().maximum_resources(),
-            privacy_case_id: job.specification().scope().privacy_subject().map(|s| s.case_id().as_str().to_owned()),
-            privacy_case_version: job.specification().scope().privacy_subject().map(|s| s.case_version()),
-            privacy_subject_party_id: job.specification().scope().privacy_subject().map(|s| s.party_id().as_str().to_owned()),
+            privacy_case_id: job
+                .specification()
+                .scope()
+                .privacy_subject()
+                .map(|s| s.case_id().as_str().to_owned()),
+            privacy_case_version: job
+                .specification()
+                .scope()
+                .privacy_subject()
+                .map(|s| s.case_version()),
+            privacy_subject_party_id: job
+                .specification()
+                .scope()
+                .privacy_subject()
+                .map(|s| s.party_id().as_str().to_owned()),
             specification_version_id: job.specification().version_id().as_str().to_owned(),
             fields: job
                 .specification()

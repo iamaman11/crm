@@ -2,6 +2,7 @@ import {useCallback,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
+import {downloadExportJob} from "./downloadCsv";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
@@ -87,11 +88,28 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const [exportId,setExportId]=useState(newId);
   const [exportCursor,setExportCursor]=useState("");
+  const [exportAction,setExportAction]=useState("");
+  const [exportActionError,setExportActionError]=useState("");
+  const [exportActionRefreshed,setExportActionRefreshed]=useState(false);
   const exportCaseId=member.data?.role===MemberRole.ADMIN&&member.data.active&&selected?.subjectVerified&&
     (selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)?selected.caseId:"";
   const caseExports=useQuery(useCallback(async(signal:AbortSignal)=>exportCaseId?
     api.dataExport.listPartyExportJobs({privacyCaseId:exportCaseId,page:{pageSize:25,pageToken:exportCursor}},{signal}):undefined,
     [exportCaseId,exportCursor]));
+  const runCaseExportAction=async(jobId:string,action:"execute"|"cancel"|"download")=>{
+    setExportAction(jobId);setExportActionError("");setExportActionRefreshed(false);
+    try {
+      if(action==="download")await downloadExportJob(jobId);
+      else {
+        const job=(await api.dataExport.getPartyExportJob({exportJobId:jobId})).exportJob;
+        if(!job||job.privacyCaseId!==exportCaseId)throw Error("Задание не относится к открытому обращению.");
+        const input={exportJobId:jobId,expectedVersion:job.version,precondition:{idempotencyKey:newId()}};
+        if(action==="execute")await api.dataExport.startPartyExportExecution(input);
+        else await api.dataExport.cancelPartyExportJob(input);
+      }
+    }catch(error){setExportActionError(api.describeError(error));}
+    finally{await caseExports.reload();setExportActionRefreshed(true);setExportAction("");}
+  };
   const caseExportMutation=useMutation({
     storageKey:"crm.privacy.case-export.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.dataExport.getPartyExportJob({
@@ -192,12 +210,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
-        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();}
+        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();}
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending)setSelected(undefined);}}>{selected&&<>
+    <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending&&!exportAction)setSelected(undefined);}}>{selected&&<>
       <p>{statuses[selected.status]??"Неизвестный статус"} · {selected.subjectVerified?"Личность подтверждена":"Личность не подтверждена"}</p>
       {selected.status===PrivacyCaseStatus.SUBMITTED&&<form
         onChange={mutation.changed}
@@ -222,16 +240,25 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       {exportCaseId&&<Card title="Экспорт исходной записи по обращению">
         <p>CSV включает только исходную запись подтверждённого человека. Это часть ответа, а не полный экспорт персональных данных.</p>
         <QueryNotice query={caseExports}/>
+        {exportActionError&&<p role="alert">{exportActionError}{exportActionRefreshed?" · Состояние задания перечитано; проверьте его перед повтором.":""}</p>}
         {selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<Button
-          disabled={caseExports.busy||!!caseExports.error||caseExportMutation.busy||caseExportMutation.pending}
+          disabled={!!exportAction||caseExports.busy||!!caseExports.error||caseExportMutation.busy||caseExportMutation.pending}
           onClick={()=>void caseExportMutation.runIntent(()=>prepareMutation(api.dataExport.createPartyExportJob,{
             exportJobId:exportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
             privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
             precondition:{idempotencyKey:caseExportMutation.key}
           },exportId),async()=>{setExportId(newId());await caseExports.reload();})}>Создать экспорт исходной записи</Button>}
-        {caseExports.data?.exportJobs.map(job=><article key={job.exportJobId}>
+        {caseExports.data?.exportJobs.map(job=><article key={job.exportJobId} aria-label={"Экспорт обращения "+job.exportJobId}>
           <p>Задание {job.exportJobId} · {job.status===PartyExportJobStatus.COMPLETED?"Файл сформирован":job.status===PartyExportJobStatus.CANCELLED?"Отменено":"Ожидает исполнения"} · версия {job.version.toString()}</p>
-          <a href={"#data"}>Открыть задания импорта и экспорта</a>
+          <p>Выбрано записей: {job.selectedResources} · частей файла: {job.chunkCount}</p>
+          {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&<>
+            <Button disabled={selected.status!==PrivacyCaseStatus.SUBJECT_VERIFIED||!!exportAction||caseExports.busy||caseExportMutation.pending}
+              onClick={()=>void runCaseExportAction(job.exportJobId,"execute")}>Выполнить экспорт обращения</Button>
+            <Button variant="secondary" disabled={!!exportAction||caseExports.busy||caseExportMutation.pending}
+              onClick={()=>void runCaseExportAction(job.exportJobId,"cancel")}>Отменить экспорт обращения</Button>
+          </>}
+          {job.status===PartyExportJobStatus.COMPLETED&&<Button disabled={!!exportAction||caseExports.busy}
+            onClick={()=>void runCaseExportAction(job.exportJobId,"download")}>Скачать CSV исходной записи</Button>}
         </article>)}
         <Paging next={caseExports.data?.pageInfo?.nextPageToken??""} busy={caseExports.busy}
           onFirst={()=>setExportCursor("")} onNext={()=>setExportCursor(caseExports.data?.pageInfo?.nextPageToken??"")}/>
