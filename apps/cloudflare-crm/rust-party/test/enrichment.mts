@@ -689,8 +689,8 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,knownService,reviewInput,403);
  await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
    ...reviewInput,suggestionId:"nonexistent-suggestion"},404);
- await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
-   ...reviewInput,expectedRequestVersion:2n},409);
+ assert.equal((await fixtureRpcError(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   ...reviewInput,expectedRequestVersion:2n})).body.code,"aborted");
  assert.deepEqual(await reviewCounts(),beforeReview);
  await sql("CREATE TRIGGER fixture_fail_enrichment_review BEFORE INSERT ON crm_audit "+
    "WHEN NEW.action='customer_enrichment.review.accept' BEGIN SELECT RAISE(ABORT,'fixture review audit failure'); END");
@@ -758,7 +758,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.deepEqual(await draftCounts(),afterPartyUpdate);
  const afterRevocationReview=await reviewCounts();
  const revision={...reviewInput,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-review-revision"}};
- await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,revision,400);
+ assert.equal((await fixtureRpcError(dispatch,methods.reviewEnrichmentSuggestion,admin,revision)).body.code,"failed_precondition");
  assert.deepEqual(await reviewCounts(),afterRevocationReview);
  const rejected=(await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
    ...revision,kind:EnrichmentReviewKind.REJECTED})).body;

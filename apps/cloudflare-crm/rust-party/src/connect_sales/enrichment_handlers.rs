@@ -182,7 +182,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         let (key, expected) = wire_precondition(precondition, create)?;
         if input.expected_request_version <= 0 || expected.is_some_and(|v| v >= i64::MAX - 1)
         {
-            return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_VERSION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "ENRICHMENT_REVIEW_VERSION_INVALID",
+            ));
         }
         use crm_customer_enrichment::ReviewDecisionKind;
         use enrichment_wire::EnrichmentReviewKind as WireKind;
@@ -193,7 +195,11 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             buffa::EnumValue::Known(WireKind::ENRICHMENT_REVIEW_KIND_REJECTED) => {
                 ReviewDecisionKind::Rejected
             }
-            _ => return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_KIND_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ENRICHMENT_REVIEW_KIND_INVALID",
+                ));
+            }
         };
         let saved = owner::review_suggestion(
             &self.d1()?,
@@ -406,7 +412,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         let review_key = receipt_key(input.review_receipt_idempotency_key.as_deref())?;
         let confirmed_review = if let Some(key) = review_key {
             if input.enrichment_request_id.is_empty() {
-                return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_REQUEST_REQUIRED"));
+                return Err(ConnectError::invalid_argument(
+                    "ENRICHMENT_REVIEW_REQUEST_REQUIRED",
+                ));
             }
             owner::review_by_receipt(&db, tenant, key)
                 .await
@@ -491,12 +499,13 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                     .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
                     .ok_or_else(|| ConnectError::internal("ENRICHMENT_PARTY_NOT_FOUND"))?;
                 let now = super::super::now_nanos() as u64 / 1_000_000;
+                let reviews = owner::reviews_for_response(&db, tenant, &value, &evidence)
+                    .await
+                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
                 let mut suggestions = Vec::with_capacity(evidence.suggestions.len());
                 for suggestion in evidence.suggestions {
-                    let review = owner::latest_review(&db, tenant, &suggestion)
-                        .await
-                        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-                        .as_ref()
+                    let review = reviews
+                        .get(suggestion.suggestion_id().as_str())
                         .map(|saved| Self::review_wire(saved, now))
                         .transpose()?;
                     suggestions.push(enrichment_wire::EnrichmentSuggestionComparison {

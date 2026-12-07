@@ -1242,6 +1242,51 @@ pub(super) async fn latest_review(
     Ok(saved)
 }
 
+// One bounded indexed read for the entire stored response, not one network
+// round trip per suggestion. Every decoded decision is checked against its
+// exact original immutable suggestion.
+pub(super) async fn reviews_for_response(
+    db: &D1Database,
+    tenant: &str,
+    request: &EnrichmentRequest,
+    evidence: &ResponseEvidence,
+) -> Result<std::collections::BTreeMap<String, ReviewSaved>> {
+    let rows = bind(
+        db,
+        &format!("SELECT {REVIEW_COLUMNS} FROM crm_enrichment_review_decisions d
+          WHERE d.tenant=? AND d.request_id=? AND d.response_receipt_id=?
+            AND d.version=(SELECT MAX(history.version) FROM crm_enrichment_review_decisions history
+              WHERE history.tenant=d.tenant AND history.suggestion_id=d.suggestion_id)"),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(request.request_id().as_str()),
+            JsValue::from_str(evidence.receipt.receipt_id().as_str()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StoredReview>()?;
+    let mut reviews = std::collections::BTreeMap::new();
+    for row in rows {
+        let saved = decode_review(row, false)?;
+        let suggestion = evidence
+            .suggestions
+            .iter()
+            .find(|suggestion| suggestion.suggestion_id() == saved.decision.suggestion_id())
+            .ok_or_else(invalid_response_evidence)?;
+        if saved.request_id != request.request_id().as_str()
+            || saved.response_receipt_id != evidence.receipt.receipt_id().as_str()
+            || !saved.decision.matches_suggestion(suggestion)
+            || reviews
+                .insert(saved.decision.suggestion_id().as_str().to_owned(), saved)
+                .is_some()
+        {
+            return Err(invalid_response_evidence());
+        }
+    }
+    Ok(reviews)
+}
+
 pub(super) struct ReviewInput<'a> {
     pub(super) request_id: &'a str,
     pub(super) suggestion_id: &'a str,
@@ -1264,7 +1309,8 @@ pub(super) async fn review_suggestion(
         encode_review_decision_state,
     };
     let tenant = actor.tenant.as_str();
-    if actor.role != "admin" || super::contact_points::signed_human_email(&actor.identity).is_none() {
+    if actor.role != "admin" || super::contact_points::signed_human_email(&actor.identity).is_none()
+    {
         return Ok(Err(Failure::domain(
             "ENRICHMENT_HUMAN_REVIEW_REQUIRED",
             ErrorCode::PermissionDenied,
@@ -1283,7 +1329,10 @@ pub(super) async fn review_suggestion(
     );
     let replay = |row: StoredReview| {
         if row.idem_digest != hash {
-            return Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+            return Ok(Err(Failure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            )));
         }
         Ok(Ok(decode_review(row, true)?))
     };
@@ -1346,7 +1395,10 @@ pub(super) async fn review_suggestion(
         ReviewDecisionKind::Rejected => suggestion.expires_at_unix_ms(),
     };
     let policy = SuggestionReviewPolicyDecision::Allowed {
-        decision_id: format!("enrichment-review-policy:{}", digest("review-policy-v1", &hash)),
+        decision_id: format!(
+            "enrichment-review-policy:{}",
+            digest("review-policy-v1", &hash)
+        ),
         policy_version: "1.0.0".to_owned(),
         acceptance_approval_requirement: ApprovalRequirement::NotRequired,
     };
@@ -1361,7 +1413,9 @@ pub(super) async fn review_suggestion(
             ReviewDecisionKind::Accepted => "review.accepted",
             ReviewDecisionKind::Rejected => "review.rejected",
         },
-        policy.acceptance_approval_requirement().expect("allowed local review"),
+        policy
+            .acceptance_approval_requirement()
+            .expect("allowed local review"),
         None,
         now,
         Some(expires_at),

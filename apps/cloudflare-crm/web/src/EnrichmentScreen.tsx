@@ -209,7 +209,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
               <p>Предложение: {s.proposedDisplayName}</p>
               <p>Лицензия: {s.licenseId}{s.confidenceBasisPoints!==undefined&&` · уверенность ${s.confidenceBasisPoints/100}%`}</p>
               <p>{s.fresh?"Актуально":"Не актуально"} · срок актуальности: {dateText(s.freshUntil)}</p>
-              {s.review&&<p>{s.review.kind===EnrichmentReviewKind.ACCEPTED?"Принято к рассмотрению":"Отклонено"} · версия решения {s.review.version.toString()} · {dateText(s.review.decidedAt)}{!s.review.effective?" · срок решения истёк":""}</p>}
+              {s.review&&<p>{s.review.kind===EnrichmentReviewKind.ACCEPTED?"Принято сотрудником":"Отклонено"} · версия решения {s.review.version.toString()} · {dateText(s.review.decidedAt)}{!s.review.effective?" · срок решения истёк":""}</p>}
               {d.status==="suggestions_materialized"&&<RecordActions>
                 <Button variant="secondary" disabled={suggestionMutation.busy||suggestionMutation.pending||!s.fresh||!evidence.targetVersionMatches||
                   draftReview.data?.result.authorizationCheck?.status!==EnrichmentAuthorizationStatus.CURRENT||

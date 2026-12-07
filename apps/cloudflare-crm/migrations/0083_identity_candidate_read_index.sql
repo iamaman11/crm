@@ -731,7 +731,7 @@ CREATE TRIGGER crm_enrichment_review_guard BEFORE INSERT ON crm_enrichment_revie
   OR json_extract(NEW.state,'$.suggestion_id') IS NOT NEW.suggestion_id
   OR json_extract(NEW.state,'$.reviewed_by') IS NOT NEW.actor
   OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
-  OR json_extract(NEW.state,'$.kind') NOT IN ('accepted','rejected')
+  OR NOT COALESCE(json_extract(NEW.state,'$.kind') IN ('accepted','rejected'),0)
   OR json_extract(NEW.state,'$.safe_reason_code') IS NOT CASE json_extract(NEW.state,'$.kind')
     WHEN 'accepted' THEN 'review.accepted' ELSE 'review.rejected' END
   OR json_extract(NEW.state,'$.approval_evidence_reference') IS NOT NULL
