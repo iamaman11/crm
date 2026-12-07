@@ -30,7 +30,7 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   const cancelled=orders.find(order=>order.status===OrderStatus.CANCELLED&&order.accountId===accountId);
   assert.ok(source&&browserSource&&cancelled,"existing accepted Orders fixture is required");
   const contractId="contract-"+randomUUID();
-  const start=Date.now()+60_000,end=start+86_400_000,amendAt=start+3_600_000,renewEnd=end+86_400_000,stop=end+7_200_000;
+  const start=Date.now()+60_000,end=start+86_400_000,amendAt=start+3_600_000,renewEnd=end+86_400_000,stop=end-7_200_000;
   const terms={effectiveFrom:ts(start),expiresAt:ts(end),terms:"Initial terms",obligations:["Delivery"],renewalReference:"renewal-1"};
   const input={contractId,orderId:source.orderId,orderVersion:source.version,accountId,terms,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.createContract,viewer,input)).status,403);
@@ -107,9 +107,17 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal((await fixtureRpcError(dispatch,rpc.amendContract,admin,{...renewal,renewFromRevision:undefined})).status,409);
   const terminate={contractId,effectiveAt:ts(stop),reason:"Contract ending",precondition:pre(4n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,viewer,terminate)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,admin,{...terminate,effectiveAt:ts(start-1)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,admin,{...terminate,effectiveAt:ts(renewEnd)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.terminateContract,admin,{...terminate,effectiveAt:ts(Date.now()-1000)})).status,409);
   assert.equal((await fixtureRpc(dispatch,rpc.terminateContract,admin,terminate)).body.contract?.version,5n);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop-1)})).body.contract?.effectiveState,ContractState.ACTIVE);
   assert.equal((await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(stop)})).body.contract?.effectiveState,ContractState.TERMINATED);
+  const afterScheduledRenewal=(await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId,asOf:ts(end)})).body.contract;
+  assert.equal(afterScheduledRenewal?.effectiveState,ContractState.TERMINATED);
+  assert.deepEqual(afterScheduledRenewal?.revisions,renewed.body.contract?.revisions,
+    "Termination in the current period preserves the recorded future renewal");
+  console.log(JSON.stringify({event:"crm.contracts.termination-before-renewal",result:"PASS",source_sha:f.sourceSha,immutable_future_revision:true,termination_precedence:true}));
   assert.equal((await fixtureRpc(dispatch,DocumentService.method.downloadDocument,viewer,{documentId:addendum.documentId,version:addendum.version})).body.sha256,addendum.sha256);
   const replay=await fixtureRpc(dispatch,rpc.amendContract,admin,winner);
   assert.equal(replay.body.receipt?.replayed,true);

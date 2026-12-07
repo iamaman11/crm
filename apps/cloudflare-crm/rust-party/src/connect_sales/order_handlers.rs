@@ -376,6 +376,7 @@ fn settlement_wire(value: &Settlement) -> wire::OrderSettlement {
                 amount: Some(amount(event.fact.amount_minor, &event.fact.currency_code)).into(),
                 occurred_at: Some(instant(event.fact.occurred_at_unix_nanos)).into(),
                 evidence_reference: event.fact.evidence_reference.clone(),
+                return_intent_id: event.fact.return_intent_id.clone(),
                 direction: match event.fact.direction {
                     SettlementDirection::Receipt => {
                         wire::OrderSettlementDirection::ORDER_SETTLEMENT_DIRECTION_RECEIPT
@@ -493,6 +494,12 @@ fn return_intent_wire(value: &crm_orders::refund_intents::RefundIntent) -> wire:
         cancelled_by: value.cancelled_by.clone(),
         cancelled_at: value.cancelled_at.map(instant).into(),
         cancellation_reason: value.cancellation_reason.clone(),
+        reconciled_amount: Some(core_v2::ExactMoney {
+            minor_units: value.reconciled_minor,
+            currency_code: value.request.currency_code.clone(),
+            ..Default::default()
+        })
+        .into(),
         ..Default::default()
     }
 }
@@ -751,6 +758,7 @@ impl wire::OrderService for OrdersV2Service {
                 };
                 Ok::<_, ConnectError>(SettlementFact {
                     direction,
+                    return_intent_id: fact.return_intent_id.clone(),
                     amount_minor: amount.minor_units,
                     currency_code: amount.currency_code.clone(),
                     occurred_at_unix_nanos: required_time(fact.occurred_at.as_option())?,

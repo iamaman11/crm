@@ -340,7 +340,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
  const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
- const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
+ // Preserve the original pre-link W7 settlement fixture for its populated upgrade.
+ const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? AND version<=11 ORDER BY version","tenant-a",settlementOrderId);
  await verifyOrderSettlementUpgrade(cwd,settlementOrderEvents,settlementEvidenceEvents,{
    party:commercialUpgradeSeed.party,account:commercialUpgradeSeed.account,pipeline:commercialUpgradeSeed.pipeline,
    deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem

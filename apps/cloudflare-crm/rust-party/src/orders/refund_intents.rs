@@ -23,11 +23,20 @@ pub(crate) struct SavedIntent {
 #[derive(Deserialize)]
 struct Row {
     state: String,
+    reconciled_minor: String,
 }
 
 fn decode(row: Row) -> Result<RefundIntent> {
-    serde_json::from_str(&row.state)
-        .map_err(|_| worker::Error::RustError("ORDERS_RETURN_INTENT_CORRUPT".into()))
+    let corrupt = |_| worker::Error::RustError("ORDERS_RETURN_INTENT_CORRUPT".into());
+    let mut intent: RefundIntent = serde_json::from_str(&row.state).map_err(corrupt)?;
+    intent.reconciled_minor = row
+        .reconciled_minor
+        .parse()
+        .map_err(|_| worker::Error::RustError("ORDERS_RETURN_INTENT_CORRUPT".into()))?;
+    if intent.reconciled_minor < 0 || intent.reconciled_minor > intent.request.amount_minor {
+        return Err(worker::Error::RustError("ORDERS_RETURN_INTENT_CORRUPT".into()));
+    }
+    Ok(intent)
 }
 
 pub(crate) async fn get(
@@ -37,7 +46,7 @@ pub(crate) async fn get(
 ) -> Result<Option<RefundIntent>> {
     bind(
         db,
-        "SELECT state FROM crm_order_return_intent_events WHERE tenant=? AND intent_id=? ORDER BY version DESC LIMIT 1",
+        "SELECT state,CAST(reconciled_minor AS TEXT) reconciled_minor FROM crm_order_return_intent_heads WHERE tenant=? AND intent_id=?",
         &[text(tenant), text(intent_id)],
     )?
     .first::<Row>(None)
@@ -55,7 +64,7 @@ pub(crate) async fn list(
 ) -> Result<(Vec<RefundIntent>, Option<String>)> {
     let rows = bind(
         db,
-        "SELECT e.state FROM crm_order_return_intent_events e WHERE e.tenant=? AND e.order_id=? AND e.intent_id>? AND e.version=(SELECT MAX(version) FROM crm_order_return_intent_events WHERE tenant=e.tenant AND intent_id=e.intent_id) ORDER BY e.intent_id LIMIT ?",
+        "SELECT state,CAST(reconciled_minor AS TEXT) reconciled_minor FROM crm_order_return_intent_heads WHERE tenant=? AND order_id=? AND intent_id>? ORDER BY intent_id LIMIT ?",
         &[text(tenant), text(order_id), text(cursor), number((size + 1) as i64)],
     )?
     .all()
@@ -183,16 +192,21 @@ pub(crate) async fn mutate(
         }
     };
     let state = encode(&intent).map_err(|_| decode_failed())?;
-    // CAS over intent head, current order version and aggregate pending amount.
-    // Amount is an internal request, not a balance or proof of payment.
+    // CAS over the intent head and the original settlement-derived capacity.
+    // A linked correction or void changes the projection, not the intent history.
+    let kind = match intent.request.kind {
+        crm_orders::refund_intents::ReturnKind::Return => "return",
+        crm_orders::refund_intents::ReturnKind::Refund => "refund",
+    };
     let write = bind(
         ctx.db,
-        "INSERT INTO crm_order_return_intent_events(tenant,intent_id,order_id,version,action,state,actor,request_id,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_return_intent_events WHERE tenant=? AND intent_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events WHERE tenant=? AND idempotency_key=?) AND (?='cancel' OR EXISTS(SELECT 1 FROM crm_order_records o WHERE o.tenant=? AND o.order_id=? AND o.version=CAST(? AS INTEGER) AND CAST(? AS INTEGER)<=CAST(json_extract(o.quote_snapshot,'$.quote.calculation.net_minor') AS INTEGER)-COALESCE((SELECT SUM(json_extract(e.state,'$.request.amount_minor')) FROM crm_order_return_intent_events e WHERE e.tenant=o.tenant AND e.order_id=o.order_id AND e.action='request' AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events x WHERE x.tenant=e.tenant AND x.intent_id=e.intent_id AND x.version>e.version)),0)))",
+        "INSERT INTO crm_order_return_intent_events(tenant,intent_id,order_id,version,action,state,actor,request_id,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_order_return_intent_events WHERE tenant=? AND intent_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events WHERE tenant=? AND idempotency_key=?) AND ((?='cancel' AND EXISTS(SELECT 1 FROM crm_order_return_intent_heads i WHERE i.tenant=? AND i.intent_id=? AND i.reconciled_minor=0)) OR (?='request' AND EXISTS(SELECT 1 FROM crm_order_return_capacity c WHERE c.tenant=? AND c.order_id=? AND c.version=CAST(? AS INTEGER) AND CAST(? AS INTEGER)<=CASE WHEN ?='refund' THEN c.refund_available_minor ELSE c.return_available_minor END)))",
         &[
             text(tenant), text(intent_id), text(order_id), number(intent.version), text(action),
             text(&state), text(&ctx.actor.identity), text(ctx.request_id), text(ctx.key), text(&digest),
             text(tenant), text(intent_id), number(expected), text(tenant), text(ctx.key),
-            text(action), text(tenant), text(order_id), number(intent.order_version), number(intent.request.amount_minor),
+            text(action), text(tenant), text(intent_id),
+            text(action), text(tenant), text(order_id), number(intent.order_version), number(intent.request.amount_minor), text(kind),
         ],
     )
     .map_err(write_preparation_failed)?

@@ -6,7 +6,9 @@ import {api,dateText,newId} from "./api";
 import {orderMoney} from "./businessPresentation";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
-export function OrderReturnIntents({order,canWrite}:{order:Order;canWrite:boolean}){
+export function OrderReturnIntents({order,canWrite,settlementVersion,onSelectRefund}:{
+  order:Order;canWrite:boolean;settlementVersion:bigint|undefined;onSelectRefund:(id:string)=>void;
+}){
   const [kind,setKind]=useState(OrderReturnKind.REFUND);
   const [amount,setAmount]=useState("");
   const [reason,setReason]=useState("");
@@ -14,7 +16,7 @@ export function OrderReturnIntents({order,canWrite}:{order:Order;canWrite:boolea
   const [cursor,setCursor]=useState("");
   const intents=useQuery(useCallback(signal=>api.orders.listOrderReturnIntents({
     orderId:order.orderId,page:{pageSize:25,pageToken:cursor}
-  },{signal}),[order.orderId,cursor]));
+  },{signal}),[order.orderId,cursor,settlementVersion]));
   const mutation=useMutation({
     storageKey:"crm.orders.return-intents.pending.v1:"+order.orderId,
     lookup:async({resourceId,key},signal)=>(await api.orders.getOrderReturnIntent({
@@ -25,12 +27,15 @@ export function OrderReturnIntents({order,canWrite}:{order:Order;canWrite:boolea
   const busy=mutation.busy||mutation.pending;
   return <section aria-label="Намерения возврата">
     <h3>Намерения возврата</h3>
-    <p>Внутренние запросы. Не подтверждают возврат товара или денег и не запускают платёж.</p>
+    <p>Внутренние запросы. Сверенная сумма отражает только связанные учётные сведения оператора, не подтверждение платежа или физического получения товара.</p>
     <QueryNotice query={intents}/>
     {intents.data?.intents.map(intent=><div key={intent.intentId}>
-      <p>{intent.kind===OrderReturnKind.RETURN?"Возврат товара":"Возврат средств"} · {orderMoney(order.quoteCalculation,intent.amount)} · {intent.cancelledAt?"Отменён":"Запрошен"} · {intent.reason} · {dateText(intent.requestedAt)}</p>
+      <p>{intent.kind===OrderReturnKind.RETURN?"Возврат товара":"Возврат средств"} · {orderMoney(order.quoteCalculation,intent.amount)} · {intent.cancelledAt?"Отменён":(intent.reconciledAmount?.minorUnits??0n)>0n?(intent.reconciledAmount?.minorUnits===intent.amount?.minorUnits?"Полностью сверено":"Частично сверено"):"Запрошен"} · {intent.reason} · {dateText(intent.requestedAt)}</p>
+      {intent.kind===OrderReturnKind.REFUND&&<p>Сверено: {orderMoney(order.quoteCalculation,intent.reconciledAmount)} · Запрос {intent.intentId}</p>}
+      {canWrite&&!intent.cancelledAt&&intent.kind===OrderReturnKind.REFUND&&(intent.reconciledAmount?.minorUnits??0n)<(intent.amount?.minorUnits??0n)&&
+        <Button variant="secondary" disabled={busy} onClick={()=>onSelectRefund(intent.intentId)}>Связать учётные сведения</Button>}
       {intent.cancelledAt&&<p>Отменил {intent.cancelledBy} · {intent.cancellationReason}</p>}
-      {canWrite&&!intent.cancelledAt&&<Button variant="secondary" disabled={busy||!cancelReason.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.cancelOrderReturnIntent,{
+      {canWrite&&!intent.cancelledAt&&(intent.reconciledAmount?.minorUnits??0n)===0n&&<Button variant="secondary" disabled={busy||!cancelReason.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.orders.cancelOrderReturnIntent,{
         orderId:order.orderId,intentId:intent.intentId,reason:cancelReason.trim(),
         precondition:{idempotencyKey:mutation.key,expectedVersion:intent.version}
       },intent.intentId),async()=>{setCancelReason("");await intents.reload();})}>Отменить намерение {intent.intentId}</Button>}

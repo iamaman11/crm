@@ -32,6 +32,9 @@ pub struct RefundIntent {
     pub cancelled_by: Option<String>,
     pub cancelled_at: Option<i64>,
     pub cancellation_reason: Option<String>,
+    /// Current derived reconciliation, never persisted in an intent receipt.
+    #[serde(skip)]
+    pub reconciled_minor: i64,
 }
 
 fn invalid(code: &'static str) -> SdkError {
@@ -103,6 +106,7 @@ impl RefundIntent {
             cancelled_by: None,
             cancelled_at: None,
             cancellation_reason: None,
+            reconciled_minor: 0,
         })
     }
 
@@ -113,7 +117,7 @@ impl RefundIntent {
         actor: &str,
         now: i64,
     ) -> Result<Self, SdkError> {
-        if expected != self.version || self.cancelled_at.is_some() {
+        if expected != self.version || self.cancelled_at.is_some() || self.reconciled_minor > 0 {
             return Err(conflict("ORDERS_RETURN_INTENT_VERSION_CONFLICT"));
         }
         if !valid_reason(reason) || actor.trim().is_empty() || now < self.requested_at {

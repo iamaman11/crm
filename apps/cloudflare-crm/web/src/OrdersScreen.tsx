@@ -78,6 +78,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
   const [settlementSource,setSettlementSource]=useState<OrderSettlementSource>(OrderSettlementSource.BANK_STATEMENT);
   const [settlementReference,setSettlementReference]=useState("");
   const [settlementEvidence,setSettlementEvidence]=useState("");
+  const [returnIntentId,setReturnIntentId]=useState("");
   const [settlementAmount,setSettlementAmount]=useState("");
   const [settlementDirection,setSettlementDirection]=useState<OrderSettlementDirection>(OrderSettlementDirection.RECEIPT);
   const [settlementCurrency,setSettlementCurrency]=useState("");
@@ -110,7 +111,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
       mutation.changed();settlementMutation.changed();
       if(id!==selectedOrderId){
         setHistoryBefore(undefined);
-        setSettlementAction(OrderSettlementAction.RECORD);setSettlementReference("");setSettlementEvidence("");
+        setSettlementAction(OrderSettlementAction.RECORD);setSettlementReference("");setSettlementEvidence("");setReturnIntentId("");
         setSettlementAmount("");setSettlementDirection(OrderSettlementDirection.RECEIPT);setSettlementCurrency("");setSettlementAt("");setSettlementReason("");
       }
     }
@@ -173,7 +174,8 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
         {op.outcomeAt?" · Время: "+dateText(op.outcomeAt):""}
         {op.outcomeRequestId?" · Request: "+op.outcomeRequestId:" · ожидает подтверждения"}
       </p>)}
-      <OrderReturnIntents key={selected.orderId} order={selected} canWrite={canWrite}/>
+      <OrderReturnIntents key={selected.orderId} order={selected} canWrite={canWrite}
+        settlementVersion={settlement.data?.version} onSelectRefund={id=>{setReturnIntentId(id);setSettlementDirection(OrderSettlementDirection.REFUND);setSettlementAction(OrderSettlementAction.RECORD);settlementMutation.changed();}}/>
       <h3>Сверка внешних расчётов</h3>
       <p>Только сведения, зарегистрированные оператором. CRM не проверяет движение денег и не изменяет оплату, исполнение или договор.</p>
       <QueryNotice query={settlement}/>
@@ -193,6 +195,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
             {" · "+(event.fact?.direction===OrderSettlementDirection.REFUND?"Возврат":"Поступление")}
             {" · "+(event.fact?.amount?.minorUnits.toString()??"—")+" минимальных единиц "+(event.fact?.amount?.currencyCode??"")}
             {" · подтверждение: "+(event.fact?.evidenceReference??"—")}
+            {event.fact?.returnIntentId&&" · Запрос возврата: "+event.fact.returnIntentId}
             {" · дата источника: "+dateText(event.fact?.occurredAt)}
             {" · оператор: "+event.actor+" · запись: "+dateText(event.recordedAt)}
             {" · основание: "+event.reason+" · Request: "+event.requestId}
@@ -219,6 +222,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
                 <option value={OrderSettlementDirection.RECEIPT}>Поступление</option>
                 <option value={OrderSettlementDirection.REFUND}>Возврат (сведения оператора)</option>
               </SelectField>
+              {settlementDirection===OrderSettlementDirection.REFUND&&<TextField label="Связанный запрос возврата средств (необязательно)" value={returnIntentId} onChange={e=>{setReturnIntentId(e.target.value);settlementMutation.changed();}}/>}
               <TextField label="Сумма в минимальных единицах валюты" value={settlementAmount} onChange={e=>setSettlementAmount(e.target.value)} inputMode="numeric" placeholder="Например, 14 для 0.14 USD"/>
               <TextField label="Валюта расчёта" value={settlementCurrency} onChange={e=>setSettlementCurrency(e.target.value)} placeholder={settlement.data.orderTotal?.currencyCode??"USD"}/>
               <TextField label="Дата внешнего расчёта" value={settlementAt} onChange={e=>setSettlementAt(e.target.value)} placeholder="ISO 8601"/>
@@ -239,7 +243,8 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
                 orderId:selected.orderId,expectedOrderVersion:current.orderVersion,
                 action:settlementAction,source:settlementSource,sourceReference:settlementReference.trim(),
                 ...(settlementFactRequired&&occurredAt?{fact:{amount:{minorUnits:BigInt(settlementAmount),currencyCode:settlementCurrency},
-                  occurredAt,evidenceReference:settlementEvidence.trim(),direction:settlementDirection}}:{}),
+                  occurredAt,evidenceReference:settlementEvidence.trim(),direction:settlementDirection,
+                  ...(settlementDirection===OrderSettlementDirection.REFUND&&returnIntentId.trim()?{returnIntentId:returnIntentId.trim()}:{})}}:{}),
                 reason:settlementReason.trim(),precondition:{idempotencyKey:settlementMutation.key,expectedVersion:current.version}
               },selected.orderId);
             },refreshSelected)}>Сохранить сверку</Button>

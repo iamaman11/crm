@@ -105,6 +105,8 @@ pub struct SettlementFact {
     // Older persisted incoming evidence and its command digest remain unchanged.
     #[serde(default, skip_serializing_if = "SettlementDirection::is_receipt")]
     pub direction: SettlementDirection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_intent_id: Option<String>,
     pub amount_minor: i64,
     pub currency_code: String,
     pub occurred_at_unix_nanos: i64,
@@ -114,6 +116,12 @@ pub struct SettlementFact {
 impl SettlementFact {
     fn validate(&self, now: i64) -> Result<(), SdkError> {
         if self.amount_minor <= 0
+            || self.return_intent_id.as_ref().is_some_and(|id| {
+                self.direction != SettlementDirection::Refund
+                    || !required(id, 500)
+                    || id.contains('/')
+                    || crm_module_sdk::RecordId::try_new(id.clone()).is_err()
+            })
             || self.occurred_at_unix_nanos <= 0
             || self.occurred_at_unix_nanos > now
             || !reference(&self.evidence_reference)
@@ -251,10 +259,24 @@ impl Settlement {
                 return Err(conflict("ORDERS_SETTLEMENT_REFERENCE_VOID"));
             }
             (SettlementAction::Correct, Some(e), Some(fact))
-                if fact != &e.fact && fact.direction == e.fact.direction =>
+                if fact.direction == e.fact.direction =>
             {
-                fact.validate(now)?;
-                fact.clone()
+                let mut corrected = fact.clone();
+                if let Some(intent) = &e.fact.return_intent_id {
+                    if corrected
+                        .return_intent_id
+                        .as_ref()
+                        .is_some_and(|value| value != intent)
+                    {
+                        return Err(conflict("ORDERS_RETURN_EVIDENCE_LINK_IMMUTABLE"));
+                    }
+                    corrected.return_intent_id = Some(intent.clone());
+                }
+                corrected.validate(now)?;
+                if corrected == e.fact {
+                    return Err(invalid("ORDERS_SETTLEMENT_TRANSITION_INVALID"));
+                }
+                corrected
             }
             (SettlementAction::Review, Some(e), None) if e.action != SettlementAction::Review => {
                 e.fact.clone()
@@ -372,6 +394,7 @@ mod tests {
             source_reference: reference.into(),
             fact: Some(SettlementFact {
                 direction: SettlementDirection::Receipt,
+                return_intent_id: None,
                 amount_minor: amount,
                 currency_code: currency.into(),
                 occurred_at_unix_nanos: 10,

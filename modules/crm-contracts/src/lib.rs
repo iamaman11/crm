@@ -331,12 +331,12 @@ impl Contract {
         now: i64,
     ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
-        let previous = self.latest_terms()?;
         if self.execution.is_none()
             || self.termination.is_some()
             || effective_at < now
-            || effective_at < previous.effective_from
-            || effective_at >= previous.expires_at
+            || self
+                .terms_as_of(effective_at)
+                .is_none_or(|revision| effective_at >= revision.terms.expires_at)
         {
             return Err(conflict("CONTRACTS_TERMINATION_INTERVAL_CONFLICT"));
         }

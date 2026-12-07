@@ -220,6 +220,49 @@ export async function verifyOrders(f:Fixture){
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,intentOrder);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_return_intent_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.intent_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",intentId))[0]?.n,2);
   console.log(JSON.stringify({event:"crm.native.order-return-intent",result:"PASS",exact_amount:true,cas:true,replay:true,role_tenant:true,no_external_effect:true}));
+  const linkedId=intentRace.find(result=>result.status===200)?.body?.intent?.intentId;
+  assert.ok(linkedId);
+  const linkedRead=async()=>(await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId:linkedId})).body.intent;
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,0n);
+  assert.ok(beforeSettlement);
+  const linkRequest={orderId,expectedOrderVersion:intentOrder.version,action:OrderSettlementAction.RECORD,
+    source:OrderSettlementSource.BANK_STATEMENT,sourceReference:"linked-refund/"+randomUUID(),
+    fact:{direction:OrderSettlementDirection.REFUND,returnIntentId:linkedId,amount:{minorUnits:3n,currencyCode:"USD"},
+      occurredAt:ts(Date.now()-1000),evidenceReference:"operator-refund-evidence"},
+    reason:"Recorded partial refund evidence",precondition:pre(beforeSettlement.version)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,viewer,linkRequest)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,tenantB,linkRequest)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,fact:{...linkRequest.fact,returnIntentId:intentId}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,fact:{...linkRequest.fact,amount:{minorUnits:3n,currencyCode:"EUR"}}})).status,409);
+  const partial=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,linkRequest);
+  assert.equal(partial.body.settlement?.events.at(-1)?.fact?.returnIntentId,linkedId);
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,3n);
+  assert.equal((await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,linkRequest)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelOrderReturnIntent,admin,{orderId,intentId:linkedId,reason:"Cannot withdraw recorded evidence",precondition:pre(1n)})).status,409);
+  const secondLink={...linkRequest,sourceReference:"linked-refund/"+randomUUID(),fact:{...linkRequest.fact,amount:{minorUnits:5n,currencyCode:"USD"}},precondition:pre(beforeSettlement.version+1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,fact:{...secondLink.fact,amount:{minorUnits:6n,currencyCode:"USD"}}})).status,409);
+  await sql("CREATE TRIGGER fixture_fail_linked_refund BEFORE INSERT ON crm_audit WHEN NEW.action='orders.settlement.record' BEGIN SELECT RAISE(ABORT,'fixture linked refund audit failure'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,secondLink)).status,503);
+    assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,3n);
+  }finally{await sql("DROP TRIGGER fixture_fail_linked_refund");}
+  const full=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,secondLink);
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,8n);
+  const additional={...request,intentId:"return-"+randomUUID(),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,additional)).status,409,"Settled amounts remain counted against refund capacity");
+  const corrected=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,action:OrderSettlementAction.CORRECT,
+    fact:{...secondLink.fact,returnIntentId:undefined,amount:{minorUnits:4n,currencyCode:"USD"}},
+    precondition:pre(full.body.settlement!.version)});
+  assert.equal(corrected.body.settlement?.events.at(-1)?.fact?.returnIntentId,linkedId);
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,7n);
+  const voidFirst=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(corrected.body.settlement!.version)});
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,4n);
+  await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(voidFirst.body.settlement!.version)});
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,0n);
+  await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,{orderId,intentId:linkedId,reason:"Withdrawn after void",precondition:pre(1n)});
+  assert.ok((await linkedRead())?.cancelledAt);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,intentOrder);
+  console.log(JSON.stringify({event:"crm.orders.refund-intent-reconciliation",result:"PASS",partial:true,full:true,correction:true,void:true,capacity:true,immutable_link:true,atomic_audit:true,no_external_effect:true}));
   await verifyLongSettlement(f,cancelOrderId);
   await verifyOrdersBrowser(f,cancelOrderId);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,

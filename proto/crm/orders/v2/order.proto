@@ -202,6 +202,8 @@ message OrderSettlementFact {
   google.protobuf.Timestamp occurred_at = 2;
   string evidence_reference = 3;
   OrderSettlementDirection direction = 4;
+  // Optional association with an internal refund intent; not proof of money movement.
+  optional string return_intent_id = 5;
 }
 message OrderSettlementEvent {
   int64 version = 1;
@@ -276,6 +278,8 @@ message OrderReturnIntent {
   optional string cancelled_by = 10;
   google.protobuf.Timestamp cancelled_at = 11;
   optional string cancellation_reason = 12;
+  // Current active linked refund evidence, in the order currency.
+  crm.core.v2.ExactMoney reconciled_amount = 13;
 }
 message RequestOrderReturnIntentRequest {
   string order_id = 1;

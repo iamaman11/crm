@@ -82,6 +82,61 @@ CREATE TABLE crm_order_return_intent_events (
   FOREIGN KEY(tenant,order_id) REFERENCES crm_order_records(tenant,order_id)
 );
 CREATE INDEX crm_order_return_intent_list ON crm_order_return_intent_events(tenant,order_id,intent_id,version);
+-- Live projections over the existing immutable Orders evidence. No second
+-- ledger or duplicated balance; only the newest non-void fact contributes.
+CREATE VIEW crm_order_refund_evidence_heads AS
+SELECT e.tenant,e.order_id,e.source,e.source_reference,
+  json_extract(e.event,'$.fact.return_intent_id') AS intent_id,
+  json_extract(e.event,'$.fact.amount_minor') AS amount_minor
+FROM crm_order_settlement_events e
+WHERE e.action<>'void' AND json_extract(e.event,'$.fact.direction')='refund'
+  AND json_type(e.event,'$.fact.return_intent_id')='text'
+  AND NOT EXISTS(SELECT 1 FROM crm_order_settlement_events n
+    WHERE n.tenant=e.tenant AND n.order_id=e.order_id AND n.source=e.source
+      AND n.source_reference=e.source_reference AND n.version>e.version);
+CREATE VIEW crm_order_return_intent_heads AS
+SELECT i.tenant,i.intent_id,i.order_id,i.version,i.action,i.state,
+  COALESCE((SELECT SUM(e.amount_minor) FROM crm_order_refund_evidence_heads e
+    WHERE e.tenant=i.tenant AND e.order_id=i.order_id AND e.intent_id=i.intent_id),0) AS reconciled_minor
+FROM crm_order_return_intent_events i
+WHERE NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events n
+  WHERE n.tenant=i.tenant AND n.intent_id=i.intent_id AND n.version>i.version);
+CREATE VIEW crm_order_return_capacity AS
+SELECT o.tenant,o.order_id,o.version,
+  MAX(0,CAST(json_extract(o.quote_snapshot,'$.quote.calculation.net_minor') AS INTEGER)-COALESCE(
+    (SELECT json_extract(s.state,'$.refunded_minor') FROM crm_order_settlement_events s
+     WHERE s.tenant=o.tenant AND s.order_id=o.order_id ORDER BY s.version DESC LIMIT 1),0))
+    -COALESCE((SELECT SUM(json_extract(i.state,'$.request.amount_minor')-i.reconciled_minor)
+      FROM crm_order_return_intent_heads i WHERE i.tenant=o.tenant AND i.order_id=o.order_id
+      AND i.action='request' AND json_extract(i.state,'$.request.kind')='refund'),0) AS refund_available_minor,
+  CAST(json_extract(o.quote_snapshot,'$.quote.calculation.net_minor') AS INTEGER)
+    -COALESCE((SELECT SUM(json_extract(i.state,'$.request.amount_minor'))
+      FROM crm_order_return_intent_heads i WHERE i.tenant=o.tenant AND i.order_id=o.order_id
+      AND i.action='request' AND json_extract(i.state,'$.request.kind')='return'),0) AS return_available_minor
+FROM crm_order_records o;
+CREATE TRIGGER crm_order_refund_evidence_link_guard BEFORE INSERT ON crm_order_settlement_events BEGIN
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_order_settlement_events p
+    WHERE p.tenant=NEW.tenant AND p.order_id=NEW.order_id AND p.source=NEW.source
+      AND p.source_reference=NEW.source_reference
+      AND json_type(p.event,'$.fact.return_intent_id')='text'
+      AND json_extract(p.event,'$.fact.return_intent_id') IS NOT json_extract(NEW.event,'$.fact.return_intent_id'))
+    THEN RAISE(ABORT,'ORDERS_RETURN_EVIDENCE_LINK_IMMUTABLE') END;
+  SELECT CASE WHEN json_type(NEW.event,'$.fact.return_intent_id') IS NOT NULL AND (
+    json_type(NEW.event,'$.fact.return_intent_id') IS NOT 'text'
+    OR json_extract(NEW.event,'$.fact.direction') IS NOT 'refund'
+    OR (NEW.action<>'void' AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_heads i
+      WHERE i.tenant=NEW.tenant AND i.order_id=NEW.order_id
+        AND i.intent_id=json_extract(NEW.event,'$.fact.return_intent_id') AND i.action='request'
+        AND json_extract(i.state,'$.request.kind')='refund'
+        AND json_extract(i.state,'$.request.currency_code')=json_extract(NEW.event,'$.fact.currency_code')
+        AND json_type(NEW.event,'$.fact.amount_minor')='integer'
+        AND json_extract(NEW.event,'$.fact.amount_minor')>0
+        AND json_extract(NEW.event,'$.fact.amount_minor')<=json_extract(i.state,'$.request.amount_minor')
+          -(i.reconciled_minor-COALESCE((SELECT p.amount_minor FROM crm_order_refund_evidence_heads p
+            WHERE p.tenant=NEW.tenant AND p.order_id=NEW.order_id AND p.source=NEW.source
+            AND p.source_reference=NEW.source_reference AND p.intent_id=i.intent_id),0)))))
+    THEN RAISE(ABORT,'ORDERS_RETURN_EVIDENCE_LINK_CONFLICT') END;
+END;
 CREATE TRIGGER crm_order_return_intent_guard BEFORE INSERT ON crm_order_return_intent_events BEGIN
   SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_order_return_intent_events WHERE tenant=NEW.tenant AND intent_id=NEW.intent_id),1)
     OR json_extract(NEW.state,'$.intent_id') IS NOT NEW.intent_id
@@ -101,14 +156,16 @@ CREATE TRIGGER crm_order_return_intent_guard BEFORE INSERT ON crm_order_return_i
       AND o.version=json_extract(NEW.state,'$.order_version')
       AND (json_extract(NEW.state,'$.request.kind')='refund' OR o.status='fulfilled')
       AND json_extract(o.quote_snapshot,'$.quote.calculation.currency_code')=json_extract(NEW.state,'$.request.currency_code')
-      AND json_extract(NEW.state,'$.request.amount_minor')<=CAST(json_extract(o.quote_snapshot,'$.quote.calculation.net_minor') AS INTEGER)-COALESCE(
-        (SELECT SUM(json_extract(e.state,'$.request.amount_minor')) FROM crm_order_return_intent_events e WHERE e.tenant=o.tenant AND e.order_id=o.order_id AND e.action='request'
-          AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events x WHERE x.tenant=e.tenant AND x.intent_id=e.intent_id AND x.version>e.version)),0))
+      AND EXISTS(SELECT 1 FROM crm_order_return_capacity c WHERE c.tenant=o.tenant AND c.order_id=o.order_id
+        AND json_extract(NEW.state,'$.request.amount_minor')<=CASE WHEN json_extract(NEW.state,'$.request.kind')='refund'
+          THEN c.refund_available_minor ELSE c.return_available_minor END))
   ) THEN RAISE(ABORT,'ORDERS_RETURN_INTENT_INVALID') END;
   SELECT CASE WHEN NEW.version=2 AND (
     NEW.action<>'cancel'
     OR json_extract(NEW.state,'$.cancelled_by') IS NOT NEW.actor
     OR json_type(NEW.state,'$.cancelled_at') IS NOT 'integer'
+    OR EXISTS(SELECT 1 FROM crm_order_return_intent_heads i WHERE i.tenant=NEW.tenant
+      AND i.intent_id=NEW.intent_id AND i.reconciled_minor>0)
     OR COALESCE(length(trim(json_extract(NEW.state,'$.cancellation_reason'))),0)=0
     OR NOT EXISTS(SELECT 1 FROM crm_order_return_intent_events p WHERE p.tenant=NEW.tenant AND p.intent_id=NEW.intent_id AND p.order_id=NEW.order_id AND p.version=1
       AND json_extract(NEW.state,'$.cancelled_at')>=json_extract(p.state,'$.requested_at')
@@ -544,6 +601,24 @@ BEGIN
         >json_extract(NEW.snapshot,'$.revisions[#-1].terms.effective_from')
       AND length(trim(json_extract(NEW.snapshot,'$.revisions[#-1].terms.renewal_reference')))>0
   ) THEN RAISE(ABORT,'CONTRACTS_RENEWAL_REVISION_OR_INTERVAL_CONFLICT') END;
+END;
+
+-- Termination is independent of the latest scheduled terms revision. Retain
+-- every recorded revision, and validate the terms applicable on that date.
+CREATE TRIGGER crm_contract_termination_interval_guard BEFORE INSERT ON crm_contract_events
+WHEN NEW.action='terminate'
+BEGIN
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_contract_events p
+    WHERE p.tenant=NEW.tenant AND p.contract_id=NEW.contract_id AND p.version=NEW.version-1
+      AND json_type(p.snapshot,'$.execution')='object'
+      AND json_type(p.snapshot,'$.termination')='null'
+      AND json_extract(NEW.snapshot,'$.revisions')=json_extract(p.snapshot,'$.revisions')
+      AND json_extract(NEW.snapshot,'$.termination.effective_at')>=NEW.occurred_at
+      AND json_extract(NEW.snapshot,'$.termination.effective_at')<
+        (SELECT json_extract(r.value,'$.terms.expires_at') FROM json_each(p.snapshot,'$.revisions') r
+          WHERE json_extract(r.value,'$.terms.effective_from')<=json_extract(NEW.snapshot,'$.termination.effective_at')
+          ORDER BY CAST(r.key AS INTEGER) DESC LIMIT 1)
+  ) THEN RAISE(ABORT,'CONTRACTS_TERMINATION_INTERVAL_CONFLICT') END;
 END;
 
 -- Cancellation is explicit typed close evidence; do not infer it from reason text.
