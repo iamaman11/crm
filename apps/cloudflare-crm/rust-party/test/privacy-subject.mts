@@ -284,6 +284,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.listLegalHolds,tenantB,{partyId:pagingPersonId,page:{pageSize:1}})).body.holds.length,0);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,holdReadAuditBefore);
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true);
+ const twoHoldPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body;
+ assert.equal(twoHoldPreview.activeHoldCount,2);
+ assert.ok(twoHoldPreview.holdEvaluatedAtUnixNanos>0n);
+ assert.ok(twoHoldPreview.resources.some(r=>r.ownerModuleId==="crm.contact-points"));
+ assert.ok(twoHoldPreview.resources.some(r=>r.ownerModuleId!=="crm.contact-points"));
+ for(const resource of twoHoldPreview.resources){
+   assert.ok(resource.dataClass);
+   assert.equal(resource.matchingActiveHoldCount,resource.ownerModuleId==="crm.contact-points"?2:1);
+ }
  const blockedMerge={
    operationId:"privacy-hold-blocked-"+randomUUID(),sourcePartyId:relatedParty,sourcePartyVersion:1n,
    survivorPartyId:pagingPersonId,survivorPartyVersion:1n,reason:"manual_identity_review",
@@ -307,6 +316,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true,
    "Releasing one hold must not clear a second active hold");
  assert.equal((await fixtureRpcError(dispatch,IdentityResolutionService.method.mergeParty,admin,blockedMerge)).body.code,"failed_precondition");
+ const ownerOnlyPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body;
+ assert.equal(ownerOnlyPreview.activeHoldCount,1);
+ for(const resource of ownerOnlyPreview.resources){
+   assert.equal(resource.matchingActiveHoldCount,resource.ownerModuleId==="crm.contact-points"?1:0);
+ }
  const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
  assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
  const classHoldId="privacy-hold-class-"+randomUUID();
@@ -314,7 +328,22 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const classHold={...holdInput,holdId:classHoldId,scope:classScope,
    precondition:{idempotencyKey:"privacy-hold-place-"+classHoldId}};
  assert.deepEqual((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,classHold)).body.hold?.scope?.scope,classScope.scope);
- assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true);
+ const classPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body;
+ assert.equal(classPreview.activeLegalHold,true);assert.equal(classPreview.activeHoldCount,1);
+ for(const resource of classPreview.resources){
+   assert.equal(resource.matchingActiveHoldCount,resource.dataClass==="personal"?1:0);
+ }
+ const unmatchedId="privacy-hold-unmatched-"+randomUUID();
+ const unmatched={...holdInput,holdId:unmatchedId,scope:{scope:{case:"dataClass" as const,value:"credential"}},
+   precondition:{idempotencyKey:"privacy-hold-place-"+unmatchedId}};
+ assert.equal((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,unmatched)).body.hold?.version,1n);
+ const classAndCredential=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body;
+ assert.equal(classAndCredential.activeHoldCount,2);
+ for(const resource of classAndCredential.resources){
+   assert.equal(resource.matchingActiveHoldCount,["personal","credential"].includes(resource.dataClass)?1:0);
+ }
+ assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{
+   holdId:unmatchedId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+unmatchedId}})).body.hold?.version,2n);
  assert.deepEqual((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{
    holdId:classHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+classHoldId}})).body.hold?.scope?.scope,classScope.scope);
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,false);
@@ -323,7 +352,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",secondHoldId))[0]?.n,2);
  console.log(JSON.stringify({event:"crm.native-w8-privacy-legal-hold",result:"PASS",place_release:true,
    tenant_isolation:true,viewer_denied:true,cas:true,replay:true,active_merge_denied:true,scope_advisory:true,
-   canonical_reason:true,audit_failure_atomic:true,independent_active_holds:true,paged_read_only:true,payload_conflict:true,scoped_hold:true}));
+   canonical_reason:true,audit_failure_atomic:true,independent_active_holds:true,paged_read_only:true,payload_conflict:true,scoped_hold:true,resource_hold_matching:true}));
  const mergeId="privacy-lineage-op-"+randomUUID();
  const lineage=await fixtureRpc(dispatch,IdentityResolutionService.method.mergeParty,admin,{
    operationId:mergeId,sourcePartyId:relatedParty,sourcePartyVersion:1n,

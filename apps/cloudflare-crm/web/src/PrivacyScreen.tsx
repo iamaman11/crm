@@ -200,9 +200,12 @@ export function PrivacyScreen() {
               <li key={r.ownerModuleId+":"+r.resourceType+":"+r.resourceId}>
                 {r.resourceType}: {r.resourceId} · версия {r.resourceVersion.toString()}
                 <p>{evidenceLabels[r.evidenceClass]??"Класс доказательства неизвестен"}
-                  {" · Политика хранения: "}{r.retentionPolicyId||"Не определена"}</p>
+                  {" · Политика хранения: "}{r.retentionPolicyId||"Не определена"}
+                  {" · Класс данных: "}{r.dataClass||"Не определён"}</p>
+                {r.matchingActiveHoldCount>0&&<p>Действующих Legal Hold для записи: {r.matchingActiveHoldCount}</p>}
               </li>)}</ul>
             {scope.data.activeLegalHold&&<p role="status">Действует Legal Hold: уничтожение охваченных данных запрещено.</p>}
+            {scope.data.activeLegalHold&&<p>Активных ограничений: {scope.data.activeHoldCount}. Неохваченная запись не означает разрешение на удаление.</p>}
             <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
             {scope.data.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {scope.data.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
             <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.length?scope.data.missingOwnerModuleIds.join(", "):"нет"}.</p>

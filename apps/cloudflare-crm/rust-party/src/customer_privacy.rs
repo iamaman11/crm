@@ -370,7 +370,8 @@ pub(super) struct ScopePreview {
     pub(super) registry_digest: [u8; 32],
     pub(super) contributions: Vec<OwnerScopeContribution>,
     pub(super) missing_owner_module_ids: Vec<String>,
-    pub(super) active_legal_hold: bool,
+    pub(super) active_holds: Vec<CustomerDataLegalHold>,
+    pub(super) hold_evaluated_at: i64,
 }
 
 pub(super) async fn preview_own_scope(
@@ -832,13 +833,23 @@ pub(super) async fn preview_own_scope(
             ErrorCode::FailedPrecondition,
         )));
     }
-    let active_legal_hold = has_active_legal_hold(db, tenant, id).await?;
+    let active_holds = active_holds_for_preview(db, tenant, id).await?;
+    let hold_evaluated_at = now_nanos();
+    if active_holds
+        .iter()
+        .any(|hold| !hold.is_active_at(hold_evaluated_at))
+    {
+        return Err(worker::Error::RustError(
+            "PRIVACY_HOLD_ACTIVE_STATE_INVALID".into(),
+        ));
+    }
     Ok(Ok(ScopePreview {
         case,
         registry_digest: *registry.digest(),
         contributions,
         missing_owner_module_ids,
-        active_legal_hold,
+        active_holds,
+        hold_evaluated_at,
     }))
 }
 
@@ -989,6 +1000,35 @@ pub(super) async fn has_active_legal_hold(
     .first::<HoldRow>(None)
     .await?;
     Ok(row.map(|row| row.decode(tenant)).transpose()?.is_some())
+}
+
+// One ordered query observes the complete active set, rather than a
+// series of independently changing pages. Use the existing retention
+// domain bound and fail closed rather than returning truncated evidence.
+async fn active_holds_for_preview(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<Vec<CustomerDataLegalHold>> {
+    let bound = crm_customer_privacy::RETENTION_DECISION_MAXIMUM_HOLDS;
+    let rows = bind(
+        db,
+        "SELECT id,party_id,version,status,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND status='active' ORDER BY id LIMIT ?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(party_id),
+            JsValue::from_f64((bound + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<HoldRow>()?;
+    if rows.len() > bound {
+        return Err(worker::Error::RustError(
+            "PRIVACY_HOLD_EVIDENCE_OVER_BOUND".into(),
+        ));
+    }
+    rows.iter().map(|row| row.decode(tenant)).collect()
 }
 
 pub(super) fn hold_class_code(class: DataClass) -> &'static str {

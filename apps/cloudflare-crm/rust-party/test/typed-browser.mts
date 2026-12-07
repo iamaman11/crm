@@ -2457,6 +2457,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
    await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toBeVisible();
+   await expect(page.getByText(/Активных ограничений: 1\./)).toBeVisible();
+   await expect(page.getByText("Действующих Legal Hold для записи: 1",{exact:true}).first()).toBeVisible();
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
    await mutation(browserHold.getByRole("button",{name:"Снять Legal Hold",exact:true}),PrivacyCaseService.method.releaseLegalHold);

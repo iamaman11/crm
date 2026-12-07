@@ -500,7 +500,9 @@ fn legal_hold_matches_item(
     legal_hold_scope_matches(&hold.scope, item.owner_module_id(), item.data_class())
 }
 
-fn legal_hold_scope_matches(
+/// Shared exact-scope predicate for reference-only previews and retention
+/// adjudication. This predicate alone is never execution authorization.
+pub fn legal_hold_scope_matches(
     scope: &LegalHoldScope,
     owner_module_id: &ModuleId,
     data_class: DataClass,

@@ -658,6 +658,21 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                         .map_err(|_| ConnectError::internal("Privacy scope version overflow"))?,
                     evidence_class: resource.evidence_class().label().to_owned(),
                     retention_policy_id: resource.retention_policy_id().as_str().to_owned(),
+                    data_class: customer_privacy::hold_class_code(resource.data_class()).to_owned(),
+                    matching_active_hold_count: u32::try_from(
+                        preview
+                            .active_holds
+                            .iter()
+                            .filter(|hold| {
+                                crm_customer_privacy::legal_hold_scope_matches(
+                                    hold.scope(),
+                                    owner.contract().owner_module_id(),
+                                    resource.data_class(),
+                                )
+                            })
+                            .count(),
+                    )
+                    .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
                     ..Default::default()
                 })
             })
@@ -693,7 +708,10 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             owners,
             missing_owner_module_ids: preview.missing_owner_module_ids,
             complete: false,
-            active_legal_hold: preview.active_legal_hold,
+            active_legal_hold: !preview.active_holds.is_empty(),
+            active_hold_count: u32::try_from(preview.active_holds.len())
+                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
+            hold_evaluated_at_unix_nanos: preview.hold_evaluated_at,
             ..Default::default()
         })
     }
