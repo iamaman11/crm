@@ -2492,8 +2492,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      name:"Посмотреть предварительный состав моих данных",exact:true
    }).click();
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
-   await page.getByText(/Проверено владельцев: 8 из 10/).waitFor();
-   await expect(page.getByText(/Частично охвачены: crm.customer-data-operations, crm.customer-enrichment/)).toBeVisible();
+   await page.getByText(/Проверено владельцев: 9 из 10/).waitFor();
+   await expect(page.getByText(/Частично охвачены: crm.customer-data-operations/)).toBeVisible();
    await expect(page.getByText("Ещё не охвачены: нет.",{exact:true})).toBeVisible();
    const afterScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;

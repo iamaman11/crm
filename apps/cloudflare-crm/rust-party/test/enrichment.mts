@@ -407,7 +407,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  const beforeScopeAudit=await count("SELECT COUNT(*) AS n FROM crm_audit");
  const scope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
  const contribution=scope.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment");
- assert.equal(contribution?.partial,true);
+ assert.equal(contribution?.partial,false);
  assert.equal(contribution?.resourceCount,5);
  assert.equal(scope.complete,false);
  const inventory=scope.resources.filter(r=>r.ownerModuleId==="crm.customer-enrichment");
@@ -439,7 +439,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  await sendFixtureRpc(dispatch,privacy.previewOwnPrivacyScope,tenantB,{caseId},404);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),beforeScopeAudit);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-scope",result:"PASS",
-   active_and_cancelled:true,exact_versions:true,other_subject_excluded:true,partial:true,read_only:true}));
+   active_and_cancelled:true,exact_versions:true,other_subject_excluded:true,local_census:true,read_only:true}));
  // Historical fixture uses the original codec identity and past timestamps;
  // normal D1 creation guard, receipt and audit triggers remain enabled.
  const historicalKey="enrichment-historical-expiry-fixture";

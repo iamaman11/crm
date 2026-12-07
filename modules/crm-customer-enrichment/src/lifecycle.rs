@@ -1018,6 +1018,10 @@ impl Suggestion {
         self.fresh_until_unix_ms
     }
 
+    pub fn has_evidence_references(&self) -> bool {
+        !self.evidence_references.is_empty()
+    }
+
     pub fn matches_request_response(
         &self,
         request: &EnrichmentRequest,

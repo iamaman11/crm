@@ -209,7 +209,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.deepEqual(preview.body.owners.map(o=>o.ownerModuleId),
    ["crm.communications","crm.consents","crm.contact-points","crm.customer-accounts","crm.customer-data-operations","crm.customer-enrichment","crm.data-quality","crm.identity-resolution","crm.parties","crm.party-relationships"],"Use the current canonical owner registry order");
  assert.equal(preview.body.owners.length,10);
- assert.deepEqual(preview.body.owners.filter(o=>o.partial).map(o=>o.ownerModuleId),["crm.customer-data-operations","crm.customer-enrichment"]);
+ assert.deepEqual(preview.body.owners.filter(o=>o.partial).map(o=>o.ownerModuleId),["crm.customer-data-operations"]);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.communications")?.resourceCount,0,
    "A verified subject with no linked Telegram identity has an empty Communications inventory");
  assert.deepEqual(preview.body.missingOwnerModuleIds,[]);
@@ -402,7 +402,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(sameCapture.comparison?.changedResources,0);
  assert.equal(sameCapture.comparison?.legalHoldsChanged,false);
  assert.equal(sameCapture.comparison?.executionAuthorized,false);
- assert.deepEqual(sameCapture.comparison?.partialOwnerModuleIds,["crm.customer-data-operations","crm.customer-enrichment"]);
+ assert.deepEqual(sameCapture.comparison?.partialOwnerModuleIds,["crm.customer-data-operations"]);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeComparison);
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId,compareCurrent:true})).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId,compareCurrent:true})).body.code,"not_found");
@@ -600,7 +600,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  console.log(JSON.stringify({event:"crm.native-w8-privacy-verified-case-filter",result:"PASS",
    exact_subject:true,unverified_excluded:true,cancelled_retained:true,paged:true,tenant_isolation:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
-   scope_complete:false,covered_owners:8,partial_owners:2,missing_owners:0,
+   scope_complete:false,covered_owners:9,partial_owners:1,missing_owners:0,
    quality_inventory_matches_d1:true,
    inactive_account:true,retained_unmerged_lineage:true,counterparty_excluded:true,
    versioned_owner_registry:true,owner_digests:true,tenant_isolation:true,

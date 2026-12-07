@@ -2432,6 +2432,45 @@ fn local_request_policy_valid(value: &EnrichmentRequest) -> bool {
     }
 }
 
+// Independent census detects rows lost by a broken historical join.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct PrivacyInventoryCensus {
+    requests: u64,
+    request_versions: u64,
+    receipts: u64,
+    responses: u64,
+    suggestions: u64,
+    reviews: u64,
+    applications: u64,
+}
+
+async fn privacy_inventory_census(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<PrivacyInventoryCensus> {
+    bind(
+        db,
+        "WITH subject_requests AS (
+           SELECT id,version FROM crm_enrichment_requests WHERE tenant=?1 AND party_id=?2
+         ), subject_receipts AS (
+           SELECT provider_receipt_id,suggestion_states FROM crm_enrichment_request_receipts
+           WHERE tenant=?1 AND json_extract(state,'$.target.resource_id')=?2
+         )
+         SELECT (SELECT COUNT(*) FROM subject_requests) AS requests,
+           (SELECT COALESCE(SUM(version),0) FROM subject_requests) AS request_versions,
+           (SELECT COUNT(*) FROM subject_receipts) AS receipts,
+           (SELECT COUNT(*) FROM subject_receipts WHERE provider_receipt_id IS NOT NULL) AS responses,
+           (SELECT COALESCE(SUM(json_array_length(suggestion_states)),0) FROM subject_receipts) AS suggestions,
+           (SELECT COUNT(*) FROM crm_enrichment_review_decisions d JOIN subject_requests q ON q.id=d.request_id WHERE d.tenant=?1) AS reviews,
+           (SELECT COUNT(*) FROM crm_enrichment_applications a JOIN subject_requests q ON q.id=a.request_id WHERE a.tenant=?1) AS applications",
+        &[JsValue::from_str(tenant), JsValue::from_str(party_id)],
+    )?
+    .first::<PrivacyInventoryCensus>(None)
+    .await?
+    .ok_or_else(invalid_response_evidence)
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -2459,6 +2498,10 @@ pub(super) async fn privacy_scope_inventory(
     let invalid = || worker::Error::RustError("ENRICHMENT_PRIVACY_SCOPE_INVALID".into());
     let retention =
         RetentionPolicyId::try_new(LIFECYCLE_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let census_before = privacy_inventory_census(db, tenant, party_id).await?;
+    let mut expected = std::collections::BTreeMap::new();
+    let mut observed = std::collections::BTreeMap::<String, std::collections::BTreeSet<u64>>::new();
+    let mut external_evidence_unresolved = false;
     let mut resources = Vec::new();
     let mut after = String::new();
     let mut pages = 0u32;
@@ -2489,6 +2532,16 @@ pub(super) async fn privacy_scope_inventory(
                 || !local_request_policy_valid(&value)
                 || value.status().as_str() != row.status
                 || version == 0
+            {
+                return Err(invalid());
+            }
+            if value.status() == EnrichmentRequestStatus::Dispatched {
+                // Unknown delivery may have produced evidence outside CRM.
+                external_evidence_unresolved = true;
+            }
+            if expected
+                .insert(row.id.clone(), (version, row.state.clone()))
+                .is_some()
             {
                 return Err(invalid());
             }
@@ -2559,6 +2612,20 @@ pub(super) async fn privacy_scope_inventory(
             {
                 return Err(invalid());
             }
+            let Some((expected_version, current_state)) =
+                expected.get(value.request_id().as_str())
+            else {
+                return Err(invalid());
+            };
+            if live_version != *expected_version
+                || version == live_version && &row.state != current_state
+                || !observed
+                    .entry(value.request_id().as_str().to_owned())
+                    .or_default()
+                    .insert(version)
+            {
+                return Err(invalid());
+            }
             // Never disclose the mutation key or its original request ID.
             let opaque = format!(
                 "enrichment-receipt-{:x}",
@@ -2602,6 +2669,14 @@ pub(super) async fn privacy_scope_inventory(
                         },
                         &value,
                     )?;
+                    if evidence.receipt.protected_evidence_reference().is_some()
+                        || evidence
+                            .suggestions
+                            .iter()
+                            .any(|suggestion| suggestion.has_evidence_references())
+                    {
+                        external_evidence_unresolved = true;
+                    }
                     resources.push(
                         ScopeResource::new(
                             PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE,
@@ -2752,10 +2827,43 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    if expected.iter().any(|(id, (version, _))| {
+        observed.get(id).is_none_or(|versions| {
+            u64::try_from(versions.len()).ok() != Some(*version)
+                || versions.first() != Some(&1)
+                || versions.last() != Some(version)
+        })
+    }) {
+        return Err(invalid());
+    }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let census_after = privacy_inventory_census(db, tenant, party_id).await?;
+    let expected_count = [
+        census_after.requests,
+        census_after.receipts,
+        census_after.responses,
+        census_after.suggestions,
+        census_after.reviews,
+        census_after.applications,
+    ]
+    .into_iter()
+    .try_fold(0u64, u64::checked_add)
+    .ok_or_else(invalid)?;
+    if census_before != census_after
+        || census_after.requests != u64::try_from(expected.len()).map_err(|_| invalid())?
+        || census_after.request_versions != census_after.receipts
+        || count != expected_count
+    {
+        return Err(worker::Error::RustError(
+            "ENRICHMENT_PRIVACY_INVENTORY_CHANGED_OR_INCOMPLETE".into(),
+        ));
+    }
+    // Complete for connected owner storage only, with no unresolved
+    // external evidence or unknown delivery.
+    let complete = !external_evidence_unresolved;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "enrichment-local-application-scope-v6",
+            "enrichment-local-inventory-census-v7",
             request_cursor,
             receipt_cursor,
             review_cursor,
@@ -2764,11 +2872,12 @@ pub(super) async fn privacy_scope_inventory(
             after,
             pages,
             count,
+            complete,
         ))
         .map_err(|_| invalid())?,
     )
     .into();
-    let proof = ContributionCompletenessProof::new(false, pages, count, count, digest)
+    let proof = ContributionCompletenessProof::new(complete, pages, count, count, digest)
         .map_err(|_| invalid())?;
     Ok((resources, proof))
 }
