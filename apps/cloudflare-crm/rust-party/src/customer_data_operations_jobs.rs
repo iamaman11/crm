@@ -3037,8 +3037,8 @@ async fn privacy_shared_operation_receipts(
     let mut evidence = Sha256::new();
     evidence.update(b"customer-data-privacy-operation-receipts/v1");
     let mut after = String::new();
-    let jobs = serde_json::to_string(&source.jobs.keys().collect::<Vec<_>>())
-        .map_err(|_| invalid())?;
+    let jobs =
+        serde_json::to_string(&source.jobs.keys().collect::<Vec<_>>()).map_err(|_| invalid())?;
     let artifacts = serde_json::to_string(&source.artifacts).map_err(|_| invalid())?;
     let exports_json = serde_json::to_string(exports).map_err(|_| invalid())?;
     loop {
@@ -3097,14 +3097,19 @@ async fn privacy_shared_operation_receipts(
                         && target.artifact_id.is_none()
                         && match row.operation.as_str() {
                             "import.rows.validate" => {
-                                target.next_row_position.is_some_and(|position| position > 0)
+                                target
+                                    .next_row_position
+                                    .is_some_and(|position| position > 0)
                                     && target.checkpoint.is_none()
                             }
                             _ => target.checkpoint.is_some() && target.next_row_position.is_none(),
                         }
                 }
                 "export.job.create" | "export.job.cancel" | "export.execution.start" => {
-                    target.job_id.as_ref().is_some_and(|id| exports.contains(id))
+                    target
+                        .job_id
+                        .as_ref()
+                        .is_some_and(|id| exports.contains(id))
                         && target.artifact_id.is_none()
                         && target.next_row_position.is_none()
                         && (target.checkpoint.is_some()
@@ -3216,8 +3221,8 @@ async fn privacy_source_row_inventory(
             if hex(Sha256::digest(&bytes)) != job.source().content_sha256() {
                 return Err(invalid());
             }
-            let parsed = parse_import_source(&bytes, job.source().parser_profile())
-                .map_err(sdk_error)?;
+            let parsed =
+                parse_import_source(&bytes, job.source().parser_profile()).map_err(sdk_error)?;
             if parsed.row_count() != job.source().row_count() {
                 return Err(invalid());
             }

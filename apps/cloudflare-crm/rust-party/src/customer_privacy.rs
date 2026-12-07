@@ -1254,6 +1254,7 @@ pub(super) struct ScopeComparison {
     pub(super) partial_owners: Vec<String>,
     pub(super) missing_owners: Vec<String>,
     pub(super) evaluated_at: i64,
+    pub(super) snapshot: Option<crm_customer_privacy::ScopeSnapshot>,
 }
 
 impl ScopeComparison {
@@ -1267,6 +1268,39 @@ impl ScopeComparison {
             && !self.case_changed
             && !self.registry_changed
     }
+
+    fn can_finalize(&self) -> bool {
+        self.unchanged() && self.partial_owners.is_empty() && self.missing_owners.is_empty()
+    }
+}
+
+// Finalize the canonical aggregation from the immutable saved observation,
+// not from an unverified caller-provided list. The comparison is read-only;
+// neither the aggregate nor its digest authorizes an owner mutation.
+fn finalize_observed_scope(
+    preview: &ScopePreview,
+) -> Result<crm_customer_privacy::ScopeSnapshot> {
+    let invalid = || worker::Error::RustError("PRIVACY_SCOPE_FINALIZATION_INVALID".into());
+    let subject = preview.case.subject_binding().ok_or_else(invalid)?;
+    let registry = OwnerScopeRegistry::canonical_v2().map_err(|_| invalid())?;
+    if preview.registry_digest != *registry.digest() {
+        return Err(invalid());
+    }
+    let snapshot = crm_customer_privacy::ScopeSnapshot::finalize(
+        preview.case.case_id().clone(),
+        preview.case.tenant_id().clone(),
+        subject.canonical_party_id.clone(),
+        subject.identity_resolution_generation,
+        registry,
+        preview.hold_evaluated_at,
+        preview.contributions.clone(),
+    )
+    .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    // Exercise the canonical persisted-state boundary before returning a
+    // candidate. An oversized aggregate cannot silently be truncated.
+    crm_customer_privacy::encode_scope_snapshot_state(&snapshot)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    Ok(snapshot)
 }
 
 fn scope_resource_index(
@@ -1338,7 +1372,7 @@ pub(super) async fn compare_scope_capture(
         .iter()
         .map(|hold| Ok((hold.hold_id().as_str(), encode_hold(hold)?)))
         .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-    Ok(Ok(ScopeComparison {
+    let mut comparison = ScopeComparison {
         added: count(
             after
                 .keys()
@@ -1372,7 +1406,18 @@ pub(super) async fn compare_scope_capture(
             .collect(),
         missing_owners: current.missing_owner_module_ids,
         evaluated_at: current.hold_evaluated_at,
-    }))
+        snapshot: None,
+    };
+    if comparison.can_finalize()
+        && previous.missing_owner_module_ids.is_empty()
+        && previous
+            .contributions
+            .iter()
+            .all(|owner| owner.completeness().complete())
+    {
+        comparison.snapshot = Some(finalize_observed_scope(previous)?);
+    }
+    Ok(Ok(comparison))
 }
 
 pub(super) async fn list_page_typed(

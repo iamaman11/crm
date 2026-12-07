@@ -403,6 +403,12 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(sameCapture.comparison?.legalHoldsChanged,false);
  assert.equal(sameCapture.comparison?.executionAuthorized,false);
  assert.deepEqual(sameCapture.comparison?.partialOwnerModuleIds,[]);
+ assert.match(sameCapture.comparison?.scopeSnapshotCandidateId??"",/^privacy-scope-/);
+ assert.equal(sameCapture.comparison?.scopeSnapshotCompletenessDigest.length,32);
+ const repeatedComparison=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   captureId,compareCurrent:true})).body.comparison;
+ assert.equal(repeatedComparison?.scopeSnapshotCandidateId,sameCapture.comparison?.scopeSnapshotCandidateId);
+ assert.deepEqual(repeatedComparison?.scopeSnapshotCompletenessDigest,sameCapture.comparison?.scopeSnapshotCompletenessDigest);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeComparison);
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId,compareCurrent:true})).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId,compareCurrent:true})).body.code,"not_found");
@@ -455,6 +461,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(changedCapture.comparison?.unchanged,false);
  assert.equal(changedCapture.comparison?.legalHoldsChanged,true);
  assert.equal(changedCapture.comparison?.executionAuthorized,false);
+ assert.equal(changedCapture.comparison?.scopeSnapshotCandidateId,undefined);
+ assert.equal(changedCapture.comparison?.scopeSnapshotCompletenessDigest.length,0);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeChangedScopeComparison);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:erasureCaseId})).body.privacyCase?.version,3n);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);

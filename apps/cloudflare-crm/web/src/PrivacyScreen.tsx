@@ -351,6 +351,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             {comparison.registryChanged&&<p>Изменился реестр владельцев.</p>}
             {comparison.partialOwnerModuleIds.length>0&&<p>Неполные владельцы: {comparison.partialOwnerModuleIds.join(", ")}.</p>}
             {comparison.missingOwnerModuleIds.length>0&&<p>Отсутствующие владельцы: {comparison.missingOwnerModuleIds.join(", ")}.</p>}
+            {comparison.scopeSnapshotCandidateId&&<p>Полный состав подтверждён повторной сверкой. Сформирован кандидат итогового состава; утверждение и исполнение не разрешены.</p>}
             {!comparison.executionAuthorized&&<p>Сверка не разрешает исполнение полного плана.</p>}
           </Card>;
         })()}

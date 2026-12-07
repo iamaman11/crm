@@ -1037,6 +1037,20 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(withUnbound.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,true);
   assert.ok(!withUnbound.resources.some(row=>row.resourceId===unboundArtifact||
     row.resourceId===sharedRef(ownParty,"source-artifact-reference",unboundArtifact)));
+  const partialCaptureId="privacy-data-partial-capture";
+  const partialCapture=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    captureId:partialCaptureId,caseId,expectedCaseVersion:3n,
+    precondition:{idempotencyKey:"privacy-data-partial-capture"},
+  });
+  assert.equal(partialCapture.status,200);
+  const partialComparison=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+    captureId:partialCaptureId,compareCurrent:true,
+  })).body.comparison;
+  assert.equal(partialComparison?.unchanged,true);
+  assert.ok(partialComparison?.partialOwnerModuleIds.includes("crm.customer-data-operations"));
+  assert.equal(partialComparison?.scopeSnapshotCandidateId,undefined);
+  assert.equal(partialComparison?.scopeSnapshotCompletenessDigest.length,0);
+  assert.equal(partialComparison?.executionAuthorized,false);
   // Reuse the durable export owner, but select only the verified Party.
   const scopeExport={exportJobId:"privacy-data-own-export",kindFilter:PartyExportKind.PERSON,maximumResources:1,
     privacyCaseId:caseId,expectedPrivacyCaseVersion:3n,precondition:{idempotencyKey:"privacy-data-own-export-create"}};

@@ -907,6 +907,15 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     missing_owner_module_ids: compared.missing_owners,
                     evaluated_at_unix_nanos: compared.evaluated_at,
                     execution_authorized: false,
+                    scope_snapshot_candidate_id: compared
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.snapshot_id().as_str().to_owned()),
+                    scope_snapshot_completeness_digest: compared
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.completeness_digest().to_vec())
+                        .unwrap_or_default(),
                     ..Default::default()
                 })
             } else {

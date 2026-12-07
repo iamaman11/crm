@@ -185,6 +185,11 @@ message PrivacyScopeComparison {
   // This comparison is observational. Even unchanged partial evidence
   // cannot authorize execution or satisfy a complete action plan.
   bool execution_authorized = 13;
+  // Canonical aggregation of the immutable captured owner scope, returned
+  // only when all owners are complete and a fresh comparison is unchanged.
+  // This is a derived candidate, not an approved or persisted discovery plan.
+  optional string scope_snapshot_candidate_id = 14;
+  bytes scope_snapshot_completeness_digest = 15;
 }
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
