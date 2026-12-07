@@ -1205,7 +1205,9 @@ fn native_fixture_adapter<'a>(
     _mapping: &'a MappingVersion,
 ) -> crm_module_sdk::PortFuture<'a, std::result::Result<AdapterResult, crm_module_sdk::SdkError>> {
     Box::pin(async move {
-        use crm_customer_enrichment::{ProviderResponseClass, SanitizedProviderResponse, SuggestionCandidateDraft};
+        use crm_customer_enrichment::{
+            ProviderResponseClass, SanitizedProviderResponse, SuggestionCandidateDraft,
+        };
         let now = request.updated_at_unix_ms();
         let failed = dispatch.retry_generation == 0;
         let candidates = if failed {
@@ -1223,7 +1225,10 @@ fn native_fixture_adapter<'a>(
                 permitted_use_class: profile.permitted_use_class().to_owned(),
                 residency_region: profile.residency_region().to_owned(),
                 retention_days: profile.retention_days(),
-                consent_evidence_reference: request.policy_evidence().consent_evidence_reference.clone(),
+                consent_evidence_reference: request
+                    .policy_evidence()
+                    .consent_evidence_reference
+                    .clone(),
                 evidence_references: Vec::new(),
             }]
         };
@@ -1481,7 +1486,10 @@ pub(super) async fn execute_request(
         {
             Ok(super::d1_write::Confirmation::Applied) => {}
             Ok(super::d1_write::Confirmation::Replayed(saved)) => {
-                if saved.digest != hash || saved.state != encoded || saved.version != row.version + 1 {
+                if saved.digest != hash
+                    || saved.state != encoded
+                    || saved.version != row.version + 1
+                {
                     return Ok(Err(Failure::domain(
                         "ENRICHMENT_RUNTIME_DISPATCH_CONFLICT",
                         ErrorCode::Aborted,

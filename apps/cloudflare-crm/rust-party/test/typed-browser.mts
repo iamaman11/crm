@@ -2855,6 +2855,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(appliedFixture.getByRole("button",{name:"Применить к участнику",exact:true})).toHaveCount(0);
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeApplicationRead);
    checkpoint("W8 Enrichment actual Party application evidence after browser reload");
+   const runtimeRows=await sql("SELECT id FROM crm_enrichment_requests WHERE tenant=? AND party_id=? AND status='suggestions_materialized'",
+     tenantA,"enrichment-runtime-fixture-party");
+   assert.equal(runtimeRows.length,1);
+   await selectPagedPicker(page,"Участник задания","enrichment-runtime-fixture-party");
+   const runtimeFixture=page.getByRole("article",{name:"Задание "+string(runtimeRows[0]?.id),exact:true});
+   const beforeRuntimeRead=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await runtimeFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
+   await expect(runtimeFixture).toContainText("Текущее имя: Native CI runtime proposal");
+   await expect(runtimeFixture).toContainText("Применено к участнику · версия 2");
+   await expect(runtimeFixture).toContainText("попытка 1");
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeRuntimeRead);
+   checkpoint("W8 Enrichment full native-ci adapter lifecycle and authoritative Party readback");
 
    await navigate("data","Импорт и экспорт");
    const brokenCsv="party_id,kind,display_name,resource_version\r\n"+

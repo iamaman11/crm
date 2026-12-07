@@ -619,7 +619,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
      "provider_receipt_id,provider_generation,provider_response_state,suggestion_states,provider_actor) "+
      "VALUES(?,?,?,?,3,?,?,CAST(? AS INTEGER),?,?,?)",
      "tenant-a",responseKey,digest,materializedState,responseKey,providerReceiptId,String(generation),
-     JSON.stringify(providerReceiptState),proposalStates,"fixture:enrichment-adapter");
+     JSON.stringify(providerReceiptState),proposalStates,"native-a@example.test");
  };
  const beforeResponseDispatch=await draftCounts();
  assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:responseRequestId})).body.responseEvidence,undefined);
@@ -630,7 +630,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    "WHERE tenant=? AND id=? AND version=1",
    JSON.stringify({...responseRequest,status:"dispatched",updated_at_unix_ms:retrievedAt}),
    dispatchKey,createHash("sha256").update(dispatchKey).digest("hex"),dispatchKey,
-   "fixture:enrichment-adapter","tenant-a",responseRequestId);
+   "native-a@example.test","tenant-a",responseRequestId);
  const beforeResponseCommit=await draftCounts();
  await assert.rejects(responseInsert(1,[suggestionState]));
  await assert.rejects(responseInsert(0,[]));
@@ -776,7 +776,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    "WHERE tenant=? AND id=? AND version=1",
    JSON.stringify({...applicationRequest,status:"dispatched",updated_at_unix_ms:applicationAt}),
    applicationDispatchKey,createHash("sha256").update(applicationDispatchKey).digest("hex"),applicationDispatchKey,
-   "fixture:enrichment-adapter","tenant-a",applicationRequestId);
+   "native-a@example.test","tenant-a",applicationRequestId);
  const applicationResponseKey="enrichment-application-fixture-response";
  const applicationState=JSON.stringify({...applicationRequest,status:"suggestions_materialized",
    response_receipt_id:applicationReceiptId,updated_at_unix_ms:applicationAt});
@@ -786,7 +786,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    "provider_receipt_id,provider_generation,provider_response_state,suggestion_states,provider_actor) "+
    "VALUES(?,?,?,?,3,?,?,0,?,?,?)",
    "tenant-a",applicationResponseKey,applicationResponseDigest,applicationState,applicationResponseKey,
-   applicationReceiptId,JSON.stringify(applicationResponse),applicationSuggestions,"fixture:enrichment-adapter");
+   applicationReceiptId,JSON.stringify(applicationResponse),applicationSuggestions,"native-a@example.test");
  const applicationReview=(await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
    enrichmentRequestId:applicationRequestId,suggestionId:applicationSuggestionId,kind:EnrichmentReviewKind.ACCEPTED,
    expectedRequestVersion:3n,precondition:{idempotencyKey:"enrichment-application-fixture-review"}
@@ -852,6 +852,117 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    enrichmentRequestId:applicationRequestId,applicationReceiptIdempotencyKey:applyInput.precondition.idempotencyKey},404);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-application",result:"PASS",fixture_response_only:true,
    actual_party_owner_update:true,atomic_audit_rollback:true,authority_race_rollback:true,review_cas:true,receipt_recovery:true,replay:true,tenant_isolation:true}));
+ // The configured profile is not itself a provider connection.
+ const noAdapterInput={enrichmentRequestId:ownId,expectedRequestVersion:1n,expectedRetryGeneration:0,
+   precondition:{idempotencyKey:"enrichment-runtime-unconnected"}};
+ const beforeUnavailableRuntime=await draftCounts();
+ assert.equal((await fixtureRpcError(dispatch,methods.executeEnrichment,admin,noAdapterInput)).body.code,"failed_precondition");
+ assert.deepEqual(await draftCounts(),beforeUnavailableRuntime);
+ // Only native-ci has this exact fixture coordinate. These are normal
+ // signed typed RPCs and actual Worker/D1 transitions, not seeded responses.
+ const runtimeProfile=(await fixtureRpc(dispatch,methods.publishProviderProfile,admin,{
+   ...profileInput,providerKey:"native_ci_enrichment_fixture",adapterKind:"native_ci_fixture_v1",
+   effectiveAt:{seconds:1n},expiresAt:undefined,
+   precondition:{idempotencyKey:"enrichment-runtime-fixture-profile"}
+ })).body.profile;
+ assert.ok(runtimeProfile);
+ const runtimeMapping=(await fixtureRpc(dispatch,methods.publishMapping,admin,{
+   ...mappingInput,providerProfileVersionId:runtimeProfile.profileVersionId,
+   precondition:{idempotencyKey:"enrichment-runtime-fixture-mapping"}
+ })).body.mapping;
+ assert.ok(runtimeMapping);
+ const runtimeParty="enrichment-runtime-fixture-party";
+ const runtimeContact="enrichment-runtime-fixture-contact";
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:runtimeParty,kind:PartyKind.PERSON,displayName:"Before runtime proposal",
+   precondition:{idempotencyKey:"enrichment-runtime-fixture-party"}
+ });
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+   contactPointId:runtimeContact,partyId:runtimeParty,kind:1,value:"native-a@example.test",preferred:false,
+   precondition:{idempotencyKey:"enrichment-runtime-fixture-contact"}
+ });
+ await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+   contactPointId:runtimeContact,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-runtime-fixture-proof"}
+ });
+ const runtimeDraft=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
+   ...authorizedInput,target:{...authorizedInput.target,partyId:runtimeParty,
+     providerProfileVersionId:runtimeProfile.profileVersionId,mappingVersionId:runtimeMapping.mappingVersionId},
+   verifiedContactPointId:runtimeContact,precondition:{idempotencyKey:"enrichment-runtime-fixture-request"}
+ })).body.draft;
+ assert.ok(runtimeDraft);
+ const runtimeId=runtimeDraft.requestId;
+ const runtimeInput={enrichmentRequestId:runtimeId,expectedRequestVersion:1n,expectedRetryGeneration:0,
+   precondition:{idempotencyKey:"enrichment-runtime-first-attempt"}};
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:runtimeId})).body.draft?.providerExecutionAvailable,true);
+ const runtimeCounts=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_enrichment_request_receipts WHERE tenant='tenant-a' AND json_extract(state,'$.request_id')=?) AS receipts,"+
+   "(SELECT COUNT(*) FROM crm_audit) AS audits,(SELECT version FROM crm_enrichment_requests WHERE tenant='tenant-a' AND id=?) AS version",
+   runtimeId,runtimeId);
+ const beforeRuntime=await runtimeCounts();
+ await sendFixtureRpc(dispatch,methods.executeEnrichment,viewer,runtimeInput,403);
+ await sendFixtureRpc(dispatch,methods.executeEnrichment,tenantB,runtimeInput,404);
+ await sendFixtureRpc(dispatch,methods.executeEnrichment,knownService,runtimeInput,403);
+ assert.equal((await fixtureRpcError(dispatch,methods.executeEnrichment,admin,{
+   ...runtimeInput,expectedRetryGeneration:1})).body.code,"aborted");
+ assert.deepEqual(await runtimeCounts(),beforeRuntime);
+ // Failed response commit must preserve one durable dispatch reservation.
+ await sql("CREATE TRIGGER fixture_fail_runtime_response BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.response.commit' BEGIN SELECT RAISE(ABORT,'fixture runtime response audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.executeEnrichment,admin,runtimeInput,503),
+     "ENRICHMENT_RUNTIME_RESPONSE_UNCONFIRMED");
+   const reserved=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+     enrichmentRequestId:runtimeId,executionReceiptIdempotencyKey:runtimeInput.precondition.idempotencyKey})).body;
+   assert.equal(reserved.draft?.status,"dispatched");
+   assert.equal(reserved.draft?.version,2n);
+   assert.equal(reserved.confirmedExecutionMutation,undefined);
+   assert.equal(reserved.responseEvidence,undefined);
+   const [reservation]=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant=? AND json_extract(state,'$.request_id')=? AND json_extract(state,'$.status')='dispatched'","tenant-a",runtimeId);
+   assert.equal(reservation?.n,1);
+ }finally{await sql("DROP TRIGGER fixture_fail_runtime_response");}
+ const failedRuntime=(await fixtureRpc(dispatch,methods.executeEnrichment,admin,runtimeInput)).body;
+ assert.equal(failedRuntime.draft?.status,"failed_retryable");
+ assert.equal(failedRuntime.draft?.version,3n);
+ assert.equal(failedRuntime.draft?.retryGeneration,0);
+ assert.equal(failedRuntime.receipt?.resourceVersion,1n);
+ const failedRead=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:runtimeId,executionReceiptIdempotencyKey:runtimeInput.precondition.idempotencyKey})).body;
+ assert.equal(failedRead.responseEvidence?.responseClass,EnrichmentResponseClass.RETRYABLE_FAILURE);
+ assert.equal(failedRead.confirmedExecutionMutation?.resourceVersion,1n);
+ const afterRuntimeFailure=await runtimeCounts();
+ assert.equal((await fixtureRpc(dispatch,methods.executeEnrichment,admin,runtimeInput)).body.receipt?.replayed,true);
+ assert.deepEqual(await runtimeCounts(),afterRuntimeFailure);
+ const retryInput={...runtimeInput,expectedRequestVersion:3n,precondition:{idempotencyKey:"enrichment-runtime-second-attempt"}};
+ const retriedRuntime=(await fixtureRpc(dispatch,methods.executeEnrichment,admin,retryInput)).body;
+ assert.equal(retriedRuntime.draft?.status,"suggestions_materialized");
+ assert.equal(retriedRuntime.draft?.version,5n);
+ assert.equal(retriedRuntime.draft?.retryGeneration,1);
+ const runtimeRead=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:runtimeId,executionReceiptIdempotencyKey:retryInput.precondition.idempotencyKey})).body;
+ assert.equal(runtimeRead.responseEvidence?.responseClass,EnrichmentResponseClass.SUCCESS);
+ assert.equal(runtimeRead.responseEvidence?.retryGeneration,1);
+ assert.equal(runtimeRead.responseEvidence?.suggestions.length,1);
+ assert.equal(runtimeRead.confirmedExecutionMutation?.originalRequestId,retriedRuntime.receipt?.originalRequestId);
+ assert.notEqual(runtimeRead.responseEvidence?.providerReceiptId,failedRead.responseEvidence?.providerReceiptId);
+ const runtimeSuggestion=runtimeRead.responseEvidence?.suggestions[0];
+ assert.ok(runtimeSuggestion);
+ const runtimeReview=(await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   enrichmentRequestId:runtimeId,suggestionId:runtimeSuggestion.suggestionId,kind:EnrichmentReviewKind.ACCEPTED,
+   expectedRequestVersion:5n,precondition:{idempotencyKey:"enrichment-runtime-fixture-review"}
+ })).body.review;
+ assert.ok(runtimeReview);
+ const runtimeApplied=(await fixtureRpc(dispatch,methods.applyEnrichmentSuggestion,admin,{
+   enrichmentRequestId:runtimeId,suggestionId:runtimeSuggestion.suggestionId,decisionId:runtimeReview.decisionId,
+   expectedRequestVersion:5n,expectedReviewVersion:1n,precondition:{idempotencyKey:"enrichment-runtime-fixture-apply"}
+ })).body;
+ assert.equal(runtimeApplied.application?.resultingPartyVersion,2n);
+ const runtimeOwner=(await fixtureRpc(dispatch,PartyService.method.getParty,viewer,{partyId:runtimeParty})).body.party;
+ assert.equal(runtimeOwner?.displayName,"Native CI runtime proposal");
+ assert.equal(runtimeOwner?.version,2n);
+ const [runtimeHistory]=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant=? AND json_extract(state,'$.request_id')=? AND provider_receipt_id IS NOT NULL","tenant-a",runtimeId);
+ assert.equal(runtimeHistory?.n,2);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-runtime",result:"PASS",fixture_adapter_only:true,
+   unconnected_fail_closed:true,dispatch_reservation:true,response_rollback:true,exact_resume:true,
+   retry_generation:true,receipt_recovery:true,actual_party_application:true,external_provider:false}));
  const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;
@@ -874,7 +985,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    "state=json_set(state,'$.status','dispatched'),version=2,status='dispatched',idem_key=?,idem_digest=?,request_id=?,actor=? "+
    "WHERE tenant=? AND id=? AND version=1",
    "enrichment-revoked-dispatch-fixture","fixture-digest","enrichment-revoked-dispatch-fixture",
-   "fixture:enrichment-adapter","tenant-a",secondOwn.requestId));
+   "native-a@example.test","tenant-a",secondOwn.requestId));
  assert.deepEqual(await draftCounts(),beforeChangedCheck);
  await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{
    partyId:draftParty,displayName:"Updated local draft fixture",
