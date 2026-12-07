@@ -120,6 +120,8 @@ message PreviewOwnPrivacyScopeResponse {
   repeated string missing_owner_module_ids = 7;
   // FALSE for a reference-only preview; not a durable execution authorization.
   bool complete = 8;
+  // Advisory subject-wide retention hold; never an erasure authorization.
+  bool active_legal_hold = 9;
 }
 
 message GetPrivacyCaseRequest {
@@ -142,7 +144,67 @@ message ListPrivacyCasesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Operator-recorded, subject-wide hold until explicit release.
+// Authority reference is an opaque reference asserted by staff, not external verification.
+message CustomerLegalHold {
+  string hold_id = 1;
+  string party_id = 2;
+  string authority_reference = 3;
+  string reason_code = 4;
+  string status = 5;
+  int64 version = 6;
+  int64 effective_from_unix_nanos = 7;
+  optional int64 released_at_unix_nanos = 8;
+}
+message PlaceLegalHoldRequest {
+  string hold_id = 1;
+  string party_id = 2;
+  string authority_reference = 3;
+  string reason_code = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message PlaceLegalHoldResponse {
+  CustomerLegalHold hold = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ReleaseLegalHoldRequest {
+  string hold_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message ReleaseLegalHoldResponse {
+  CustomerLegalHold hold = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetLegalHoldRequest {
+  string hold_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetLegalHoldResponse {
+  CustomerLegalHold hold = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListLegalHoldsRequest {
+  string party_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListLegalHoldsResponse {
+  repeated CustomerLegalHold holds = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service PrivacyCaseService {
+  rpc PlaceLegalHold(PlaceLegalHoldRequest) returns (PlaceLegalHoldResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ReleaseLegalHold(ReleaseLegalHoldRequest) returns (ReleaseLegalHoldResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetLegalHold(GetLegalHoldRequest) returns (GetLegalHoldResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListLegalHolds(ListLegalHoldsRequest) returns (ListLegalHoldsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreatePrivacyCase(CreatePrivacyCaseRequest) returns (CreatePrivacyCaseResponse) {
     option idempotency_level = IDEMPOTENT;
   }

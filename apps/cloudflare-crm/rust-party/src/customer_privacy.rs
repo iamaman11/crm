@@ -370,6 +370,7 @@ pub(super) struct ScopePreview {
     pub(super) registry_digest: [u8; 32],
     pub(super) contributions: Vec<OwnerScopeContribution>,
     pub(super) missing_owner_module_ids: Vec<String>,
+    pub(super) active_legal_hold: bool,
 }
 
 pub(super) async fn preview_own_scope(
@@ -831,11 +832,13 @@ pub(super) async fn preview_own_scope(
             ErrorCode::FailedPrecondition,
         )));
     }
+    let active_legal_hold = has_active_legal_hold(db, tenant, id).await?;
     Ok(Ok(ScopePreview {
         case,
         registry_digest: *registry.digest(),
         contributions,
         missing_owner_module_ids,
+        active_legal_hold,
     }))
 }
 
@@ -868,4 +871,283 @@ pub(super) async fn list_page_typed(
         .map(|row| decode(&row.state))
         .collect::<Result<Vec<_>>>()?;
     Ok((cases, next))
+}
+
+
+// Current deployment supports an indefinite subject-wide hold based on an
+// explicit staff authority reference, not verification of an external order.
+use crm_customer_privacy::{
+    CustomerDataLegalHold, LegalHoldScope, LegalHoldStatus, decode_legal_hold_state,
+    encode_legal_hold_state,
+};
+
+pub(super) struct HoldSaved {
+    pub(super) hold: CustomerDataLegalHold,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: Option<String>,
+}
+
+fn encode_hold(hold: &CustomerDataLegalHold) -> Result<String> {
+    String::from_utf8(
+        encode_legal_hold_state(hold).map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| worker::Error::RustError("PRIVACY_HOLD_ENCODING_INVALID".into()))
+}
+
+fn decode_hold(state: &str) -> Result<CustomerDataLegalHold> {
+    decode_legal_hold_state(state.as_bytes()).map_err(|error| worker::Error::RustError(error.code))
+}
+
+pub(super) async fn hold_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<Receipt>> {
+    bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_privacy_hold_receipts WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<Receipt>(None)
+    .await
+}
+
+async fn replay_hold(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    hash: &str,
+) -> Result<Option<std::result::Result<HoldSaved, Failure>>> {
+    hold_receipt(db, tenant, key)
+        .await?
+        .map(|row| {
+            if row.digest != hash {
+                return Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+            }
+            Ok(Ok(HoldSaved {
+                hold: decode_hold(&row.state)?,
+                replayed: true,
+                original_request_id: row.original_request_id,
+            }))
+        })
+        .transpose()
+}
+
+pub(super) async fn stored_hold(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<CustomerDataLegalHold>> {
+    let row = bind(
+        db,
+        "SELECT state FROM crm_privacy_legal_holds WHERE tenant=? AND id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<StateRow>(None)
+    .await?;
+    row.map(|row| decode_hold(&row.state)).transpose()
+}
+
+pub(super) async fn has_active_legal_hold(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT id,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND status='active' LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(party_id)],
+    )?
+    .first::<PageRow>(None)
+    .await?
+    .is_some())
+}
+
+pub(super) struct PlaceHoldInput {
+    pub(super) id: RecordId,
+    pub(super) party_id: RecordId,
+    pub(super) authority: RecordId,
+    pub(super) reason: String,
+}
+
+pub(super) async fn place_hold(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: PlaceHoldInput,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<HoldSaved, Failure>> {
+    let tenant = actor.tenant.as_str();
+    let hash = digest(
+        "place-hold-v1",
+        input.id.as_str(),
+        &json!([input.party_id.as_str(), input.authority.as_str(), input.reason]),
+    );
+    if let Some(saved) = replay_hold(db, tenant, key, &hash).await? {
+        return Ok(saved);
+    }
+    if !matches!(
+        input.reason.as_str(),
+        "legal_obligation" | "dispute_preservation" | "regulatory_request"
+    ) {
+        return Ok(Err(Failure::domain("PRIVACY_HOLD_REASON_INVALID", ErrorCode::InvalidArgument)));
+    }
+    if parties::stored(db, tenant, input.party_id.as_str()).await?.is_none() {
+        return Ok(Err(Failure::domain("PRIVACY_HOLD_PARTY_NOT_FOUND", ErrorCode::NotFound)));
+    }
+    if super::identity_resolution::has_active_lineage(db, tenant, input.party_id.as_str()).await? {
+        return Ok(Err(Failure::domain("PRIVACY_HOLD_CANONICAL_GENERATION_REQUIRED", ErrorCode::FailedPrecondition)));
+    }
+    let tenant_id = TenantId::try_new(tenant)
+        .map_err(|_| worker::Error::RustError("PRIVACY_TENANT_INVALID".into()))?;
+    let placed_by = ActorId::try_new(actor.identity.clone())
+        .map_err(|_| worker::Error::RustError("PRIVACY_ACTOR_INVALID".into()))?;
+    let policy = SchemaVersion::try_new("1.0.0")
+        .map_err(|_| worker::Error::RustError("PRIVACY_POLICY_INVALID".into()))?;
+    let hold = match CustomerDataLegalHold::place(
+        input.id,
+        tenant_id,
+        input.party_id,
+        LegalHoldScope::AllCustomerData,
+        input.authority,
+        input.reason,
+        policy,
+        placed_by,
+        now_nanos(),
+        None,
+    ) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(Failure::domain(error.code(), ErrorCode::InvalidArgument))),
+    };
+    let state = encode_hold(&hold)?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_privacy_legal_holds(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,1,'active',?,?,?,? WHERE NOT EXISTS(
+          SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active' AND (source_party=? OR survivor_party=?))
+         ON CONFLICT(tenant,id) DO NOTHING",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(hold.hold_id().as_str()),
+            JsValue::from_str(hold.canonical_party_id().as_str()),
+            JsValue::from_str(&state),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+            JsValue::from_str(hold.canonical_party_id().as_str()),
+            JsValue::from_str(hold.canonical_party_id().as_str()),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        replay_hold(db, tenant, key, &hash),
+        "PRIVACY_HOLD_CONFLICT",
+        "PRIVACY_HOLD_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(HoldSaved {
+        hold,
+        replayed: false,
+        original_request_id: Some(trace.to_owned()),
+    }))
+}
+
+pub(super) async fn release_hold(
+    db: &D1Database,
+    actor: &access::Actor,
+    id: &str,
+    expected: u64,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<HoldSaved, Failure>> {
+    let tenant = actor.tenant.as_str();
+    let hash = digest("release-hold-v1", id, &json!([expected]));
+    if let Some(saved) = replay_hold(db, tenant, key, &hash).await? {
+        return Ok(saved);
+    }
+    let Some(mut hold) = stored_hold(db, tenant, id).await? else {
+        return Ok(Err(Failure::domain("PRIVACY_HOLD_NOT_FOUND", ErrorCode::NotFound)));
+    };
+    if hold.version() != expected || hold.status() != LegalHoldStatus::Active {
+        return Ok(Err(Failure::domain("PRIVACY_HOLD_VERSION_OR_STATUS_CONFLICT", ErrorCode::Aborted)));
+    }
+    let released_by = ActorId::try_new(actor.identity.clone())
+        .map_err(|_| worker::Error::RustError("PRIVACY_ACTOR_INVALID".into()))?;
+    if let Err(error) = hold.release(expected, released_by, now_nanos()) {
+        return Ok(Err(Failure::domain(error.code(), ErrorCode::Aborted)));
+    }
+    let state = encode_hold(&hold)?;
+    let result = bind(
+        db,
+        "UPDATE crm_privacy_legal_holds SET state=?,version=version+1,status='released',
+         idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND status='active'",
+        &[
+            JsValue::from_str(&state),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_f64(expected as f64),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        replay_hold(db, tenant, key, &hash),
+        "PRIVACY_HOLD_VERSION_OR_STATUS_CONFLICT",
+        "PRIVACY_HOLD_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(HoldSaved {
+        hold,
+        replayed: false,
+        original_request_id: Some(trace.to_owned()),
+    }))
+}
+
+pub(super) async fn list_holds(
+    db: &D1Database,
+    tenant: &str,
+    party: &str,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<CustomerDataLegalHold>, Option<String>)> {
+    let mut rows = bind(
+        db,
+        "SELECT id,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(party),
+            JsValue::from_str(after),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<PageRow>()?;
+    let next = if rows.len() > size {
+        rows.truncate(size);
+        rows.last().map(|row| row.id.clone())
+    } else {
+        None
+    };
+    let values = rows.into_iter().map(|row| decode_hold(&row.state)).collect::<Result<Vec<_>>>()?;
+    Ok((values, next))
 }

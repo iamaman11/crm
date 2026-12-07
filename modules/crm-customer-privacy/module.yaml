@@ -147,6 +147,26 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_privacy.v2.PrivacyCaseService.ListPrivacyCases
+    - id: customer_privacy.legal_hold.place
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.PlaceLegalHold
+    - id: customer_privacy.legal_hold.release
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ReleaseLegalHold
+    - id: customer_privacy.legal_hold.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetLegalHold
+    - id: customer_privacy.legal_hold.list_by_subject
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ListLegalHolds
   events:
     - id: customer_privacy.case.created
       version: 1.0.0

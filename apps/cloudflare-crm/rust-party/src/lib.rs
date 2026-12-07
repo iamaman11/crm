@@ -949,6 +949,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_privacy.v2.PrivacyCaseService/PlaceLegalHold",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ReleaseLegalHold",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/GetLegalHold",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ListLegalHolds",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_privacy.v2.PrivacyCaseService/CreatePrivacyCase",
         RpcPolicy {
             permission: RpcPermission::Write,

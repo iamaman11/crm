@@ -249,6 +249,16 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "legal_hold",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
+        "enrichment_request",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_enrichment_requests WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
         "telegram_conversation",
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_telegram_conversations WHERE tenant=? AND party_id=?",
         false,
@@ -772,6 +782,14 @@ pub(super) async fn create_merge_typed(
         return Ok(Err(MergeFault::domain(
             "IDENTITY_MERGE_STALE_PARTY",
             ErrorCode::Aborted,
+        )));
+    }
+    if super::customer_privacy::has_active_legal_hold(db, tenant, &source_party_id).await?
+        || super::customer_privacy::has_active_legal_hold(db, tenant, &survivor_party_id).await?
+    {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_MERGE_LEGAL_HOLD_ACTIVE",
+            ErrorCode::FailedPrecondition,
         )));
     }
     if source.kind() != survivor.kind() {

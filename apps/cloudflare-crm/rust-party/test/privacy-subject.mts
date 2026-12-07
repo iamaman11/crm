@@ -234,12 +234,41 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
    partyId:relatedParty,kind:PartyKind.PERSON,displayName:"Privacy lineage fixture",
    precondition:{idempotencyKey:"privacy-lineage-party-"+randomUUID()}});
+ const holdId="privacy-hold-"+randomUUID();
+ const holdInput={holdId,partyId:pagingPersonId,authorityReference:"fixture-authority-"+randomUUID(),
+   reasonCode:"dispute_preservation",precondition:{idempotencyKey:"privacy-hold-place-"+holdId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeLegalHold,viewer,holdInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeLegalHold,tenantB,holdInput)).body.code,"not_found");
+ const placed=(await fixtureRpc(dispatch,privacy.placeLegalHold,admin,holdInput)).body;
+ assert.equal(placed.hold?.status,"active");assert.equal(placed.hold?.version,1n);
+ assert.equal((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,holdInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,privacy.getLegalHold,viewer,{holdId})).body.hold?.status,"active");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getLegalHold,tenantB,{holdId})).body.code,"not_found");
+ assert.equal((await fixtureRpc(dispatch,privacy.listLegalHolds,viewer,{partyId:pagingPersonId,page:{pageSize:1}})).body.holds[0]?.holdId,holdId);
+ assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true);
+ const blockedMerge={
+   operationId:"privacy-hold-blocked-"+randomUUID(),sourcePartyId:relatedParty,sourcePartyVersion:1n,
+   survivorPartyId:pagingPersonId,survivorPartyVersion:1n,reason:"manual_identity_review",
+   precondition:{idempotencyKey:"privacy-hold-blocked-"+randomUUID()}};
+ assert.equal((await fixtureRpcError(dispatch,IdentityResolutionService.method.mergeParty,admin,blockedMerge)).body.code,"failed_precondition");
+ const release={holdId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+holdId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.releaseLegalHold,viewer,release)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.releaseLegalHold,admin,{...release,precondition:{...release.precondition,expectedVersion:2n}})).body.code,"aborted");
+ const released=(await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,release)).body;
+ assert.equal(released.hold?.status,"released");assert.equal(released.hold?.version,2n);
+ assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,release)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,privacy.getLegalHold,viewer,{holdId,receiptIdempotencyKey:holdInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,false);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",holdId))[0]?.n,2);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-legal-hold",result:"PASS",place_release:true,
+   tenant_isolation:true,viewer_denied:true,cas:true,replay:true,active_merge_denied:true,scope_advisory:true}));
  const mergeId="privacy-lineage-op-"+randomUUID();
  const lineage=await fixtureRpc(dispatch,IdentityResolutionService.method.mergeParty,admin,{
    operationId:mergeId,sourcePartyId:relatedParty,sourcePartyVersion:1n,
    survivorPartyId:pagingPersonId,survivorPartyVersion:1n,reason:"manual_identity_review",
    precondition:{idempotencyKey:"privacy-lineage-merge-"+randomUUID()}});
  assert.equal(lineage.body.operation?.active,true);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_identity_merge_original_references WHERE tenant=? AND operation_id=? AND resource_kind='legal_hold' AND record_key=? AND observed_version=2","tenant-a",mergeId,holdId))[0]?.n,1);
  assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId}))
    .body.code,"failed_precondition");
  assert.equal((await fixtureRpcError(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,ownProof))

@@ -107,6 +107,30 @@ impl PrivacyV2Service {
             ..Default::default()
         })
     }
+    fn hold_wire(hold: &crm_customer_privacy::CustomerDataLegalHold) -> privacy_wire::CustomerLegalHold {
+        privacy_wire::CustomerLegalHold {
+            hold_id: hold.hold_id().as_str().to_owned(),
+            party_id: hold.canonical_party_id().as_str().to_owned(),
+            authority_reference: hold.authority_reference().as_str().to_owned(),
+            reason_code: hold.reason_code().to_owned(),
+            status: hold.status().label().to_owned(),
+            version: hold.version() as i64,
+            effective_from_unix_nanos: hold.effective_from_unix_nanos(),
+            released_at_unix_nanos: hold.released_at_unix_nanos(),
+            ..Default::default()
+        }
+    }
+
+    fn hold_receipt(&self, saved: &customer_privacy::HoldSaved) -> core_v2::MutationReceipt {
+        core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            replayed: saved.replayed,
+            original_request_id: saved.original_request_id.clone(),
+            resource_version: saved.hold.version() as i64,
+            ..Default::default()
+        }
+    }
+
     async fn transition(
         &self,
         id: &str,
@@ -132,6 +156,133 @@ impl PrivacyV2Service {
     }
 }
 impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
+    #[worker::send]
+    async fn place_legal_hold(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::PlaceLegalHoldRequest>,
+    ) -> ServiceResult<privacy_wire::PlaceLegalHoldResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let saved = customer_privacy::place_hold(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::PlaceHoldInput {
+                id: Self::id(&input.hold_id)?,
+                party_id: Self::id(&input.party_id)?,
+                authority: Self::id(&input.authority_reference)?,
+                reason: input.reason_code,
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("PRIVACY_HOLD_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("PlaceLegalHold", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::PlaceLegalHoldResponse {
+            hold: Some(Self::hold_wire(&saved.hold)).into(),
+            receipt: Some(self.hold_receipt(&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn release_legal_hold(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::ReleaseLegalHoldRequest>,
+    ) -> ServiceResult<privacy_wire::ReleaseLegalHoldResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.hold_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("invalid expected version"))?;
+        let saved = customer_privacy::release_hold(
+            &self.d1()?,
+            &self.actor,
+            id.as_str(),
+            version,
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("PRIVACY_HOLD_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ReleaseLegalHold", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::ReleaseLegalHoldResponse {
+            hold: Some(Self::hold_wire(&saved.hold)).into(),
+            receipt: Some(self.hold_receipt(&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_legal_hold(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::GetLegalHoldRequest>,
+    ) -> ServiceResult<privacy_wire::GetLegalHoldResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.hold_id)?;
+        let db = self.d1()?;
+        let hold = customer_privacy::stored_hold(&db, &self.actor.tenant, id.as_str())
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("PRIVACY_HOLD_NOT_FOUND"))?;
+        let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            None => None,
+            Some(key) => {
+                let row = customer_privacy::hold_receipt(&db, &self.actor.tenant, key)
+                    .await
+                    .map_err(|_| ConnectError::unavailable("PRIVACY_HOLD_RECEIPT_READ_FAILED"))?;
+                crud_commit_evidence(row, id.as_str(), &self.request_id, |state| {
+                    crm_customer_privacy::decode_legal_hold_state(state.as_bytes())
+                        .map_err(|error| worker::Error::RustError(error.code))
+                        .map(|hold| (hold.hold_id().as_str().to_owned(), hold.version() as i64))
+                })
+                .map_err(|_| ConnectError::unavailable("PRIVACY_HOLD_RECEIPT_DECODE_FAILED"))?
+            }
+        };
+        RpcResponse::ok(privacy_wire::GetLegalHoldResponse {
+            hold: Some(Self::hold_wire(&hold)).into(),
+            confirmed_mutation: confirmed_mutation.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_legal_holds(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::ListLegalHoldsRequest>,
+    ) -> ServiceResult<privacy_wire::ListLegalHoldsResponse> {
+        let party = Self::id(req.party_id)?;
+        let size = if req.page.page_size == 0 { 25 } else { req.page.page_size };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        let after = req.page.page_token;
+        if !after.is_empty() {
+            Self::id(after)?;
+        }
+        let (holds, next) = customer_privacy::list_holds(
+            &self.d1()?,
+            &self.actor.tenant,
+            party.as_str(),
+            after,
+            size as usize,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(privacy_wire::ListLegalHoldsResponse {
+            holds: holds.iter().map(Self::hold_wire).collect(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next.unwrap_or_default(),
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_privacy_case(
         &self,
@@ -312,6 +463,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             owners,
             missing_owner_module_ids: preview.missing_owner_module_ids,
             complete: false,
+            active_legal_hold: preview.active_legal_hold,
             ..Default::default()
         })
     }

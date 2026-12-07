@@ -41,6 +41,19 @@ const evidenceLabels:Record<string,string>={
 };
 export function PrivacyScreen() {
   const [cursor,setCursor]=useState("");
+  const [holdParty,setHoldParty]=useState("");
+  const [holdCursor,setHoldCursor]=useState("");
+  const [holdId,setHoldId]=useState(newId);
+  const holds=useQuery(useCallback(async(signal:AbortSignal)=>holdParty?
+    api.privacy.listLegalHolds({partyId:holdParty,page:{pageSize:25,pageToken:holdCursor}},{signal}):undefined,
+    [holdParty,holdCursor]));
+  const holdMutation=useMutation({
+    storageKey:"crm.privacy.hold.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.privacy.getLegalHold({
+      holdId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:holds.reload
+  });
   const [selected,setSelected]=useState<PrivacyCase>();
   const [createOpen,setCreateOpen]=useState(false);
   const [draftId,setDraftId]=useState(newId);
@@ -55,6 +68,34 @@ export function PrivacyScreen() {
   });
   return <>
     <PageHeader title="Запросы о данных" description="Создание и подтверждение собственного обращения. Доступен неполный предварительный состав данных; экспорт и исполнение пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
+    <Card title="Обязательное сохранение данных (Legal Hold)">
+      <p>Ограничение на весь состав данных выбранного участника до явного снятия. Ссылка на основание фиксирует заявление сотрудника, а не проверку внешнего документа.</p>
+      <PartyPicker label="Участник для сохранения" value={holdParty} onSelect={id=>{setHoldParty(id);setHoldCursor("");setHoldId(newId());holdMutation.changed();}}/>
+      {holdParty&&<form onChange={holdMutation.changed} onSubmit={e=>{
+        e.preventDefault();const data=new FormData(e.currentTarget);
+        void holdMutation.runIntent(()=>prepareMutation(api.privacy.placeLegalHold,{
+          holdId,partyId:holdParty,authorityReference:String(data.get("authority")??""),
+          reasonCode:String(data.get("reason")??""),precondition:{idempotencyKey:holdMutation.key}
+        },holdId),async()=>{setHoldId(newId());await holds.reload();});
+      }}><FormGrid>
+        <TextField name="authority" label="ID основания (без текста документа)" required/>
+        <SelectField name="reason" label="Причина сохранения" defaultValue="legal_obligation" required>
+          <option value="legal_obligation">Правовая обязанность</option>
+          <option value="dispute_preservation">Сохранение для спора</option>
+          <option value="regulatory_request">Запрос регулятора</option>
+        </SelectField>
+      </FormGrid><Button type="submit" disabled={holdMutation.busy||holdMutation.pending}>Установить Legal Hold</Button></form>}
+      <MutationNotice state={holdMutation}/><QueryNotice query={holds}/>
+      {holds.data?.holds.map(h=><article key={h.holdId} aria-label={"Legal Hold "+h.holdId}>
+        <p>{h.status==="active"?"Действует":"Снято"} · версия {h.version.toString()} · {h.reasonCode}</p>
+        <p>ID: {h.holdId} · Основание: {h.authorityReference}</p>
+        {h.status==="active"&&<Button variant="secondary" disabled={holdMutation.busy||holdMutation.pending}
+          onClick={()=>{holdMutation.changed();void holdMutation.runIntent(()=>prepareMutation(api.privacy.releaseLegalHold,{
+            holdId:h.holdId,precondition:{idempotencyKey:holdMutation.key,expectedVersion:h.version}
+          },h.holdId),holds.reload);}}>Снять Legal Hold</Button>}
+      </article>)}
+      <Paging next={holds.data?.pageInfo?.nextPageToken??""} busy={holds.busy} onFirst={()=>setHoldCursor("")} onNext={()=>setHoldCursor(holds.data?.pageInfo?.nextPageToken??"")}/>
+    </Card>
     <QueryNotice query={query}/>
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
@@ -107,6 +148,7 @@ export function PrivacyScreen() {
                 <p>{evidenceLabels[r.evidenceClass]??"Класс доказательства неизвестен"}
                   {" · Политика хранения: "}{r.retentionPolicyId||"Не определена"}</p>
               </li>)}</ul>
+            {scope.data.activeLegalHold&&<p role="status">Действует Legal Hold: уничтожение данных запрещено.</p>}
             <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
             {scope.data.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {scope.data.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
             <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.length?scope.data.missingOwnerModuleIds.join(", "):"нет"}.</p>
