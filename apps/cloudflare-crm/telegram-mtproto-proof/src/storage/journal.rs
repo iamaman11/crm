@@ -1214,6 +1214,71 @@ mod tests {
         assert_eq!(effects.get(), 1);
     }
 
+    #[tokio::test]
+    async fn revoked_session_blocks_native_send_boundary_before_provider_effect() {
+        use crate::reply::{SendGate, invoke_fenced_reply};
+        use std::cell::Cell;
+
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 20,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: None,
+                        text: Zeroizing::new("test inbound".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 17,
+        };
+        let effects = Cell::new(0);
+        let mut gate = SendGate::Ready;
+        let first = ReplyIntent::new(20, 17, 91, Zeroizing::new("first reply".into())).unwrap();
+        let accepted = invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &first, || async {
+            effects.set(effects.get() + 1);
+            SendOutcome::Accepted { message_id: 18 }
+        })
+        .await;
+        assert_eq!(accepted, Ok(SendOutcome::Accepted { message_id: 18 }));
+        assert_eq!(gate, SendGate::Ready);
+        let next = ReplyIntent::new(20, 17, 92, Zeroizing::new("second reply".into())).unwrap();
+
+        // The real logout barrier commits after preparation but before the
+        // native journal permits another provider write.
+        session.begin_revocation().unwrap();
+        let blocked = invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &next, || async {
+            effects.set(effects.get() + 1);
+            SendOutcome::Accepted { message_id: 19 }
+        })
+        .await;
+        assert_eq!(blocked, Err(ProviderError::JournalUnconfirmed));
+        assert_eq!(gate, SendGate::JournalUnconfirmed);
+        assert_eq!(effects.get(), 1);
+        drop(session);
+        drop(journal);
+        assert!(matches!(
+            ProofStore::restore(directory.path(), scope, key()),
+            Err(StoreError::RevocationPending)
+        ));
+    }
+
     #[test]
     fn committed_intention_survives_restart_and_unknown_never_resends() {
         let directory = super::super::tests::private_directory();

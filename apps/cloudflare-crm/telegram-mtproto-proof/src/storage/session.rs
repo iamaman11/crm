@@ -43,7 +43,7 @@ impl ProofSession {
         self.0.bind_telegram_identity(telegram_user_id)
     }
 
-    fn begin_revocation(&self) -> Result<(), StoreError> {
+    pub(super) fn begin_revocation(&self) -> Result<(), StoreError> {
         self.0.change(|snapshot| {
             if snapshot.revocation_pending {
                 return Err(StoreError::RevocationPending);
