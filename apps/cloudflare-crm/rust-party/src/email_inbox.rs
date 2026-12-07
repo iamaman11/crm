@@ -1570,7 +1570,6 @@ pub async fn get_observation_thread(
     crm_communications::EmailThreadResolution,
     Page<ObservationView>,
 )> {
-    use crm_communications::EmailThreadResolution as R;
     if !(1..=100).contains(&limit) || token.len() > 160 {
         return Err(Error::Invalid);
     }

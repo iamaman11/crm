@@ -933,6 +933,11 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.deepEqual(threadIds,scaleIds,"thread detail must preserve exact chronological order across pages");
   assert.equal(detailPages,5);
   assert.ok(firstDetailToken);
+  for(const threadPage of [{pageSize:101},{pageSize:7,pageToken:"invalid"}]){
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,owner,{
+      accountId:emailId,observationId:scaleLatest,threadPage,
+    })).status,400);
+  }
   assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,owner,{
     accountId:emailId,observationId:parentObservation,threadPage:{pageSize:7,pageToken:firstDetailToken},
   })).status,400,"cursor from a different thread must be rejected");
