@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
-import { EnrichmentConfigurationService, RawPayloadPolicy } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
+import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -331,6 +332,12 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:id})).body.draft?.requestId,id);
  assert.equal((await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:draftParty,page:{pageSize:1}})).body.drafts.length,1);
  await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{enrichmentRequestId:id},404);
+ const premature={enrichmentRequestId:id,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-local-draft-premature-expiry"}};
+ const beforePremature=await draftCounts();
+ await sendFixtureRpc(dispatch,methods.expireEnrichmentDraft,viewer,premature,403);
+ await sendFixtureRpc(dispatch,methods.expireEnrichmentDraft,tenantB,premature,404);
+ await sendFixtureRpc(dispatch,methods.expireEnrichmentDraft,admin,premature,400);
+ assert.deepEqual(await draftCounts(),beforePremature);
  const cancel={enrichmentRequestId:id,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-local-draft-cancel"}};
  await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,viewer,cancel,403);
  const beforeCancelFailure=await draftCounts();
@@ -417,6 +424,53 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),beforeScopeAudit);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-scope",result:"PASS",
    active_and_cancelled:true,exact_versions:true,other_subject_excluded:true,partial:true,read_only:true}));
+ // Historical fixture uses the original codec identity and past timestamps;
+ // normal D1 creation guard, receipt and audit triggers remain enabled.
+ const historicalKey="enrichment-historical-expiry-fixture";
+ const [identityRow]=await sql("SELECT json_object('semantic_version','1.0.0','tenant_id',json_extract(state,'$.tenant_id'),"+
+   "'idempotency_key',?,'target',json_extract(state,'$.target'),'provider_profile_version_id',json_extract(state,'$.provider_profile_version_id'),"+
+   "'mapping_version_id',json_extract(state,'$.mapping_version_id'),'requested_fields',json_extract(state,'$.requested_fields'),"+
+   "'policy_evidence',json_extract(state,'$.policy_evidence')) AS identity FROM crm_enrichment_requests WHERE tenant=? AND id=?",
+   historicalKey,"tenant-a",foreignDraft.requestId);
+ assert.ok(typeof identityRow?.identity==="string");
+ const identityBytes=Buffer.from(identityRow.identity);
+ const length=Buffer.alloc(8);length.writeBigUInt64BE(BigInt(identityBytes.length));
+ const historicalId="enrichment-request-"+createHash("sha256").update("crm.customer-enrichment.request/v1").update(length).update(identityBytes).digest("hex");
+ await sql("INSERT INTO crm_enrichment_requests(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor) "+
+   "SELECT tenant,?,party_id,json_set(state,'$.request_id',?,'$.idempotency_key',?,"+
+   "'$.created_at_unix_ms',json_extract(state,'$.created_at_unix_ms')-120000,"+
+   "'$.updated_at_unix_ms',json_extract(state,'$.created_at_unix_ms')-120000,"+
+   "'$.deadline_at_unix_ms',json_extract(state,'$.created_at_unix_ms')-60000,"+
+   "'$.expires_at_unix_ms',json_extract(state,'$.created_at_unix_ms')-60000),1,'created',?,?,?,actor "+
+   "FROM crm_enrichment_requests WHERE tenant=? AND id=?",
+   historicalId,historicalId,historicalKey,historicalKey,createHash("sha256").update(historicalKey).digest("hex"),
+   historicalKey,"tenant-a",foreignDraft.requestId);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:historicalId})).body.draft?.status,"created");
+ const expire={enrichmentRequestId:historicalId,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-historical-expire"}};
+ const beforeExpireFailure=await draftCounts();
+ await sql("CREATE TRIGGER fixture_fail_draft_expire BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.request.draft_expire' BEGIN SELECT RAISE(ABORT,'fixture expiry audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.expireEnrichmentDraft,admin,expire,503),"ENRICHMENT_REQUEST_WRITE_UNCONFIRMED");
+   assert.deepEqual(await draftCounts(),beforeExpireFailure);
+ }finally{await sql("DROP TRIGGER fixture_fail_draft_expire");}
+ const expiredDraft=(await fixtureRpc(dispatch,methods.expireEnrichmentDraft,admin,expire)).body;
+ assert.equal(expiredDraft.draft?.status,"expired");
+ assert.equal(expiredDraft.draft?.version,2n);
+ assert.equal((await fixtureRpc(dispatch,methods.expireEnrichmentDraft,admin,expire)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:"",receiptIdempotencyKey:expire.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,2n);
+ await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,{...expire,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-expiry-cas"}},409);
+ const expiredPage=(await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:foreignParty,status:EnrichmentDraftStatusFilter.EXPIRED,page:{pageSize:1}})).body;
+ assert.deepEqual(expiredPage.drafts.map(d=>d.requestId),[historicalId]);
+ assert.equal(expiredPage.pageInfo?.nextPageToken??"","");
+ const createdPage=(await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:foreignParty,status:EnrichmentDraftStatusFilter.CREATED,page:{pageSize:1}})).body;
+ assert.deepEqual(createdPage.drafts.map(d=>d.requestId),[foreignDraft.requestId]);
+ const beforeDraftRecheck=await draftCounts();
+ const readback=await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{...draftInput.target,partyId:foreignParty});
+ assert.equal(readback.body.policyApproved,false);
+ assert.equal(readback.body.providerExecutionAvailable,false);
+ assert.deepEqual(await draftCounts(),beforeDraftRecheck);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-expiry",result:"PASS",historical_fixture:true,premature_denied:true,cas:true,replay:true,receipt:true,audit_failure_atomic:true,filtered_page:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-draft",result:"PASS",
    original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,
    audit_failure_atomic:true,receipt_recovery:true,policy_unassessed:true}));

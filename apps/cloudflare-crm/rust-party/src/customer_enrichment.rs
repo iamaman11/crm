@@ -718,16 +718,27 @@ pub(super) async fn create_request_draft(
     }))
 }
 
-pub(super) async fn cancel_request_draft(
+#[derive(Clone, Copy)]
+pub(super) enum DraftCompletion {
+    Cancel,
+    Expire,
+}
+
+pub(super) async fn finish_request_draft(
     db: &D1Database,
     actor: &access::Actor,
     id: &str,
     expected: i64,
     key: &str,
     trace: &str,
+    completion: DraftCompletion,
 ) -> Result<std::result::Result<RequestSaved, Failure>> {
     let tenant = actor.tenant.as_str();
-    let hash = digest("request-draft-cancel-v1", &(id, expected));
+    let (operation, status) = match completion {
+        DraftCompletion::Cancel => ("request-draft-cancel-v1", "cancelled"),
+        DraftCompletion::Expire => ("request-draft-expire-v1", "expired"),
+    };
+    let hash = digest(operation, &(id, expected));
     if let Some(row) = request_receipt(db, tenant, key).await? {
         return replay_request(row, &hash);
     }
@@ -744,16 +755,27 @@ pub(super) async fn cancel_request_draft(
             ErrorCode::Aborted,
         )));
     }
-    if let Err(error) = value.cancel(super::now_nanos() as u64 / 1_000_000) {
-        return Ok(Err(Failure::domain(error.code, ErrorCode::Aborted)));
+    let now = super::now_nanos() as u64 / 1_000_000;
+    let transition = match completion {
+        DraftCompletion::Cancel => value.cancel(now),
+        DraftCompletion::Expire => value.expire(now),
+    };
+    if let Err(error) = transition {
+        let code = if error.code == "CUSTOMER_ENRICHMENT_REQUEST_NOT_EXPIRED" {
+            ErrorCode::FailedPrecondition
+        } else {
+            ErrorCode::Aborted
+        };
+        return Ok(Err(Failure::domain(error.code, code)));
     }
     let encoded = request_state(&value)?;
     let result = bind(
         db,
-        "UPDATE crm_enrichment_requests SET state=?,version=version+1,status='cancelled',
+        "UPDATE crm_enrichment_requests SET state=?,version=version+1,status=?,
          idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND status='created'",
         &[
             JsValue::from_str(&encoded),
+            JsValue::from_str(status),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
             JsValue::from_str(trace),
@@ -789,21 +811,25 @@ pub(super) async fn list_request_drafts(
     db: &D1Database,
     tenant: &str,
     party_id: &str,
+    status: Option<&str>,
     after: &str,
     size: usize,
 ) -> Result<(Vec<RequestRow>, Option<String>)> {
-    let mut rows = bind(
-        db,
-        "SELECT state,version,request_id FROM crm_enrichment_requests
-         WHERE tenant=? AND (?='' OR party_id=?) AND id>? ORDER BY id LIMIT ?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(party_id),
-            JsValue::from_str(party_id),
-            JsValue::from_str(after),
-            JsValue::from_f64((size + 1) as f64),
-        ],
-    )?
+    let mut query =
+        "SELECT state,version,request_id FROM crm_enrichment_requests WHERE tenant=? AND id>?"
+            .to_owned();
+    let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
+    if !party_id.is_empty() {
+        query.push_str(" AND party_id=?");
+        params.push(JsValue::from_str(party_id));
+    }
+    if let Some(status) = status {
+        query.push_str(" AND status=?");
+        params.push(JsValue::from_str(status));
+    }
+    query.push_str(" ORDER BY id LIMIT ?");
+    params.push(JsValue::from_f64((size + 1) as f64));
+    let mut rows = bind(db, &query, &params)?
     .all()
     .await?
     .results::<RequestRow>()?;
@@ -880,6 +906,7 @@ pub(super) async fn privacy_scope_inventory(
                     (value.status(), row.status.as_str(), version),
                     (EnrichmentRequestStatus::Created, "created", 1)
                         | (EnrichmentRequestStatus::Cancelled, "cancelled", 2)
+                        | (EnrichmentRequestStatus::Expired, "expired", 2)
                 )
             {
                 return Err(invalid());

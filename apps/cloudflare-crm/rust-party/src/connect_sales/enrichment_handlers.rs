@@ -111,6 +111,7 @@ impl EnrichmentV2Service {
         let status = match value.status() {
             EnrichmentRequestStatus::Created => "created",
             EnrichmentRequestStatus::Cancelled => "cancelled",
+            EnrichmentRequestStatus::Expired => "expired",
             _ => return Err(ConnectError::internal("unexpected enrichment draft state")),
         };
         Ok(enrichment_wire::EnrichmentRequestDraft {
@@ -204,18 +205,47 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         let input = req.to_owned_message();
         Self::id(&input.enrichment_request_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
-        let saved = owner::cancel_request_draft(
+        let saved = owner::finish_request_draft(
             &self.d1()?,
             &self.actor,
             &input.enrichment_request_id,
             expected.expect("validated version"),
             &key,
             &self.request_id,
+            owner::DraftCompletion::Cancel,
         )
         .await
         .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
         .map_err(|failure| failure.connect("CancelEnrichmentDraft", &self.request_id))?;
         RpcResponse::ok(enrichment_wire::CancelEnrichmentDraftResponse {
+            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
+            receipt: Some(self.draft_receipt(&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn expire_enrichment_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::ExpireEnrichmentDraftRequest>,
+    ) -> ServiceResult<enrichment_wire::ExpireEnrichmentDraftResponse> {
+        let input = req.to_owned_message();
+        Self::id(&input.enrichment_request_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = owner::finish_request_draft(
+            &self.d1()?,
+            &self.actor,
+            &input.enrichment_request_id,
+            expected.expect("validated version"),
+            &key,
+            &self.request_id,
+            owner::DraftCompletion::Expire,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ExpireEnrichmentDraft", &self.request_id))?;
+        RpcResponse::ok(enrichment_wire::ExpireEnrichmentDraftResponse {
             draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
             receipt: Some(self.draft_receipt(&saved)).into(),
             ..Default::default()
@@ -281,6 +311,20 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         req: ServiceRequest<'_, enrichment_wire::ListEnrichmentDraftsRequest>,
     ) -> ServiceResult<enrichment_wire::ListEnrichmentDraftsResponse> {
         let size = Self::page(req.page.page_size, req.page.page_token)?;
+        use enrichment_wire::EnrichmentDraftStatusFilter as Status;
+        let status = match req.status {
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED) => None,
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_CREATED) => Some("created"),
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_CANCELLED) => {
+                Some("cancelled")
+            }
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED) => Some("expired"),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ENRICHMENT_DRAFT_STATUS_FILTER_INVALID",
+                ));
+            }
+        };
         if !req.party_id.is_empty() {
             PartyV3Service::valid_id(req.party_id)?;
         }
@@ -288,6 +332,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             &self.d1()?,
             &self.actor.tenant,
             req.party_id,
+            status,
             req.page.page_token,
             size,
         )

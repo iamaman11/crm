@@ -163,6 +163,14 @@ message CancelEnrichmentDraftResponse {
   EnrichmentRequestDraft draft = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+message ExpireEnrichmentDraftRequest {
+  string enrichment_request_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message ExpireEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 message GetEnrichmentDraftRequest {
   string enrichment_request_id = 1;
   optional string receipt_idempotency_key = 2;
@@ -171,9 +179,16 @@ message GetEnrichmentDraftResponse {
   EnrichmentRequestDraft draft = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+enum EnrichmentDraftStatusFilter {
+  ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;
+  ENRICHMENT_DRAFT_STATUS_FILTER_CREATED = 1;
+  ENRICHMENT_DRAFT_STATUS_FILTER_CANCELLED = 2;
+  ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED = 3;
+}
 message ListEnrichmentDraftsRequest {
   string party_id = 1;
   crm.core.v2.PageRequest page = 2;
+  EnrichmentDraftStatusFilter status = 3;
 }
 message ListEnrichmentDraftsResponse {
   repeated EnrichmentRequestDraft drafts = 1;
@@ -185,6 +200,9 @@ service EnrichmentConfigurationService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc CancelEnrichmentDraft(CancelEnrichmentDraftRequest) returns (CancelEnrichmentDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ExpireEnrichmentDraft(ExpireEnrichmentDraftRequest) returns (ExpireEnrichmentDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetEnrichmentDraft(GetEnrichmentDraftRequest) returns (GetEnrichmentDraftResponse) {

@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,Card,RecordPanel,RecordActions,FeedbackPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {api,field,timestamp} from "./api";
-import {RawPayloadPolicy} from "@ultimate-crm/client/cloudflare";
+import {api,field,timestamp,dateText} from "./api";
+import {RawPayloadPolicy,EnrichmentDraftStatusFilter} from "@ultimate-crm/client/cloudflare";
 import {enumValue,boundedInt} from "./enumFields";
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
@@ -12,9 +12,11 @@ export function EnrichmentScreen() {
   const profiles=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listProviderProfiles({page:{pageSize:25,pageToken:profileCursor}},{signal}),[profileCursor]));
   const mappings=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listMappings({page:{pageSize:25,pageToken:mappingCursor}},{signal}),[mappingCursor]));
   const [draftCursor,setDraftCursor]=useState("");
+  const [draftStatus,setDraftStatus]=useState<EnrichmentDraftStatusFilter>(EnrichmentDraftStatusFilter.UNSPECIFIED);
   const drafts=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listEnrichmentDrafts({
-    partyId:"",page:{pageSize:25,pageToken:draftCursor}
-  },{signal}),[draftCursor]));
+    partyId:"",status:draftStatus,page:{pageSize:25,pageToken:draftCursor}
+  },{signal}),[draftCursor,draftStatus]));
+  const draftReview=useReadAction<{requestId:string;result:Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>}>();
   const draftMutation=useMutation({
     storageKey:"crm.enrichment.draft.pending.v1",
     lookup:async(marker,signal)=>{
@@ -98,14 +100,43 @@ export function EnrichmentScreen() {
       </div>}
     </Card>
     <Card title="Черновики заданий"><QueryNotice query={drafts}/>
+      <SelectField label="Статус черновика" value={draftStatus} onChange={e=>{
+        setDraftStatus(enumValue(e.target.value,[EnrichmentDraftStatusFilter.UNSPECIFIED,EnrichmentDraftStatusFilter.CREATED,
+          EnrichmentDraftStatusFilter.CANCELLED,EnrichmentDraftStatusFilter.EXPIRED],"Статус черновика"));setDraftCursor("");
+      }}>
+        <option value={EnrichmentDraftStatusFilter.UNSPECIFIED}>Все</option>
+        <option value={EnrichmentDraftStatusFilter.CREATED}>Ожидает проверки</option>
+        <option value={EnrichmentDraftStatusFilter.CANCELLED}>Отменено</option>
+        <option value={EnrichmentDraftStatusFilter.EXPIRED}>Истекло</option>
+      </SelectField>
       <MutationNotice state={draftMutation}/>
+      {draftReview.error&&<FeedbackPanel tone="danger" title={draftReview.error}/>}
       {drafts.data?.drafts.map(d=><article key={d.requestId} aria-label={"Задание "+d.requestId}>
-        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":"Отменено"} · версия {d.version.toString()}</p>
+        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":d.status==="expired"?"Истекло":d.status==="cancelled"?"Отменено":"Неизвестный статус"} · версия {d.version.toString()}</p>
         <p>{d.requestId} · {d.mappingVersionId}</p>
-        {d.status==="created"&&<Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
-          onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{
-            enrichmentRequestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
-          },d.requestId),drafts.reload);}}>Отменить черновик</Button>}
+        <p>Срок действия: {dateText(d.expiresAt)} · исходная версия участника {d.partyVersion.toString()}</p>
+        {d.status==="created"&&<>
+          <Button variant="secondary" disabled={draftReview.busy} onClick={()=>void draftReview.run(async signal=>({
+            requestId:d.requestId,result:await api.enrichment.previewEnrichment({
+              partyId:d.partyId,expectedPartyVersion:BigInt(d.partyVersion),
+              providerProfileVersionId:d.providerProfileVersionId,mappingVersionId:d.mappingVersionId,purposeCode:d.purposeCode
+            },{signal})
+          }))}>Перепроверить исходные данные</Button>
+          {draftReview.data?.requestId===d.requestId&&<div>
+            <p>{draftReview.data.result.configurationReady?"Исходные версии актуальны.":"Исходные версии или настройки изменились."}</p>
+            <p>Проверено: {dateText(draftReview.data.result.evaluatedAt)}. Это не разрешение на отправку провайдеру.</p>
+            <ul>{draftReview.data.result.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code}</li>)}</ul>
+          </div>}
+          <Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
+            onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{
+              enrichmentRequestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
+            },d.requestId),drafts.reload);}}>Отменить черновик</Button>
+          {d.expiresAt&&Number(d.expiresAt.seconds)*1000+d.expiresAt.nanos/1000000<=Date.now()&&
+            <Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
+              onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.expireEnrichmentDraft,{
+                enrichmentRequestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
+              },d.requestId),drafts.reload);}}>Закрыть истёкший черновик</Button>}
+        </>}
       </article>)}
       <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy} onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
     </Card>

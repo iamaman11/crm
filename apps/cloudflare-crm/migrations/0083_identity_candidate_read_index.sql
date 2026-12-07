@@ -456,7 +456,7 @@ CREATE TABLE crm_enrichment_requests (
  party_id TEXT NOT NULL,
  state TEXT NOT NULL,
  version INTEGER NOT NULL CHECK(version IN (1,2)),
- status TEXT NOT NULL CHECK(status IN ('created','cancelled')),
+ status TEXT NOT NULL CHECK(status IN ('created','cancelled','expired')),
  idem_key TEXT NOT NULL,
  idem_digest TEXT NOT NULL,
  request_id TEXT NOT NULL,
@@ -506,10 +506,12 @@ CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichme
     AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(NEW.state,'$.policy_evidence.purpose_code')))
  THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
 END;
-CREATE TRIGGER crm_enrichment_request_cancel_guard BEFORE UPDATE ON crm_enrichment_requests BEGIN
+CREATE TRIGGER crm_enrichment_request_finish_guard BEFORE UPDATE ON crm_enrichment_requests BEGIN
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
-  OR OLD.status!='created' OR NEW.status!='cancelled' OR NEW.version!=OLD.version+1
-  OR json_extract(NEW.state,'$.status') IS NOT 'cancelled'
+  OR OLD.status!='created' OR NEW.status NOT IN ('cancelled','expired') OR NEW.version!=OLD.version+1
+  OR json_extract(NEW.state,'$.status') IS NOT NEW.status
+  OR (NEW.status='expired' AND (json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.expires_at_unix_ms')
+    OR json_extract(OLD.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)))
   OR json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.updated_at_unix_ms')
   OR json_remove(NEW.state,'$.status','$.updated_at_unix_ms')!=json_remove(OLD.state,'$.status','$.updated_at_unix_ms')
  THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_TRANSITION_INVALID') END;
@@ -525,10 +527,10 @@ CREATE TRIGGER crm_enrichment_request_created AFTER INSERT ON crm_enrichment_req
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.request.draft_create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
-CREATE TRIGGER crm_enrichment_request_cancelled AFTER UPDATE ON crm_enrichment_requests BEGIN
+CREATE TRIGGER crm_enrichment_request_finished AFTER UPDATE ON crm_enrichment_requests BEGIN
  INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.request.draft_cancel',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE NEW.status WHEN 'expired' THEN 'customer_enrichment.request.draft_expire' ELSE 'customer_enrichment.request.draft_cancel' END,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 
 -- Legal holds, immutable original owner state and receipts.
