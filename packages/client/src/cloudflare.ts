@@ -86,7 +86,7 @@ export type {
 } from "../gen/crm/communications/v2/telegram_pb";
 export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb";
 
-export { AccountStatus } from "../gen/crm/accounts/v2/account_pb";
+export { AccountStatus, AccountPartyRole } from "../gen/crm/accounts/v2/account_pb";
 export { PartyKind } from "../gen/crm/parties/v3/party_pb";
 export { ContactPointKind, ContactPointStatus } from "../gen/crm/contact_points/v2/contact_point_pb";
 export { RelationshipDirectionality, RelationshipStatus } from "../gen/crm/party_relationships/v2/relationship_pb";
