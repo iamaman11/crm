@@ -1311,6 +1311,13 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const mappedContent=await collectContent(viewer,contentQuery);
   assert.deepEqual(mappedContent.map(row=>row.telegramEntryKey),["message:"+observedId],
     "common content search must not duplicate a provider-observed accepted outbox");
+  const mappedExact=await fixtureRpc(dispatch,inbox.listMessages,viewer,{
+    conversationId,exactEntryKey:"outbox:"+outboxId,
+  });
+  assert.equal(mappedExact.body.entries.length,1);
+  assert.equal(mappedExact.body.entries[0]?.entry.case,"message");
+  if(mappedExact.body.entries[0]?.entry.case==="message")
+    assert.equal(mappedExact.body.entries[0].entry.value.messageId,observedId);
 
   // Real signed Consent owner, not a synthetic policy result or provider send.
   // An existing support permit remains usable without marketing consent, but

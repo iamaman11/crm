@@ -485,7 +485,7 @@ pub async fn list_messages(
            CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
            NULL AS error_code,NULL AS retry_after,NULL AS updated_at,\
            m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version,m.media_kind,m.media_source_id,m.media_type,\
-           CAST(m.media_size_bytes AS TEXT) AS media_size_bytes,NULL AS dispatch_attempts \
+           CAST(m.media_size_bytes AS TEXT) AS media_size_bytes,NULL AS dispatch_attempts,receipt.outbox_id AS linked_outbox_id \
            FROM crm_telegram_messages m JOIN accessible c \
            ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
            LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant \
@@ -499,7 +499,7 @@ pub async fn list_messages(
            NULL,o.state,NULL,NULL,NULL,o.error_code,CAST(o.retry_after AS TEXT),\
            CAST(o.updated_at AS TEXT),o.body_ciphertext,o.body_nonce,o.encryption_key_version,\
            CAST(o.version AS TEXT),NULL,NULL,NULL,NULL,\
-           (SELECT count(*) FROM crm_telegram_dispatch_attempts a WHERE a.tenant=o.tenant AND a.outbox_id=o.outbox_id) \
+           (SELECT count(*) FROM crm_telegram_dispatch_attempts a WHERE a.tenant=o.tenant AND a.outbox_id=o.outbox_id),NULL \
            FROM crm_telegram_outbox o JOIN accessible c \
            ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
            WHERE NOT EXISTS (SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
@@ -508,7 +508,7 @@ pub async fn list_messages(
          ) SELECT * FROM entries \
          WHERE (? IS NULL OR CAST(sort_at AS INTEGER)<CAST(? AS INTEGER) \
            OR (CAST(sort_at AS INTEGER)=CAST(? AS INTEGER) AND sort_id<?)) \
-           AND (? IS NULL OR sort_id=?) \
+           AND (? IS NULL OR sort_id=? OR 'outbox:'||linked_outbox_id=?) \
          ORDER BY CAST(sort_at AS INTEGER) DESC,sort_id DESC LIMIT ?"
     );
     let [time_present, time_before, time_equal, cursor_id] = cursor.bindings();
@@ -523,6 +523,7 @@ pub async fn list_messages(
             time_before,
             time_equal,
             cursor_id,
+            optional(exact),
             optional(exact),
             optional(exact),
             JsValue::from_f64(f64::from(limit + 1)),

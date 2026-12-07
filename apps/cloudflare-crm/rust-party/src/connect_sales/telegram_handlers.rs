@@ -1221,7 +1221,9 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
             .await
         } else {
             if !input.search.is_empty() {
-                return Err(owner_error(telegram_accounts::OwnerConnectionError::InvalidInput));
+                return Err(owner_error(
+                    telegram_accounts::OwnerConnectionError::InvalidInput,
+                ));
             }
             telegram_inbox::search_channel_content(
                 &self.env,

@@ -133,7 +133,9 @@ pub(crate) async fn search_channel_content(
             }
             "observation"
                 if id.len() == 64
-                    && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => {}
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => {}
             _ => return Err(OwnerConnectionError::InvalidInput),
         }
     }
