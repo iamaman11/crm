@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { DataQualityDefinitionService, DataQualityEvaluationService } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -801,6 +802,84 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{restrictionId:approvedEffectId,
    precondition:{expectedVersion:1n,idempotencyKey:"release-"+approvedEffectId}});
  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body.allowed,true);
+ // Approved Access disclosure reuses the actual CSV owner. This is a
+ // single Party item, never completion of the full manifest.
+ const accessCaseId="privacy-approved-access-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:accessCaseId,kind:1,precondition:{idempotencyKey:"create-"+accessCaseId}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:accessCaseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+accessCaseId}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:accessCaseId,partyId:pagingPersonId,contactPointId:r4Contact,
+   precondition:{expectedVersion:2n,idempotencyKey:"verify-"+accessCaseId}});
+ const accessObservation="access-observation-"+randomUUID();
+ const accessDiscovery="access-discovery-"+randomUUID();
+ assert.equal((await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:accessObservation,caseId:accessCaseId,expectedCaseVersion:3n,
+   precondition:{idempotencyKey:"capture-"+accessObservation}})).status,200);
+ const accessDiscovered=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:accessDiscovery,caseId:accessCaseId,expectedCaseVersion:3n,finalizeFromCaptureId:accessObservation,
+   precondition:{idempotencyKey:"finalize-"+accessDiscovery}});
+ assert.equal(accessDiscovered.status,200,formatRpcFailure(accessDiscovered));
+ const accessPlan=await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:accessCaseId,discoveryCaptureId:accessDiscovery,jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",
+   precondition:{expectedVersion:3n,idempotencyKey:"plan-"+accessCaseId}});
+ assert.equal(accessPlan.status,200,formatRpcFailure(accessPlan));
+ const accessReview=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:accessCaseId})).body;
+ const exportMethods=CustomerDataExportService.method;
+ const approvedExportId="approved-party-export-"+randomUUID();
+ const accessExportInput={exportJobId:approvedExportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
+   privacyCaseId:accessCaseId,expectedPrivacyCaseVersion:7n,approvedPrivacyPlanDigest:accessReview.planDigest,
+   precondition:{idempotencyKey:"export-"+approvedExportId}};
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
+   ...accessExportInput,expectedPrivacyCaseVersion:6n})).body.code,"failed_precondition");
+ const accessApproved=await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:accessCaseId,planId:accessPlan.body.privacyCase?.actionPlanId??"",planDigest:accessReview.planDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:"approve-"+accessCaseId}});
+ assert.equal(accessApproved.status,200,formatRpcFailure(accessApproved));
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
+   ...accessExportInput,approvedPrivacyPlanDigest:new Uint8Array(32)})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
+   ...accessExportInput,approvedPrivacyPlanDigest:undefined})).body.code,"invalid_argument");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,viewer,accessExportInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,tenantB,accessExportInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,knownService,accessExportInput)).body.code,"permission_denied");
+ const approvedExport=await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,accessExportInput);
+ assert.equal(approvedExport.status,200,formatRpcFailure(approvedExport));
+ assert.equal(approvedExport.body.exportJob?.privacySubjectPartyId,pagingPersonId);
+ assert.equal((await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,accessExportInput)).body.receipt?.replayed,true);
+ const exportExecuteInput={exportJobId:approvedExportId,expectedVersion:approvedExport.body.exportJob!.version,
+   precondition:{idempotencyKey:"execute-"+approvedExportId}};
+ const exportHoldId="approved-export-hold-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:exportHoldId,
+   precondition:{idempotencyKey:"place-"+exportHoldId}});
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"failed_precondition");
+ await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:exportHoldId,
+   precondition:{expectedVersion:1n,idempotencyKey:"release-"+exportHoldId}});
+ const exportExecuted=await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput);
+ assert.equal(exportExecuted.status,200,formatRpcFailure(exportExecuted));
+ assert.equal(exportExecuted.body.exportJob?.status,PartyExportJobStatus.COMPLETED);
+ assert.equal(exportExecuted.body.exportJob?.selectedResources,1);
+ const selectedExportRows=await sql("SELECT party_id,party_resource_version FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?","tenant-a",approvedExportId);
+ assert.equal(selectedExportRows.length,1);
+ assert.equal(selectedExportRows[0]?.party_id,pagingPersonId);
+ assert.equal(Number(selectedExportRows[0]?.party_resource_version),Number((await sql("SELECT version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",pagingPersonId))[0]?.version));
+ const accessBytes:Uint8Array[]=[];
+ for(let index=0;index<(exportExecuted.body.exportJob?.chunkCount??0);index++){
+   const chunk=await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:index});
+   assert.equal(chunk.status,200,formatRpcFailure(chunk));accessBytes.push(chunk.body.chunkBytes);
+ }
+ const accessCsv=Buffer.concat(accessBytes.map(bytes=>Buffer.from(bytes))).toString("utf8");
+ assert.ok(accessCsv.includes(pagingPersonId)&&!accessCsv.includes(r4Contact));
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:accessCaseId})).body.privacyCase?.status,6);
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,viewer,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,tenantB,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
+ await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
+   caseId:accessCaseId,precondition:{expectedVersion:7n,idempotencyKey:"cancel-"+accessCaseId}});
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-party-disclosure",result:"PASS",
+   original_csv_owner:true,plan_digest:true,exact_party_version:true,live_hold:true,download_revocation:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-communication-effect",result:"PASS",
    original_consent_deny:true,plan_binding:true,audit_rollback:true,replay:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-plan-approval",result:"PASS",immutable_plan:true,live_hold:true,atomic_audit:true,replay:true,owner_mutation:false}));
