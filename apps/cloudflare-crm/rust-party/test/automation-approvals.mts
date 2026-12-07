@@ -110,6 +110,49 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     assert.equal(await count(serialEscalation.run.taskId),0);
     assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,backupJwt,serialEscalation.input("backup"))).status,200);
     await tick();assert.equal(await count(serialEscalation.run.taskId),1);await serialEscalation.disable();
+    // Parallel ALL still needs both distinct humans after transfer; ANY
+    // remains waiting after the other slot rejects and completes once on approval.
+    for(const joinAny of [false,true]){
+      const label=joinAny?"parallel-any-escalation":"parallel-all-escalation";
+      const joined=await scenario(label,Mode.PARALLEL,0n,3600n,joinAny,
+        {escalationSlot:1n,escalationApprover:backup,escalationAfterSeconds:2n});
+      const joinedDue=Number(joined.run.approvalGate!.escalationDueUnixMillis);
+      assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,
+        joined.input("other",joinAny?Decision.REJECT:Decision.APPROVE))).status,200);
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,joinedDue-Date.now()+150)));
+      await tick();await tick();
+      const joinedGate=(await joined.get()).run?.approvalGate;assert.ok(joinedGate);
+      assert.equal(joinedGate.status,Gate.WAITING_APPROVAL);
+      assert.equal(joinedGate.firstDelegate,backup);
+      assert.equal(joinedGate.secondDecision,joinAny?Decision.REJECT:Decision.APPROVE);
+      assert.equal(joinedGate.firstDecision,Decision.UNSPECIFIED);
+      assert.equal(await count(joined.run.taskId),0);
+      assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,backupJwt,joined.input("backup"))).status,200);
+      await Promise.all([tick(),tick()]);await tick();
+      assert.equal(await count(joined.run.taskId),1);
+      assert.equal((await joined.get()).run?.approvalGate?.status,Gate.COMMITTED);
+      await joined.disable();
+    }
+    // A completed or explicitly delegated slot must not be transferred again.
+    const decided=await scenario("decided-escalation",Mode.SINGLE,0n,3600n,false,
+      {escalationSlot:1n,escalationApprover:backup,escalationAfterSeconds:5n});
+    assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,decided.input("first"))).status,200);
+    const delegatedBefore=await scenario("delegate-before-escalation",Mode.SINGLE,0n,3600n,false,
+      {escalationSlot:1n,escalationApprover:backup,escalationAfterSeconds:5n});
+    assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,{
+      ...delegatedBefore.input("delegate",Decision.DELEGATE),delegateEmail:second
+    })).status,200);
+    const skipDue=Number(delegatedBefore.run.approvalGate!.escalationDueUnixMillis);
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,skipDue-Date.now()+150)));
+    await tick();await tick();
+    assert.equal((await decided.get()).run?.approvalGate?.escalatedAtUnixMillis,0n);
+    assert.equal(await count(decided.run.taskId),1);
+    assert.equal((await delegatedBefore.get()).run?.approvalGate?.firstDelegate,second);
+    assert.equal((await delegatedBefore.get()).run?.approvalGate?.escalatedAtUnixMillis,0n);
+    assert.equal(await count(delegatedBefore.run.taskId),0);
+    assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,delegatedBefore.input("vote"))).status,200);
+    await tick();assert.equal(await count(delegatedBefore.run.taskId),1);
+    await decided.disable();await delegatedBefore.disable();
     // Revocation after transfer and vote fences the original Task effect,
     // including restoration with a new membership version.
     const revokeEscalation=await scenario("revoke-escalation",Mode.SINGLE,0n,3600n,false,
@@ -129,7 +172,7 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     assert.equal(await count(revokeEscalation.run.taskId),0);await revokeEscalation.disable();
     console.log(JSON.stringify({event:"crm.native-w8-approval-escalation",result:"PASS",before_due_no_transfer:true,
       duplicate_tick_once:true,reload:true,original_approver_denied:true,viewer_tenant_denied:true,
-      no_automatic_vote:true,one_task_receipt:true,cancel_fenced:true,serial_slot_order:true,revoked_backup_zero_effect:true}));
+      no_automatic_vote:true,one_task_receipt:true,cancel_fenced:true,serial_slot_order:true,parallel_all_any:true,prior_vote_and_delegation_fenced:true,revoked_backup_zero_effect:true}));
   }
   // Serial: no second vote before the first; no service, Viewer or cross-tenant vote.
   const serial=await scenario("serial",Mode.SERIAL,12n);

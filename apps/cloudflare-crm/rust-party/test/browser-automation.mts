@@ -5,6 +5,7 @@ import {AutomationService} from "../../../../packages/client/gen/crm/activities/
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {string} from "../../scripts/json-boundary.mts";
 import type {BrowserSql} from "./browser-boundaries.mts";
@@ -22,7 +23,8 @@ type AutomationMethod = typeof AutomationService.method.putAutomationRule |
   typeof AutomationService.method.decideAutomationApproval |
   typeof AutomationService.method.runInteractionAutomation |
   typeof AutomationService.method.cancelAutomationRun | typeof TaskService.method.createTask |
-  typeof DealService.method.createDeal | typeof SlaService.method.saveBusinessCalendar;
+  typeof DealService.method.createDeal | typeof SlaService.method.saveBusinessCalendar |
+  typeof MemberService.method.provisionMember;
 
 export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall,runId,navigate,
   reloadDocument,checkpoint,assertMutation,runScheduled,adminIdentity,nativeCi}: AutomationScenario) {
@@ -401,5 +403,57 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await timerDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await timerDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(description,{exact:true}).waitFor();
      checkpoint("W8C browser calendar schedule publish, closed UI timer, original receipt and pinned schedule after reload");
+     // The backup is enrolled through the existing signed Access UI, not
+     // a synthetic permission row. The same Automation editor is used.
+     const backup="browser-escalation-"+runId+"@example.test";
+     await navigate("team","Команда и распределение работы");
+     await page.getByLabel("Email нового сотрудника",{exact:true}).fill(backup);
+     await page.getByLabel("Роль нового сотрудника",{exact:true}).selectOption("2");
+     await mutation(page.getByRole("button",{name:"Добавить участника",exact:true}),MemberService.method.provisionMember);
+     await page.getByRole("row").filter({hasText:backup}).waitFor();
+     assert.equal((await sql("SELECT role FROM crm_users WHERE tenant_id=? AND email=?",tenantA,backup))[0]?.role,"admin");
+     await navigate("automation","Автоматизация");
+     const escalationTitle="Browser W8 escalation "+runId;
+     const escalationStart=Date.now()+180_000;
+     await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
+     await page.getByLabel("Название новой задачи",{exact:true}).fill(escalationTitle);
+     await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
+     await page.getByLabel("ID клиента для расписания",{exact:true}).fill(accountId);
+     await page.getByLabel("Первый срок UTC (ISO, с Z)",{exact:true}).fill(new Date(escalationStart).toISOString());
+     await page.getByLabel("Режим согласования",{exact:true}).selectOption("1");
+     await page.getByLabel("Первый согласующий",{exact:true}).selectOption(adminIdentity);
+     await page.getByLabel("Эскалация ожидающего согласования",{exact:true}).selectOption("1");
+     await page.getByLabel("Резервный согласующий",{exact:true}).selectOption(backup);
+     await page.getByLabel("Эскалация от запуска (секунды)",{exact:true}).fill("5");
+     await page.getByLabel("Активировать правило",{exact:true}).check();
+     await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+     const escalationRuleId=string((await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,escalationTitle))[0]?.id);
+     const escalationDescription="Эскалация шага 1 через 5 сек. → "+backup;
+     await page.getByRole("region",{name:"Правила автоматизации"}).getByText(escalationDescription,{exact:true}).waitFor();
+     await reloadDocument();
+     await page.getByRole("region",{name:"Правила автоматизации"}).getByText(escalationDescription,{exact:true}).waitFor();
+     await page.goto("about:blank");
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(escalationStart)});
+     const escalationRun=(await sql("SELECT a.task_id,g.escalation_due_unix_millis FROM crm_activity_automation_runs a JOIN crm_activity_automation_approval_gates g ON g.tenant=a.tenant AND g.run_seq=a.seq WHERE a.tenant=? AND a.rule_id=?",tenantA,escalationRuleId))[0];
+     assert.ok(escalationRun);
+     const escalationTaskId=string(escalationRun.task_id);
+     const escalationDue=Number(escalationRun.escalation_due_unix_millis);
+     await new Promise(resolve=>setTimeout(resolve,Math.max(0,escalationDue-Date.now()+150)));
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+     const transferred=(await sql("SELECT x.approver,x.at_unix_millis FROM crm_activity_automation_approval_escalations x JOIN crm_activity_automation_runs a ON a.tenant=x.tenant AND a.seq=x.run_seq WHERE a.tenant=? AND a.rule_id=?",tenantA,escalationRuleId));
+     assert.equal(transferred.length,1);assert.equal(transferred[0]?.approver,backup);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,escalationTaskId))[0]?.n,0);
+     await page.goto(dealReturnUrl.toString());
+     const escalationDefinition=page.getByText("Правило: "+escalationRuleId+" · Версия: 1",{exact:true}).locator("..");
+     await escalationDefinition.getByText(/Эскалация: шаг 1 → .*передано/).waitFor();
+     await expect(escalationDefinition.getByRole("button",{name:"Одобрить запуск",exact:true})).toHaveCount(0);
+     await reloadDocument();
+     await escalationDefinition.getByText(/Эскалация: шаг 1 → .*передано/).waitFor();
+     await escalationDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
+     await escalationDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(escalationDescription,{exact:true}).waitFor();
+     await escalationDefinition.getByText("История шагов и попыток",{exact:true}).click();
+     await escalationDefinition.getByText(/Эскалация согласования ·/).waitFor();
+     checkpoint("W8C browser escalation policy, native closed UI transfer, old approver fenced and immutable history reload");
    }
 }
