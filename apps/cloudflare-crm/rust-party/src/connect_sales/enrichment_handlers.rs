@@ -373,7 +373,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 evaluated_at: Some(Self::timestamp(check.evaluated_at_unix_ms)?).into(),
                 ..Default::default()
             });
-            if let Some(evidence) = owner::latest_response_evidence(&db, tenant, &value)
+            if let Some(evidence) = owner::latest_response_evidence(&db, tenant, &value, row.version)
                 .await
                 .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             {

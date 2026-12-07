@@ -10,7 +10,7 @@ function authorizationStatusText(status:EnrichmentAuthorizationStatus):string {
   switch(status){
     case EnrichmentAuthorizationStatus.NOT_RECORDED:return "Разрешение субъекта не зафиксировано.";
     case EnrichmentAuthorizationStatus.CURRENT:return "Подтверждение субъекта актуально на момент проверки.";
-    case EnrichmentAuthorizationStatus.REQUEST_CLOSED:return "Задание закрыто; разрешение больше не действует для исполнения.";
+    case EnrichmentAuthorizationStatus.REQUEST_CLOSED:return "Текущее состояние задания не допускает новой отправки.";
     case EnrichmentAuthorizationStatus.WINDOW_ELAPSED:return "Срок исполнения задания истёк.";
     case EnrichmentAuthorizationStatus.CONTACT_CHANGED:return "Версия подтверждённого контакта изменилась; необходимо новое разрешение.";
     case EnrichmentAuthorizationStatus.SUBJECT_PROOF_INVALID:return "Подтверждение принадлежности контакта больше не действует.";

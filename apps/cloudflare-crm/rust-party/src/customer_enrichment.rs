@@ -1110,15 +1110,20 @@ pub(super) async fn latest_response_evidence(
     db: &D1Database,
     tenant: &str,
     current: &EnrichmentRequest,
+    current_version: i64,
 ) -> Result<Option<ResponseEvidence>> {
+    if current.tenant_id().as_str() != tenant || current_version <= 0 {
+        return Err(invalid_response_evidence());
+    }
     let row = bind(
         db,
         "SELECT state,provider_receipt_id,provider_generation,provider_response_state,suggestion_states
          FROM crm_enrichment_request_receipts WHERE tenant=? AND json_extract(state,'$.request_id')=?
-         AND provider_receipt_id IS NOT NULL ORDER BY provider_generation DESC LIMIT 1",
+         AND provider_receipt_id IS NOT NULL AND version<=? ORDER BY provider_generation DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(current.request_id().as_str()),
+            JsValue::from_f64(current_version as f64),
         ],
     )?
     .first::<StoredProviderResponse>(None)

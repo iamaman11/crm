@@ -691,6 +691,26 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(changedCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.CONTACT_CHANGED);
  assert.equal(changedCheck.draft?.providerExecutionAvailable,false);
  assert.deepEqual(await draftCounts(),beforeChangedCheck);
+ // Revoked subject proof blocks dispatch, even if a stale worker tries to
+ // commit the previously authorized local request.
+ await assert.rejects(sql("UPDATE crm_enrichment_requests SET "+
+   "state=json_set(state,'$.status','dispatched'),version=2,status='dispatched',idem_key=?,idem_digest=?,request_id=?,actor=? "+
+   "WHERE tenant=? AND id=? AND version=1",
+   "enrichment-revoked-dispatch-fixture","fixture-digest","enrichment-revoked-dispatch-fixture",
+   "fixture:enrichment-adapter","tenant-a",secondOwn.requestId));
+ assert.deepEqual(await draftCounts(),beforeChangedCheck);
+ await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{
+   partyId:draftParty,displayName:"Updated local draft fixture",
+   precondition:{expectedVersion:1n,idempotencyKey:"enrichment-response-stale-party"}
+ });
+ const afterPartyUpdate=await draftCounts();
+ const staleComparison=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:responseRequestId})).body.responseEvidence;
+ assert.equal(staleComparison?.currentDisplayName,"Updated local draft fixture");
+ assert.equal(staleComparison?.currentPartyVersion,2n);
+ assert.equal(staleComparison?.targetVersionMatches,false);
+ assert.equal(staleComparison?.suggestions[0]?.proposedDisplayName,proposedName);
+ assert.deepEqual(await draftCounts(),afterPartyUpdate);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-own-authorization",result:"PASS",
    signed_subject:true,exact_target:true,local_queue:true,receipt_recovery:true,withdrawal:true,
    external_dispatch:false,party_unchanged:true}));

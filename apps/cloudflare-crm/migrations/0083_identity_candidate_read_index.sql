@@ -649,6 +649,15 @@ CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enric
    ),0))
    AND (
     (json_extract(NEW.provider_response_state,'$.response_class') IN ('success','no_match')
+      AND EXISTS(SELECT 1 FROM crm_contact_point_records c
+        WHERE c.tenant=q.tenant AND c.id=q.authorization_contact_id AND c.party_id=q.party_id
+        AND c.version=q.authorization_contact_version
+        AND json_extract(c.state,'$.kind')='email' AND json_extract(c.state,'$.status')='active'
+        AND json_extract(c.state,'$.normalized_value')=json_extract(q.state,'$.requested_by')
+        AND json_extract(c.state,'$.verification.state')='verified'
+        AND json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%'
+        AND (json_extract(c.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
+        AND (json_extract(c.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER)))
       AND json_extract(NEW.state,'$.status')='suggestions_materialized'
       AND json_extract(NEW.state,'$.response_receipt_id')=NEW.provider_receipt_id
       AND json_extract(NEW.state,'$.last_safe_failure_code') IS NULL

@@ -2827,7 +2827,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(responseFixture).toContainText("Ответ и предложения сохранены");
    const beforeResponseView=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
    await responseFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
-   await expect(responseFixture).toContainText("Текущее имя: Local draft fixture");
+   await expect(responseFixture).toContainText("Текущее имя: Updated local draft fixture");
+   await expect(responseFixture).toContainText("Исходная версия изменилась. Автоматическое применение невозможно.");
    await expect(responseFixture).toContainText("Предложение: Verified fixture name");
    await expect(responseFixture).toContainText("Сравнение не изменяет данные участника.");
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeResponseView);
