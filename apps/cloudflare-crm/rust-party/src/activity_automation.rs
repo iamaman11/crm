@@ -2055,6 +2055,34 @@ async fn dispatch_tenant(
 ) -> Result<ScheduledSummary, ConnectError> {
     let tenant = principal.tenant();
     let mut summary = ScheduledSummary::default();
+    // Record observed expiry separately from cancellation, with no Task
+    // attempt. The original D1 gate remains the execution fence.
+    let expiry_request_id = super::native_request_id().map_err(|_| storage())?;
+    bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis)",
+            " SELECT g.tenant,g.run_seq,0,'approval_expired',?,",
+            " CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)",
+            " FROM crm_activity_automation_approval_state g",
+            " JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq",
+            " WHERE g.tenant=? AND g.gate_status='expired' AND a.status='pending' AND a.cancel_request_id IS NULL",
+            " AND g.expires_at_unix_millis<=?",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_step_history h",
+            " WHERE h.tenant=g.tenant AND h.run_seq=g.run_seq AND h.kind='approval_expired')",
+            " ORDER BY g.expires_at_unix_millis,g.run_seq LIMIT ? ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(&expiry_request_id),
+            JsValue::from_str(tenant),
+            JsValue::from_f64((now / 1_000_000) as f64),
+            JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await
+    .map_err(|_| storage())?;
     // Only the existing native callback can transfer due, undecided slots.
     // The D1 guard rechecks exact authority and terminal state atomically.
     let escalation_request_id = super::native_request_id().map_err(|_| storage())?;

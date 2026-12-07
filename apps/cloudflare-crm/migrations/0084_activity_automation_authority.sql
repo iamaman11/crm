@@ -823,13 +823,36 @@ CREATE TABLE crm_activity_automation_step_history (
  run_seq INTEGER NOT NULL,
  attempt INTEGER NOT NULL CHECK(attempt>=0),
  kind TEXT NOT NULL CHECK(kind IN ('claimed','waiting_time','wait_released','started','lease_expired',
-  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected','approval_escalated')),
+  'rejected','retryable','unknown','committed','cancelled','source_stale','condition_false','condition_unknown','approval_delegated','approval_granted','approval_rejected','approval_escalated','approval_expired')),
  request_id TEXT NOT NULL,
  at_unix_millis INTEGER NOT NULL CHECK(at_unix_millis>=0),
  error_code TEXT NOT NULL DEFAULT '',
  FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_runs(tenant,seq)
 );
 CREATE INDEX idx_crm_automation_step_history_run ON crm_activity_automation_step_history(tenant,run_seq,seq);
+-- Expiration is an observed terminal approval transition, not an execution
+-- attempt or a fabricated historical decision. One immutable event per run.
+CREATE UNIQUE INDEX idx_crm_automation_approval_expired_once
+ ON crm_activity_automation_step_history(tenant,run_seq) WHERE kind='approval_expired';
+CREATE TRIGGER crm_activity_automation_approval_expiry_guard
+BEFORE INSERT ON crm_activity_automation_step_history
+WHEN NEW.kind='approval_expired' AND NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_approval_state g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ WHERE g.tenant=NEW.tenant AND g.run_seq=NEW.run_seq AND g.gate_status='expired'
+ AND a.status='pending' AND a.cancel_request_id IS NULL AND NEW.attempt=0
+ AND NEW.at_unix_millis>=g.expires_at_unix_millis
+ AND NEW.at_unix_millis<=(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_EXPIRY_NOT_OBSERVED'); END;
+CREATE TRIGGER crm_activity_automation_approval_expiry_audit
+AFTER INSERT ON crm_activity_automation_step_history WHEN NEW.kind='approval_expired'
+BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.expire',
+ a.task_id,datetime('now'),NEW.request_id,'service:crm-automation'
+ FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
+END;
 CREATE TRIGGER crm_activity_automation_step_history_immutable_update
 BEFORE UPDATE ON crm_activity_automation_step_history
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_STEP_HISTORY_IMMUTABLE'); END;

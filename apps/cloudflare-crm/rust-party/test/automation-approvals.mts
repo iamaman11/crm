@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {AutomationService,AutomationApprovalMode as Mode,AutomationApprovalDecision as Decision,
-  AutomationApprovalGateStatus as Gate,AutomationTrigger,AutomationCalendarFrequency} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+  AutomationApprovalGateStatus as Gate,AutomationTrigger,AutomationCalendarFrequency,AutomationStepKind} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
@@ -242,7 +242,23 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,Number(expired.run.approvalGate!.expiresAtUnixMillis)-Date.now()+150)));
   assert.equal((await fixtureRpcError(dispatch,methods.decideAutomationApproval,admin,expired.input("late"))).status,400);
   await tick();assert.equal((await expired.get()).run?.approvalGate?.status,Gate.EXPIRED);
-  assert.equal(await count(expired.run.taskId),0);await expired.disable();
+  assert.equal(await count(expired.run.taskId),0);
+  await Promise.all([tick(),tick()]);await tick();
+  const expiredHistory=(await expired.get()).run?.stepHistory.filter(event=>event.kind===AutomationStepKind.APPROVAL_EXPIRED);
+  assert.equal(expiredHistory?.length,1);assert.equal(expiredHistory?.[0]?.attempt,0n);
+  assert.ok(expiredHistory?.[0]&&expiredHistory[0].atUnixMillis>=expired.run.approvalGate!.expiresAtUnixMillis);
+  const expiryAudit=await sql("SELECT request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activities.automation.approval.expire'","tenant-a",expired.run.taskId);
+  assert.deepEqual(expiryAudit,[{request_id:expiredHistory?.[0]?.requestId,actor:"service:crm-automation"}]);
+  await reloadAutomationWorker();
+  assert.deepEqual((await expired.get()).run?.stepHistory.filter(event=>event.kind===AutomationStepKind.APPROVAL_EXPIRED),expiredHistory);
+  assert.equal((await expired.get()).run?.attemptCount,0n);
+  assert.equal(await count(expired.run.taskId),0);
+  const cancelledHistory=(await cancel.get()).run?.stepHistory;
+  assert.equal(cancelledHistory?.filter(event=>event.kind===AutomationStepKind.CANCELLED).length,1);
+  assert.equal(cancelledHistory?.filter(event=>event.kind===AutomationStepKind.APPROVAL_EXPIRED).length,0);
+  await expired.disable();
+  console.log(JSON.stringify({event:"crm.native-w8-approval-expiry-history",result:"PASS",observed_once:true,
+    signed_reload:true,atomic_audit:true,cancel_distinct:true,no_attempt_or_task:true}));
   const revoked=await scenario("revoked",Mode.PARALLEL);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,revoked.input("first"))).status,200);
   assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,reviewer,revoked.input("second"))).status,200);

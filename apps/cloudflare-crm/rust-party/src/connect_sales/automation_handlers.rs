@@ -929,6 +929,7 @@ impl AutomationV2Service {
             "condition_unknown" => Kind::AUTOMATION_STEP_KIND_CONDITION_UNKNOWN,
             "approval_delegated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_DELEGATED,
             "approval_escalated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_ESCALATED,
+            "approval_expired" => Kind::AUTOMATION_STEP_KIND_APPROVAL_EXPIRED,
             "approval_granted" => Kind::AUTOMATION_STEP_KIND_APPROVAL_GRANTED,
             "approval_rejected" => Kind::AUTOMATION_STEP_KIND_APPROVAL_REJECTED,
             _ => return Err(ConnectError::internal("AUTOMATION_STEP_KIND_INVALID")),
