@@ -389,6 +389,14 @@ message InboundSyncCheckpoint {
   string mapping_version_id = 6;
   string artifact_sha256 = 7;
 }
+// Read-only recovery of either immutable sync journal mutation.
+message GetSyncMutationReceiptRequest {
+  string source_id = 1;
+  string receipt_idempotency_key = 2;
+}
+message GetSyncMutationReceiptResponse {
+  crm.core.v2.MutationReceipt confirmed_mutation = 1;
+}
 message GetInboundSyncCheckpointRequest {
   string source_id = 1;
 }
@@ -449,6 +457,9 @@ message AcknowledgeOutboundSyncRecordResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 service CustomerDataOperationsService {
+  rpc GetSyncMutationReceipt(GetSyncMutationReceiptRequest) returns (GetSyncMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetInboundSyncCheckpoint(GetInboundSyncCheckpointRequest) returns (GetInboundSyncCheckpointResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

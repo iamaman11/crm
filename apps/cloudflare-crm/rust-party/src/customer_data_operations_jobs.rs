@@ -3123,6 +3123,57 @@ async fn sync_replay<T: serde::de::DeserializeOwned>(
     .transpose()
 }
 
+#[derive(Deserialize)]
+pub(super) struct SyncReceiptProof {
+    pub(super) resource_version: i64,
+    pub(super) original_request_id: String,
+}
+
+// Recover the original committed coordinate, not the latest source cursor.
+// Both journal rows and receipts are immutable and committed together.
+pub(super) async fn sync_receipt_proof(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    key: &str,
+) -> Result<Option<SyncReceiptProof>> {
+    let rows = bind(
+        db,
+        "SELECT i.sequence AS resource_version,r.original_request_id
+         FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_inbound i
+           ON i.tenant=r.tenant AND i.idem_key=r.key AND i.idem_digest=r.digest
+           AND i.request_id=r.original_request_id
+         WHERE r.tenant=? AND r.key=? AND i.source_id=?
+         UNION ALL
+         SELECT o.party_version AS resource_version,r.original_request_id
+         FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_outbound o
+           ON o.tenant=r.tenant AND o.idem_key=r.key AND o.idem_digest=r.digest
+           AND o.request_id=r.original_request_id
+         WHERE r.tenant=? AND r.key=? AND o.source_id=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(source),
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(source),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<SyncReceiptProof>()?;
+    let mut rows = rows.into_iter();
+    let proof = rows.next();
+    if rows.next().is_some()
+        || proof.as_ref().is_some_and(|item| {
+            item.resource_version <= 0 || item.original_request_id.trim().is_empty()
+        })
+    {
+        return Err(sync_invalid());
+    }
+    Ok(proof)
+}
+
 pub(super) async fn inbound_checkpoint(
     db: &D1Database,
     tenant: &str,

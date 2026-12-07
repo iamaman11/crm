@@ -76,6 +76,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_data_operations.v2.CustomerDataOperationsSourceService.ValidatePartyImportSourceBatch
+    - id: customer_data.sync.receipt.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_data_operations.v2.CustomerDataOperationsService.GetSyncMutationReceipt
     - id: customer_data.sync.inbound.get
       version: 2.0.0
       binding:

@@ -661,6 +661,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.checkpoint?.sequence,0n);
     assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key=?",inbound.precondition.idempotencyKey),0);
   }finally{await sql("DROP TRIGGER fixture_fail_sync_in_audit");}
+  const proofInput={sourceId,receiptIdempotencyKey:inbound.precondition.idempotencyKey};
+  assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,proofInput)).body.confirmedMutation,undefined);
   const committedSync=await fixtureRpc(dispatch,sync.commitInboundSyncCheckpoint,admin,inbound);
   assert.equal(committedSync.body.checkpoint?.sequence,1n);
   assert.equal(committedSync.body.checkpoint?.cursorSha256,inbound.nextCursorSha256);
@@ -668,6 +670,14 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,{...inbound,nextCursorSha256:"b".repeat(64)})).body.code,"aborted");
   assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,{...inbound,precondition:{idempotencyKey:"sync-stale-native-2"}})).body.code,"aborted");
   assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.checkpoint?.sequence,1n);
+  const beforeProofAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const inboundProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,proofInput)).body.confirmedMutation;
+  assert.equal(inboundProof?.resourceVersion,1n);
+  assert.equal(inboundProof?.originalRequestId,committedSync.body.receipt?.originalRequestId);
+  assert.ok(inboundProof?.replayed);
+  assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,viewer,proofInput)).body.code,"permission_denied");
+  assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{...proofInput,sourceId:"missing-source"})).body.confirmedMutation,undefined);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeProofAudit);
   assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,viewer,{sourceId,page:{pageSize:1}})).body.code,"permission_denied");
   const outboundPage=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body;
   assert.equal(outboundPage.records.length,1);assert.ok(outboundPage.pageInfo?.nextPageToken);
@@ -683,7 +693,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.code,"unavailable");
     assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND external_id_sha256=?",outgoing.externalIdSha256),0);
   }finally{await sql("DROP TRIGGER fixture_fail_sync_out_audit");}
-  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.acknowledgement?.partyVersion,outgoing.partyVersion);
+  const acknowledged=await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack);
+  assert.equal(acknowledged.body.acknowledgement?.partyVersion,outgoing.partyVersion);
   assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.receipt?.replayed,true);
   assert.notEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body.records[0]?.externalIdSha256,outgoing.externalIdSha256);
   const changed=await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{partyId:outgoing.partyId,
@@ -694,6 +705,13 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(renewed?.externalIdSha256,outgoing.externalIdSha256);
   assert.equal(renewed?.partyVersion,outgoing.partyVersion+1n);
   assert.notEqual(renewed?.envelopeSha256,outgoing.envelopeSha256);
+  const beforeOutboundProofAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const outboundProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{
+    sourceId,receiptIdempotencyKey:ack.precondition.idempotencyKey
+  })).body.confirmedMutation;
+  assert.equal(outboundProof?.resourceVersion,outgoing.partyVersion);
+  assert.equal(outboundProof?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeOutboundProofAudit);
   console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
     audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));
   const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{

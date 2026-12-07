@@ -123,6 +123,17 @@ export function DataScreen() {
       api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal}),
       api.dataOperations.listOutboundSyncRecords({sourceId,page:{pageSize:25,pageToken:syncPage}},{signal})
     ]):undefined,[isAdmin,sourceId,syncPage]));
+  const syncMutation=useMutation({
+    storageKey:"crm.data.sync.pending.v1",
+    readOnlyRecovery:true,
+    lookup:async(marker,signal)=>(await api.dataOperations.getSyncMutationReceipt({
+      sourceId:marker.resourceId,receiptIdempotencyKey:marker.key
+    },{signal})).confirmedMutation,
+    refresh:async(marker)=>{
+      setSourceId(marker.resourceId);setSyncCursorHash("");setSyncPage("");
+      if(sourceId===marker.resourceId)await syncState.reload();
+    }
+  });
   const [durableDelimiter,setDurableDelimiter]=useState("44");
   const [durablePolicy,setDurablePolicy]=useState<PartialExecutionPolicy>(PartialExecutionPolicy.ALL_VALID_ROWS);
   const [selectedImportRows,setSelectedImportRows]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportRows>>["importRows"]>([]);
@@ -581,6 +592,7 @@ export function DataScreen() {
       <section aria-label="Внутренняя синхронизация">
         <h3>Внутренняя синхронизация источника</h3>
         <p>Локальные подтверждения версий и курсоров. Внешний провайдер не подключён; подтверждение не означает доставку.</p>
+        <MutationNotice state={syncMutation}/>
         {!sourceId?<p>Выберите источник CSV выше.</p>:<>
           {syncState.error&&<FeedbackPanel tone="danger" title={syncState.error}/>}
           <Button disabled={syncState.busy||!!durableAction} onClick={()=>void runDurableAction("sync-refresh",syncState.reload)}>Обновить состояние синхронизации</Button>
@@ -588,27 +600,34 @@ export function DataScreen() {
           <TextField label="SHA-256 нового входного курсора" value={syncCursorHash} onChange={e=>setSyncCursorHash(e.target.value)} />
           {importJobs.filter(job=>job.sourceId===sourceId&&job.status===ImportJobStatus.COMPLETED&&job.succeededRows===job.totalRows&&job.invalidRows===0).map(job=><p key={job.importJobId}>
             {job.importJobId} · {job.mappingVersionId}
-            <Button disabled={!!durableAction||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint}
-              onClick={()=>void runDurableAction("sync-inbound",async()=>{
+            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint}
+              onClick={()=>void syncMutation.runIntent(()=>{
                 const checkpoint=syncState.data?.[0].checkpoint;
                 if(!checkpoint||checkpoint.sourceId!==sourceId)throw Error("Обновите checkpoint источника.");
-                const key="sync-in-"+hexDigest(await sha256Bytes(new TextEncoder().encode(JSON.stringify([sourceId,job.importJobId,checkpoint.sequence.toString(),syncCursorHash]))));
-                await api.dataOperations.commitInboundSyncCheckpoint({sourceId,expectedSequence:checkpoint.sequence,previousCursorSha256:checkpoint.cursorSha256,
+                const prepared=prepareMutation(api.dataOperations.commitInboundSyncCheckpoint,{
+                  sourceId,expectedSequence:checkpoint.sequence,previousCursorSha256:checkpoint.cursorSha256,
                   nextCursorSha256:syncCursorHash,importJobId:job.importJobId,importJobVersion:job.version,
-                  mappingVersionId:job.mappingVersionId,artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:key}});
-                setSyncCursorHash("");await syncState.reload();
-              })}>Принять завершённое задание в checkpoint</Button>
+                  mappingVersionId:job.mappingVersionId,artifactSha256:job.sourceSha256Hex,
+                  precondition:{idempotencyKey:syncMutation.key}
+                },sourceId);
+                // The receipt version is the next journal sequence, not a Party version.
+                return {...prepared,marker:{...prepared.marker,expectedVersion:checkpoint.sequence.toString()}};
+              },async()=>{setSyncCursorHash("");await syncState.reload();})}>Принять завершённое задание в checkpoint</Button>
           </p>)}
           <h4>Ожидающие подтверждения версии участников</h4>
           {syncState.data?.[1].records.map(record=><article key={record.externalIdSha256}>
             <p>{record.displayName||"Недоступна каноническая привязка"} · версия {record.partyVersion.toString()}</p>
             <p><a href={partyHref(record.partyId)}>Открыть участника</a> · {record.blockedReason||"Ожидает локального подтверждения"}</p>
-            {!record.blockedReason&&<Button disabled={!!durableAction||syncState.busy} onClick={()=>void runDurableAction("sync-outbound",async()=>{
-              await api.dataOperations.acknowledgeOutboundSyncRecord({sourceId:record.sourceId,externalIdSha256:record.externalIdSha256,
+            {!record.blockedReason&&<Button disabled={!!durableAction||syncState.busy||syncMutation.busy||syncMutation.pending} onClick={()=>void syncMutation.runIntent(()=>{
+              if(record.sourceId!==sourceId||record.partyVersion<=0n)throw Error("Обновите версию источника.");
+              const prepared=prepareMutation(api.dataOperations.acknowledgeOutboundSyncRecord,{
+                sourceId:record.sourceId,externalIdSha256:record.externalIdSha256,
                 partyId:record.partyId,partyVersion:record.partyVersion,envelopeSha256:record.envelopeSha256,
-                precondition:{idempotencyKey:"sync-out-"+record.envelopeSha256}});
-              setSyncPage("");await syncState.reload();
-            })}>Подтвердить локальную версию</Button>}
+                precondition:{idempotencyKey:syncMutation.key}
+              },sourceId);
+              // Acknowledgement receipts identify the observed Party version.
+              return {...prepared,marker:{...prepared.marker,expectedVersion:(record.partyVersion-1n).toString()}};
+            },async()=>{setSyncPage("");await syncState.reload();})}>Подтвердить локальную версию</Button>}
           </article>)}
           <Button variant="secondary" disabled={!syncPage||syncState.busy||!!durableAction} onClick={()=>setSyncPage("")}>Первая страница синхронизации</Button>
           <Button variant="secondary" disabled={!syncState.data?.[1].pageInfo?.nextPageToken||syncState.busy||!!durableAction}

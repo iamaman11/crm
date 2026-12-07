@@ -835,6 +835,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetSyncMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetInboundSyncCheckpoint",
         RpcPolicy {
             permission: RpcPermission::AdminRead,
