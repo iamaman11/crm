@@ -4,7 +4,7 @@ import {expect} from "playwright/test";
 import type {Page,Response} from "playwright";
 import type {BrowserSql} from "./browser-boundaries.mts";
 import {matchesRpcPath} from "./browser-boundaries.mts";
-import {EmailInboxService} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
+import {EmailInboxService,TelegramInboxService} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Options={
@@ -180,10 +180,37 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   checkpoint("W8A common Inbox search and exact local draft navigation");
   await navigate("telegram","Telegram");
   await page.getByRole("button",{name:"Общий Inbox",exact:true}).click();
-  await page.getByRole("combobox",{name:"Область поиска",exact:true}).selectOption("content");
-  await page.getByRole("textbox",{name:"Поиск по каналам",exact:true}).fill(rootBody);
-  await page.getByRole("button",{name:"Найти по каналам",exact:true}).click();
-  const contentLink=page.getByRole("link").filter({hasText:address}).filter({hasText:"Email — сохранённая цепочка"});
+  const commonSearch=page.getByRole("region",{name:"Общий поиск Communications",exact:true});
+  await expect(commonSearch.getByRole("button",{name:"В начало",exact:true})).toBeEnabled();
+  await commonSearch.getByRole("combobox",{name:"Область поиска",exact:true}).selectOption("content");
+  await commonSearch.getByRole("textbox",{name:"Поиск по каналам",exact:true}).fill(rootBody);
+  const searchRead=async(action:()=>Promise<unknown>)=>{
+    const response=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(TelegramInboxService.method.listChannelInbox))&&r.request().method()==="POST");
+    await action();
+    assert.equal((await response).status(),200);
+    await expect(commonSearch.getByRole("button",{name:"В начало",exact:true})).toBeEnabled();
+  };
+  await searchRead(()=>commonSearch.getByRole("button",{name:"Найти по каналам",exact:true}).click());
+  const contentLink=commonSearch.getByRole("link").filter({hasText:address}).filter({hasText:"Email — сохранённая цепочка"});
+  const empty=commonSearch.getByText("На этой странице совпадений нет. Продолжите поиск.",{exact:true});
+  const done=commonSearch.getByText("На этой странице совпадений нет. Поиск завершён.",{exact:true});
+  // The root has timestamp 100, deliberately older than the signed scale
+  // fixture. A bounded candidate page can contain zero matching records.
+  // Exercise the real continuation, not a fixture retimestamp or a sleep.
+  const sourceCount=Number((await sql("SELECT (SELECT count(*) FROM crm_telegram_messages WHERE tenant=?1)+"+
+    "(SELECT count(*) FROM crm_telegram_outbox WHERE tenant=?1)+"+
+    "(SELECT count(*) FROM crm_email_observations WHERE tenant=?1)+"+
+    "(SELECT count(*) FROM crm_email_drafts WHERE tenant=?1) AS n",tenantA))[0]?.n);
+  assert.ok(sourceCount>25);
+  let pages=1;
+  await expect(contentLink.or(empty).or(done)).toBeVisible();
+  while(await empty.isVisible()){
+    assert.ok(pages<Math.ceil(sourceCount/25),"content search cursor must advance within the source fixture");
+    await searchRead(()=>commonSearch.getByRole("button",{name:"Следующая страница",exact:true}).click());
+    pages++;
+    await expect(contentLink.or(empty).or(done)).toBeVisible();
+  }
+  assert.ok(pages>1,"older content hit must cross an empty candidate page");
   await expect(contentLink).toHaveCount(1);
   await expect(contentLink).toHaveAttribute("href",new RegExp("observationId="+observationHash("message",rootMessageId)+"$"));
   await contentLink.click();

@@ -335,7 +335,7 @@ function ChannelIndex({partyId}:{partyId:string}){
   const query=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listChannelInbox({
     ...(activeMode==="content"?{contentQuery:search}:{search}),...(partyId?{partyId}:{}),page:{pageSize:25,pageToken:cursor}
   },{signal}),[search,activeMode,partyId,cursor]));
-  return <Card title="Общий Inbox">
+  return <section aria-label="Общий поиск Communications"><Card title="Общий Inbox">
     <p>Диалоги Telegram, сохранённые письма и локальные черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
     {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setActiveMode(input.trim()?mode:"metadata");setCursor("");}}>
@@ -361,7 +361,7 @@ function ChannelIndex({partyId}:{partyId:string}){
       "Нет доступных записей."}</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-  </Card>;
+  </Card></section>;
 }
 function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initialConversationId:string;initialEntryKey:string;partyId:string}){
   const [settings,setSettings]=useState(false);
