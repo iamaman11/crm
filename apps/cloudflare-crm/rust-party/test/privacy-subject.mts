@@ -930,6 +930,13 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    assert.deepEqual(await sql("SELECT key,digest,state,original_request_id FROM crm_contact_point_receipts WHERE tenant=? AND json_extract(state,'$.contact_point_id')=? ORDER BY key","tenant-a",eraseContactId),oldReceipts);
    assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:eraseContactId})).body.contactPoint?.version,2n);
  }finally{await sql("DROP TRIGGER fixture_contact_redact_fail");}
+ await sql("CREATE TRIGGER fixture_contact_history_fail BEFORE UPDATE ON crm_contact_point_receipts WHEN OLD.tenant='tenant-a' AND json_extract(OLD.state,'$.contact_point_id')='"+eraseContactId+"' BEGIN SELECT RAISE(ABORT,'test history failure'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.code,"unavailable");
+   assert.deepEqual(await sql("SELECT key,digest,state,original_request_id FROM crm_contact_point_receipts WHERE tenant=? AND json_extract(state,'$.contact_point_id')=? ORDER BY key","tenant-a",eraseContactId),oldReceipts);
+   assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:eraseContactId})).body.contactPoint?.version,2n);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_contact_redactions WHERE tenant=? AND contact_id=?","tenant-a",eraseContactId))[0]?.n,0);
+ }finally{await sql("DROP TRIGGER fixture_contact_history_fail");}
  const erased=await fixtureRpc(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput);
  assert.equal(erased.status,200,formatRpcFailure(erased));
  assert.equal(erased.body.receipt?.resourceVersion,3n);
@@ -956,7 +963,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    const minimized=minimizedReceipts.find(row=>row.key===old.key);
    assert.equal(minimized?.digest,old.digest);
    assert.equal(minimized?.original_request_id,old.original_request_id);
-   assert.equal(JSON.parse(String(minimized?.state)).receipt_kind,"privacy_minimized_v1");
+   assert.equal(record(JSON.parse(String(minimized?.state))).receipt_kind,"privacy_minimized_v1");
    assert.ok(!String(minimized?.state).includes("+1202555"));
  }
  assert.equal((await fixtureRpcError(dispatch,contact.createContactPoint,admin,eraseCreateInput)).body.code,"aborted");

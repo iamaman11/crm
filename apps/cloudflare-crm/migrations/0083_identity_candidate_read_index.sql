@@ -1675,6 +1675,8 @@ CREATE TABLE crm_privacy_contact_redactions (
  FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
  FOREIGN KEY(tenant,contact_id) REFERENCES crm_contact_point_records(tenant,id)
 );
+CREATE UNIQUE INDEX crm_privacy_contact_redaction_target_key
+ ON crm_privacy_contact_redactions(tenant,json_extract(attempt_state,'$.target_idempotency_key'));
 CREATE TRIGGER crm_privacy_contact_redaction_guard
 BEFORE INSERT ON crm_privacy_contact_redactions BEGIN
  SELECT CASE WHEN NOT EXISTS(

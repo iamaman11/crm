@@ -2388,8 +2388,7 @@ async fn contact_erasure_receipt(
                 outcome.recorded_at_unix_nanos(),
             )
             .map_err(|_| invalid())?
-        || attempt.resource_version().checked_add(1)
-            != u64::try_from(row.result_version).ok()
+        || attempt.resource_version().checked_add(1) != u64::try_from(row.result_version).ok()
         || row.request_id.is_empty()
     {
         return Err(invalid());
@@ -2569,16 +2568,15 @@ pub(super) async fn erase_approved_contact(
     let outcome =
         PrivacyOwnerActionOutcome::record(&attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
             .map_err(|error| worker::Error::RustError(error.code))?;
-    let attempt_state =
-        String::from_utf8(encode_owner_action_attempt_state(&attempt).map_err(|error| {
-            worker::Error::RustError(error.code)
-        })?)
-        .map_err(|_| worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into()))?;
-    let outcome_state =
-        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|error| {
-            worker::Error::RustError(error.code)
-        })?)
-        .map_err(|_| worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into()))?;
+    let attempt_bytes = encode_owner_action_attempt_state(&attempt)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome_bytes = encode_owner_action_outcome_state(&outcome)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let invalid_encoding = || {
+        worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into())
+    };
+    let attempt_state = String::from_utf8(attempt_bytes).map_err(|_| invalid_encoding())?;
+    let outcome_state = String::from_utf8(outcome_bytes).map_err(|_| invalid_encoding())?;
     // The trigger commits the original owner transition, all historical receipt
     // minimization and the canonical outcome in a single transaction.
     let write = bind(

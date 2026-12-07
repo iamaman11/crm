@@ -103,7 +103,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const planReview=useReadAction<Awaited<ReturnType<typeof api.privacy.getPrivacyPlan>>>();
   const contactErasure=useMutation({
     storageKey:"crm.privacy.contact-erasure.pending.v1",
-    lookup:async({resourceId,key},signal)=>(await api.contacts.getContactPoint({
+    lookup:async({resourceId,key},signal)=>(await api.contactPoints.getContactPoint({
       contactPointId:resourceId,receiptIdempotencyKey:key
     },{signal})).confirmedMutation,
     refresh:async()=>{if(selected)await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));}
