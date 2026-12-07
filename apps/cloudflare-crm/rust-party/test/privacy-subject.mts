@@ -220,8 +220,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    && x.ownerModuleId==="crm.contact-points"&&x.resourceVersion===2n));
  assert.equal(preview.body.resources.length,
    preview.body.owners.reduce((sum,owner)=>sum+owner.resourceCount,0));
- assert.deepEqual((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body,
-   preview.body,"Deterministic owner contributions when D1 state is unchanged");
+ const repeatedPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body;
+ assert.ok(preview.body.holdEvaluatedAtUnixNanos>0n);
+ assert.ok(repeatedPreview.holdEvaluatedAtUnixNanos>=preview.body.holdEvaluatedAtUnixNanos);
+ assert.deepEqual({...repeatedPreview,holdEvaluatedAtUnixNanos:preview.body.holdEvaluatedAtUnixNanos},
+   preview.body,"Deterministic owner contributions and hold matching when D1 state is unchanged");
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
    "WHERE tenant_id='tenant-a' AND subject_id='"+ownCaseId+"'"))[0]?.n,
    previewAuditBefore,"Read-only preview must never create an audit write");
