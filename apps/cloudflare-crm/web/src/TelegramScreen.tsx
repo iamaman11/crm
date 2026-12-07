@@ -243,11 +243,13 @@ function useForegroundRefresh(enabled:boolean,reload:()=>Promise<unknown>){
 function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Promise<unknown>}){
   const [cursor,setCursor]=useState("");
   const [text,setText]=useState("");
+  const [searchDraft,setSearchDraft]=useState("");
+  const [search,setSearch]=useState("");
   const conversation=useQuery(useCallback((signal:AbortSignal)=>
     api.telegramInbox.getConversation({conversationId},{signal}),[conversationId]));
   const history=useQuery(useCallback((signal:AbortSignal)=>
-    api.telegramInbox.listMessages({conversationId,page:{pageSize:50,pageToken:cursor}},{signal}),
-    [conversationId,cursor]));
+    api.telegramInbox.listMessages({conversationId,contentQuery:search,page:{pageSize:50,pageToken:cursor}},{signal}),
+    [conversationId,cursor,search]));
   const mutation=useMutation({
     storageKey:"crm.telegram.reply.pending.v1:"+conversationId,
     readOnlyRecovery:true,
@@ -272,16 +274,24 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
     </div>
     <QueryNotice query={conversation}/>
     {current&&<MarkConversationRead key={current.conversationId} conversation={current}
-      disabled={conversation.busy||conversation.stale||history.busy||!!history.error||!!cursor}
+      disabled={conversation.busy||conversation.stale||history.busy||!!history.error||!!cursor||!!search}
       refresh={async()=>{await Promise.all([conversation.reload(),onChanged()]);}}/>}
     {current&&<LinkParty key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
     {current&&<ConversationAssignment key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
+    {current&&<form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(searchDraft.trim());setCursor("");}}>
+      <input aria-label="Поиск сообщений" placeholder="Текст сообщения" maxLength={120} value={searchDraft}
+        onChange={event=>setSearchDraft(event.target.value)}/>
+      <Button type="submit" disabled={history.busy||!searchDraft.trim()}>Найти</Button>
+      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setSearch("");setCursor("");}}>Сбросить</Button>
+    </form>}
     <QueryNotice query={history}/>
     {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={history.busy}
-      onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
-    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>К последним сообщениям</Button>}
+      onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>{search?"Продолжить поиск":"Предыдущие сообщения"}</Button>}
+    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>{search?"К началу поиска":"К последним сообщениям"}</Button>}
     <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item} canReply={canReply} refresh={reload}/>)}</ol>
-    {current&&!history.busy&&!history.error&&entries.length===0&&<p>Нет сообщений на этой странице.</p>}
+    {current&&!history.busy&&!history.error&&entries.length===0&&<p>{search?
+      (history.data?.pageInfo?.nextPageToken?"На этой странице совпадений нет. Продолжите поиск.":"На этой странице совпадений нет. Поиск завершён."):
+      "Нет сообщений на этой странице."}</p>}
     <form className={styles.composer} onSubmit={event=>{
       event.preventDefault();
       if(!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096)return;

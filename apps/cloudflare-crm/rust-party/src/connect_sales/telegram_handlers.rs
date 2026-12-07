@@ -1460,6 +1460,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
             &self.env,
             &self.actor,
             &id,
+            req.content_query,
             req.page.page_token,
             inbox_page_size(req.page.page_size)?,
         )

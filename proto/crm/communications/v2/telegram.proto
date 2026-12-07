@@ -431,6 +431,9 @@ message GetConversationResponse {
 message ListMessagesRequest {
   string conversation_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Literal case-insensitive search of authorized message and local outbox text.
+  // page_size bounds candidate inspection; an empty page may have a continuation.
+  string content_query = 3;
 }
 
 message ListMessagesResponse {

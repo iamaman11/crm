@@ -414,10 +414,19 @@ pub async fn list_messages(
     env: &Env,
     actor: &Actor,
     conversation_id: &ConversationId,
+    content_query: &str,
     page_token: &str,
     limit: u32,
 ) -> Result<Page<TimelineView>> {
     let cursor = Cursor::new(page_token, limit)?;
+    let query = if content_query.is_empty() {
+        None
+    } else {
+        Some(
+            crm_communications::ChannelContentQuery::try_new(content_query)
+                .map_err(|_| OwnerConnectionError::InvalidInput)?,
+        )
+    };
     if let Some(id) = cursor.id {
         let (kind, id) = id
             .split_once(':')
@@ -537,7 +546,15 @@ pub async fn list_messages(
             (None, None, None) if row.message_state == Some(MessageState::Tombstoned) => None,
             _ => return Err(OwnerConnectionError::Storage),
         };
-        items.push(TimelineView { row, body_text });
+        // Cursor is based on inspected rows, even when a page has no hits.
+        // Deleted messages have no searchable text; local outbox remains typed.
+        if query.as_ref().is_none_or(|query| {
+            body_text
+                .as_ref()
+                .is_some_and(|body| query.matches(body.as_str()))
+        }) {
+            items.push(TimelineView { row, body_text });
+        }
     }
     // Decryption yields to the runtime; check live grants again before disclosure.
     get_conversation(env, actor, conversation_id).await?;

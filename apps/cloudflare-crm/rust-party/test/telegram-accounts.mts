@@ -993,8 +993,17 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const replyKey = "telegram-reply-" + randomUUID();
   const replyInput = { conversationId, text: "Synthetic CRM reply",
     precondition: { idempotencyKey: replyKey } };
-  const queued = await fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput);
-  assert.equal(queued.status, 200);
+  const concurrentReplies = await Promise.all([
+    fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput),
+    fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput),
+  ]);
+  assert.ok(concurrentReplies.every(result=>result.status===200));
+  const queued=concurrentReplies.find(result=>result.body.receipt?.replayed===false);
+  assert.ok(queued,"exactly one concurrent request commits");
+  const duplicate=concurrentReplies.find(result=>result.body.receipt?.replayed===true);
+  assert.ok(duplicate,"the other concurrent request recovers the original receipt");
+  assert.equal(duplicate.body.receipt?.originalRequestId,queued.headers.get("x-request-id"));
+  assert.equal(duplicate.body.outboxItem?.outboxId,queued.body.outboxItem?.outboxId);
   receipt(queued.body.receipt, queued, 1n);
   const outboxId = queued.body.outboxItem?.outboxId;
   assert.ok(outboxId);
@@ -1019,6 +1028,23 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(projected.entry.value.actorIdentity, "native-viewer@example.test");
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=? AND state='queued'", outboxId))[0]?.n, 1);
   assert.equal((await fixtureRpcError(dispatch, inbox.queueReply, tenantB, replyInput)).status, 403);
+  const contentQuery="SYNTHETIC CRM REPLY";
+  const contentHit=await fixtureRpc(dispatch,inbox.listMessages,viewer,{
+    conversationId,contentQuery,page:{pageSize:1},
+  });
+  assert.equal(contentHit.body.entries.length,1);
+  assert.equal(contentHit.body.entries[0]?.entry.case,"outboxItem");
+  const contentMiss=await fixtureRpc(dispatch,inbox.listMessages,viewer,{
+    conversationId,contentQuery:"absent literal %_",page:{pageSize:1},
+  });
+  assert.deepEqual(contentMiss.body.entries,[]);
+  assert.ok(contentMiss.body.pageInfo?.nextPageToken,"empty candidate page still advances");
+  const nextMiss=await fixtureRpc(dispatch,inbox.listMessages,viewer,{
+    conversationId,contentQuery:"absent literal %_",page:{pageSize:1,pageToken:contentMiss.body.pageInfo?.nextPageToken},
+  });
+  assert.deepEqual(nextMiss.body.entries,[]);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,tenantB,{conversationId,contentQuery})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,viewer,{conversationId,contentQuery:" ".repeat(121)})).status,400);
 
   // A provider observation can precede its exact acceptance receipt.
   // Never attribute an ordinary Telegram message to an employee by inference.
@@ -1135,6 +1161,9 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(revokeReply.status, 200);
   assert.equal(revokeReply.body.grant?.status, 2);
   assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,viewer,checkInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+    conversationId,text:"Must not queue after revoke",precondition:{idempotencyKey:randomUUID()},
+  })).status,403);
   receipt(revokeReply.body.receipt, revokeReply, 2n);
   assert.equal((await fixtureRpc(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 200,
     "READ remains after REPLY is revoked");
@@ -1161,6 +1190,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   receipt(revokeRead.body.receipt, revokeRead, 2n);
   assert.equal((await fixtureRpcError(dispatch, rpc.getAccountConnectionStatus, viewer, { accountId: activeAccountId })).status, 403);
   assert.equal((await fixtureRpcError(dispatch, inbox.listMessages, viewer, { conversationId })).status, 403);
+  assert.equal((await fixtureRpcError(dispatch, inbox.listMessages, viewer, { conversationId,contentQuery })).status,403);
   assert.equal((await fixtureRpcError(dispatch, inbox.markConversationRead, viewer, markInput)).status, 403);
   assert.equal((await fixtureRpcError(dispatch, inbox.getConversationMutationReceipt, viewer, {
     conversationId, receiptIdempotencyKey: markKey,

@@ -222,16 +222,16 @@ impl EmailDraftContent {
 
 /// A literal case-insensitive query over authorized decrypted observations.
 /// Never use the query as an identity, provider command or persisted index.
-pub struct EmailContentQuery(String);
+pub struct ChannelContentQuery(String);
 
-impl EmailContentQuery {
+impl ChannelContentQuery {
     pub fn try_new(value: &str) -> Result<Self, SdkError> {
         if value.chars().count() > 120 || value.chars().any(char::is_control) {
-            return Err(invalid("COMMUNICATIONS_EMAIL_SEARCH_INVALID"));
+            return Err(invalid("COMMUNICATIONS_CONTENT_SEARCH_INVALID"));
         }
         let value = value.trim();
         if value.is_empty() {
-            return Err(invalid("COMMUNICATIONS_EMAIL_SEARCH_INVALID"));
+            return Err(invalid("COMMUNICATIONS_CONTENT_SEARCH_INVALID"));
         }
         Ok(Self(value.to_lowercase()))
     }
@@ -764,12 +764,12 @@ mod tests {
         assert_eq!(source.as_str(), "Provider/Case-Sensitive");
         assert!(EmailSourceId::try_new("").is_err());
         assert!(EmailSourceId::try_new("source\0other").is_err());
-        let query = EmailContentQuery::try_new("  ПРИВЕТ %_  ").unwrap();
+        let query = ChannelContentQuery::try_new("  ПРИВЕТ %_  ").unwrap();
         assert!(query.matches("Текст: привет %_"));
         assert!(!query.matches("Текст: привет abc"));
-        assert!(EmailContentQuery::try_new(" ").is_err());
-        assert!(EmailContentQuery::try_new("a\nb").is_err());
-        assert!(EmailContentQuery::try_new(&"x".repeat(121)).is_err());
+        assert!(ChannelContentQuery::try_new(" ").is_err());
+        assert!(ChannelContentQuery::try_new("a\nb").is_err());
+        assert!(ChannelContentQuery::try_new(&"x".repeat(121)).is_err());
     }
 
     #[test]

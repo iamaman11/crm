@@ -1363,7 +1363,7 @@ pub async fn list_observations(
         None
     } else {
         Some(
-            crm_communications::EmailContentQuery::try_new(content_query)
+            crm_communications::ChannelContentQuery::try_new(content_query)
                 .map_err(|_| Error::Invalid)?,
         )
     };

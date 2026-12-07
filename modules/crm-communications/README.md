@@ -152,3 +152,9 @@ metadata distinguishes unknown inventory from observed empty inventory, uses
 opaque message-scoped identifiers, and never claims file bytes, scanning,
 download authority or external delivery. The storage fixtures exercise reads,
 not a configured Email ingress adapter.
+
+Telegram conversation history uses the same literal ChannelContentQuery domain
+validation as Email. Search decrypts only an authorized candidate page, includes
+local outbox entries with their existing state, excludes tombstone text, and
+rechecks current read access. Empty candidate pages retain their continuation.
+No plaintext search index or additional search endpoint is introduced.
