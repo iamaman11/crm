@@ -2951,17 +2951,31 @@ pub(super) async fn privacy_scope_inventory(
                 || row.party_version <= 0
                 || ExternalPartyIdentifierDigest::try_from_sha256(&row.external_id_sha256).is_err()
                 || ExternalPartyIdentifierDigest::try_from_sha256(&row.envelope_sha256).is_err()
-                || (row.source_id.as_str(), row.external_id_sha256.as_str(), row.party_version)
-                    <= (after_source.as_str(), after_external.as_str(), after_version)
+                || (
+                    row.source_id.as_str(),
+                    row.external_id_sha256.as_str(),
+                    row.party_version,
+                ) <= (
+                    after_source.as_str(),
+                    after_external.as_str(),
+                    after_version,
+                )
             {
                 return Err(invalid());
             }
             let opaque = format!(
                 "sync-evidence-{}",
-                digest(&json!([
-                    "customer-data-sync-ack/v1", tenant, party_id, row.source_id,
-                    row.external_id_sha256, row.party_version
-                ]).to_string())
+                digest(
+                    &json!([
+                        "customer-data-sync-ack/v1",
+                        tenant,
+                        party_id,
+                        row.source_id,
+                        row.external_id_sha256,
+                        row.party_version
+                    ])
+                    .to_string()
+                )
             );
             resources.push(
                 ScopeResource::new(
