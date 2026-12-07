@@ -234,6 +234,8 @@ message GetPrivacyPlanResponse {
   uint32 held_resource_count = 9;
   bool execution_authorized = 10;
   bool approval_required = 11;
+  bytes approval_retention_digest = 12;
+  optional int64 approved_at_unix_nanos = 13;
 }
 message ApprovePrivacyPlanRequest {
   string case_id = 1;

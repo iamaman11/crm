@@ -290,6 +290,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               <p>Запланированные действия: {planReview.data.plannedActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
               <p>С учётом обязательного сохранения: {planReview.data.retentionActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
               <p>Под действующими Legal Hold: {planReview.data.heldResourceCount}</p>
+              {planReview.data.approvedAtUnixNanos!==undefined&&<p>Квитанция утверждения и повторная проверка Retention сохранены.</p>}
               {selected.status===PrivacyCaseStatus.AWAITING_APPROVAL&&<Button
                 disabled={mutation.busy||mutation.pending||planReview.busy||!!planReview.error}
                 onClick={()=>{const plan=planReview.data;if(plan&&selected.actionPlanId){

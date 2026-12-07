@@ -937,31 +937,54 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .map_err(|failure| failure.connect("GetPrivacyPlan", &self.request_id))?;
         let counts = |actions: Vec<crm_customer_privacy::PlannedPrivacyAction>| {
-            let mut counts = std::collections::BTreeMap::<i32, u32>::new();
+            let mut counts = std::collections::BTreeMap::new();
             for action in actions {
-                *counts.entry(Self::advisory_action(action) as i32).or_default() += 1;
+                let wire = Self::advisory_action(action);
+                counts.entry(wire as i32).or_insert((wire, 0u32)).1 += 1;
             }
-            counts.into_iter().map(|(action, resource_count)| {
-                privacy_wire::PrivacyPlanActionCount {
-                    action: privacy_wire::PrivacyScopeAdvisoryAction::try_from(action)
-                        .expect("canonical advisory action")
-                        .into(),
+            counts
+                .into_values()
+                .map(|(action, resource_count)| privacy_wire::PrivacyPlanActionCount {
+                    action: action.into(),
                     resource_count,
                     ..Default::default()
-                }
-            }).collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
         };
         RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
             privacy_case: Some(Self::convert(&review.case)?).into(),
             plan_digest: review.plan.digest().to_vec(),
             retention_digest: review.retention.digest().to_vec(),
+            approval_retention_digest: review
+                .approved_retention
+                .as_ref()
+                .map(|decision| decision.digest().to_vec())
+                .unwrap_or_default(),
+            approved_at_unix_nanos: review
+                .approved_retention
+                .as_ref()
+                .map(|decision| decision.evaluated_at_unix_nanos()),
             jurisdiction_code: review.plan.lineage().jurisdiction_code().to_owned(),
             policy_version: review.plan.lineage().policy_version().as_str().to_owned(),
             policy_authority_reference: review.authority,
             planned_actions: counts(review.plan.items().iter().map(|item| item.action()).collect()),
-            retention_actions: counts(review.retention.items().iter().map(|item| item.final_action()).collect()),
-            held_resource_count: u32::try_from(review.retention.items().iter().filter(|item| item.legal_hold().is_some()).count())
-                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
+            retention_actions: counts(
+                review
+                    .retention
+                    .items()
+                    .iter()
+                    .map(|item| item.final_action())
+                    .collect(),
+            ),
+            held_resource_count: u32::try_from(
+                review
+                    .retention
+                    .items()
+                    .iter()
+                    .filter(|item| item.legal_hold().is_some())
+                    .count(),
+            )
+            .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
             execution_authorized: false,
             approval_required: review.plan.lineage().approval_required(),
             ..Default::default()

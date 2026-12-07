@@ -719,7 +719,12 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,approveInput)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{
    caseId:planCaseId,receiptIdempotencyKey:approveInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,7n);
- assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.executionAuthorized,false);
+ const approvedRead=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body;
+ assert.equal(approvedRead.executionAuthorized,false);
+ assert.equal(approvedRead.approvalRetentionDigest.length,32);
+ assert.ok((approvedRead.approvedAtUnixNanos??0n)>0n);
+ assert.deepEqual(approvedRead.planDigest,planRead.planDigest);
+ assert.deepEqual(approvedRead.retentionActions,planRead.retentionActions);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
  console.log(JSON.stringify({event:"crm.native-w8-privacy-plan-approval",result:"PASS",immutable_plan:true,live_hold:true,atomic_audit:true,replay:true,owner_mutation:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-immutable-plan",result:"PASS",approval_required:true,atomic_audit:true,replay:true,owner_mutation:false}));
