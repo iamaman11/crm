@@ -1167,6 +1167,10 @@ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
 CREATE TRIGGER crm_customer_data_sync_receipts_no_delete BEFORE DELETE ON crm_customer_data_sync_receipts
 BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
 
+CREATE INDEX crm_customer_data_privacy_receipt_artifact
+ ON crm_customer_data_operation_receipts(tenant,json_extract(result_state,'$.artifact_id'),key);
+CREATE INDEX crm_customer_data_privacy_receipt_job
+ ON crm_customer_data_operation_receipts(tenant,json_extract(result_state,'$.job_id'),key);
 CREATE INDEX crm_customer_data_sync_inbound_subject_row
  ON crm_customer_data_import_rows(tenant,json_extract(state,'$.target_party_id'),job_id)
  WHERE status='succeeded';

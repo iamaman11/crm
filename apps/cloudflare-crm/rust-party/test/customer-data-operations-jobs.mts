@@ -914,7 +914,8 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(preview.complete,false);
   const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
   assert.ok(owner?.partial);
-  assert.equal(owner.resourceCount,13);
+  // Exact counts include independently checked shared references and receipts below.
+  assert.ok(owner.resourceCount>13);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
   // Source evidence belongs to the original Parties owner, not the shared
   // CSV artifact. Independently derive opaque references from native D1 keys.
@@ -966,7 +967,25 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(rawRows.map(row=>row.resourceId).sort(),sourceJobs.map(id=>sourceRowRef(id,1)).sort());
   assert.ok(!rawRows.some(row=>sourceJobs.some(id=>[2,3].some(position=>sourceRowRef(id,position)===row.resourceId))));
   assert.ok(!preview.resources.some(row=>[unvalidatedArtifact,unvalidatedJob.importJobId].includes(row.resourceId)));
+  const sharedRef=(party:string,kind:string,identity:string)=>"data-evidence-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-subject-shared-reference/v1",tenant,party,kind,identity
+  ])).digest("hex");
+  const sourceArtifacts=[artifactId,secondArtifact,conflictArtifact,unvalidatedArtifact];
+  const receiptRows=await sql("SELECT key,operation,json_extract(result_state,'$.job_id') AS job_id,"+
+    "json_extract(result_state,'$.artifact_id') AS artifact_id FROM crm_customer_data_operation_receipts WHERE tenant=?",tenant);
+  const ownReceipts=receiptRows.filter(row=>
+    (String(row.operation).startsWith("source.")&&sourceArtifacts.includes(String(row.artifact_id)))||
+    (String(row.operation).startsWith("import.")&&sourceJobs.includes(String(row.job_id)))||
+    (String(row.operation).startsWith("export.")&&row.job_id===exportJob.exportJobId));
+  assert.ok(ownReceipts.length>0);
+  assert.equal(owner.resourceCount,13+sourceJobs.length+sourceArtifacts.length+ownReceipts.length);
   assert.deepEqual(resources.map(row=>({type:row.resourceType,id:row.resourceId,version:Number(row.resourceVersion)})).sort(sortEvidence),[
+    ...[job,preparedJob,conflictJob,unvalidatedJob].map(j=>({type:"crm.customer-data-operations.import-job-reference",
+      id:sharedRef(ownParty,"import-job-reference",j.importJobId),version:Number(j.version)})),
+    ...sourceArtifacts.map(id=>({type:"crm.customer-data-operations.source-artifact-reference",
+      id:sharedRef(ownParty,"source-artifact-reference",id),version:1})),
+    ...ownReceipts.map(row=>({type:"crm.customer-data-operations.operation-receipt-reference",
+      id:sharedRef(ownParty,"operation-receipt-reference",String(row.key)),version:1})),
     ...sourceJobs.map(id=>({type:"crm.customer-data-operations.import-source-row",id:sourceRowRef(id,1),version:1})),
     {type:"crm.customer-data-operations.export-execution-outcome",id:String(ownExecution.outcome_id),version:1},
     {type:"crm.customer-data-operations.export-execution-stage",id:String(ownExecution.stage_id),version:1},
@@ -982,6 +1001,9 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
       "customer-data-sync-ack/v1",tenant,ownParty,sourceId,ownOutbound.externalIdSha256,Number(ownOutbound.partyVersion)
     ])).digest("hex"),version:Number(ownOutbound.partyVersion)},
   ].sort(sortEvidence));
+  assert.ok(!resources.some(row=>ownReceipts.some(receipt=>row.resourceId===receipt.key||
+    row.resourceId===sharedRef(String(other.party_id),"operation-receipt-reference",String(receipt.key)))));
+  assert.ok(resources.filter(row=>row.resourceType.endsWith("-reference")).every(row=>row.evidenceClass==="immutable_required_evidence"));
   assert.ok(!resources.some(row=>preparedRows.some(p=>p.party_id!==ownParty&&p.row_id===row.resourceId)));
   assert.ok(!resources.some(row=>conflictRows.slice(1).some(p=>p.row_id===row.resourceId)));
   assert.ok(!preview.resources.some(row=>[conflictArtifact,conflictJob.importJobId].includes(row.resourceId)));

@@ -2959,6 +2959,192 @@ fn privacy_export_execution_inventory(
     Ok(resources)
 }
 
+// A shared job or artifact can be linked to a subject without granting
+// access to that shared object. The reference has its own subject coordinate.
+struct PrivacySourceInventory {
+    resources: Vec<crm_customer_privacy::ScopeResource>,
+    pages: u32,
+    digest: [u8; 32],
+    jobs: BTreeMap<String, u64>,
+    artifacts: BTreeSet<String>,
+}
+
+fn privacy_shared_reference(
+    tenant: &str,
+    party_id: &str,
+    kind: &str,
+    identity: &str,
+    version: u64,
+    retention: &crm_module_sdk::RetentionPolicyId,
+) -> Result<crm_customer_privacy::ScopeResource> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId};
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_REFERENCE_INVALID".into());
+    let opaque = format!(
+        "data-evidence-{}",
+        digest(
+            &json!([
+                "customer-data-subject-shared-reference/v1",
+                tenant,
+                party_id,
+                kind,
+                identity
+            ])
+            .to_string()
+        )
+    );
+    ScopeResource::new(
+        format!("crm.customer-data-operations.{kind}"),
+        RecordId::try_new(opaque).map_err(|_| invalid())?,
+        version,
+        DataClass::Personal,
+        EvidenceClass::ImmutableRequiredEvidence,
+        retention.clone(),
+    )
+    .map_err(|_| invalid())
+}
+
+#[derive(Deserialize)]
+struct PrivacyOperationReceipt {
+    key: String,
+    operation: String,
+    digest: String,
+    result_state: String,
+    original_request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivacyReceiptTarget {
+    artifact_id: Option<String>,
+    job_id: Option<String>,
+    next_row_position: Option<u32>,
+    checkpoint: Option<u32>,
+}
+
+async fn privacy_shared_operation_receipts(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    source: &PrivacySourceInventory,
+    exports: &BTreeSet<String>,
+    retention: &crm_module_sdk::RetentionPolicyId,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32, [u8; 32])> {
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_RECEIPT_INVALID".into());
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    let mut evidence = Sha256::new();
+    evidence.update(b"customer-data-privacy-operation-receipts/v1");
+    let mut after = String::new();
+    let jobs = serde_json::to_string(&source.jobs.keys().collect::<Vec<_>>())
+        .map_err(|_| invalid())?;
+    let artifacts = serde_json::to_string(&source.artifacts).map_err(|_| invalid())?;
+    let exports_json = serde_json::to_string(exports).map_err(|_| invalid())?;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT key,operation,digest,result_state,original_request_id
+             FROM crm_customer_data_operation_receipts
+             WHERE tenant=? AND key>? AND (
+                (operation IN ('source.artifact.create','source.chunk.append','source.artifact.finalize')
+                 AND json_extract(result_state,'$.artifact_id') IN (SELECT value FROM json_each(?)))
+                OR (operation LIKE 'import.%'
+                 AND json_extract(result_state,'$.job_id') IN (SELECT value FROM json_each(?)))
+                OR (operation LIKE 'export.%'
+                 AND json_extract(result_state,'$.job_id') IN (SELECT value FROM json_each(?))))
+             ORDER BY key LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(&after),
+                JsValue::from_str(&artifacts),
+                JsValue::from_str(&jobs),
+                JsValue::from_str(&exports_json),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacyOperationReceipt>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let target: PrivacyReceiptTarget =
+                serde_json::from_str(&row.result_state).map_err(|_| invalid())?;
+            let valid = match row.operation.as_str() {
+                "source.artifact.create" | "source.chunk.append" | "source.artifact.finalize" => {
+                    target
+                        .artifact_id
+                        .as_ref()
+                        .is_some_and(|id| source.artifacts.contains(id))
+                        && target.job_id.is_none()
+                        && target.next_row_position.is_none()
+                        && target.checkpoint.is_none()
+                }
+                "import.job.create" | "import.validation.finalize" | "import.job.cancel" => {
+                    target
+                        .job_id
+                        .as_ref()
+                        .is_some_and(|id| source.jobs.contains_key(id))
+                        && target.artifact_id.is_none()
+                        && target.next_row_position.is_none()
+                        && target.checkpoint.is_none()
+                }
+                "import.rows.validate" | "import.execution.start" => {
+                    target
+                        .job_id
+                        .as_ref()
+                        .is_some_and(|id| source.jobs.contains_key(id))
+                        && target.artifact_id.is_none()
+                        && match row.operation.as_str() {
+                            "import.rows.validate" => {
+                                target.next_row_position.is_some_and(|position| position > 0)
+                                    && target.checkpoint.is_none()
+                            }
+                            _ => target.checkpoint.is_some() && target.next_row_position.is_none(),
+                        }
+                }
+                "export.job.create" | "export.job.cancel" | "export.execution.start" => {
+                    target.job_id.as_ref().is_some_and(|id| exports.contains(id))
+                        && target.artifact_id.is_none()
+                        && target.next_row_position.is_none()
+                        && (target.checkpoint.is_some()
+                            == (row.operation == "export.execution.start"))
+                }
+                _ => false,
+            };
+            if !valid
+                || row.key <= after
+                || row.original_request_id.is_empty()
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.digest).is_err()
+            {
+                return Err(invalid());
+            }
+            resources.push(privacy_shared_reference(
+                tenant,
+                party_id,
+                "operation-receipt-reference",
+                &row.key,
+                1,
+                retention,
+            )?);
+            evidence.update(
+                serde_json::to_vec(&(
+                    &row.key,
+                    &row.operation,
+                    &row.digest,
+                    &row.result_state,
+                    &row.original_request_id,
+                ))
+                .map_err(|_| invalid())?,
+            );
+            after = row.key;
+        }
+        if terminal {
+            break;
+        }
+    }
+    Ok((resources, pages, evidence.finalize().into()))
+}
+
 /// Re-enter the original immutable CSV/parser/mapping boundary for every
 /// job belonging to a confirmed source identity. Includes rows before
 /// validation without assigning a Party from a name or a proposed target.
@@ -2967,7 +3153,7 @@ async fn privacy_source_row_inventory(
     db: &D1Database,
     tenant: &str,
     party_id: &str,
-) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32, [u8; 32])> {
+) -> Result<PrivacySourceInventory> {
     use crm_customer_privacy::{EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
 
@@ -3023,7 +3209,9 @@ async fn privacy_source_row_inventory(
         RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let mut resources = Vec::new();
     let mut evidence = Sha256::new();
-    evidence.update(b"customer-data-privacy-source-rows/v1");
+    evidence.update(b"customer-data-privacy-source-rows/v2");
+    let mut subject_jobs = BTreeMap::new();
+    let mut subject_artifacts = BTreeSet::new();
     for (source_id, digests) in bindings {
         let mut after_job = String::new();
         loop {
@@ -3064,6 +3252,7 @@ async fn privacy_source_row_inventory(
                 if parsed.row_count() != job.source().row_count() {
                     return Err(invalid());
                 }
+                let before_rows = resources.len();
                 if let Some(column) = job.mapping().source_external_id_column() {
                     for source_row in parsed.rows() {
                         let Some(value) = source_row.columns.get(column) else {
@@ -3101,6 +3290,13 @@ async fn privacy_source_row_inventory(
                         );
                     }
                 }
+                if resources.len() != before_rows {
+                    let version = u64::try_from(job.version()).map_err(|_| invalid())?;
+                    if version == 0 || subject_jobs.insert(row.id.clone(), version).is_some() {
+                        return Err(invalid());
+                    }
+                    subject_artifacts.insert(row.artifact_id.clone());
+                }
                 evidence.update(
                     serde_json::to_vec(&(
                         &source_id,
@@ -3117,7 +3313,13 @@ async fn privacy_source_row_inventory(
             }
         }
     }
-    Ok((resources, pages, evidence.finalize().into()))
+    Ok(PrivacySourceInventory {
+        resources,
+        pages,
+        digest: evidence.finalize().into(),
+        jobs: subject_jobs,
+        artifacts: subject_artifacts,
+    })
 }
 
 /// A deliberately partial, reference-only inventory. Completed import rows,
@@ -3259,10 +3461,30 @@ pub(super) async fn privacy_scope_inventory(
         }
     }
     let import_cursor = (after_job, after_position);
-    let (source_rows, source_pages, source_digest) =
-        privacy_source_row_inventory(db, tenant, party_id).await?;
-    resources.extend(source_rows);
-    pages = pages.checked_add(source_pages).ok_or_else(invalid)?;
+    let mut source = privacy_source_row_inventory(db, tenant, party_id).await?;
+    resources.append(&mut source.resources);
+    pages = pages.checked_add(source.pages).ok_or_else(invalid)?;
+    for (job_id, version) in &source.jobs {
+        resources.push(privacy_shared_reference(
+            tenant,
+            party_id,
+            "import-job-reference",
+            job_id,
+            *version,
+            &import_retention,
+        )?);
+    }
+    for artifact in &source.artifacts {
+        resources.push(privacy_shared_reference(
+            tenant,
+            party_id,
+            "source-artifact-reference",
+            artifact,
+            1,
+            &import_retention,
+        )?);
+    }
+    let mut subject_exports = BTreeSet::new();
     let mut after_job = String::new();
     loop {
         // Original export selection has UNIQUE(tenant,job_id,party_id).
@@ -3318,6 +3540,7 @@ pub(super) async fn privacy_scope_inventory(
                 &item,
                 row.execution,
             )?);
+            subject_exports.insert(row.job_id.clone());
             after_job = row.job_id;
         }
         if terminal {
@@ -3410,12 +3633,24 @@ pub(super) async fn privacy_scope_inventory(
                     .map_err(|_| invalid())?,
                 );
             }
+            subject_exports.insert(row.id.clone());
             after_job = row.id;
         }
         if terminal {
             break;
         }
     }
+    let (operation_receipts, receipt_pages, receipt_digest) = privacy_shared_operation_receipts(
+        db,
+        tenant,
+        party_id,
+        &source,
+        &subject_exports,
+        &import_retention,
+    )
+    .await?;
+    resources.extend(operation_receipts);
+    pages = pages.checked_add(receipt_pages).ok_or_else(invalid)?;
     // Sync journals are immutable operational evidence. Inbound checkpoints
     // are shared across a job: disclose only a subject-specific opaque
     // reference, never the source cursor or the shared job/artifact itself.
@@ -3651,11 +3886,12 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "customer-data-subject-reference-preview-v5",
+            "customer-data-subject-reference-preview-v6",
             tenant,
             party_id,
             import_cursor,
-            source_digest,
+            source.digest,
+            receipt_digest,
             selection_cursor,
             after_job,
             (inbound_after_source, inbound_after_sequence),
