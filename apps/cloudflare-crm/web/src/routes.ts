@@ -49,7 +49,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -252,10 +252,13 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     }
     const ids=params.getAll("conversationId"),id=ids[0]??"";
     const parties=params.getAll("partyId"),partyId=parties[0]??"";
-    if([...params.keys()].some(key=>key!=="conversationId"&&key!=="partyId")||ids.length>1||parties.length>1||
-      (ids.length>0&&!validTeamId(id))||(parties.length>0&&!validTeamId(partyId)))
+    const entries=params.getAll("entryKey"),entryKey=entries[0]??"";
+    const entryId=entryKey.startsWith("message:")?entryKey.slice(8):entryKey.startsWith("outbox:")?entryKey.slice(7):"";
+    if([...params.keys()].some(key=>!["conversationId","partyId","entryKey"].includes(key))||ids.length>1||parties.length>1||entries.length>1||
+      (ids.length>0&&!validTeamId(id))||(parties.length>0&&!validTeamId(partyId))||
+      (entries.length>0&&(!id||!validTeamId(entryId))))
       return {kind:"not-found",path:source};
-    return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{})};
+    return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{}),...(entryKey?{telegramEntryKey:entryKey}:{})};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -483,10 +486,11 @@ export function documentsHref(accountId:string,source?:{kind:CommercialSourceKin
   return "#documents"+(params.size?"?"+params.toString():"");
 }
 
-export function telegramHref({conversationId,partyId}:{conversationId?:string;partyId?:string}):string {
+export function telegramHref({conversationId,partyId,entryKey}:{conversationId?:string;partyId?:string;entryKey?:string}):string {
   const params=new URLSearchParams();
   if(conversationId)params.set("conversationId",conversationId);
   if(partyId)params.set("partyId",partyId);
+  if(entryKey)params.set("entryKey",entryKey);
   return "#telegram"+(params.size?"?"+params.toString():"");
 }
 

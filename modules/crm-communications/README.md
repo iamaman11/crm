@@ -202,3 +202,16 @@ of the original owner records; the original claim/send triggers remain final.
 This prevents a stale authorization from indefinitely obstructing the queue,
 without treating an expired lease as revoked authorization or touching started
 and uncertain provider effects.
+
+The common Inbox offers a separate literal content search across accessible
+Telegram messages and local outbox entries, stored Email observations and
+local drafts. It selects a single chronological keyset candidate page before
+fetching encrypted payloads, reuses the existing channel decoders, and checks
+all inspected identities and versions again in one live D1 read before
+returning hits or a cursor. Empty pages may continue. Telegram hits open an
+exact scoped history entry (with an action to return to the whole dialog);
+Email hits open the exact observation in its thread or local draft. Metadata
+search remains unchanged. No search terms or decrypted text are persisted or
+put in routes. Party-filtered search uses the same explicit associations as
+the existing Inbox; unassociated Email observations are not inferred to belong
+to a Party from sender names or addresses.
