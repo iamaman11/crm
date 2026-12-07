@@ -501,28 +501,28 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    target:draftInput.target,verifiedContactPointId:ownEmail,affirmativeAuthorization:true,
    precondition:{idempotencyKey:"enrichment-own-authorization-create"}
  };
- await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,viewer,authorizedInput,403);
- await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,tenantB,authorizedInput,404);
- await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,knownService,authorizedInput,403);
- await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{...authorizedInput,affirmativeAuthorization:false},400);
- await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{...authorizedInput,verifiedContactPointId:"nonexistent-contact"},403);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichment,viewer,authorizedInput,403);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichment,tenantB,authorizedInput,404);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichment,knownService,authorizedInput,403);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichment,admin,{...authorizedInput,affirmativeAuthorization:false},400);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichment,admin,{...authorizedInput,verifiedContactPointId:"nonexistent-contact"},403);
  const beforeOwnFailure=await draftCounts();
  await sql("CREATE TRIGGER fixture_fail_own_enrichment BEFORE INSERT ON crm_audit "+
    "WHEN NEW.action='customer_enrichment.request.own_authorized_create' BEGIN SELECT RAISE(ABORT,'fixture authorization audit failure'); END");
  try{
-   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,authorizedInput,503),
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.createOwnEnrichment,admin,authorizedInput,503),
      "ENRICHMENT_REQUEST_WRITE_UNCONFIRMED");
    assert.deepEqual(await draftCounts(),beforeOwnFailure);
  }finally{await sql("DROP TRIGGER fixture_fail_own_enrichment");}
- const ownRequest=(await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,authorizedInput)).body;
+ const ownRequest=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,authorizedInput)).body;
  assert.ok(ownRequest.draft);
  assert.equal(ownRequest.draft.status,"queued");
  assert.equal(ownRequest.draft.ownAuthorizationRecorded,true);
  assert.equal(ownRequest.draft.policyApproved,false);
  assert.equal(ownRequest.draft.providerExecutionAvailable,false);
  assert.notEqual(ownRequest.draft.requestId,activeDraft.requestId);
- assert.equal((await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,authorizedInput)).body.receipt?.replayed,true);
- assert.equal((await fixtureRpcError(dispatch,methods.createOwnEnrichmentRequest,admin,{
+ assert.equal((await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,authorizedInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,target:{...authorizedInput.target,purposeCode:"due_diligence"}})).body.code,"aborted");
  const ownId=ownRequest.draft.requestId;
  const [ownStored]=await sql("SELECT authorization_contact_id,authorization_contact_version,"+
@@ -557,7 +557,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
  const closedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:ownId})).body;
  assert.equal(closedCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.REQUEST_CLOSED);
- const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{
+ const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;
  assert.ok(secondOwn);

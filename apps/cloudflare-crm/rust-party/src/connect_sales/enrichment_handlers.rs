@@ -202,7 +202,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
     }
 
     #[worker::send]
-    async fn create_own_enrichment_request(
+    async fn create_own_enrichment(
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, enrichment_wire::CreateOwnEnrichmentRequest>,
@@ -245,7 +245,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         )
         .await
         .map_err(|_| ConnectError::unavailable("ENRICHMENT_REQUEST_WRITE_UNAVAILABLE"))?
-        .map_err(|failure| failure.connect("CreateOwnEnrichmentRequest", &self.request_id))?;
+        .map_err(|failure| failure.connect("CreateOwnEnrichment", &self.request_id))?;
         RpcResponse::ok(enrichment_wire::CreateOwnEnrichmentResponse {
             draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
             receipt: Some(self.draft_receipt(&saved)).into(),

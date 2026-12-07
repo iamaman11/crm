@@ -229,7 +229,7 @@ message ListEnrichmentDraftsResponse {
 }
 
 service EnrichmentConfigurationService {
-  rpc CreateOwnEnrichmentRequest(CreateOwnEnrichmentRequest) returns (CreateOwnEnrichmentResponse) {
+  rpc CreateOwnEnrichment(CreateOwnEnrichmentRequest) returns (CreateOwnEnrichmentResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc CreateEnrichmentDraft(CreateEnrichmentDraftRequest) returns (CreateEnrichmentDraftResponse) {

@@ -913,7 +913,7 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
-        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/CreateOwnEnrichmentRequest",
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/CreateOwnEnrichment",
         RpcPolicy {
             permission: RpcPermission::Write,
         },

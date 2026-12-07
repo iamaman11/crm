@@ -114,7 +114,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
           e.preventDefault();const data=new FormData(e.currentTarget);
           const v=requestPreview.data!;
           draftMutation.changed();
-          void draftMutation.runIntent(()=>prepareMutation(api.enrichment.createOwnEnrichmentRequest,{
+          void draftMutation.runIntent(()=>prepareMutation(api.enrichment.createOwnEnrichment,{
             target:{partyId:v.partyId,expectedPartyVersion:v.currentPartyVersion,
               providerProfileVersionId:v.providerProfileVersionId,mappingVersionId:v.mappingVersionId,purposeCode:v.purposeCode},
             verifiedContactPointId:field(data,"verifiedContactPointId"),affirmativeAuthorization:data.get("authorization")==="on",
