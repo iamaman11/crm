@@ -2999,12 +2999,12 @@ async fn privacy_source_row_inventory(
         for binding in page {
             if binding.party_version <= 0
                 || SourceSystemId::try_new(binding.source_id.clone()).is_err()
-                || ExternalPartyIdentifierDigest::try_from_sha256(
-                    &binding.external_id_sha256,
-                )
-                .is_err()
-                || (binding.source_id.as_str(), binding.external_id_sha256.as_str())
-                    <= (after_source.as_str(), after_external.as_str())
+                || ExternalPartyIdentifierDigest::try_from_sha256(&binding.external_id_sha256)
+                    .is_err()
+                || (
+                    binding.source_id.as_str(),
+                    binding.external_id_sha256.as_str(),
+                ) <= (after_source.as_str(), after_external.as_str())
             {
                 return Err(invalid());
             }
@@ -3019,8 +3019,8 @@ async fn privacy_source_row_inventory(
             break;
         }
     }
-    let retention = RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID)
-        .map_err(|_| invalid())?;
+    let retention =
+        RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let mut resources = Vec::new();
     let mut evidence = Sha256::new();
     evidence.update(b"customer-data-privacy-source-rows/v1");
@@ -3126,7 +3126,6 @@ async fn privacy_source_row_inventory(
 /// have subject references, as do exact confirmed source rows. Unbound
 /// uploads and unresolved identities remain outside scope. Only a
 /// subject-bound export job and artifact may be emitted in their entirety.
-
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
