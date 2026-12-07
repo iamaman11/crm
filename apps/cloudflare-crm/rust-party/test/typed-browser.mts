@@ -3011,6 +3011,42 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Колонка имени",{exact:true})).toBeEnabled();
    assert.deepEqual(await sql("SELECT state,version FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",tenantA,durableImportJobId),beforeMappingReuse);
    checkpoint("W8 immutable import mapping reuse after reload, exact version selected, editable new draft leaves original D1 unchanged");
+   // Real browser: lose the successful inbound mutation response, reload, and
+   // recover through the immutable owner receipt without a second write.
+   const syncPanel=page.locator('section[aria-label="Внутренняя синхронизация"]');
+   await expect(syncPanel.getByText(/Входной checkpoint: 0/)).toBeVisible();
+   await syncPanel.getByLabel("SHA-256 нового входного курсора",{exact:true}).fill("a".repeat(64));
+   const syncCommitRoute="**"+fixtureRpcPath(CustomerDataOperationsService.method.commitInboundSyncCheckpoint);
+   let syncCommitCalls=0;
+   let syncOriginalRequestId="";
+   const loseSyncResponse=async(route:Route)=>{
+     syncCommitCalls++;
+     const committed=await route.fetch();
+     recordResponse(committed);
+     await assertMutation(committed,"CommitInboundSyncCheckpoint");
+     syncOriginalRequestId=string((await committed.headers())["x-request-id"]);
+     await route.abort("failed");
+   };
+   await page.route(syncCommitRoute,loseSyncResponse);
+   await syncPanel.locator("p").filter({hasText:durableImportJobId})
+     .getByRole("button",{name:"Принять завершённое задание в checkpoint",exact:true}).click();
+   await syncPanel.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
+   const syncMarker=await pendingMarker("crm.data.sync.pending.v1");
+   assert.equal(syncMarker.resourceId,browserSourceId);
+   assert.equal(syncMarker.expectedVersion,"0");
+   assert.deepEqual(Object.keys(syncMarker).sort(),["expectedVersion","key","resourceId"]);
+   await reloadAfterPending();
+   await syncPanel.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+   await expect(syncPanel.getByRole("heading",{name:/Сохранено ранее. Подтверждение найдено/}))
+     .toContainText(syncOriginalRequestId);
+   assert.equal(syncCommitCalls,1);
+   await page.unroute(syncCommitRoute,loseSyncResponse);
+   await expect(syncPanel.getByText(/Входной checkpoint: 1/)).toBeVisible();
+   assert.equal(number(record((await sql("SELECT COUNT(*) AS n FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=?",
+     tenantA,browserSourceId))[0]).n),1);
+   assert.equal(number(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action='customer_data.sync.inbound.commit' AND subject_id=?",
+     tenantA,durableImportJobId))[0]).n),1);
+   checkpoint("W8 sync inbound lost response, reload, original receipt readback and exactly one D1 journal/audit write");
 
    // The DataScreen export is also a persisted job: resume bounded batches and
    // download only the immutable, checksum-verified artifact.

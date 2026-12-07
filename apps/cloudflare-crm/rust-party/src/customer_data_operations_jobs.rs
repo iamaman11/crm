@@ -3141,13 +3141,18 @@ pub(super) async fn sync_receipt_proof(
         db,
         "SELECT i.sequence AS resource_version,r.original_request_id
          FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_inbound i
-           ON i.tenant=r.tenant AND i.idem_key=r.key AND i.idem_digest=r.digest
+           ON i.tenant=r.tenant AND i.source_id=json_extract(r.state,'$.source_id')
+           AND i.sequence=json_extract(r.state,'$.sequence')
+           AND i.idem_key=r.key AND i.idem_digest=r.digest
            AND i.request_id=r.original_request_id
          WHERE r.tenant=? AND r.key=? AND i.source_id=?
          UNION ALL
          SELECT o.party_version AS resource_version,r.original_request_id
          FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_outbound o
-           ON o.tenant=r.tenant AND o.idem_key=r.key AND o.idem_digest=r.digest
+           ON o.tenant=r.tenant AND o.source_id=json_extract(r.state,'$.source_id')
+           AND o.external_id_sha256=json_extract(r.state,'$.external_id_sha256')
+           AND o.party_version=json_extract(r.state,'$.party_version')
+           AND o.idem_key=r.key AND o.idem_digest=r.digest
            AND o.request_id=r.original_request_id
          WHERE r.tenant=? AND r.key=? AND o.source_id=?",
         &[
