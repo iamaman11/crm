@@ -641,26 +641,33 @@ pub(super) async fn create_request_draft(
         .map_err(|_| worker::Error::RustError("ENRICHMENT_TENANT_INVALID".into()))?;
     let requested_by = ActorId::try_new(actor.identity.clone())
         .map_err(|_| worker::Error::RustError("ENRICHMENT_ACTOR_INVALID".into()))?;
-    let value = match (|| {
-        EnrichmentRequest::create(EnrichmentRequestDraft {
-            tenant_id,
-            requested_by,
-            idempotency_key: IdempotencyKey::try_new(key.to_owned())?,
-            target: preview.target,
-            provider_profile_version_id: preview.profile.version_id().clone(),
-            mapping_version_id: preview.mapping.version_id().clone(),
-            requested_fields: vec![TargetField::PartyDisplayName],
-            policy_evidence: RequestPolicyEvidence::try_new(
-                input.purpose,
-                "not_assessed",
-                None,
-                "1.0.0",
-            )?,
-            created_at_unix_ms: now,
-            deadline_at_unix_ms: now + 86_400_000,
-            expires_at_unix_ms: now + 86_400_000,
-        })
-    })() {
+    let idempotency_key = match IdempotencyKey::try_new(key.to_owned()) {
+        Ok(value) => value,
+        Err(_) => {
+            return Ok(Err(Failure::domain(
+                "IDEMPOTENCY_KEY_INVALID",
+                ErrorCode::InvalidArgument,
+            )));
+        }
+    };
+    let policy_evidence =
+        match RequestPolicyEvidence::try_new(input.purpose, "not_assessed", None, "1.0.0") {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument))),
+        };
+    let value = match EnrichmentRequest::create(EnrichmentRequestDraft {
+        tenant_id,
+        requested_by,
+        idempotency_key,
+        target: preview.target,
+        provider_profile_version_id: preview.profile.version_id().clone(),
+        mapping_version_id: preview.mapping.version_id().clone(),
+        requested_fields: vec![TargetField::PartyDisplayName],
+        policy_evidence,
+        created_at_unix_ms: now,
+        deadline_at_unix_ms: now + 86_400_000,
+        expires_at_unix_ms: now + 86_400_000,
+    }) {
         Ok(value) => value,
         Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument))),
     };
