@@ -3155,6 +3155,7 @@ async fn privacy_source_row_inventory(
     db: &D1Database,
     tenant: &str,
     party_id: &str,
+    before: &PrivacyDataCensus,
 ) -> Result<PrivacySourceInventory> {
     use crm_customer_privacy::{EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
@@ -3170,38 +3171,6 @@ async fn privacy_source_row_inventory(
     let invalid =
         || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SOURCE_EVIDENCE_INVALID".into());
     let mut pages = 0u32;
-    #[derive(Deserialize)]
-    struct SourceCensus {
-        jobs: u64,
-        job_versions: u64,
-        unbound: u64,
-        artifacts: u64,
-        artifact_chunks: u64,
-        bindings: u64,
-        binding_versions: u64,
-    }
-    // Read the same owner roots independently of paged joins. Only a
-    // completeness flag is exposed, not other subjects' counts or IDs.
-    let census = || async {
-        bind(
-            db,
-            "SELECT
-             (SELECT COUNT(*) FROM crm_customer_data_import_jobs WHERE tenant=?1) AS jobs,
-             (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_import_jobs WHERE tenant=?1) AS job_versions,
-             (SELECT COUNT(*) FROM crm_customer_data_source_artifacts a
-               WHERE a.tenant=?1 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_import_jobs j
-                 WHERE j.tenant=a.tenant AND j.artifact_id=a.id)) AS unbound,
-             (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1) AS artifacts,
-             (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks,
-             (SELECT COUNT(*) FROM crm_party_source_identities WHERE tenant=?1) AS bindings,
-             (SELECT COALESCE(SUM(party_version),0) FROM crm_party_source_identities WHERE tenant=?1) AS binding_versions",
-            &[JsValue::from_str(tenant)],
-        )?
-        .first::<SourceCensus>(None)
-        .await?
-        .ok_or_else(invalid)
-    };
-    let before = census().await?;
     let mut unresolved_source_data = before.unbound > 0;
     let mut observed_jobs = 0u64;
     let mut observed_versions = 0u64;
@@ -3330,17 +3299,7 @@ async fn privacy_source_row_inventory(
             break;
         }
     }
-    let after = census().await?;
-    if before.jobs != after.jobs
-        || before.job_versions != after.job_versions
-        || before.unbound != after.unbound
-        || before.artifacts != after.artifacts
-        || before.artifact_chunks != after.artifact_chunks
-        || before.bindings != after.bindings
-        || before.binding_versions != after.binding_versions
-        || observed_jobs != after.jobs
-        || observed_versions != after.job_versions
-    {
+    if observed_jobs != before.jobs || observed_versions != before.job_versions {
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_PRIVACY_SOURCE_INVENTORY_CHANGED".into(),
         ));
@@ -3353,6 +3312,68 @@ async fn privacy_source_row_inventory(
         jobs: subject_jobs,
         artifacts: subject_artifacts,
         unresolved_source_data,
+    })
+}
+
+// Independent roots, not joined projection counts. All versioned owner
+// records advance monotonically; immutable evidence only grows. Do not
+// expose other subjects' counts in the scope or its public digest.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct PrivacyDataCensus {
+    jobs: u64,
+    job_versions: u64,
+    unbound: u64,
+    artifacts: u64,
+    finalized_artifacts: u64,
+    artifact_chunks: u64,
+    bindings: u64,
+    binding_versions: u64,
+    import_rows: u64,
+    import_row_versions: u64,
+    export_jobs: u64,
+    export_job_versions: u64,
+    selections: u64,
+    stages: u64,
+    outcomes: u64,
+    export_chunks: u64,
+    receipts: u64,
+    inbound: u64,
+    outbound: u64,
+    sync_receipts: u64,
+}
+
+async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDataCensus> {
+    bind(
+        db,
+        "SELECT
+         (SELECT COUNT(*) FROM crm_customer_data_import_jobs WHERE tenant=?1) AS jobs,
+         (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_import_jobs WHERE tenant=?1) AS job_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_source_artifacts a
+           WHERE a.tenant=?1 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_import_jobs j
+             WHERE j.tenant=a.tenant AND j.artifact_id=a.id)) AS unbound,
+         (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1) AS artifacts,
+         (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1 AND finalized=1) AS finalized_artifacts,
+         (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks,
+         (SELECT COUNT(*) FROM crm_party_source_identities WHERE tenant=?1) AS bindings,
+         (SELECT COALESCE(SUM(party_version),0) FROM crm_party_source_identities WHERE tenant=?1) AS binding_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_import_rows WHERE tenant=?1) AS import_rows,
+         (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_import_rows WHERE tenant=?1) AS import_row_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_export_jobs WHERE tenant=?1) AS export_jobs,
+         (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_export_jobs WHERE tenant=?1) AS export_job_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_export_selection WHERE tenant=?1) AS selections,
+         (SELECT COUNT(*) FROM crm_customer_data_export_stages WHERE tenant=?1) AS stages,
+         (SELECT COUNT(*) FROM crm_customer_data_export_outcomes WHERE tenant=?1) AS outcomes,
+         (SELECT COUNT(*) FROM crm_customer_data_export_chunks WHERE tenant=?1) AS export_chunks,
+         (SELECT COUNT(*) FROM crm_customer_data_operation_receipts WHERE tenant=?1) AS receipts,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1) AS sync_receipts",
+        &[JsValue::from_str(tenant)],
+    )?
+    .first::<PrivacyDataCensus>(None)
+    .await?
+    .ok_or_else(|| {
+        worker::Error::RustError("CUSTOMER_DATA_PRIVACY_CENSUS_INVALID".into())
     })
 }
 
@@ -3372,6 +3393,7 @@ pub(super) async fn privacy_scope_inventory(
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
 
     let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into());
+    let census_before = privacy_data_census(db, tenant).await?;
     let import_retention =
         RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let selection_retention =
@@ -3493,7 +3515,7 @@ pub(super) async fn privacy_scope_inventory(
         }
     }
     let import_cursor = (after_job, after_position);
-    let mut source = privacy_source_row_inventory(db, tenant, party_id).await?;
+    let mut source = privacy_source_row_inventory(db, tenant, party_id, &census_before).await?;
     resources.append(&mut source.resources);
     pages = pages.checked_add(source.pages).ok_or_else(invalid)?;
     for (job_id, version) in &source.jobs {
@@ -3952,6 +3974,15 @@ pub(super) async fn privacy_scope_inventory(
         }
     }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let census_after = privacy_data_census(db, tenant).await?;
+    if census_before != census_after
+        || census_after.inbound.checked_add(census_after.outbound)
+            != Some(census_after.sync_receipts)
+    {
+        return Err(worker::Error::RustError(
+            "CUSTOMER_DATA_PRIVACY_INVENTORY_CHANGED_OR_INCOMPLETE".into(),
+        ));
+    }
     let complete = !source.unresolved_source_data;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
