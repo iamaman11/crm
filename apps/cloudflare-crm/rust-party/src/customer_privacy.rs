@@ -2252,6 +2252,320 @@ pub(super) async fn approved_party_export_target(
     Ok(Ok(target.clone()))
 }
 
+pub(super) struct ContactErasureInput<'a> {
+    pub(super) case_id: &'a str,
+    pub(super) contact_id: &'a str,
+    pub(super) plan_digest: &'a [u8],
+    pub(super) expected_version: u64,
+    pub(super) key: &'a str,
+    pub(super) trace: &'a str,
+}
+
+pub(super) struct ContactErasureEvidence {
+    pub(super) attempt: crm_customer_privacy::PrivacyOwnerActionAttempt,
+    pub(super) outcome: crm_customer_privacy::PrivacyOwnerActionOutcome,
+    pub(super) resource_version: i64,
+    pub(super) original_request_id: String,
+    pub(super) replayed: bool,
+}
+
+#[derive(Deserialize)]
+struct ContactErasureRow {
+    case_id: String,
+    contact_id: String,
+    attempt_state: String,
+    outcome_state: String,
+    result_version: i64,
+    idem_digest: String,
+    request_id: String,
+}
+
+async fn contact_erasure_receipt(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: &ContactErasureInput<'_>,
+    hash: &str,
+    expected_attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+) -> Result<Option<std::result::Result<ContactErasureEvidence, Failure>>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, decode_owner_action_attempt_state,
+        decode_owner_action_outcome_state,
+    };
+    let row = bind(
+        db,
+        "SELECT case_id,contact_id,attempt_state,outcome_state,result_version,idem_digest,request_id
+         FROM crm_privacy_contact_redactions WHERE tenant=? AND idem_key=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.key),
+        ],
+    )?
+    .first::<ContactErasureRow>(None)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    if row.idem_digest != hash || row.case_id != input.case_id || row.contact_id != input.contact_id {
+        return Ok(Some(Err(Failure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        ))));
+    }
+    let invalid = || worker::Error::RustError("PRIVACY_CONTACT_ERASURE_RECEIPT_INVALID".into());
+    let attempt = decode_owner_action_attempt_state(row.attempt_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome = decode_owner_action_outcome_state(row.outcome_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    if &attempt != expected_attempt
+        || outcome
+            != PrivacyOwnerActionOutcome::record(
+                &attempt,
+                PrivacyOwnerOutcomeStatus::Succeeded,
+                None,
+                outcome.recorded_at_unix_nanos(),
+            )
+            .map_err(|_| invalid())?
+        || attempt.resource_version().checked_add(1)
+            != u64::try_from(row.result_version).ok()
+        || row.request_id.is_empty()
+    {
+        return Err(invalid());
+    }
+    // A successful outcome must have the original owner receipt and current
+    // redacted state, not just a coordinator row.
+    let owner_receipt = bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_contact_point_receipts
+         WHERE tenant=? AND key=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.key),
+        ],
+    )?
+    .first::<Receipt>(None)
+    .await?
+    .ok_or_else(invalid)?;
+    let owner_point = contact_points::decode(&owner_receipt.state)?;
+    let current = contact_points::load(db, &actor.tenant, input.contact_id)
+        .await?
+        .ok_or_else(invalid)?;
+    if owner_receipt.digest != hash
+        || owner_receipt.original_request_id.as_deref() != Some(row.request_id.as_str())
+        || owner_point.contact_point_id().as_str() != input.contact_id
+        || !owner_point.is_redacted()
+        || owner_point.version() != row.result_version
+        || !current.is_redacted()
+        || current.version() != row.result_version
+        || current.snapshot() != owner_point.snapshot()
+    {
+        return Err(invalid());
+    }
+    #[derive(Deserialize)]
+    struct Remaining {
+        count: i64,
+    }
+    let remaining = bind(
+        db,
+        "SELECT COUNT(*) AS count FROM crm_contact_point_receipts WHERE tenant=?
+         AND json_extract(state,'$.contact_point_id')=? AND key<>?
+         AND json_extract(state,'$.receipt_kind') IS NOT 'privacy_minimized_v1'",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.contact_id),
+            JsValue::from_str(input.key),
+        ],
+    )?
+    .first::<Remaining>(None)
+    .await?
+    .ok_or_else(invalid)?;
+    if remaining.count != 0 {
+        return Err(invalid());
+    }
+    Ok(Some(Ok(ContactErasureEvidence {
+        attempt,
+        outcome,
+        resource_version: row.result_version,
+        original_request_id: row.request_id,
+        replayed: true,
+    })))
+}
+
+pub(super) async fn erase_approved_contact(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: ContactErasureInput<'_>,
+) -> Result<std::result::Result<ContactErasureEvidence, Failure>> {
+    use crm_customer_privacy::{
+        PlannedPrivacyAction, PrivacyOwnerActionAttempt, PrivacyOwnerActionOutcome,
+        PrivacyOwnerOutcomeStatus, PrivacyRetentionDecisionSet, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    if !(8..=120).contains(&input.key.len()) || input.plan_digest.len() != 32 {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_INPUT_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let review = match reviewed_plan(db, actor, input.case_id).await? {
+        Ok(review) => review,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if review.case.version() != input.expected_version
+        || review.plan.digest().as_slice() != input.plan_digest
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(retention) = review.approved_retention.as_ref() else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_APPROVAL_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    if review.case.kind() != PrivacyCaseKind::Erasure
+        || input.contact_id == review.capture.preview.ownership_contact_id
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_PROOF_OR_KIND",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let Some(item) = retention.items().iter().find(|item| {
+        item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
+            && item.resource_type() == "crm.contact-points.contact-point"
+            && item.resource_id().as_str() == input.contact_id
+            && matches!(
+                item.final_action(),
+                PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize
+            )
+            && item.legal_hold().is_none()
+    }) else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_NOT_AUTHORIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let attempt = PrivacyOwnerActionAttempt::build(
+        retention.tenant_id().clone(),
+        review.case.case_id().clone(),
+        review.plan.plan_id().clone(),
+        *review.plan.digest(),
+        retention.decision_id().clone(),
+        *retention.digest(),
+        item,
+        1,
+        retention.evaluated_at_unix_nanos(),
+    )
+    .map_err(|error| worker::Error::RustError(error.code))?;
+    let hash = digest(
+        "contact-erasure-v1",
+        input.contact_id,
+        &json!([
+            input.case_id,
+            input.expected_version,
+            input.plan_digest,
+            actor.identity
+        ]),
+    );
+    if let Some(saved) = contact_erasure_receipt(db, actor, &input, &hash, &attempt).await? {
+        return Ok(saved);
+    }
+    let target = retention.canonical_party_id().as_str();
+    let holds = active_holds_for_preview(db, &actor.tenant, target).await?;
+    if holds != review.capture.preview.active_holds {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_HOLDS_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let at = now_nanos();
+    let live = PrivacyRetentionDecisionSet::build(&review.plan, &holds, at)
+        .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    if live.items() != retention.items() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_RETENTION_DECISION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let Some(mut point) = contact_points::load(db, &actor.tenant, input.contact_id).await? else {
+        return Ok(Err(Failure::domain("NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let source_version = point.version();
+    if point.party_ref().as_str() != target
+        || u64::try_from(source_version).ok() != Some(item.resource_version())
+        || point.is_redacted()
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_ERASURE_VERSION_CHANGED",
+            ErrorCode::Aborted,
+        )));
+    }
+    let redacted = contact_points::redact_state(&mut point, source_version, at)?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(&attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(&attempt).map_err(|error| {
+            worker::Error::RustError(error.code)
+        })?)
+        .map_err(|_| worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into()))?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|error| {
+            worker::Error::RustError(error.code)
+        })?)
+        .map_err(|_| worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into()))?;
+    // The trigger commits the original owner transition, all historical receipt
+    // minimization and the canonical outcome in a single transaction.
+    let write = bind(
+        db,
+        "INSERT INTO crm_privacy_contact_redactions
+         (tenant,case_id,case_version,contact_id,source_version,result_version,attempt_state,
+          outcome_state,redacted_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.case_id),
+            JsValue::from_str(&input.expected_version.to_string()),
+            JsValue::from_str(input.contact_id),
+            JsValue::from_str(&source_version.to_string()),
+            JsValue::from_str(&point.version().to_string()),
+            JsValue::from_str(&attempt_state),
+            JsValue::from_str(&outcome_state),
+            JsValue::from_str(&redacted),
+            JsValue::from_str(input.key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(input.trace),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .run()
+    .await;
+    let lookup = || contact_erasure_receipt(db, actor, &input, &hash, &attempt);
+    match super::d1_write::confirm(
+        write,
+        lookup(),
+        "PRIVACY_CONTACT_ERASURE_CONFLICT",
+        "PRIVACY_CONTACT_ERASURE_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    let mut saved = match super::d1_write::require_receipt(
+        lookup(),
+        "PRIVACY_CONTACT_ERASURE_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(Ok(saved)) => saved,
+        Ok(Err(failure)) | Err(failure) => return Ok(Err(failure)),
+    };
+    saved.replayed = false;
+    Ok(Ok(saved))
+}
+
 pub(super) struct ApprovePlanInput<'a> {
     pub(super) case_id: &'a str,
     pub(super) plan_id: &'a str,

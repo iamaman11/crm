@@ -1650,3 +1650,116 @@ CREATE VIEW crm_privacy_approved_party_export_target AS
   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
     AND h.party_id=s.party_id AND h.status='active'
     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state));
+
+-- Irreversible non-proof ContactPoint minimization. The original owner
+-- transition and prior payload minimization share one atomic D1 commit.
+CREATE INDEX crm_contact_point_receipt_resource
+ ON crm_contact_point_receipts(tenant,json_extract(state,'$.contact_point_id'));
+CREATE TABLE crm_privacy_contact_redactions (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ case_id TEXT NOT NULL,
+ case_version INTEGER NOT NULL CHECK(case_version>0),
+ contact_id TEXT NOT NULL,
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ result_version INTEGER NOT NULL CHECK(result_version=source_version+1),
+ attempt_state TEXT NOT NULL CHECK(json_valid(attempt_state)),
+ outcome_state TEXT NOT NULL CHECK(json_valid(outcome_state)),
+ redacted_state TEXT NOT NULL CHECK(json_valid(redacted_state)),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,case_id,contact_id),
+ UNIQUE(tenant,contact_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
+ FOREIGN KEY(tenant,contact_id) REFERENCES crm_contact_point_records(tenant,id)
+);
+CREATE TRIGGER crm_privacy_contact_redaction_guard
+BEFORE INSERT ON crm_privacy_contact_redactions BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records proof ON proof.tenant=s.tenant AND proof.party_id=s.party_id
+   AND proof.id=json_extract(s.state,'$.ownership_contact_id')
+   AND proof.version=json_extract(s.state,'$.ownership_contact_version')
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id AND p.id=NEW.contact_id
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version
+   AND c.state=v.case_state AND c.version=v.source_version+1
+   AND json_extract(c.state,'$.status.code')='planned'
+   AND json_extract(c.state,'$.kind')='erasure'
+   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
+   AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
+   AND p.id<>proof.id AND p.version=NEW.source_version
+   AND json_extract(p.state,'$.normalized_value')<>''
+   AND json_extract(NEW.redacted_state,'$.contact_point_id')=p.id
+   AND json_extract(NEW.redacted_state,'$.party_id')=p.party_id
+   AND json_extract(NEW.redacted_state,'$.kind')=json_extract(p.state,'$.kind')
+   AND json_extract(NEW.redacted_state,'$.created_at_unix_nanos')=json_extract(p.state,'$.created_at_unix_nanos')
+   AND CAST(json_extract(NEW.redacted_state,'$.updated_at_unix_nanos') AS INTEGER)>=CAST(json_extract(p.state,'$.updated_at_unix_nanos') AS INTEGER)
+   AND json_extract(NEW.attempt_state,'$.action_plan_id')=a.id
+   AND json_extract(NEW.attempt_state,'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+   AND json_extract(NEW.attempt_state,'$.retention_decision_id')=json_extract(v.retention_state,'$.decision_id')
+   AND json_extract(NEW.attempt_state,'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+   AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+    WHERE json_extract(i.value,'$.owner_module_id')='crm.contact-points'
+     AND json_extract(i.value,'$.resource_type')='crm.contact-points.contact-point'
+     AND json_extract(i.value,'$.resource_id')=p.id
+     AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=p.version
+     AND json_extract(i.value,'$.final_action') IN ('delete','anonymize')
+     AND json_extract(i.value,'$.legal_hold') IS NULL
+     AND json_extract(i.value,'$.item_digest')=json_extract(NEW.attempt_state,'$.item_digest')
+     AND json_extract(i.value,'$.sequence')=json_extract(NEW.attempt_state,'$.item_sequence')
+     AND json_extract(i.value,'$.final_action')=json_extract(NEW.attempt_state,'$.action_code'))
+   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+    AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
+   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND h.party_id=s.party_id AND h.status='active'
+     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ OR json_extract(NEW.redacted_state,'$.normalized_value') IS NOT ''
+ OR json_extract(NEW.redacted_state,'$.display_value') IS NOT ''
+ OR json_extract(NEW.redacted_state,'$.status') IS NOT 'inactive'
+ OR json_extract(NEW.redacted_state,'$.preferred') IS NOT 0
+ OR json_extract(NEW.redacted_state,'$.verification.state') IS NOT 'unverified'
+ OR json_extract(NEW.redacted_state,'$.verification.evidence_ref') IS NOT NULL
+ OR json_extract(NEW.redacted_state,'$.valid_from_unix_nanos') IS NOT NULL
+ OR json_extract(NEW.redacted_state,'$.valid_until_unix_nanos') IS NOT NULL
+ OR json_extract(NEW.redacted_state,'$.version') IS NOT NEW.result_version
+ OR json_extract(NEW.attempt_state,'$.tenant_id') IS NOT NEW.tenant
+ OR json_extract(NEW.attempt_state,'$.privacy_case_id') IS NOT NEW.case_id
+ OR json_extract(NEW.attempt_state,'$.owner_module_id') IS NOT 'crm.contact-points'
+ OR json_extract(NEW.attempt_state,'$.resource_type') IS NOT 'crm.contact-points.contact-point'
+ OR json_extract(NEW.attempt_state,'$.resource_id') IS NOT NEW.contact_id
+ OR CAST(json_extract(NEW.attempt_state,'$.resource_version') AS INTEGER) IS NOT NEW.source_version
+ OR json_extract(NEW.outcome_state,'$.tenant_id') IS NOT NEW.tenant
+ OR json_extract(NEW.outcome_state,'$.privacy_case_id') IS NOT NEW.case_id
+ OR json_extract(NEW.outcome_state,'$.attempt_id') IS NOT json_extract(NEW.attempt_state,'$.attempt_id')
+ OR json_extract(NEW.outcome_state,'$.attempt_digest') IS NOT json_extract(NEW.attempt_state,'$.attempt_digest')
+ OR json_extract(NEW.outcome_state,'$.status') IS NOT 'succeeded'
+ OR json_extract(NEW.outcome_state,'$.safe_failure_code') IS NOT NULL
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_contact_redaction_no_update BEFORE UPDATE ON crm_privacy_contact_redactions
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_contact_redaction_no_delete BEFORE DELETE ON crm_privacy_contact_redactions
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_contact_redaction_apply AFTER INSERT ON crm_privacy_contact_redactions BEGIN
+ UPDATE crm_contact_point_records SET state=NEW.redacted_state,version=NEW.result_version,
+  idem_key=NEW.idem_key,idem_digest=NEW.idem_digest,request_id=NEW.request_id,
+  actor=NEW.actor,last_action='contact_points.privacy.redact'
+ WHERE tenant=NEW.tenant AND id=NEW.contact_id AND version=NEW.source_version;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_VERSION_CONFLICT') END;
+ -- Retain the exact old commit version and request provenance, but never
+ -- preserve the historical endpoint or verification payload.
+ UPDATE crm_contact_point_receipts
+ SET state=json_object('receipt_kind','privacy_minimized_v1',
+  'contact_point_id',NEW.contact_id,'version',json_extract(state,'$.version'))
+ WHERE tenant=NEW.tenant AND json_extract(state,'$.contact_point_id')=NEW.contact_id
+  AND key<>NEW.idem_key;
+END;

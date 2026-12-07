@@ -148,6 +148,45 @@ fn encode(point: &ContactPoint) -> Result<String> {
 pub(super) fn decode(value: &str) -> Result<ContactPoint> {
     decode_contact_point_state(value.as_bytes()).map_err(|e| worker::Error::RustError(e.code))
 }
+// Historical responses are minimized irreversibly by the original owner.
+// The distinct strict receipt codec retains commit identity, not endpoint data.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MinimizedContactReceipt {
+    receipt_kind: String,
+    contact_point_id: String,
+    version: i64,
+}
+
+fn minimized_receipt(state: &str) -> Option<MinimizedContactReceipt> {
+    serde_json::from_str::<MinimizedContactReceipt>(state)
+        .ok()
+        .filter(|receipt| {
+            receipt.receipt_kind == "privacy_minimized_v1"
+                && receipt.version > 0
+                && ContactPointId::try_new(&receipt.contact_point_id).is_ok()
+        })
+}
+
+pub(super) fn receipt_identity(state: &str) -> Result<(String, i64)> {
+    if let Some(receipt) = minimized_receipt(state) {
+        return Ok((receipt.contact_point_id, receipt.version));
+    }
+    let point = decode(state)?;
+    Ok((point.contact_point_id().as_str().to_owned(), point.version()))
+}
+
+pub(super) fn redact_state(
+    point: &mut ContactPoint,
+    expected_version: i64,
+    at: i64,
+) -> Result<String> {
+    point
+        .redact(expected_version, at)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    encode(point)
+}
+
 async fn previous(db: &D1Database, tenant: &str, idem: &str) -> Result<Option<Receipt>> {
     bind(
         db,
@@ -197,6 +236,17 @@ fn storage_failure(_: worker::Error) -> MutationFailure {
 fn replay(receipt: Receipt, digest: &str, id: &str) -> WriteResult<MutationOutcome> {
     if receipt.digest != digest {
         return Err(rejected("IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+    }
+    if let Some(minimized) = minimized_receipt(&receipt.state) {
+        if minimized.contact_point_id != id {
+            return Err(rejected("IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+        }
+        // Do not re-execute, resurrect or return historical personal values.
+        // GetContactPoint can still prove the exact original committed version.
+        return Err(rejected(
+            "CONTACT_POINTS_RECEIPT_MINIMIZED",
+            ErrorCategory::Conflict,
+        ));
     }
     let contact_point = decode(&receipt.state).map_err(|_| MutationFailure::CommitUnconfirmed {
         code: UNCONFIRMED,

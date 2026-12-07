@@ -1053,6 +1053,48 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
     }
 
     #[worker::send]
+    async fn erase_approved_contact_point(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::EraseApprovedContactPointRequest>,
+    ) -> ServiceResult<privacy_wire::EraseApprovedContactPointResponse> {
+        let input = req.to_owned_message();
+        let case_id = Self::id(&input.case_id)?;
+        let contact_id = Self::id(&input.contact_point_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let saved = customer_privacy::erase_approved_contact(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::ContactErasureInput {
+                case_id: case_id.as_str(),
+                contact_id: contact_id.as_str(),
+                plan_digest: &input.plan_digest,
+                expected_version: version,
+                key: &key,
+                trace: &self.request_id,
+            },
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("EraseApprovedContactPoint", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::EraseApprovedContactPointResponse {
+            attempt_id: saved.attempt.attempt_id().as_str().to_owned(),
+            outcome_id: saved.outcome.outcome_id().as_str().to_owned(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                replayed: saved.replayed,
+                original_request_id: Some(saved.original_request_id),
+                resource_version: saved.resource_version,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_own_privacy_scope_capture(
         &self,
         _ctx: RequestContext,

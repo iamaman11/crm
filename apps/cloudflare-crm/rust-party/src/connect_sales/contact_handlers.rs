@@ -155,10 +155,7 @@ impl contact_wire::ContactPointService for ContactPointV2Service {
                 let stored = crud_receipt(&db, &self.actor.tenant, key, CrudReceiptOwner::Contact)
                     .await
                     .map_err(|_| ConnectError::unavailable("CONTACT_POINT_RECEIPT_READ_FAILED"))?;
-                crud_commit_evidence(stored, &id, &self.request_id, |state| {
-                    contact_points::decode(state)
-                        .map(|row| (row.contact_point_id().as_str().to_owned(), row.version()))
-                })
+                crud_commit_evidence(stored, &id, &self.request_id, contact_points::receipt_identity)
                 .map_err(|_| ConnectError::unavailable("CONTACT_POINT_RECEIPT_DECODE_FAILED"))?
             }
         };

@@ -1111,6 +1111,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_privacy.v2.PrivacyCaseService/EraseApprovedContactPoint",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_privacy.v2.PrivacyCaseService/GetOwnPrivacyScopeCapture",
         RpcPolicy {
             permission: RpcPermission::Read,
