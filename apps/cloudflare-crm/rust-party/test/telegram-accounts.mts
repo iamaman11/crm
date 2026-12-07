@@ -1119,6 +1119,68 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,tenantB,{conversationId,contentQuery})).status,403);
   assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,viewer,{conversationId,contentQuery:" ".repeat(121)})).status,400);
 
+  // One signed query finds the same literal in three distinct typed sources.
+  const globalDraftId="email-draft-"+randomUUID();
+  await fixtureRpc(dispatch,emailRpc.createEmailDraft,admin,{
+    ...draftInput,draftId:globalDraftId,body:replyInput.text,
+    precondition:{idempotencyKey:randomUUID()},
+  });
+  const globalObservationId=await seedObservation("<global-search-"+randomUUID()+"@example.test>",[],"201",replyInput.text);
+  const searchAuditBefore=Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n);
+  const collectContent=async(token:string,query:string)=>{
+    const entries=[];
+    const seen=new Set<string>();
+    let pageToken="";
+    do{
+      const result=await fixtureRpc(dispatch,inbox.listChannelInbox,token,{
+        contentQuery:query,page:{pageSize:25,pageToken},
+      });
+      assert.equal(result.status,200);
+      entries.push(...result.body.entries);
+      pageToken=result.body.pageInfo?.nextPageToken??"";
+      if(pageToken){assert.ok(!seen.has(pageToken));seen.add(pageToken);}
+    }while(pageToken);
+    return entries;
+  };
+  const globalHits=await collectContent(admin,contentQuery);
+  assert.deepEqual(new Set(globalHits.map(row=>row.telegramEntryKey??row.target.value)),
+    new Set(["outbox:"+outboxId,globalDraftId,globalObservationId]));
+  assert.equal(globalHits.length,3,"one exact hit per source");
+  assert.ok(globalHits.every((item,index)=>index===0||
+    (globalHits[index-1]!.sortAt!.seconds*1_000_000_000n+BigInt(globalHits[index-1]!.sortAt!.nanos))>=
+    (item.sortAt!.seconds*1_000_000_000n+BigInt(item.sortAt!.nanos))));
+  const exactHit=await fixtureRpc(dispatch,inbox.listMessages,admin,{
+    conversationId,exactEntryKey:"outbox:"+outboxId,
+  });
+  assert.equal(exactHit.body.entries.length,1);
+  assert.equal(exactHit.body.entries[0]?.entry.case,"outboxItem");
+  assert.equal((await fixtureRpc(dispatch,inbox.listMessages,admin,{
+    conversationId:anotherConversation,exactEntryKey:"outbox:"+outboxId,
+  })).body.entries.length,0);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,tenantB,{
+    conversationId,exactEntryKey:"outbox:"+outboxId,
+  })).status,403);
+  assert.deepEqual((await collectContent(viewer,contentQuery)).map(row=>row.telegramEntryKey),["outbox:"+outboxId]);
+  assert.deepEqual(new Set((await collectContent(owner,contentQuery)).map(row=>row.target.value)),
+    new Set([globalDraftId,globalObservationId]));
+  assert.deepEqual(await collectContent(emailReaderJwt,contentQuery),[]);
+  assert.deepEqual(await collectContent(tenantB,contentQuery),[]);
+  const missPage=await fixtureRpc(dispatch,inbox.listChannelInbox,admin,{
+    contentQuery:"absent literal %_",page:{pageSize:1},
+  });
+  assert.deepEqual(missPage.body.entries,[]);
+  assert.ok(missPage.body.pageInfo?.nextPageToken,"empty content page has continuation");
+  assert.equal((await fixtureRpcError(dispatch,inbox.listChannelInbox,admin,{
+    search:"metadata",contentQuery,
+  })).status,400);
+  assert.equal((await fixtureRpcError(dispatch,inbox.listChannelInbox,admin,{
+    contentQuery,page:{pageSize:25,pageToken:"1:email:"+draftId},
+  })).status,400);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),searchAuditBefore,
+    "common search and exact drill-down are read-only");
+  console.log(JSON.stringify({event:"crm.native-communications-global-content",result:"PASS",channels:2,
+    exact_hits:3,tenant_isolation:true,revoked_email_denied:true,empty_page_continues:true,read_only:true}));
+
   // A provider observation can precede its exact acceptance receipt.
   // Never attribute an ordinary Telegram message to an employee by inference.
   const observedId = "telegram-message-" + randomUUID();
@@ -1246,6 +1308,9 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     entry.case === "outboxItem" && entry.value.outboxId === outboxId), false);
   assert.equal((await sql("SELECT origin FROM crm_telegram_messages WHERE tenant='tenant-a' AND message_id=?",
     observedId))[0]?.origin, "telegram", "late attribution must not rewrite provider observation");
+  const mappedContent=await collectContent(viewer,contentQuery);
+  assert.deepEqual(mappedContent.map(row=>row.telegramEntryKey),["message:"+observedId],
+    "common content search must not duplicate a provider-observed accepted outbox");
 
   // Real signed Consent owner, not a synthetic policy result or provider send.
   // An existing support permit remains usable without marketing consent, but
@@ -1333,6 +1398,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(removedMedia.entry.value.mediaKind,TelegramMediaKind.UNSPECIFIED);
   assert.equal(removedMedia.entry.value.attachment,undefined);
   assert.equal(removedMedia.entry.value.bodyText,"");
+  assert.deepEqual(await collectContent(viewer,"Synthetic Telegram inbound"),[],
+    "deleted message text is no longer searchable");
   const revokeRead = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: readGrant.grantId,
     precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-read-" + randomUUID() },
@@ -1347,6 +1414,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpcError(dispatch, inbox.getConversationMutationReceipt, viewer, {
     conversationId, receiptIdempotencyKey: markKey,
   })).status, 403);
+  assert.deepEqual(await collectContent(viewer,contentQuery),[],"revoked Telegram READ must hide common content");
+  assert.equal((await fixtureRpcError(dispatch,inbox.listMessages,viewer,{
+    conversationId,exactEntryKey:"message:"+observedId,
+  })).status,403);
   const hidden = await fixtureRpc(dispatch, rpc.listAccessibleAccounts, viewer, { page: { pageSize: 25 } });
   assert.equal(hidden.body.accounts.some(item => item.accountId === activeAccountId), false);
 
