@@ -2580,7 +2580,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await reloadDocument();
    await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
-   await mutation(caseJob.getByRole("button",{name:"Выполнить экспорт обращения",exact:true}),CustomerDataExportService.method.startPartyExportExecution);
+   const caseExecutionResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(CustomerDataExportService.method.startPartyExportExecution))&&r.request().method()==="POST");
+   await caseJob.getByRole("button",{name:"Выполнить экспорт обращения",exact:true}).click();
+   await assertMutation(await caseExecutionResponse,"StartPartyExportExecution");
    await expect(caseJob).toContainText("Файл сформирован");
    const caseDownloadPending=page.waitForEvent("download");
    await caseJob.getByRole("button",{name:"Скачать CSV исходной записи",exact:true}).click();

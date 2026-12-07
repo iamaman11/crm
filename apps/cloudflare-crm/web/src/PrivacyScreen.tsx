@@ -108,7 +108,11 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         else await api.dataExport.cancelPartyExportJob(input);
       }
     }catch(error){setExportActionError(api.describeError(error));}
-    finally{await caseExports.reload();setExportActionRefreshed(true);setExportAction("");}
+    finally{
+      try {await caseExports.reload();setExportActionRefreshed(true);}
+      catch(error){setExportActionError(previous=>previous||api.describeError(error));}
+      finally{setExportAction("");}
+    }
   };
   const caseExportMutation=useMutation({
     storageKey:"crm.privacy.case-export.pending.v1",
