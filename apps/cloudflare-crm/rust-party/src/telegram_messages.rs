@@ -2188,6 +2188,9 @@ async fn dispatch_claimed_intent(
         .random_id
         .parse::<i64>()
         .map_err(|_| OwnerConnectionError::Storage)?;
+    let prepared = runtime
+        .prepare_reply(lease_owner, peer, inbound, random_id, text.to_string())
+        .await?;
     let policy =
         match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
             .await
@@ -2227,9 +2230,7 @@ async fn dispatch_claimed_intent(
     // Exactly one transport invocation after the D1 SENDING fence. A lost
     // response is reconciled by random_id; no second write is inferred.
     let started_at = now_nanos();
-    let response = runtime
-        .send_reply(lease_owner, peer, inbound, random_id, text.to_string())
-        .await;
+    let response = prepared.send().await;
     let outcome = match response.as_ref() {
         // A typed rejection from send_reply occurs before the provider write.
         // The runtime reports actual write outcomes in SendOutcome instead.

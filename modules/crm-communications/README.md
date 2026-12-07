@@ -181,3 +181,10 @@ and retry-scheduled intents, so revoked work cannot block the next dispatch.
 An already-started SENDING or UNKNOWN intent is preserved for reconciliation.
 The D1 SENDING transition is the irreversible authorization boundary; a
 later revoke cannot retract a provider effect that may already have occurred.
+
+The Worker prepares the private single-use reply command and configures the
+runtime before the final policy check and D1 SENDING fence. After that fence
+there is no additional configure round-trip; the command is consumed once.
+The DO and native journal still enforce session generation and replay fencing.
+This narrows the pre-effect race window without claiming distributed atomicity
+with the provider: a revoke after SENDING cannot guarantee no external effect.
