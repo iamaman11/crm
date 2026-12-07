@@ -2833,12 +2833,139 @@ struct PrivacySelectionRow {
     state: String,
 }
 
+#[derive(Deserialize)]
+struct PrivacyExportExecutionRow {
+    outcome_state: String,
+    stage_state: Option<String>,
+    stage_sha256: Option<String>,
+    chunk_index: Option<u32>,
+    chunk_sha256: Option<String>,
+    chunk_hex: Option<String>,
+    size_bytes: Option<i64>,
+}
+
+/// Exact per-subject export evidence. Mixed jobs and entire mixed artifacts
+/// remain outside the scope; a row's stage, outcome and emitted chunk are
+/// linked by the original immutable selection manifest.
+async fn privacy_export_execution_inventory(
+    db: &D1Database,
+    tenant: &str,
+    item: &PartyExportSelectionItem,
+) -> Result<Vec<crm_customer_privacy::ScopeResource>> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
+    let row = bind(
+        db,
+        "SELECT o.state AS outcome_state,s.state AS stage_state,s.row_sha256 AS stage_sha256,
+          c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes
+         FROM crm_customer_data_export_outcomes o
+         LEFT JOIN crm_customer_data_export_stages s ON s.tenant=o.tenant AND s.job_id=o.job_id AND s.manifest_position=o.manifest_position
+         LEFT JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
+          AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+         WHERE o.tenant=? AND o.job_id=? AND o.manifest_position=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(item.job_id().as_str()),
+            JsValue::from_f64(f64::from(item.manifest_position())),
+        ],
+    )?
+    .first::<PrivacyExportExecutionRow>(None)
+    .await?;
+    let Some(row) = row else { return Ok(Vec::new()) };
+    let outcome = decode_export_execution_outcome_state(row.outcome_state.as_bytes())
+        .map_err(sdk_error)?;
+    if outcome.job_id() != item.job_id() || outcome.manifest_position() != item.manifest_position()
+    {
+        return Err(invalid());
+    }
+    let reference = |kind, id: &str, evidence, retention| {
+        ScopeResource::new(
+            kind,
+            RecordId::try_new(id).map_err(|_| invalid())?,
+            1,
+            DataClass::Personal,
+            evidence,
+            RetentionPolicyId::try_new(retention).map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())
+    };
+    let mut resources = vec![reference(
+        "crm.customer-data-operations.export-execution-outcome",
+        outcome.outcome_id().as_str(),
+        EvidenceClass::ImmutableRequiredEvidence,
+        EXPORT_EXECUTION_OUTCOME_STATE_RETENTION_POLICY_ID,
+    )?];
+    match outcome.kind() {
+        PartyExportExecutionOutcomeKind::Emitted {
+            artifact_chunk_index,
+            chunk_sha256,
+            chunk_size_bytes,
+        } => {
+            let stage = decode_export_execution_stage_state(
+                row.stage_state.as_deref().ok_or_else(invalid)?.as_bytes(),
+            )
+            .map_err(sdk_error)?;
+            let PartyExportExecutionStageKind::Emitted { row_utf8, row_sha256, .. } = stage.kind()
+            else {
+                return Err(invalid());
+            };
+            let bytes = unhex(row.chunk_hex.as_deref().ok_or_else(invalid)?)?;
+            if stage.job_id() != item.job_id()
+                || stage.manifest_position() != item.manifest_position()
+                || row.stage_sha256.as_deref() != Some(row_sha256.as_str())
+                || row.chunk_index != Some(*artifact_chunk_index)
+                || row.chunk_sha256.as_deref() != Some(chunk_sha256.as_str())
+                || row.size_bytes.and_then(|size| u64::try_from(size).ok()) != Some(*chunk_size_bytes)
+                || bytes.len() as u64 != *chunk_size_bytes
+                || bytes.as_slice() != row_utf8.as_bytes()
+                || row_sha256 != chunk_sha256
+                || hex(Sha256::digest(&bytes)) != *chunk_sha256
+            {
+                return Err(invalid());
+            }
+            resources.push(reference(
+                "crm.customer-data-operations.export-execution-stage",
+                stage.stage_id().as_str(),
+                EvidenceClass::RetainMinimizedEvidence,
+                EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+            )?);
+            // The opaque chunk reference is tied to the exact original
+            // outcome, not a content hash that may leak personal data.
+            let opaque = format!(
+                "export-row-chunk-{}",
+                digest(&json!([
+                    "customer-data-export-row-chunk/v1",
+                    tenant,
+                    item.job_id().as_str(),
+                    item.manifest_position(),
+                    artifact_chunk_index,
+                ]).to_string())
+            );
+            resources.push(reference(
+                "crm.customer-data-operations.export-row-chunk",
+                &opaque,
+                EvidenceClass::DestroyableSubjectData,
+                EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+            )?);
+        }
+        PartyExportExecutionOutcomeKind::Excluded(_) => {
+            if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(resources)
+}
+
 /// A deliberately partial, reference-only inventory. Completed import rows,
 /// prepared rows with existing exact source identity, invalid diagnostics
-/// addressing a known source identity, and export selection items have
-/// subject references. Invalid values do not prove identity. Unparsed bytes,
-/// unresolved rows and mixed artifacts do not have subject bindings.
-/// Never return a shared job or artifact ID as subject data.
+/// addressing a known source identity, and export selection/execution items
+/// have subject references. Shared source bytes and unresolved identities
+/// remain outside scope. Only an explicitly subject-bound export job and its
+/// artifact may be emitted in their entirety.
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -3016,7 +3143,96 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
+            resources.extend(privacy_export_execution_inventory(db, tenant, &item).await?);
             after_job = row.job_id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let selection_cursor = after_job;
+    let mut after_job = String::new();
+    #[derive(Deserialize)]
+    struct BoundExportRow {
+        id: String,
+        version: i64,
+        state: String,
+    }
+    loop {
+        let rows = bind(
+            db,
+            "SELECT id,version,state FROM crm_customer_data_export_jobs
+             WHERE tenant=? AND json_extract(state,'$.specification.scope.privacy_subject.party_id')=?
+              AND id>? ORDER BY id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_job),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<BoundExportRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let job = decode_export_job_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if job.job_id().as_str() != row.id
+                || job.version() != row.version
+                || row.id <= after_job
+                || job.specification().scope().privacy_subject()
+                    .is_none_or(|subject| subject.party_id().as_str() != party_id)
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.subject-export-job",
+                    RecordId::try_new(row.id.clone()).map_err(|_| invalid())?,
+                    u64::try_from(row.version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    RetentionPolicyId::try_new(EXPORT_JOB_STATE_RETENTION_POLICY_ID)
+                        .map_err(|_| invalid())?,
+                )
+                .map_err(|_| invalid())?,
+            );
+            if let Some(artifact) = job.artifact() {
+                let items = export_selection_items(db, tenant, &row.id).await?;
+                if items.len() != 1 || items[0].party_id().as_str() != party_id {
+                    return Err(invalid());
+                }
+                let chunks = export_chunks(db, tenant, &row.id).await?;
+                let mut bytes = Vec::new();
+                for (index, chunk) in chunks.iter().enumerate() {
+                    let part = unhex(&chunk.chunk_hex)?;
+                    if chunk.chunk_index as usize != index
+                        || part.len() as u64 != chunk.size_bytes as u64
+                        || hex(Sha256::digest(&part)) != chunk.chunk_sha256
+                    {
+                        return Err(invalid());
+                    }
+                    bytes.extend_from_slice(&part);
+                }
+                if bytes.len() as u64 != artifact.size_bytes()
+                    || hex(Sha256::digest(&bytes)) != artifact.content_sha256()
+                {
+                    return Err(invalid());
+                }
+                resources.push(
+                    ScopeResource::new(
+                        "crm.customer-data-operations.subject-export-artifact",
+                        RecordId::try_new(artifact.artifact_id().as_str()).map_err(|_| invalid())?,
+                        1,
+                        DataClass::Personal,
+                        EvidenceClass::DestroyableSubjectData,
+                        RetentionPolicyId::try_new(artifact.retention_policy_id())
+                            .map_err(|_| invalid())?,
+                    )
+                    .map_err(|_| invalid())?,
+                );
+            }
+            after_job = row.id;
         }
         if terminal {
             break;
@@ -3102,10 +3318,11 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "customer-data-subject-reference-preview-v2",
+            "customer-data-subject-reference-preview-v3",
             tenant,
             party_id,
             import_cursor,
+            selection_cursor,
             after_job,
             (after_source, after_external, after_version),
             pages,

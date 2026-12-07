@@ -969,3 +969,8 @@ CREATE TRIGGER crm_privacy_scope_capture_audit AFTER INSERT ON crm_privacy_scope
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_privacy.scope.capture_own',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
+
+-- Exact subject-bound export inventory; never scan tenant-wide mixed artifacts.
+CREATE INDEX crm_customer_data_export_privacy_subject
+ ON crm_customer_data_export_jobs(tenant,json_extract(state,'$.specification.scope.privacy_subject.party_id'),id)
+ WHERE json_extract(state,'$.specification.scope.privacy_subject.party_id') IS NOT NULL;

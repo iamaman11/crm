@@ -901,7 +901,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(preview.complete,false);
   const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
   assert.ok(owner?.partial);
-  assert.equal(owner.resourceCount,5);
+  assert.equal(owner.resourceCount,8);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
   // Source evidence belongs to the original Parties owner, not the shared
   // CSV artifact. Independently derive opaque references from native D1 keys.
@@ -933,7 +933,23 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(!preview.resources.some(row=>sourceBindings.some(b=>b.external_id_sha256===row.resourceId)||
     sourceObservations.some(o=>o.operation_key===row.resourceId)));
   const resources=preview.resources.filter(row=>row.ownerModuleId==="crm.customer-data-operations");
+  const executions=await sql("SELECT s.party_id,s.manifest_position,json_extract(o.state,'$.outcome_id') AS outcome_id,"+
+    "json_extract(e.state,'$.stage_id') AS stage_id,json_extract(o.state,'$.artifact_chunk_index') AS chunk_index "+
+    "FROM crm_customer_data_export_selection s JOIN crm_customer_data_export_outcomes o "+
+    "ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position "+
+    "JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position "+
+    "WHERE s.tenant=? AND s.job_id=?",tenant,exportJob.exportJobId);
+  assert.equal(executions.length,2);
+  const ownExecution=executions.find(row=>row.party_id===ownParty);
+  const otherExecution=executions.find(row=>row.party_id===other.party_id);
+  assert.ok(ownExecution&&otherExecution);
+  const chunkRef=(row:typeof ownExecution)=>"export-row-chunk-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-export-row-chunk/v1",tenant,exportJob.exportJobId,row.manifest_position,row.chunk_index])).digest("hex");
+  assert.ok(!resources.some(row=>[otherExecution.outcome_id,otherExecution.stage_id,chunkRef(otherExecution)].includes(row.resourceId)));
   assert.deepEqual(resources.map(row=>({type:row.resourceType,id:row.resourceId,version:Number(row.resourceVersion)})).sort(sortEvidence),[
+    {type:"crm.customer-data-operations.export-execution-outcome",id:String(ownExecution.outcome_id),version:1},
+    {type:"crm.customer-data-operations.export-execution-stage",id:String(ownExecution.stage_id),version:1},
+    {type:"crm.customer-data-operations.export-row-chunk",id:chunkRef(ownExecution),version:1},
     {type:"crm.customer-data-operations.export-selection-item",id:String(ownSelection.id),version:1},
     {type:"crm.customer-data-operations.import-row",id:String(own.row_id),version:Number(own.version)},
     {type:"crm.customer-data-operations.import-row",id:String(preparedOwn.row_id),version:Number(preparedOwn.version)},
@@ -986,6 +1002,12 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const ownCsv=Buffer.concat(ownChunks.map(bytes=>Buffer.from(bytes))).toString("utf8");
   assert.ok(ownCsv.includes(ownParty)&&ownCsv.includes("Privacy Person One"));
   assert.ok(!ownCsv.includes("Privacy Person Two")&&!ownCsv.includes(String(other.party_id)));
+  const postExport=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+  const postResources=postExport.resources.filter(row=>row.ownerModuleId==="crm.customer-data-operations");
+  assert.ok(postResources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-job"&&row.resourceId===ownExport.exportJobId));
+  assert.ok(postResources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-artifact"&&row.resourceId===ownExport.artifactId));
+  assert.ok(!postResources.some(row=>[exportJob.exportJobId,exportJob.artifactId].includes(row.resourceId)));
+  assert.equal(postExport.complete,false,"Shared import bytes still prevent a complete scope");
   const filtered=(await fixtureRpc(dispatch,exportMethods.listPartyExportJobs,admin,{
     privacyCaseId:caseId,page:{pageSize:10}})).body.exportJobs;
   assert.deepEqual(filtered.map(j=>j.exportJobId),[ownExport.exportJobId]);
