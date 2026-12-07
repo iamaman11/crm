@@ -835,9 +835,9 @@ pub(super) async fn preview_own_scope(
         )));
     }
     let current_contact = contact_points::load(db, tenant, &ownership_contact_id).await?;
-    let Some(current_contact) =
-        current_contact.filter(|point| contact_points::has_signed_human_email_proof(point, id, email, now_nanos()))
-    else {
+    let Some(current_contact) = current_contact.filter(|point| {
+        contact_points::has_signed_human_email_proof(point, id, email, now_nanos())
+    }) else {
         return Ok(Err(Failure::domain(
             "PRIVACY_SUBJECT_OWNERSHIP_REQUIRED",
             ErrorCode::PermissionDenied,

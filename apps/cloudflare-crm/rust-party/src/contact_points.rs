@@ -128,9 +128,10 @@ pub(super) fn has_signed_human_email_proof(
         && point.status() == ContactPointStatus::Active
         && point.normalized_value() == email
         && point.is_valid_at(at)
-        && point.verification().evidence().is_some_and(|evidence| {
-            evidence.evidence_ref().starts_with("access-email:")
-        })
+        && point
+            .verification()
+            .evidence()
+            .is_some_and(|evidence| evidence.evidence_ref().starts_with("access-email:"))
 }
 
 fn digest<T: Serialize>(operation: &str, id: &str, input: &T) -> Result<String> {

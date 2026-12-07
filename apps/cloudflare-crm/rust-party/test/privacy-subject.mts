@@ -357,8 +357,6 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  for(const resource of ownerOnlyPreview.resources){
    assert.equal(resource.matchingActiveHoldCount,resource.ownerModuleId==="crm.contact-points"?1:0);
  }
- const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
- assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
  const erasureCaseId="privacy-erasure-review-"+randomUUID();
  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
    caseId:erasureCaseId,kind:4,precondition:{idempotencyKey:"create-"+erasureCaseId}});
@@ -400,6 +398,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
    caseId:erasureCaseId})).body.capture?.captureId,captureId);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",captureId))[0]?.n,1);
+ const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
+ assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
  const classHoldId="privacy-hold-class-"+randomUUID();
  const classScope={scope:{case:"dataClass" as const,value:"personal"}};
  const classHold={...holdInput,holdId:classHoldId,scope:classScope,

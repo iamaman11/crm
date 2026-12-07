@@ -678,8 +678,7 @@ pub(super) async fn create_request(
                     ErrorCode::PermissionDenied,
                 )));
             };
-            let Some(point) =
-                super::contact_points::load(db, tenant, contact_point_id).await?
+            let Some(point) = super::contact_points::load(db, tenant, contact_point_id).await?
             else {
                 return Ok(Err(Failure::domain(
                     "ENRICHMENT_SUBJECT_OWNERSHIP_REQUIRED",
@@ -746,7 +745,10 @@ pub(super) async fn create_request(
     };
     let status = if contact_id.is_some() {
         if let Err(error) = value.queue(now) {
-            return Ok(Err(Failure::domain(error.code, ErrorCode::FailedPrecondition)));
+            return Ok(Err(Failure::domain(
+                error.code,
+                ErrorCode::FailedPrecondition,
+            )));
         }
         "queued"
     } else {
