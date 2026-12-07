@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AutomationConditionField, AutomationConditionOperator, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
@@ -1649,6 +1650,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-import-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
    const jobs=CustomerDataOperationsService.method,source=CustomerDataOperationsSourceService.method;
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{email:person,role:1,precondition:key("person")})).status,200);
+   const importPartyId="w8-import-party-"+suffix,importAccountId="w8-import-account-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:importPartyId,displayName:importPartyId,kind:PartyKind.ORGANIZATION,precondition:key("destination-party")})).status,200);
+   assert.equal((await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:importAccountId,primaryPartyId:importPartyId,name:importAccountId,precondition:key("destination-account")})).status,200);
    const registered=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{displayName:"W8 terminal import "+suffix,precondition:key("register")});
    const sourceId=registered.body.source?.sourceId;assert.ok(sourceId);
    const sha=(bytes:Uint8Array)=>new Uint8Array(createHash("sha256").update(bytes).digest());
@@ -1663,7 +1667,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        parserProfile:{format:ImportSourceFormat.CSV,encoding:ImportTextEncoding.UTF8,delimiterAscii:44,quoteAscii:34,headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,parserVersion:ImportParserVersion.CSV_V1,canonicalizationVersion:ImportCanonicalizationVersion.V1},
        mapping:{partyKindColumn:"kind",displayNameColumn:"display_name",sourceExternalIdColumn:"party_id"},
        partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,precondition:key(label+"-job")});
-     assert.equal(created.status,200,formatRpcFailure(created));let job=created.body.importJob;assert.ok(job);
+     assert.equal(created.status,200,formatRpcFailure(created));assert.ok(created.body.importJob);
+     let job: ImportJob=created.body.importJob;
      for(let start=1;start<=job.totalRows;){
        const result=await fixtureRpc(dispatch,jobs.validatePartyImportRows,admin,{importJobId:jobId,startRowPosition:start,maxRows:20,expectedVersion:job.version,precondition:key(label+"-validate-"+start)});
        assert.equal(result.status,200,formatRpcFailure(result));assert.ok(result.body.importJob);assert.ok(result.body.importRows.length);
@@ -1674,13 +1679,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    };
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    const ruleId="w8-import-rule-"+suffix;
-   const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId:accountId,
+   const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId,
      conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"partial"},
        {field:AutomationConditionField.IMPORT_INVALID_ROWS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:1n}]}]}};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...put,precondition:key("viewer")})).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,importAccountId:"missing-"+suffix,precondition:key("missing-account")})).status,400);
    const rule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...put,precondition:key("rule")});
-   assert.equal(rule.status,200,formatRpcFailure(rule));assert.equal(rule.body.rule?.importAccountId,accountId);
+   assert.equal(rule.status,200,formatRpcFailure(rule));assert.equal(rule.body.rule?.importAccountId,importAccountId);
    const job=await create("partial",Array.from({length:21},(_,i)=>"w8-ext-"+suffix+"-"+i+","+(i===20?"unsupported-kind":"person")+",Import Party "+i));
    assert.equal(job.invalidRows,1);assert.equal(job.validRows,20);
    const execute=(version:bigint,label:string)=>({importJobId:job.importJobId,expectedVersion:version,precondition:key(label)});
