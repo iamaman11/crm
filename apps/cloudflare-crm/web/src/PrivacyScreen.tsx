@@ -79,10 +79,10 @@ export function PrivacyScreen() {
         },holdId),async()=>{setHoldId(newId());await holds.reload();});
       }}><FormGrid>
         <TextField name="authority" label="ID основания (без текста документа)" required/>
-        <SelectField name="reason" label="Причина сохранения" defaultValue="legal_obligation" required>
-          <option value="legal_obligation">Правовая обязанность</option>
-          <option value="dispute_preservation">Сохранение для спора</option>
-          <option value="regulatory_request">Запрос регулятора</option>
+        <SelectField name="reason" label="Причина сохранения" defaultValue="LEGAL_OBLIGATION" required>
+          <option value="LEGAL_OBLIGATION">Правовая обязанность</option>
+          <option value="DISPUTE_PRESERVATION">Сохранение для спора</option>
+          <option value="REGULATORY_REQUEST">Запрос регулятора</option>
         </SelectField>
       </FormGrid><Button type="submit" disabled={holdMutation.busy||holdMutation.pending}>Установить Legal Hold</Button></form>}
       <MutationNotice state={holdMutation}/><QueryNotice query={holds}/>

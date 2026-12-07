@@ -994,7 +994,7 @@ pub(super) async fn place_hold(
     }
     if !matches!(
         input.reason.as_str(),
-        "legal_obligation" | "dispute_preservation" | "regulatory_request"
+        "LEGAL_OBLIGATION" | "DISPUTE_PRESERVATION" | "REGULATORY_REQUEST"
     ) {
         return Ok(Err(Failure::domain(
             "PRIVACY_HOLD_REASON_INVALID",

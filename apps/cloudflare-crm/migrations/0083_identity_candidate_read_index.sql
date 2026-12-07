@@ -553,7 +553,8 @@ CREATE TRIGGER crm_privacy_hold_create_guard BEFORE INSERT ON crm_privacy_legal_
   OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
   OR json_extract(NEW.state,'$.placed_by') IS NOT NEW.actor
   OR json_extract(NEW.state,'$.authority_reference') IS NULL
-  OR json_extract(NEW.state,'$.reason_code') NOT IN ('legal_obligation','dispute_preservation','regulatory_request')
+  OR json_extract(NEW.state,'$.reason_code') IS NULL
+  OR json_extract(NEW.state,'$.reason_code') NOT IN ('LEGAL_OBLIGATION','DISPUTE_PRESERVATION','REGULATORY_REQUEST')
   OR CAST(json_extract(NEW.state,'$.effective_from_unix_nanos') AS INTEGER)<=0
   OR json_extract(NEW.state,'$.effective_until_unix_nanos') IS NOT NULL
   OR json_extract(NEW.state,'$.released_by') IS NOT NULL
