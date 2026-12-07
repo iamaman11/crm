@@ -91,6 +91,8 @@ impl PrivacyV2Service {
             version: i64::try_from(case.version())
                 .map_err(|_| ConnectError::internal("invalid PrivacyCase version"))?,
             subject_verified: case.subject_binding().is_some(),
+            scope_snapshot_id: case.scope_snapshot_id().map(|id| id.as_str().to_owned()),
+            action_plan_id: case.action_plan_id().map(|id| id.as_str().to_owned()),
             ..Default::default()
         })
     }
@@ -882,6 +884,42 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             })
             .into(),
             receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn submit_own_privacy_plan_for_approval(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::SubmitOwnPrivacyPlanForApprovalRequest>,
+    ) -> ServiceResult<privacy_wire::SubmitOwnPrivacyPlanForApprovalResponse> {
+        let input = req.to_owned_message();
+        let case_id = Self::id(&input.case_id)?;
+        let capture_id = Self::id(&input.discovery_capture_id)?;
+        let authority = Self::id(&input.policy_authority_reference)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let saved = customer_privacy::submit_own_plan_for_approval(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::SubmitPlanInput {
+                case_id: case_id.as_str(),
+                capture_id: capture_id.as_str(),
+                expected_version: version,
+                jurisdiction: &input.jurisdiction_code,
+                authority: authority.as_str(),
+                key: &key,
+                trace: &self.request_id,
+            },
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("SubmitOwnPrivacyPlanForApproval", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::SubmitOwnPrivacyPlanForApprovalResponse {
+            privacy_case: Some(Self::convert(&saved.case)?).into(),
+            receipt: Some(self.receipt(&saved)?).into(),
             ..Default::default()
         })
     }

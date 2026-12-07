@@ -274,6 +274,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         </FormGrid>
         <Button type="submit" disabled={mutation.busy||mutation.pending}>Подтвердить свою личность</Button>
       </form>}
+      {selected.actionPlanId&&<Card title="План обработки">
+        <p>План: {selected.actionPlanId}</p><p>Состав: {selected.scopeSnapshotId}</p>
+        <p>Наличие плана не подтверждает исполнение обработки.</p>
+      </Card>}
       {exportCaseId&&<Card title="Экспорт исходной записи по обращению">
         <p>CSV включает только исходную запись подтверждённого человека. Это часть ответа, а не полный экспорт персональных данных.</p>
         <QueryNotice query={caseExports}/>
@@ -364,6 +368,19 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         {showCaptured&&!capturedScope.busy&&!capturedScope.error&&!capturedScope.data?.capture&&<p>Сохранённых наблюдений нет.</p>}
         {capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.</p>}
         {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.capture.discoverySnapshotId&&<p>Полный состав сохранён: {capturedScope.data.capture.discoverySnapshotId}. План обработки и разрешение на исполнение ещё не сформированы.</p>}
+        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.capture.discoverySnapshotId&&
+          member.data?.role===MemberRole.ADMIN&&member.data.active&&<form onChange={mutation.changed} onSubmit={e=>{
+            e.preventDefault();const data=new FormData(e.currentTarget);const discoveryCaptureId=capturedScope.data?.capture?.captureId;
+            if(discoveryCaptureId)void mutation.runIntent(()=>prepareMutation(api.privacy.submitOwnPrivacyPlanForApproval,{
+              caseId:selected.caseId,discoveryCaptureId,jurisdictionCode:String(data.get("jurisdiction")??""),
+              policyAuthorityReference:String(data.get("policyAuthority")??""),
+              precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+            },selected.caseId),async()=>{setSelected((await api.privacy.getPrivacyCase({caseId:selected.caseId})).privacyCase);await query.reload();});
+          }}><p>Укажите подтверждённое сотрудником основание применимой политики. План требует отдельного утверждения и не разрешает исполнение.</p>
+            <FormGrid><TextField name="jurisdiction" label="Код юрисдикции" required/>
+            <TextField name="policyAuthority" label="ID основания политики (без текста документа)" required/></FormGrid>
+            <Button type="submit" disabled={mutation.busy||mutation.pending}>Сформировать план для утверждения</Button>
+          </form>}
         <MutationNotice state={captureMutation}/>
         {scope.error&&<p role="alert">{scope.error}</p>}
         {displayedScope?.caseId===selected.caseId&&displayedScope.caseVersion===selected.version&&

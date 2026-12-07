@@ -628,6 +628,51 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const verifiedCases=await listForSubject(pagingPersonId,viewer);
  assert.ok(verifiedCases.includes(ownCaseId)&&verifiedCases.includes(failProofId));
  assert.deepEqual(verifiedCases,[...verifiedCases].sort());
+ const planCaseId="privacy-plan-case-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:planCaseId,kind:4,precondition:{idempotencyKey:"create-"+planCaseId}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:planCaseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+planCaseId}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:planCaseId,partyId:pagingPersonId,contactPointId:r4Contact,
+   precondition:{expectedVersion:2n,idempotencyKey:"verify-"+planCaseId}});
+ const planObservation="privacy-plan-observation-"+randomUUID();
+ const planCapture="privacy-plan-discovery-"+randomUUID();
+ assert.equal((await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:planObservation,caseId:planCaseId,expectedCaseVersion:3n,
+   precondition:{idempotencyKey:"capture-"+planObservation}})).status,200);
+ const discoveryForPlan=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:planCapture,caseId:planCaseId,expectedCaseVersion:3n,finalizeFromCaptureId:planObservation,
+   precondition:{idempotencyKey:"finalize-"+planCapture}});
+ assert.equal(discoveryForPlan.status,200,formatRpcFailure(discoveryForPlan));
+ const planInput={caseId:planCaseId,discoveryCaptureId:planCapture,jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",
+   precondition:{expectedVersion:3n,idempotencyKey:"plan-"+planCaseId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,viewer,planInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,tenantB,planInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   ...planInput,jurisdictionCode:""})).body.code,"invalid_argument");
+ assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   ...planInput,discoveryCaptureId:planObservation})).body.code,"failed_precondition");
+ await sql("CREATE TRIGGER fixture_plan_audit_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+planCaseId+"' AND NEW.action='customer_privacy.plan.submit_for_approval' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,planInput)).body.code,"unavailable");
+   assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:planCaseId})).body.privacyCase?.version,3n);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_action_plans WHERE tenant=? AND case_id=?","tenant-a",planCaseId))[0]?.n,0);
+ }finally{await sql("DROP TRIGGER fixture_plan_audit_fail");}
+ const submittedPlan=await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,planInput);
+ assert.equal(submittedPlan.status,200,formatRpcFailure(submittedPlan));
+ assert.equal(submittedPlan.body.privacyCase?.status,7);
+ assert.equal(submittedPlan.body.privacyCase?.version,6n);
+ assert.equal(submittedPlan.body.privacyCase?.scopeSnapshotId,discoveryForPlan.body.capture?.discoverySnapshotId);
+ assert.match(submittedPlan.body.privacyCase?.actionPlanId??"",/^privacy-action-plan-/);
+ assert.equal((await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,planInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   ...planInput,jurisdictionCode:"US"})).body.code,"aborted");
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{
+   caseId:planCaseId,receiptIdempotencyKey:planInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,6n);
+ assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-immutable-plan",result:"PASS",approval_required:true,atomic_audit:true,replay:true,owner_mutation:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-verified-case-filter",result:"PASS",
    exact_subject:true,unverified_excluded:true,cancelled_retained:true,paged:true,tenant_isolation:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",

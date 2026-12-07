@@ -41,6 +41,8 @@ message PrivacyCase {
   PrivacyCaseStatus status = 3;
   int64 version = 4;
   bool subject_verified = 5;
+  optional string scope_snapshot_id = 6;
+  optional string action_plan_id = 7;
 }
 
 message CreatePrivacyCaseRequest {
@@ -198,6 +200,20 @@ message PrivacyScopeComparison {
   // This is a derived candidate, not an approved or persisted discovery plan.
   optional string scope_snapshot_candidate_id = 14;
   bytes scope_snapshot_completeness_digest = 15;
+}
+// Signed own-subject administrator submits an exact finalized discovery
+// for separate approval. Jurisdiction and authority are operator assertions;
+// no public plan builder or execution authority is exposed.
+message SubmitOwnPrivacyPlanForApprovalRequest {
+  string case_id = 1;
+  string discovery_capture_id = 2;
+  string jurisdiction_code = 3;
+  string policy_authority_reference = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SubmitOwnPrivacyPlanForApprovalResponse {
+  PrivacyCase privacy_case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
@@ -379,6 +395,9 @@ service PrivacyCaseService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc CaptureOwnPrivacyScope(CaptureOwnPrivacyScopeRequest) returns (CaptureOwnPrivacyScopeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SubmitOwnPrivacyPlanForApproval(SubmitOwnPrivacyPlanForApprovalRequest) returns (SubmitOwnPrivacyPlanForApprovalResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {

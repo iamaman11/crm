@@ -3615,9 +3615,7 @@ pub(super) async fn privacy_scope_inventory(
                     u64::try_from(job.version()).map_err(|_| invalid())?,
                     &selection_retention,
                 )?);
-                if emitted
-                    && let Some(artifact) = job.artifact()
-                {
+                if emitted && let Some(artifact) = job.artifact() {
                     resources.push(privacy_shared_reference(
                         tenant,
                         party_id,

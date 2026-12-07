@@ -1357,3 +1357,113 @@ END;
 CREATE INDEX crm_customer_data_export_privacy_subject
  ON crm_customer_data_export_jobs(tenant,json_extract(state,'$.specification.scope.privacy_subject.party_id'),id)
  WHERE json_extract(state,'$.specification.scope.privacy_subject.party_id') IS NOT NULL;
+
+-- Original Privacy owner: immutable plan and retention evidence. The three
+-- existing domain transitions, receipt and audit commit in one SQLite write.
+CREATE TABLE crm_privacy_action_plans (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ id TEXT NOT NULL,
+ case_id TEXT NOT NULL,
+ capture_id TEXT NOT NULL,
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ authority_reference TEXT NOT NULL CHECK(length(trim(authority_reference))>0),
+ plan_state TEXT NOT NULL CHECK(json_valid(plan_state)),
+ retention_state TEXT NOT NULL CHECK(json_valid(retention_state)),
+ scoping_state TEXT NOT NULL CHECK(json_valid(scoping_state)),
+ scoped_state TEXT NOT NULL CHECK(json_valid(scoped_state)),
+ final_state TEXT NOT NULL CHECK(json_valid(final_state)),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,id),
+ UNIQUE(tenant,case_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
+ FOREIGN KEY(tenant,capture_id) REFERENCES crm_privacy_scope_captures(tenant,id)
+);
+CREATE TRIGGER crm_privacy_plan_guard BEFORE INSERT ON crm_privacy_action_plans BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_scope_captures s ON s.tenant=c.tenant AND s.case_id=c.id AND s.id=NEW.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
+   AND c.created_by=NEW.actor AND s.actor=NEW.actor AND s.case_version=NEW.source_version
+   AND c.state=json_extract(s.state,'$.case_state') AND s.discovery_state IS NOT NULL
+   AND json_extract(c.state,'$.status.code')='subject_verified'
+   AND json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')=json_extract(s.discovery_state,'$.snapshot_id')
+   AND json_extract(NEW.plan_state,'$.lineage.scope_snapshot_binding_digest')=json_extract(s.discovery_state,'$.binding_digest')
+   AND json_extract(NEW.plan_state,'$.lineage.policy_version')=json_extract(c.state,'$.policy_version')
+   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+    AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id)))
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ OR json_extract(NEW.plan_state,'$.plan_id') IS NOT NEW.id
+ OR json_extract(NEW.plan_state,'$.lineage.tenant_id') IS NOT NEW.tenant
+ OR json_extract(NEW.plan_state,'$.lineage.privacy_case_id') IS NOT NEW.case_id
+ OR CAST(json_extract(NEW.plan_state,'$.lineage.source_case_version') AS INTEGER) IS NOT NEW.source_version+2
+ OR json_extract(NEW.plan_state,'$.lineage.approval_required') IS NOT 1
+ OR json_extract(NEW.plan_state,'$.lineage.crypto_shred_supported') IS NOT 0
+ OR json_extract(NEW.retention_state,'$.action_plan_id') IS NOT NEW.id
+ OR json_extract(NEW.retention_state,'$.action_plan_digest') IS NOT json_extract(NEW.plan_state,'$.plan_digest')
+ OR json_extract(NEW.scoping_state,'$.status.code') IS NOT 'scoping'
+ OR json_extract(NEW.scoped_state,'$.status.code') IS NOT 'scoped'
+ OR json_extract(NEW.final_state,'$.status.code') IS NOT 'awaiting_approval'
+ OR json_extract(NEW.final_state,'$.action_plan_id') IS NOT NEW.id
+ OR json_extract(NEW.final_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_plan_no_update BEFORE UPDATE ON crm_privacy_action_plans
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_PLAN_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_plan_no_delete BEFORE DELETE ON crm_privacy_action_plans
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_PLAN_IMMUTABLE'); END;
+
+DROP TRIGGER crm_privacy_case_transition_audit;
+CREATE TRIGGER crm_privacy_case_transition_audit
+AFTER UPDATE ON crm_privacy_case_records BEGIN
+ SELECT CASE WHEN NEW.actor IS NULL OR length(trim(NEW.actor))=0
+  THEN RAISE(ABORT,'PRIVACY_AUDIT_ACTOR_REQUIRED') END;
+ INSERT INTO crm_privacy_case_receipts(tenant,key,digest,state,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,
+   CASE
+     WHEN json_extract(OLD.state,'$.status.code')='draft'
+      AND json_extract(NEW.state,'$.status.code')='submitted'
+       THEN 'customer_privacy.submit'
+     WHEN json_extract(OLD.state,'$.status.code')='submitted'
+      AND json_extract(NEW.state,'$.status.code')='subject_verified'
+       THEN 'customer_privacy.subject.verify_own'
+     WHEN json_extract(OLD.state,'$.status.code')='subject_verified'
+      AND json_extract(NEW.state,'$.status.code')='scoping'
+       THEN 'customer_privacy.scope.begin'
+     WHEN json_extract(OLD.state,'$.status.code')='scoping'
+      AND json_extract(NEW.state,'$.status.code')='scoped'
+       THEN 'customer_privacy.scope.record'
+     WHEN json_extract(OLD.state,'$.status.code')='scoped'
+      AND json_extract(NEW.state,'$.status.code')='awaiting_approval'
+       THEN 'customer_privacy.plan.submit_for_approval'
+     WHEN json_extract(OLD.state,'$.status.code') IN (
+          'draft','submitted','subject_verified','scoping','scoped','planned',
+          'awaiting_approval','rescope_required','failed_retryable')
+      AND json_extract(NEW.state,'$.status.code')='cancelled'
+       THEN 'customer_privacy.cancel'
+     ELSE RAISE(ABORT,'PRIVACY_AUDIT_TRANSITION_UNRECOGNIZED')
+   END,
+   NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+
+CREATE TRIGGER crm_privacy_plan_transition AFTER INSERT ON crm_privacy_action_plans BEGIN
+ UPDATE crm_privacy_case_records SET state=NEW.scoping_state,version=NEW.source_version+1,
+  idem_key='scope-begin:'||NEW.id,idem_digest=NEW.idem_digest,request_id=NEW.request_id,actor=NEW.actor
+ WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.source_version;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'PRIVACY_PLAN_SCOPE_BEGIN_CONFLICT') END;
+ UPDATE crm_privacy_case_records SET state=NEW.scoped_state,version=NEW.source_version+2,
+  idem_key='scope-record:'||NEW.id,idem_digest=NEW.idem_digest,request_id=NEW.request_id,actor=NEW.actor
+ WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.source_version+1;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'PRIVACY_PLAN_SCOPE_RECORD_CONFLICT') END;
+ UPDATE crm_privacy_case_records SET state=NEW.final_state,version=NEW.source_version+3,
+  idem_key=NEW.idem_key,idem_digest=NEW.idem_digest,request_id=NEW.request_id,actor=NEW.actor
+ WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.source_version+2;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'PRIVACY_PLAN_CASE_CONFLICT') END;
+END;
